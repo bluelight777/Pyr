@@ -262,6 +262,8 @@ async fn a_friends_first_message_after_pyrs_opened_again() {
     a.set_window_focused(false);
     ["one", "two", "three"].iter().for_each(|t| b.send_message(&key, dm, t, None));
     wait_for("all three", 8, || has(&a, dm, "one") && has(&a, dm, "two") && has(&a, dm, "three")).await;
+    // (They're here before the last of them has been gone through, on a PC with much else to do.)
+    wait_for("each of them", 8, || marks(&a, dm) == (true, 4)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (pings, notes) = told.take();
     assert!((1..=3).contains(&pings) && notes.last() == Some(&("Bob".into(), "three".into())), "{pings} {notes:?}");
@@ -518,7 +520,7 @@ async fn what_came_while_the_line_was_down() {
     };
     // Nothing came: nothing's said, though there's something unread from before.
     drops(&|| {}).await;
-    assert!(a.state().servers[0].unread.contains(&general));
+    assert_eq!(a.state().servers[0].new_in(general), Some(1));
     assert_eq!(told.take(), NOTHING);
     // Two in a channel are one ping.
     drops(&|| {
@@ -527,6 +529,8 @@ async fn what_came_while_the_line_was_down() {
     })
     .await;
     assert_eq!(told.take(), one("#General", "New messages came in while Pyr was reconnecting."));
+    // (0.18.0: the channel list says how many.)
+    assert_eq!(a.state().servers[0].new_in(general), Some(3));
     // One by itself is told of as if it had just come; and that's what's told of, whatever else came.
     drops(&|| {
         b.send_message(&key, general, "anybody?", None);
@@ -537,6 +541,7 @@ async fn what_came_while_the_line_was_down() {
     assert!(pings[0]["dm"] == true && pings[0]["from"] == "Bob", "{pings:?}");
     assert_eq!(told.take(), one("Bob", "call me"));
     assert_eq!(marks(&a, dm), (true, 1));
+    assert_eq!(a.state().servers[0].new_in(general), Some(4));
     // More of them from one person: how many.
     drops(&|| ["one", "two", "three"].iter().for_each(|t| b.send_message(&key, dm, t, None))).await;
     assert_eq!(told.take(), one("Bob", "Sent you 3 messages while Pyr was reconnecting."));

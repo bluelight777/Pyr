@@ -1334,7 +1334,12 @@ impl PyrApp {
                 });
                 match self.engine.ptt_wayland_note() {
                     Some(note) => fine(ui, &wayland_ptt_text(&note)),
-                    None => fine(ui, "Works while other apps are focused, and doesn't block the key in your game."),
+                    None => {
+                        fine(ui, "Works while other apps are focused, and doesn't block the key in your game.");
+                        if cfg!(windows) {
+                            fine(ui, "A program that runs as administrator keeps the keys to itself while it's in front. Pyr tells you when that is, and hears you there too if you start Pyr as administrator.");
+                        }
+                    }
                 }
                 heading(ui, "Release delay");
                 if let Slid::Done(v) = slide(ui, "ptt-delay", draft.ptt_release_ms as f32, 0.0..=1000.0, 10.0, None, |v| format!("{v:.0} ms")) {

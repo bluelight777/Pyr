@@ -4,8 +4,19 @@
 //! twenty times a second. They asked Windows about all 256 keys each time (device_query's way), some
 //! 30,000 questions a second for the two or three keys that matter: 3% of a processor core, all day.
 
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
 use device_query::Keycode;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::core::{PCWSTR, PWSTR};
 
 /// Windows' number for a key (device_query's names; `None`: one it never says is held).
 pub fn number(k: &Keycode) -> Option<i32> {
@@ -101,6 +112,166 @@ pub fn held(number: i32) -> bool {
     unsafe { GetAsyncKeyState(number) as u16 & 0x8000 != 0 }
 }
 
+/// Whether a key's held now, wherever the language that's typed in has it.
+///
+/// (0.18.0) Windows numbers letters and signs by what the language makes of them, and each program has a language of its own: with another one on in the program in front (Alt + Shift or
+/// Win + Space, pressed by mistake), the ` key is another number there, and push to talk's on a key nobody has. So it's the key itself that's asked about, by its place on the keyboard.
+pub fn pressed(k: &Keycode) -> bool {
+    number(k).is_some_and(|n| held(in_front(n)))
+}
+
+/// The keys whose numbers go by the language: letters, and those with signs on them.
+fn by_language(number: i32) -> bool {
+    (0x41..=0x5a).contains(&number) || (0xba..=0xc0).contains(&number) || (0xdb..=0xdf).contains(&number) || number == 0xe2
+}
+
+/// What the key `n` is here is what there? (`here`: its place on the keyboard; `there`: what's at that place.)
+fn moved(n: i32, here: impl Fn(u32) -> u32, there: impl Fn(u32) -> u32) -> i32 {
+    match here(n as u32) {
+        0 => n,
+        place => Some(there(place) as i32).filter(|v| *v != 0).unwrap_or(n),
+    }
+}
+
+/// `n`'s number in the program that's in front now.
+fn in_front(n: i32) -> i32 {
+    /// Which language that is, looked at this often.
+    const LOOKS: Duration = Duration::from_millis(100);
+    thread_local!(static FRONT: RefCell<Option<(Instant, isize)>> = const { RefCell::new(None) });
+    if !by_language(n) {
+        return n;
+    }
+    // SAFETY: these take windows' and languages' handles as Windows gave them, or none, and say what they know.
+    unsafe {
+        let mine = GetKeyboardLayout(0);
+        let front = FRONT.with(|f| {
+            let mut f = f.borrow_mut();
+            match *f {
+                Some((at, l)) if at.elapsed() < LOOKS => l,
+                _ => {
+                    let l = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)).0 as isize;
+                    *f = Some((Instant::now(), l));
+                    l
+                }
+            }
+        });
+        // (Some programs' languages aren't told: 0.)
+        if front == 0 || front == mine.0 as isize {
+            return n;
+        }
+        moved(n, |v| MapVirtualKeyExW(v, MAPVK_VK_TO_VSC_EX, Some(mine)), |s| MapVirtualKeyExW(s, MAPVK_VSC_TO_VK_EX, Some(HKL(front as *mut core::ffi::c_void))))
+    }
+}
+
+/// The thread that looks at the keys goes before the rest of the PC's work (0.18.0): with every processor busy, a game's threads before all others say, it was let in seconds later, and
+/// a word was over by then. (It asks Windows a thing or two, and sleeps.)
+pub fn goes_first() {
+    // SAFETY: this thread's own.
+    unsafe {
+        if let Err(e) = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) {
+            tracing::info!("the keys: the thread that looks at them goes by the rest's turn ({e})");
+        }
+    }
+}
+
+/// How much a program may do, as Windows has it ("integrity": 0x2000 is a program somebody's opened, 0x3000 one that runs as administrator).
+fn rights(process: HANDLE) -> windows::core::Result<u32> {
+    // SAFETY: a process that's open; its token's closed again; what's asked for has room, and is read as what Windows says it is.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+        let (mut buf, mut n) = ([0u64; 16], 0u32);
+        let got = GetTokenInformation(token, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), std::mem::size_of_val(&buf) as u32, &mut n);
+        let _ = CloseHandle(token);
+        got?;
+        let sid = (*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+        let last = (*GetSidSubAuthorityCount(sid)).max(1) as u32 - 1;
+        Ok(*GetSidSubAuthority(sid, last))
+    }
+}
+
+/// Whether that program runs with more rights than Pyr, and what it's called then. (None: it doesn't, or there's no telling.)
+fn above_me(pid: u32) -> Option<String> {
+    // SAFETY: a process that's opened to be asked about, and closed again.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let above = match rights(p) {
+            Ok(its) => rights(GetCurrentProcess()).is_ok_and(|mine| its > mine),
+            // (What it may do isn't Pyr's to ask: that's one with more rights too.)
+            Err(e) => e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
+        };
+        let name = above.then(|| name_of(p));
+        let _ = CloseHandle(p);
+        name
+    }
+}
+
+/// What a program calls itself ("Task Manager"), or its file's name.
+fn name_of(process: HANDLE) -> String {
+    let mut path = [0u16; 1024];
+    let mut n = path.len() as u32;
+    // SAFETY: the process is open, and there's as much room as is said.
+    if unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n) }.is_err() {
+        return "the program in front".into();
+    }
+    let file = String::from_utf16_lossy(&path[..n as usize]);
+    described(&file).unwrap_or_else(|| std::path::Path::new(&file).file_stem().map_or_else(|| "the program in front".into(), |s| s.to_string_lossy().into_owned()))
+}
+
+/// What a program's file says it is.
+fn described(file: &str) -> Option<String> {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let path = wide(file);
+    // SAFETY: strings that end with a 0; as much room as Windows says it needs, kept while what's in it is read, and read no further than Windows says it goes.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(PCWSTR(path.as_ptr()), None, size, data.as_mut_ptr().cast()).ok()?;
+        let ask = |what: &str| {
+            let (what, mut at, mut len) = (wide(what), std::ptr::null_mut(), 0u32);
+            (VerQueryValueW(data.as_ptr().cast(), PCWSTR(what.as_ptr()), &mut at, &mut len).as_bool() && !at.is_null() && len > 0).then_some((at, len as usize))
+        };
+        let (langs, bytes) = ask("\\VarFileInfo\\Translation")?;
+        let lang = std::slice::from_raw_parts(langs as *const u16, (bytes / 2).min(2));
+        let [l, page] = *lang else { return None };
+        let (text, len) = ask(&format!("\\StringFileInfo\\{l:04x}{page:04x}\\FileDescription"))?;
+        let said = String::from_utf16_lossy(std::slice::from_raw_parts(text as *const u16, len));
+        let said = said.trim_end_matches('\0').trim();
+        (!said.is_empty()).then(|| said.chars().take(60).collect())
+    }
+}
+
+/// (0.18.0) Who has the keys, when Windows keeps them from Pyr. Blue, Dec 26: "Prog's push to talk didn't work for a moment there, it seems to be working now. can you find any
+/// complication that is preventing him from being able to successfully use push to talk every time?"
+///
+/// With a program in front that runs as administrator (Task Manager, an installer, a game or a terminal that's been opened so), Windows says no key's held, whatever is: no program without
+/// those rights can hear one there, and Discord says the same of itself. It's nothing Pyr can get round, so it's said, and of which program.
+#[derive(Default)]
+pub struct Keeper {
+    /// The program in front, and its name if it keeps the keys.
+    front: u32,
+    name: Option<String>,
+}
+
+impl Keeper {
+    /// Looks at who's in front now. (`heard`: a key's been heard just now, so nobody keeps them.)
+    pub fn look(&mut self, heard: bool) -> Option<&str> {
+        let mut pid = 0u32;
+        // SAFETY: the window in front, or none; and room for a number.
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        if pid != self.front {
+            (self.front, self.name) = (pid, if pid == 0 || pid == std::process::id() { None } else { above_me(pid) });
+        }
+        if heard {
+            self.name = None;
+        }
+        self.name.as_deref()
+    }
+}
+
 /// The mouse's side buttons.
 pub fn side_button(forward: bool) -> bool {
     held(if forward { VK_XBUTTON2 } else { VK_XBUTTON1 }.0 as i32)
@@ -123,5 +294,96 @@ mod tests {
         }
         // The Mac's own keys: never held here.
         assert_eq!(number(&Keycode::Command), None);
+    }
+
+    /// The key's asked about by its place: with Swedish on in the program in front, the ` key (0x29) is Windows' 0xdc there, and a letter that's the same in both is itself.
+    #[test]
+    fn its_the_key_itself_that_is_heard() {
+        let english = |v: u32| match v { 0xc0 => 0x29, 0x56 => 0x2f, _ => 0 };
+        let swedish = |s: u32| match s { 0x29 => 0xdc, 0x2f => 0x56, _ => 0 };
+        assert_eq!((moved(0xc0, english, swedish), moved(0x56, english, swedish)), (0xdc, 0x56));
+        assert_eq!(moved(0xbf, english, swedish), 0xbf, "one that's nowhere on it is left as it is");
+        assert!(by_language(0xc0) && by_language(0x56) && by_language(0xe2));
+        // (The number pad's keys, the modifiers, F13 and the mouse are what they are in any language; asked by their place, the pad's 5 would be another key.)
+        for (name, k) in [("Numpad5", 0x65), ("LControl", 0xa2), ("F13", 0x7c), ("Space", 0x20), ("Key1", 0x31)] {
+            assert!(!by_language(k) && in_front(k) == k, "{name}");
+        }
+        // With the same language in both, as it nearly always is, nothing moves.
+        assert_eq!((in_front(0xc0), in_front(0x56)), (0xc0, 0x56));
+    }
+
+    /// Who keeps the keys from Pyr: not Pyr itself, nor what's opened as it is; what runs with more rights does, and it's called what it calls itself.
+    #[test]
+    fn a_program_with_more_rights_keeps_the_keys() {
+        use std::os::windows::process::CommandExt;
+        let run = |program: &str, args: &[&str]| {
+            let mut c = std::process::Command::new(program);
+            // (No window of its own.)
+            c.args(args).creation_flags(0x0800_0000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
+            c
+        };
+        assert_eq!((above_me(std::process::id()), above_me(0)), (None, None));
+        let mut other = run("ping.exe", &["-n", "20", "127.0.0.1"]).spawn().unwrap();
+        assert_eq!(above_me(other.id()), None, "one that's opened by me is as I am");
+        let _ = other.kill();
+        let _ = other.wait();
+        // One that Windows runs with an administrator's rights for whoever's at the PC, on every Windows since 10.
+        let list = run("tasklist.exe", &["/fo", "csv", "/nh", "/fi", "imagename eq ctfmon.exe"]).output().unwrap();
+        let list = String::from_utf8_lossy(&list.stdout).to_string();
+        let pid = list.split("\",\"").nth(1).and_then(|p| p.parse::<u32>().ok());
+        let mine = rights(unsafe { GetCurrentProcess() }).unwrap();
+        println!("my rights {mine:#x}; ctfmon is {pid:?}: {:?}", pid.and_then(above_me));
+        if let Some(pid) = pid.filter(|_| mine < 0x3000) {
+            assert_eq!(above_me(pid).as_deref(), Some("CTF Loader"));
+        }
+        assert_eq!(described("C:\\Windows\\System32\\Taskmgr.exe").as_deref(), Some("Task Manager"));
+        assert_eq!(described("C:\\nothing\\here.exe"), None);
+        let mut k = Keeper::default();
+        assert_eq!(k.look(true), None);
+    }
+
+    /// With every processor it may have busy with others' work that goes first, the thread that looks at the keys is let in all the same. (Two of the PC's processors, for eight seconds:
+    /// `--ignored`.)
+    #[test]
+    #[ignore = "keeps two processors busy for eight seconds"]
+    fn a_busy_pc_doesnt_hold_the_key_up() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows::Win32::System::Threading::{SetProcessAffinityMask, THREAD_PRIORITY_ABOVE_NORMAL};
+        unsafe { SetProcessAffinityMask(GetCurrentProcess(), 0b11 << 4) }.unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let busy: Vec<_> = (0..6)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    unsafe { _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+                    while !stop.load(Ordering::Relaxed) {
+                        std::hint::spin_loop();
+                    }
+                })
+            })
+            .collect();
+        let looks = |first: bool| {
+            std::thread::spawn(move || {
+                if first {
+                    goes_first();
+                }
+                let (began, mut last, mut most, mut n) = (Instant::now(), Instant::now(), Duration::ZERO, 0);
+                while began.elapsed() < Duration::from_secs(4) {
+                    std::thread::sleep(Duration::from_millis(8));
+                    most = most.max(last.elapsed());
+                    last = Instant::now();
+                    n += 1;
+                }
+                (most, n)
+            })
+            .join()
+            .unwrap()
+        };
+        let (before, now) = (looks(false), looks(true));
+        stop.store(true, Ordering::Relaxed);
+        busy.into_iter().for_each(|b| b.join().unwrap());
+        println!("as it was: {} looks in 4 s, the longest wait {:?}; now: {} looks, the longest {:?}", before.1, before.0, now.1, now.0);
+        assert!(now.0 < Duration::from_millis(60) && now.1 > 150, "{now:?}");
     }
 }

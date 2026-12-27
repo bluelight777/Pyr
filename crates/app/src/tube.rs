@@ -767,7 +767,7 @@ impl PyrApp {
             Over::Page
         };
         let room = chat.unwrap_or(screen);
-        // Where it's been put. Over what fills the screen, and over a program, which has to make room for it, that's
+        // Where it's been put. Over what fills the screen, and over a program, that's
         // another place than the one that's kept, till Pyr's closed: made big and low in a conversation, it'd be over the
         // way out of the one and leave next to nothing of the other.
         let put = match over {
@@ -840,8 +840,8 @@ impl PyrApp {
                 }
             }
         });
-        // (Over a program that's open in Pyr's window too: that makes room for it.)
-        self.ui.overlay_rects.push(shown.response.rect);
+        // (Over a program that's open in Pyr's window too.)
+        self.ui.over_program.push(crate::plugins::programs::Card { rect: shown.response.rect.expand(1.0), round: theme::rf(10.0) + 1.0 });
         self.ui.tube_pull = pull;
         // Let go of: it's kept.
         if pull.is_none() && let Some(b) = self.ui.tube_box {

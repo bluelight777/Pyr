@@ -34,6 +34,7 @@ mod songs;
 mod fixes;
 mod forward;
 mod gallery;
+mod game_notice;
 #[cfg(debug_assertions)]
 mod heap;
 mod game_bridge;
@@ -109,6 +110,7 @@ mod tray {
     pub fn hide_main() {}
     pub fn prepare_exit() {}
 }
+mod trail;
 mod unread;
 /// (eframe's schedule of the window's redraws, here for its tests: see vendor/eframe/PYR.md.)
 #[cfg(test)]

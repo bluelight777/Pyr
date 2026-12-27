@@ -2,11 +2,18 @@
 //! by the clock, the taskbar button and the window's title.
 
 use pyr_engine::state::AppState;
+use pyr_proto::control::ChannelKind;
+
+/// A channel's name without the emoji it starts with (that has no place in a line of the system's own letters).
+pub fn plain(name: &str) -> &str {
+    let rest = crate::emoji::split_lead(name).1.trim();
+    if rest.is_empty() { name } else { rest }
+}
 
 /// Unread conversations, everywhere.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unread {
-    /// Where: direct messages by who sent them (and groups by name), then channels.
+    /// Where: direct messages by who sent them (and groups by name), then channels, those that mention me first.
     pub places: Vec<String>,
     /// Mentions and direct messages (what the red badges add up to).
     pub pings: u32,
@@ -47,12 +54,15 @@ impl Unread {
                     if !s.unread.contains(&id) && mentions == 0 {
                         continue;
                     }
-                    channels.push(if several { format!("#{} ({})", c.name, s.name) } else { format!("#{}", c.name) });
+                    // (A voice channel's chat goes by the channel's name.)
+                    let name = format!("{}{}", if c.kind == ChannelKind::Text { "#" } else { "" }, plain(&c.name));
+                    channels.push((mentions == 0, if several { format!("{name} ({})", s.name) } else { name }));
                     pings += mentions;
                 }
             }
         }
-        dms.extend(channels);
+        channels.sort_by_key(|c| c.0);
+        dms.extend(channels.into_iter().map(|c| c.1));
         Unread { places: dms, pings }
     }
 
@@ -81,15 +91,29 @@ impl Unread {
         s
     }
 
-    /// The window's title (on the taskbar button and in Alt+Tab): "(2) Pyr" for two
-    /// mentions or direct messages, "• Pyr" for other unread messages.
-    pub fn title(&self, app: &str) -> String {
-        if self.pings > 0 {
-            format!("({}) {app}", self.pings.min(999))
-        } else if self.any() {
-            format!("• {app}")
-        } else {
-            app.to_string()
+    /// Where they are, in a few words: "The Tavern", "Mara and general", "Mara and 3 more".
+    fn at(&self) -> String {
+        let name = |p: &String| {
+            let p = p.trim_start_matches('#');
+            if p.chars().count() > 36 { p.chars().take(35).chain(['…']).collect() } else { p.to_string() }
+        };
+        match self.places.as_slice() {
+            [] => String::new(),
+            [a] => name(a),
+            [a, b] => format!("{} and {}", name(a), name(b)),
+            [a, more @ ..] => format!("{} and {} more", name(a), more.len()),
+        }
+    }
+
+    /// The window's title (on the taskbar button, over its little picture as it's pointed at, and in Alt+Tab): "(2) Mara · Pyr" for two mentions or direct messages, "New in The
+    /// Tavern · Pyr" for other unread messages. (Till 0.17.1 it was "• Pyr", which said nothing of where.) `streaming`: nobody's name goes on the screen.
+    pub fn title(&self, app: &str, streaming: bool) -> String {
+        match (self.pings, self.any()) {
+            (0, false) => app.to_string(),
+            (0, _) if streaming => format!("• {app}"),
+            (0, _) => format!("New in {} · {app}", self.at()),
+            (n, any) if streaming || !any => format!("({}) {app}", n.min(999)),
+            (n, _) => format!("({}) {} · {app}", n.min(999), self.at()),
         }
     }
 }
@@ -310,6 +334,31 @@ mod tests {
         }
     }
 
+    /// Pointed at on the taskbar, or in Alt+Tab, Pyr says where to go: as many places as there's room for, the ones that are to me first, and nobody's name while I'm streaming.
+    #[test]
+    fn the_title_says_where() {
+        let of = |places: &[&str], pings: u32| Unread { places: places.iter().map(|p| p.to_string()).collect(), pings };
+        assert_eq!(of(&["The Tavern"], 0).title("Pyr", false), "New in The Tavern · Pyr");
+        assert_eq!(of(&["#general", "The Tavern"], 0).title("Pyr", false), "New in general and The Tavern · Pyr");
+        assert_eq!(of(&["#general", "#a", "#b"], 0).title("Pyr", false), "New in general and 2 more · Pyr");
+        assert_eq!(of(&["Mara"], 2).title("Pyr", false), "(2) Mara · Pyr");
+        assert_eq!(of(&["Mara", "#general"], 5000).title("Pyr", false), "(999) Mara and general · Pyr");
+        assert_eq!((of(&["Mara"], 2).title("Pyr", true).as_str(), of(&["#general"], 0).title("Pyr", true).as_str()), ("(2) Pyr", "• Pyr"));
+        assert_eq!(of(&[], 0).title("Pyr", true), "Pyr");
+        assert!(of(&["🔥".repeat(100).as_str()], 0).title("Pyr", false).chars().count() < 60);
+        // (His own: a voice channel's chat, with an emoji before its name; and one that mentions me goes before one that's only got something new.)
+        let mut st = state();
+        let s = &mut st.servers[0];
+        s.channels.push(Channel { id: 4, kind: ChannelKind::Voice, name: "🍻 The Tavern".into(), ..Default::default() });
+        s.unread.insert(4);
+        assert_eq!(Unread::of(&st).title("Pyr", false), "New in The Tavern · Pyr");
+        assert_eq!(Unread::of(&st).tooltip("Pyr"), "Pyr\nUnread: The Tavern");
+        st.servers[0].unread.insert(1);
+        st.servers[0].mentions.insert(4, 1);
+        assert_eq!(Unread::of(&st).places, ["The Tavern", "#general"]);
+        assert_eq!((plain("🍻 The Tavern"), plain("🍻"), plain("general")), ("The Tavern", "🍻", "general"));
+    }
+
     fn channel(id: i64, name: &str) -> Channel {
         Channel { id, kind: ChannelKind::Text, name: name.into(), ..Default::default() }
     }
@@ -327,7 +376,7 @@ mod tests {
     fn nothing_unread() {
         let u = Unread::of(&state());
         assert!(!u.any());
-        assert_eq!(u.title("Pyr"), "Pyr");
+        assert_eq!(u.title("Pyr", false), "Pyr");
         assert_eq!(u.tooltip("Pyr"), "Pyr");
     }
 
@@ -343,7 +392,7 @@ mod tests {
         let seth = st.servers[0].member_name("seth");
         assert_eq!(u.places, [seth.as_str(), "#general", "#off-topic"]);
         assert_eq!(u.pings, 3);
-        assert_eq!(u.title("Pyr"), "(3) Pyr");
+        assert_eq!(u.title("Pyr", false), format!("(3) {seth} and 2 more · Pyr"));
         assert_eq!(u.tooltip("Pyr"), format!("Pyr\nUnread: {seth}, #general, #off-topic"));
     }
 
@@ -377,7 +426,7 @@ mod tests {
         st.muted_channels.insert(("k".into(), 9));
         let u = Unread::of(&st);
         assert_eq!(u.places, ["#off-topic"]);
-        assert_eq!(u.title("Pyr"), "• Pyr");
+        assert_eq!(u.title("Pyr", false), "New in off-topic · Pyr");
         st.muted_channels.clear();
         st.blocked.insert("seth".into());
         assert_eq!(Unread::of(&st).places, ["#off-topic"]);

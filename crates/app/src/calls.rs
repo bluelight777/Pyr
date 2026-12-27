@@ -129,8 +129,8 @@ impl PyrApp {
                     self.incoming_call_body(ui, st, s, &c, &name, face, acts);
                 });
         });
-        // (A program open inside Pyr keeps clear of it.)
-        self.ui.overlay_rects.push(card.response.rect);
+        // (It's over a program that's open inside Pyr too.)
+        self.ui.over_program.push(crate::plugins::programs::Card { rect: card.response.rect, round: 16.0 });
         ctx.request_repaint_after(Duration::from_millis(33));
     }
 

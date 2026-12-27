@@ -279,12 +279,13 @@ impl PyrApp {
         }
         let screen = ctx.content_rect();
         // (Under the header: over it, they'd cover its buttons.)
-        let top = screen.top() + crate::titlebar::HEIGHT + 56.0;
+        let top = if self.ui.program_bar.is_some() { self.ui.under_bar } else { screen.top() + crate::titlebar::HEIGHT + 56.0 };
+        let mut cards = Vec::new();
         let w = crate::compact::popup_width(ctx, 360.0, 4.0);
         let shown = egui::Area::new(egui::Id::new("handshake-cards")).order(egui::Order::Foreground).fixed_pos(pos2(screen.right() - w - 16f32.min((screen.width() - w) / 2.0), top)).show(ctx, |ui| {
             ui.set_width(w);
             for v in st.handshakes.iter().rev().take(3) {
-                egui::Frame::new()
+                let card = egui::Frame::new()
                     .fill(theme::ELEV())
                     .stroke(Stroke::new(1.0_f32, if matches!(v.stage, HandshakeStage::Sure) { SURE } else { theme::LINE() }))
                     .corner_radius(14)
@@ -294,10 +295,12 @@ impl PyrApp {
                         ui.set_width(w - 28.0);
                         self.handshake_card(ui, st, v, acts);
                     });
+                cards.push(card.response.rect);
                 ui.add_space(8.0);
             }
         });
-        self.ui.overlay_rects.push(shown.response.rect);
+        self.ui.under_bar = shown.response.rect.bottom();
+        self.ui.over_program.extend(cards.into_iter().map(|rect| crate::plugins::programs::Card { rect, round: 14.0 }));
     }
 
     fn handshake_card(&mut self, ui: &mut egui::Ui, st: &AppState, v: &HandshakeView, acts: &mut Vec<Act>) {

@@ -5,7 +5,7 @@
 //!
 //! The program's window stays a window of its own (owned by Pyr's) rather than becoming part
 //! of Pyr's, so nothing Pyr draws can go over it: it steps aside while a menu or dialog is
-//! open, and makes room for toasts and calls ringing. Elsewhere (there are no programs for
+//! open, and has a hole in it where a notice or a call ringing is. Elsewhere (there are no programs for
 //! Linux yet) a program opens in a window of its own, as before.
 
 use std::collections::VecDeque;
@@ -268,15 +268,21 @@ impl Program {
     }
 }
 
-/// What Pyr shows over a program's page, for the program to keep clear of (its window can't
-/// be drawn over).
+/// What Pyr shows over a program's page.
 #[derive(Default, Clone)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Overlays {
     /// A dialog, menu or picture is open: the program steps aside altogether.
     pub covering: bool,
-    /// Toasts, a call ringing: the program makes room for these.
-    pub keep_clear: Vec<Rect>,
+    /// Notices, a call ringing: these are over the program.
+    pub cards: Vec<Card>,
+}
+
+/// Something that's drawn over a program: where, and how round its corners are (points).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Card {
+    pub rect: Rect,
+    pub round: f32,
 }
 
 #[derive(Default)]
@@ -459,8 +465,8 @@ impl Programs {
                     continue;
                 }
                 let here = (shown == Some(p.id.as_str())).then_some(area).flatten();
-                let place = here.filter(|_| !over.covering).map(|a| clear_of(a, &over.keep_clear)).filter(|a| a.width() > 40.0 && a.height() > 40.0);
-                p.win.step(place.map(|a| a * ppp));
+                let place = here.filter(|a| !over.covering && a.width() > 40.0 && a.height() > 40.0);
+                p.win.step(place.map(|a| a * ppp), place.map(|a| holes(a, &over.cards, ppp)).unwrap_or_default());
             }
             // (One that's opening has no window here yet, and ends with Pyr all the same.)
             win::set_embedded(self.open.iter().filter(|p| !p.popped).filter(|p| p.win.hwnd.is_some() || p.win.is_opening()).map(|p| (p.win.hwnd.unwrap_or(0), p.win.pid, p.win.cut_down())).collect());
@@ -587,21 +593,36 @@ pub struct Closed {
     pub updating: Option<Option<String>>,
 }
 
-/// `area` less the strips `keep` covers at its top or bottom (whichever side each is nearer).
+/// (0.18.0) A part of a program's page that Pyr's own window is seen through, in pixels from the page's top left corner.
+///
+/// A program's window is over Pyr's, so what Pyr draws there isn't seen. Till 0.17.1 the program was made smaller for a notice, over the whole width of its page, and bigger again after
+/// it. Blue, Dec 26, Hearthbound open: "when hearthbound opens or someone messages me Hearthbound cuts off the bottom to show me some message, this looks terrible". Now it's left as
+/// big as it is, and its window has a hole the shape of the notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Hole {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    /// How round its corners are.
+    pub round: i32,
+}
+
+/// The holes for these, in a page that's at `area` (points; `zoom` pixels each).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn clear_of(area: Rect, keep: &[Rect]) -> Rect {
-    let mut a = area;
-    for k in keep {
-        if !k.intersects(a) {
-            continue;
-        }
-        if k.center().y < a.center().y {
-            a.min.y = a.min.y.max(k.max.y + 8.0);
-        } else {
-            a.max.y = a.max.y.min(k.min.y - 8.0);
+fn holes(area: Rect, cards: &[Card], zoom: f32) -> Vec<Hole> {
+    // (Its page is put on whole pixels, and so are these: right round the card, with the soft edge it's drawn with.)
+    let (x, y) = ((area.min.x * zoom).round(), (area.min.y * zoom).round());
+    let over = cards.iter().filter(|c| c.rect.is_positive() && c.rect.intersects(area));
+    let mut all: Vec<Hole> = Vec::new();
+    for c in over {
+        let r = c.rect * zoom;
+        let h = Hole { left: (r.min.x.floor() - x) as i32, top: (r.min.y.floor() - y) as i32, right: (r.max.x.ceil() - x) as i32, bottom: (r.max.y.ceil() - y) as i32, round: (c.round * zoom).round().max(0.0) as i32 };
+        if !all.contains(&h) {
+            all.push(h);
         }
     }
-    a
+    all
 }
 
 /// What's left of a program's frame around the part it draws in, in pixels (Windows still draws
@@ -673,7 +694,8 @@ pub(super) mod win {
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, CreateRectRgn, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
+        ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, HRGN, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_DIFF,
+        SetWindowRgn,
     };
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -693,7 +715,7 @@ pub(super) mod win {
     };
     use windows::core::{BOOL, PCWSTR};
 
-    use super::Insets;
+    use super::{Hole, Insets};
     use super::super::veil::{Opening, Picture, STARTING};
 
     /// The frame, title bar and their buttons: what comes off a program's window.
@@ -701,6 +723,33 @@ pub(super) mod win {
 
     fn hwnd(h: isize) -> HWND {
         HWND(h as *mut core::ffi::c_void)
+    }
+
+    /// What of a program's window is there: its page (that much of a frame in from the window's own edges, and so big), but for the holes in it.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Cut {
+        pub inset: Insets,
+        pub width: i32,
+        pub height: i32,
+        pub holes: Vec<Hole>,
+    }
+
+    impl Cut {
+        /// As Windows is told of it. (Who's given it has it to free, or gives it to a window.)
+        pub fn region(&self) -> HRGN {
+            let i = &self.inset;
+            unsafe {
+                let all = CreateRectRgn(i.left, i.top, i.left + self.width, i.top + self.height);
+                for h in &self.holes {
+                    // (Windows leaves the last row and column of a round one out.)
+                    let (l, t, r, b) = (i.left + h.left, i.top + h.top, i.left + h.right, i.top + h.bottom);
+                    let hole = if h.round > 1 { CreateRoundRectRgn(l, t, r + 1, b + 1, h.round * 2, h.round * 2) } else { CreateRectRgn(l, t, r, b) };
+                    let _ = CombineRgn(Some(all), Some(all), Some(hole), RGN_DIFF);
+                    let _ = DeleteObject(hole.into());
+                }
+                all
+            }
+        }
     }
 
     /// One program's window.
@@ -712,10 +761,9 @@ pub(super) mod win {
         /// Where it was put last (screen pixels), and whether it's showing.
         placed: Option<(i32, i32, i32, i32)>,
         showing: bool,
-        /// What's left of its frame (see `Insets`), and the part of its window it's cut down
-        /// to, if any (that much frame, and its page's size).
+        /// What's left of its frame (see `Insets`), and what its window's cut down to, if it is.
         inset: Insets,
-        clipped: Option<(Insets, i32, i32)>,
+        clipped: Option<Cut>,
         /// Told when its windows show, hide or move (see `program_changed`).
         hook: isize,
         /// Its window has been shown in its page since it was taken in; it was hidden when
@@ -746,8 +794,8 @@ pub(super) mod win {
             Embedded { pid, opening, hwnd: None, styles: None, placed: None, showing: false, inset: Insets::default(), clipped: None, hook: 0, shown_once: false, taken_hidden: false, taken_at: None, let_go: None, hung_since: None, frame_back: 0 }
         }
 
-        /// `place`: where it goes (physical pixels in Pyr's window), or hidden.
-        pub fn step(&mut self, place: Option<Rect>) {
+        /// `place`: where it goes (physical pixels in Pyr's window), or hidden. `holes`: where Pyr's own window is seen through it.
+        pub fn step(&mut self, place: Option<Rect>, holes: Vec<Hole>) {
             let Some(main) = crate::tray::main_window() else { return };
             if let Some(o) = &self.opening {
                 o.goes(place.map(|r| {
@@ -857,7 +905,8 @@ pub(super) mod win {
                             let _ = SetWindowPos(w, None, at.0, at.1, at.2, at.3, flags);
                             self.placed = Some(at);
                         }
-                        self.clip(w, (!self.inset.is_none()).then_some((self.inset, target.2, target.3)));
+                        let cut = !self.inset.is_none() || !holes.is_empty();
+                        self.clip(w, cut.then_some(Cut { inset: self.inset, width: target.2, height: target.3, holes }));
                         // (Hidden meanwhile with Pyr, to the tray say: shown again. And a window
                         // just taken in shows only now, already in its place: 0.13.10.)
                         if !self.showing || !IsWindowVisible(w).as_bool() {
@@ -892,7 +941,7 @@ pub(super) mod win {
             let Some(t) = self.opening.take().and_then(|o| o.up(picture)) else { return };
             (self.hwnd, self.styles, self.placed, self.inset) = (Some(t.window), Some(t.styles), t.placed, t.inset);
             // (What it's cut down to is seen to as it comes up.)
-            self.clipped = t.placed.filter(|_| !t.inset.is_none()).map(|p| (t.inset, p.2 - t.inset.left - t.inset.right, p.3 - t.inset.top - t.inset.bottom));
+            self.clipped = t.placed.filter(|_| !t.inset.is_none()).map(|p| Cut { inset: t.inset, width: p.2 - t.inset.left - t.inset.right, height: p.3 - t.inset.top - t.inset.bottom, holes: Vec::new() });
             (self.showing, self.shown_once, self.taken_hidden, self.taken_at) = (true, true, t.hidden, Some(t.at));
             ensure_hook();
         }
@@ -957,21 +1006,14 @@ pub(super) mod win {
             ensure_hook();
         }
 
-        /// Cuts its window down to the part it draws in (`Insets`), or (none) back to whole.
-        fn clip(&mut self, w: HWND, to: Option<(Insets, i32, i32)>) {
+        /// Cuts its window down to the part it draws in (`Insets`), with these holes in it, or (none) back to whole.
+        fn clip(&mut self, w: HWND, to: Option<Cut>) {
             if self.clipped == to {
                 return;
             }
             unsafe {
-                match to {
-                    Some((i, width, height)) => {
-                        // (Windows keeps the region and frees it with the window.)
-                        let _ = SetWindowRgn(w, Some(CreateRectRgn(i.left, i.top, i.left + width, i.top + height)), true);
-                    }
-                    None => {
-                        let _ = SetWindowRgn(w, None, true);
-                    }
-                }
+                // (Windows keeps the region and frees it with the window.)
+                let _ = SetWindowRgn(w, to.as_ref().map(Cut::region), true);
             }
             self.clipped = to;
         }
@@ -1550,18 +1592,34 @@ mod tests {
         assert!(Insets::measured(window, (400, 400, 500, 500)).is_none(), "more than a frame could be");
     }
 
+    /// What's over a program is seen through it, just where it is, on whole pixels; and the program itself hears nothing of it.
     #[test]
-    fn makes_room_for_what_is_over_it() {
+    fn a_notice_is_seen_through_a_game() {
         let area = Rect::from_min_size(pos2(100.0, 50.0), vec2(800.0, 600.0));
-        assert_eq!(clear_of(area, &[]), area);
-        // Toasts at the bottom right: the program ends above them.
-        let toasts = Rect::from_min_max(pos2(600.0, 500.0), pos2(900.0, 640.0));
-        assert_eq!(clear_of(area, &[toasts]).max.y, 492.0);
-        // A call ringing at the top: it starts below it.
-        let call = Rect::from_min_max(pos2(300.0, 30.0), pos2(640.0, 200.0));
-        let both = clear_of(area, &[toasts, call]);
-        assert_eq!((both.min.y, both.max.y), (208.0, 492.0));
-        // Elsewhere: no change.
-        assert_eq!(clear_of(area, &[Rect::from_min_size(pos2(0.0, 0.0), vec2(50.0, 50.0))]), area);
+        let card = |x: f32, y: f32, w: f32, h: f32| Card { rect: Rect::from_min_size(pos2(x, y), vec2(w, h)), round: 8.0 };
+        assert!(holes(area, &[], 1.5).is_empty());
+        // His screen: a point and a half to a pixel. A notice at the bottom right, one that begins over its page, and one that's nowhere near it.
+        let all = holes(area, &[card(600.0, 500.0, 300.0, 40.5), card(300.0, 30.0, 340.0, 170.0), card(0.0, 0.0, 60.0, 50.0)], 1.5);
+        assert_eq!(all, [Hole { left: 750, top: 675, right: 1200, bottom: 736, round: 12 }, Hole { left: 300, top: -30, right: 810, bottom: 225, round: 12 }]);
+        // Told of twice, it's one; with nothing in it, it's none.
+        assert_eq!(holes(area, &[card(200.0, 100.0, 10.0, 10.0), card(200.0, 100.0, 10.0, 10.0), card(300.0, 100.0, 0.0, 10.0)], 1.0).len(), 1);
+    }
+
+    /// What Windows makes of that: the page is all there but for the notice, corners and all, a frame that's left on the program's window or not.
+    #[cfg(windows)]
+    #[test]
+    fn windows_cuts_just_the_notice_out_of_it() {
+        use windows::Win32::Graphics::Gdi::{DeleteObject, PtInRegion};
+        for inset in [Insets::default(), Insets { left: 8, top: 31, right: 8, bottom: 8 }] {
+            let cut = win::Cut { inset, width: 400, height: 300, holes: vec![Hole { left: 250, top: 240, right: 390, bottom: 290, round: 12 }] };
+            let all = cut.region();
+            let there = |x: i32, y: i32| unsafe { PtInRegion(all, inset.left + x, inset.top + y).as_bool() };
+            assert!(there(0, 0) && there(399, 299) && there(399, 0) && there(0, 299), "its corners");
+            assert!(!there(-1, 5) && !there(5, -1) && !there(400, 5) && !there(5, 300), "and nothing past them");
+            assert!(!there(320, 265) && !there(320, 240) && !there(320, 289) && !there(250, 265) && !there(389, 265), "the notice, side to side");
+            assert!(there(320, 239) && there(320, 290) && there(249, 265) && there(390, 265), "and not a pixel more");
+            assert!(there(250, 240) && there(389, 240) && there(250, 289) && there(389, 289), "round its corners it's the game again");
+            unsafe { _ = DeleteObject(all.into()) };
+        }
     }
 }

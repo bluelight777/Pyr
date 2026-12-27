@@ -177,6 +177,8 @@ impl PyrApp {
         // (Compact mode's call has its buttons along the bottom: over them.)
         let dock = self.ui.voice_panel.filter(|(_, pass)| self.compact.on() && *pass == ctx.cumulative_pass_nr()).map(|(r, _)| r.top());
         let mut bottom = dock.unwrap_or(screen.bottom()) - 4.0;
+        // (0.18.0: with a game open they're under the bar over it: at the foot of its page is what it's played with, or its chat.)
+        let game = self.ui.program_bar.is_some();
         let side = if self.compact.on() { 8.0 } else { 16.0 };
         for (s, what, from, since) in shown.into_iter().rev().take(3) {
             let age = since.elapsed().as_secs_f32();
@@ -192,7 +194,9 @@ impl PyrApp {
             }
             // Slides in from the right.
             let ease = 1.0 - (1.0 - (age / 0.28).clamp(0.0, 1.0)).powi(3);
-            let pos = pos2(screen.right() - side - w + (1.0 - ease) * 40.0, bottom - H);
+            let y = if game { self.ui.under_bar } else { bottom - H };
+            self.ui.under_bar += H + 10.0;
+            let pos = pos2(screen.right() - side - w + (1.0 - ease) * 40.0, y);
             bottom -= H + 10.0;
             let id = match &what {
                 What::Voice(c) => egui::Id::new(("voice-invite", &s.key, *c, &from)),
@@ -244,8 +248,8 @@ impl PyrApp {
                     What::Draw(w) => acts.push(Act::AnswerDraw { to: *w, allow: join }),
                 }
             }
-            // (A program open inside Pyr keeps clear of it.)
-            self.ui.overlay_rects.push(card.response.rect);
+            // (It's over a program that's open inside Pyr too.)
+            self.ui.over_program.push(crate::plugins::programs::Card { rect: card.response.rect, round: 14.0 });
             ctx.request_repaint_after(Duration::from_millis(50));
         }
     }

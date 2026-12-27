@@ -17,7 +17,7 @@ use crate::config::ServerEntry;
 use crate::net::{self, Fatal};
 use crate::judge::{self, How, Judged};
 use crate::notes::Note;
-use crate::state::{AppState, ConnStatus, IncomingCall, RingState, ServerView};
+use crate::state::{AppState, ConnStatus, Fresh, IncomingCall, RingState, ServerView};
 
 /// How long a request asked while reconnecting waits for the connection to come back.
 const HOLD: Duration = Duration::from_secs(8);
@@ -429,6 +429,11 @@ fn apply_ready(shared: &Arc<Shared>, key: &str, ready: Event, invisible: bool) {
             Some(seen) => {
                 let quiet = server_muted || muted_channels.contains(&c.id) || c.last_from.as_ref().is_some_and(|f| blocked.contains(f));
                 if !quiet {
+                    // (How many isn't known till they've been gone through.)
+                    if !s.unread.contains(&c.id) || s.heard.get(&c.id).is_none_or(|h| *h < last) {
+                        let had = s.fresh.remove(&c.id).filter(|_| s.unread.contains(&c.id)).unwrap_or_default();
+                        s.fresh.insert(c.id, Fresh { gap: true, ..had });
+                    }
                     if s.unread.insert(c.id) {
                         s.new_since.insert(c.id, seen + 1);
                     } else {
@@ -505,6 +510,7 @@ fn apply_ready(shared: &Arc<Shared>, key: &str, ready: Event, invisible: bool) {
     s.unread.retain(|id| known.contains(id));
     s.mentions.retain(|id, _| known.contains(id));
     s.new_since.retain(|id, _| known.contains(id));
+    s.fresh.retain(|id, _| known.contains(id));
     s.logs.retain(|id, _| known.contains(id));
     s.heard.retain(|id, _| known.contains(id));
     s.unjudged.retain(|(id, _)| known.contains(id));
@@ -701,6 +707,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                     }
                     log.remove(message_id);
                 }
+                s.taken_back(channel_id, message_id);
             }
             Event::Typing { channel_id, user_id } => {
                 if user_id != my_uid {
@@ -860,8 +867,10 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
         if let Some(t) = toast {
             st.refused(t);
         }
-        if let Some(t) = dm_note.or_else(|| judged.as_mut()?.toast.take()) {
+        if let Some(t) = dm_note {
             st.toast(t, false);
+        } else if let Some((c, t)) = judged.as_mut().and_then(|j| j.toast.take()) {
+            st.toast_of(t, key, c);
         }
         if let Some(t) = draw_note {
             st.toast(t, false);

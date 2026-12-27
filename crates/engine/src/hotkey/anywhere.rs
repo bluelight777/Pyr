@@ -15,6 +15,7 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -23,6 +24,7 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 
 use super::wayland::hypr_proto::hyprland_global_shortcut_v1::{self, HyprlandGlobalShortcutV1};
 use super::wayland::hypr_proto::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1;
+use super::wayland::direct::{AGAIN, LOOKS, Reach};
 use super::wayland::{self, APP_ID, Keys, Note, hyprland};
 
 /// What a shortcut's for, as Hyprland's told.
@@ -89,6 +91,8 @@ enum Cmd {
     Wanted,
     /// Hyprland's config read again: the binds made again.
     Rebind,
+    /// All of them let go of, and said when they are.
+    LetGo(mpsc::Sender<()>),
 }
 
 pub struct Shortcuts {
@@ -100,8 +104,7 @@ impl Shortcuts {
     /// On Hyprland, if it offers its shortcuts (None elsewhere). `profile`: each its own names there.
     pub fn new(profile: Option<&str>, ears: Ears) -> Option<Shortcuts> {
         let ipc = hyprland::Ipc::here()?;
-        let conn = Connection::connect_to_env().map_err(|e| e.to_string());
-        match conn.and_then(|c| Shortcuts::on(c, ipc, base(profile), ears)) {
+        match Shortcuts::on(Box::new(|| Connection::connect_to_env().map_err(|e| e.to_string())), ipc, base(profile), ears) {
             Ok(s) => Some(s),
             Err(e) => {
                 tracing::info!("the shortcuts that work anywhere: Hyprland doesn't pass them on ({e})");
@@ -110,19 +113,14 @@ impl Shortcuts {
         }
     }
 
-    /// The same on a connection given.
-    fn on(conn: Connection, ipc: hyprland::Ipc, base: String, ears: Ears) -> Result<Shortcuts, String> {
-        let (globals, queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
-        let manager = globals.bind(&queue.handle(), 1..=1, ()).map_err(|_| "it doesn't offer its global shortcuts here".to_string())?;
+    /// The same on connections given.
+    fn on(mut reach: Reach, ipc: hyprland::Ipc, base: String, ears: Ears) -> Result<Shortcuts, String> {
+        let line = Line::open(&mut reach)?;
         let (tx, rx) = mpsc::channel();
         let (reload, again) = (ipc.clone(), tx.clone());
-        let _ = std::thread::Builder::new().name("pyr-keys-reload".into()).spawn(move || {
-            reload.on_reload(|| {
-                let _ = again.send(Cmd::Rebind);
-            })
-        });
+        let _ = std::thread::Builder::new().name("pyr-keys-reload".into()).spawn(move || reload.on_reload(|| again.send(Cmd::Rebind).is_ok()));
         let table = Arc::new(Mutex::new(Table::default()));
-        let hypr = Hypr { queue, state: State::default(), manager, ipc, base, table: table.clone(), slots: Vec::new(), n: 0, _conn: conn };
+        let hypr = Hypr { reach, line, state: State::default(), ipc, base, table: table.clone(), slots: Vec::new(), n: 0, looked: Instant::now() };
         std::thread::Builder::new().name("pyr-keys-hypr".into()).spawn(move || hypr.run(rx, ears)).map_err(|e| e.to_string())?;
         Ok(Shortcuts { tx, table })
     }
@@ -152,6 +150,15 @@ impl Shortcuts {
 
     pub fn held(&self) -> Held {
         Held(self.table.clone())
+    }
+
+    /// Pyr's closing, or the next one's about to open: they're let go of, now. (It's waited for, but
+    /// not for long.)
+    pub fn let_go(&self) {
+        let (tx, done) = mpsc::channel();
+        if self.tx.send(Cmd::LetGo(tx)).is_ok() {
+            let _ = done.recv_timeout(Duration::from_millis(700));
+        }
     }
 }
 
@@ -192,18 +199,35 @@ struct Slot {
     down: bool,
 }
 
+/// A connection to Hyprland, and its shortcuts' manager.
+struct Line {
+    queue: EventQueue<State>,
+    manager: HyprlandGlobalShortcutsManagerV1,
+    _conn: Connection,
+}
+
+impl Line {
+    fn open(reach: &mut Reach) -> Result<Line, String> {
+        let conn = reach()?;
+        let (globals, queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
+        let manager = globals.bind(&queue.handle(), 1..=1, ()).map_err(|_| "it doesn't offer its global shortcuts here".to_string())?;
+        Ok(Line { queue, manager, _conn: conn })
+    }
+}
+
 /// Hyprland, for the thread that waits on it.
 struct Hypr {
-    queue: EventQueue<State>,
+    reach: Reach,
+    line: Line,
     state: State,
-    manager: HyprlandGlobalShortcutsManagerV1,
     ipc: hyprland::Ipc,
     base: String,
     table: Arc<Mutex<Table>>,
     /// The longer combinations first: Hyprland tells of them in the order they're bound.
     slots: Vec<Slot>,
     n: u64,
-    _conn: Connection,
+    /// Their binds were looked for then.
+    looked: Instant,
 }
 
 impl Hypr {
@@ -216,8 +240,12 @@ impl Hypr {
                     Ok(Cmd::Wanted) => self.line_up(),
                     Ok(Cmd::Rebind) => {
                         tracing::info!("the shortcuts that work anywhere: Hyprland read its config again: binding them again");
-                        let notes: Vec<_> = self.slots.iter().map(|s| (s.combo.clone(), self.bind(s))).collect();
-                        self.table.lock().notes.extend(notes);
+                        self.bind_all();
+                    }
+                    Ok(Cmd::LetGo(done)) => {
+                        self.table.lock().wanted.clear();
+                        self.line_up();
+                        let _ = done.send(());
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -229,15 +257,21 @@ impl Hypr {
                 }
                 (ears.on_change)();
             }
-            if let Err(e) = crate::wl::pump(&mut self.queue, &mut self.state, 200) {
-                tracing::warn!("the shortcuts that work anywhere: Hyprland's went away ({e})");
-                {
-                    let mut t = self.table.lock();
-                    t.gone = Some(format!("Hyprland's shortcuts went away ({e})"));
-                    t.held.clear();
+            if let Err(e) = crate::wl::pump(&mut self.line.queue, &mut self.state, 200) {
+                // (0.18.0: that was the end of them, till Pyr was opened again. Another Pyr that has
+                // the same ones, as there is for a moment after an update, is one way to it: see
+                // `wayland`.)
+                if !self.back(&e, &rx, &ears) {
+                    return;
                 }
-                (ears.on_change)();
-                return;
+                continue;
+            }
+            if self.looked.elapsed() > LOOKS {
+                self.looked = Instant::now();
+                if self.slots.iter().any(|s| self.ipc.has_bind(&s.name) == Some(false)) {
+                    tracing::warn!("the shortcuts that work anywhere: a bind of Hyprland's was gone: binding them again");
+                    self.bind_all();
+                }
             }
             let heard = std::mem::take(&mut self.state.heard);
             if !heard.is_empty() {
@@ -246,6 +280,49 @@ impl Hypr {
                 }
             }
         }
+    }
+
+    /// The connection's gone: another one, and all of them asked for on it, tried every second till
+    /// they're had. (False: Pyr's done with them meanwhile.)
+    fn back(&mut self, why: &str, rx: &mpsc::Receiver<Cmd>, ears: &Ears) -> bool {
+        tracing::warn!("the shortcuts that work anywhere: Hyprland's went away ({why}): asking again every second");
+        {
+            let mut t = self.table.lock();
+            t.gone = Some(format!("Hyprland's shortcuts went away ({why})"));
+            t.held.clear();
+        }
+        (ears.on_change)();
+        loop {
+            match rx.recv_timeout(AGAIN) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                Ok(Cmd::LetGo(done)) => {
+                    self.table.lock().wanted.clear();
+                    let _ = done.send(());
+                    continue;
+                }
+                // (What's wanted by then is what's asked for, once there's somebody to ask.)
+                Ok(_) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            let Ok(line) = Line::open(&mut self.reach) else { continue };
+            // (The old ones went with the old connection. Their binds are there yet, and do for the
+            // new ones.)
+            (self.line, self.state) = (line, State::default());
+            self.slots.clear();
+            self.line_up();
+            if crate::wl::pump(&mut self.line.queue, &mut self.state, 0).is_ok() {
+                break;
+            }
+        }
+        tracing::info!("the shortcuts that work anywhere: Hyprland passes them on again");
+        self.table.lock().gone = None;
+        (ears.on_change)();
+        true
+    }
+
+    fn bind_all(&mut self) {
+        let notes: Vec<_> = self.slots.iter().map(|s| (s.combo.clone(), self.bind(s))).collect();
+        self.table.lock().notes.extend(notes);
     }
 
     /// What's asked of Hyprland, brought into line with what's wanted.
@@ -281,8 +358,8 @@ impl Hypr {
         }
         self.n += 1;
         let id = format!("{}-{}", self.base, wayland::key_slug(&keys.to_string()));
-        let shortcut = self.manager.register_shortcut(id.clone(), APP_ID.into(), what.title().into(), format!("Press {keys} to {} in Pyr", what.does()), &self.queue.handle(), self.n);
-        if let Err(e) = self.queue.roundtrip(&mut self.state) {
+        let shortcut = self.line.manager.register_shortcut(id.clone(), APP_ID.into(), what.title().into(), format!("Press {keys} to {} in Pyr", what.does()), &self.line.queue.handle(), self.n);
+        if let Err(e) = self.line.queue.roundtrip(&mut self.state) {
             return Note::Without(format!("Hyprland didn't take Pyr's shortcut ({e})"));
         }
         let slot = Slot { combo: combo.to_string(), what, keys, name: format!("{APP_ID}:{id}"), n: self.n, shortcut, down: false };
@@ -303,7 +380,7 @@ impl Hypr {
     fn let_go(&mut self, s: Slot) {
         let _ = self.ipc.request(&wayland::lua_unbind(&s.name));
         s.shortcut.destroy();
-        let _ = self.queue.flush();
+        let _ = self.line.queue.flush();
     }
 
     /// Which go off by what's `heard`, by their places in what's wanted.
@@ -349,8 +426,42 @@ mod tests {
         let (off, typing) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
         let (o, t) = (off.clone(), typing.clone());
         let ears = Ears { fire: Arc::new(move |i| o.lock().push(i)), typing: Arc::new(move || t.load(Ordering::Relaxed)), on_change: Arc::new(|| {}) };
-        let s = Shortcuts::on(Connection::from_socket(ours).unwrap(), ipc, base(None), ears).expect("the stand-in offers them");
+        let mut ours = Some(ours);
+        let reach = move || ours.take().ok_or("that was the one".to_string()).map(|s| Connection::from_socket(s).unwrap());
+        let s = Shortcuts::on(Box::new(reach), ipc, base(None), ears).expect("the stand-in offers them");
         Desk { s, asked, press, binds, off, typing }
+    }
+
+    /// (0.18.0) Somebody else has one of them (the Pyr an update came from, for a moment), and
+    /// Hyprland ends the connection of whoever asks: they're asked for again till they're had, all of
+    /// them; and they go off by what Hyprland says on the new one.
+    #[test]
+    fn theyre_asked_for_again_till_theyre_had() {
+        use super::super::stand_in::{End, wayland_where};
+        use What::*;
+        let taken = Arc::new(Mutex::new(vec!["pyr:pyr-key-code75".to_string()]));
+        let (ipc, _, binds) = stand_in_hyprland(true);
+        let off = Arc::new(Mutex::new(Vec::new()));
+        let o = off.clone();
+        let ears = Ears { fire: Arc::new(move |i| o.lock().push(i)), typing: Arc::new(|| false), on_change: Arc::new(|| {}) };
+        let ends: Arc<Mutex<Vec<End>>> = Arc::default();
+        let (e, t) = (ends.clone(), taken.clone());
+        let reach = move || {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            e.lock().push(wayland_where(theirs, t.clone()));
+            Ok(Connection::from_socket(ours).unwrap())
+        };
+        let s = Shortcuts::on(Box::new(reach), ipc, base(None), ears).unwrap();
+        s.set(wanted(&[("F13", Mute), ("F9", Afk)]));
+        assert!(until(&|| matches!(s.note("F9"), Note::Without(_)) && ends.lock().len() >= 2), "{:?}", s.note("F9"));
+        taken.lock().clear();
+        assert!(until(&|| s.note("F9") == Note::Hyprland("code:75".into()) && s.note("F13") == Note::Hyprland("code:191".into())), "{:?}", s.note("F9"));
+        let last = ends.lock().last().unwrap().1.clone();
+        last.send(Do::PressOf(vec!["pyr:pyr-key-code75".into()])).unwrap();
+        assert!(until(&|| *off.lock() == [1]), "{:?}", off.lock());
+        assert_eq!(binds.lock().len(), 2);
+        s.let_go();
+        assert!(binds.lock().is_empty());
     }
 
     impl Desk {

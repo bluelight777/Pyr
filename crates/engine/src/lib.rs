@@ -2999,6 +2999,11 @@ impl Engine {
         }
     }
 
+    /// The program in front that keeps push to talk's key from Pyr, and since how long: it runs as administrator, and Windows lets nobody else hear keys there (0.18.0).
+    pub fn ptt_kept(&self) -> Option<(String, std::time::Duration)> {
+        self._ptt.as_ref().and_then(|p| p.kept())
+    }
+
     /// On Wayland, what the desktop does with push to talk's key (for the settings); None
     /// elsewhere.
     pub fn ptt_wayland_note(&self) -> Option<hotkey::WaylandNote> {
@@ -4985,6 +4990,14 @@ impl Engine {
 
     /// Save config (e.g. last-read markers) before quitting.
     pub fn shutdown(&self) {
+        // (0.18.0) The keys the desktop passes on, before the next Pyr asks for them: on Hyprland they're one program's at a time.
+        if let Some(p) = &self._ptt {
+            p.let_go();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(t) = &self._there {
+            t.let_go();
+        }
         self.leave_voice();
         self.stop_mic_test();
         self.let_messages_go(std::time::Duration::from_secs(3));

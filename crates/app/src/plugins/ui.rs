@@ -260,6 +260,13 @@ impl PyrApp {
         }
     }
 
+    /// The bar over a game, `from` there `to` there, is free: that's where notices go while it's open, and under it the ones that stay.
+    pub(super) fn notices_over_a_game(&mut self, from: f32, to: f32, y: f32) {
+        let r = Rect::from_center_size(egui::pos2((from + to) / 2.0, y), vec2((to - from).max(0.0), PROGRAM_HEAD));
+        self.ui.program_bar = (r.width() > 90.0).then_some(r);
+        self.ui.under_bar = r.bottom() + 10.0;
+    }
+
     /// Shows a program's page (where it is, inside Pyr).
     pub(crate) fn show_program(&mut self, id: &str) {
         self.ui.plugins_open = true;
@@ -292,6 +299,7 @@ impl PyrApp {
                             ui.add_space(6.0);
                             ui.label(RichText::new("isn't responding · Close ends it").size(13.0).color(theme::LIVE()));
                         }
+                        let from = ui.min_rect().right() + 20.0;
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let close = if hung { format!("End {name}: it isn't responding") } else { format!("Close {name}") };
                             if ui.button("Close").on_hover_text(close).clicked() {
@@ -305,6 +313,10 @@ impl PyrApp {
                                 } else if ui.button("Pop out").on_hover_text(format!("{name} in a window of its own")).clicked() {
                                     self.plugins.programs.pop_out(id);
                                 }
+                            }
+                            // What's left of the bar is for what's said while it's open.
+                            if !popped {
+                                self.notices_over_a_game(from, ui.min_rect().left() - 12.0, ui.max_rect().center().y);
                             }
                         });
                     });

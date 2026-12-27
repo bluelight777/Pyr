@@ -1286,7 +1286,7 @@ impl PyrApp {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(theme::inner(theme::SIDE(), false)).inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 0 }))
             .show_inside(ui, |ui| self.compact_head(ui, st, s.as_ref(), acts));
-        self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("compact-list").auto_shrink([false, false])).show(ui, |ui| {
+        let list = self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("compact-list").auto_shrink([false, false])).show(ui, |ui| {
             ui.add_space(8.0);
             self.waiting_rows(ui, st);
             match &st.call {
@@ -1313,6 +1313,7 @@ impl PyrApp {
             self.channel_list(ui, st, s, true, acts);
             self.ui.glide.here(ui, "compact-list");
         });
+        self.ui.news_rows.says(ui, list.inner_rect);
     }
 
     /// The server I'm at (click it for the others), its menu, my messages and my settings.
@@ -1369,8 +1370,8 @@ impl PyrApp {
         // (Something new on another one: a dot by the arrow.)
         let other = st.servers.iter().any(|o| s.is_none_or(|s| s.key != o.key) && !st.muted_servers.contains(&o.key) && o.unread.iter().any(|c| !o.is_private(*c)));
         if other && !open {
-            ui.painter().circle_filled(icon.right_top() + vec2(-1.0, 2.0), 5.5, theme::SIDE());
-            ui.painter().circle_filled(icon.right_top() + vec2(-1.0, 2.0), 3.5, theme::TEXT());
+            ui.painter().circle_filled(icon.right_top() + vec2(-1.0, 2.0), 7.5, theme::SIDE());
+            crate::trail::mark(ui.painter(), icon.right_top() + vec2(-1.0, 2.0), 12.0);
         }
         let w = popup_width(ui.ctx(), 290.0, 6.0);
         egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM_START).gap(6.0).width(w).show(|ui| {
@@ -1448,7 +1449,7 @@ impl PyrApp {
         if mentions > 0 {
             badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), mentions, if resp.hovered() { theme::HOVER_SOLID() } else { bg });
         } else if s.unread.iter().any(|c| !s.is_private(*c)) && !st.muted_servers.contains(&s.key) {
-            ui.painter().circle_filled(pos2(r.right() - 14.0, r.center().y), 3.5, theme::TEXT());
+            crate::trail::mark(ui.painter(), pos2(r.right() - 18.0, r.center().y), 18.0);
         }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
@@ -1577,8 +1578,8 @@ impl PyrApp {
         if mentions > 0 {
             badge(ui.painter(), chat.rect.right_top() + vec2(-6.0, 7.0), mentions, theme::ELEV());
         } else if unread {
-            ui.painter().circle_filled(chat.rect.right_top() + vec2(-6.0, 7.0), 5.0, theme::ELEV());
-            ui.painter().circle_filled(chat.rect.right_top() + vec2(-6.0, 7.0), 3.5, theme::TEXT());
+            ui.painter().circle_filled(chat.rect.right_top() + vec2(-6.0, 7.0), 9.0, theme::ELEV());
+            crate::trail::mark(ui.painter(), chat.rect.right_top() + vec2(-6.0, 7.0), 14.0);
         }
         if chat.clicked() {
             self.compact_open_chat(s, call.channel_id);
@@ -1603,6 +1604,8 @@ impl PyrApp {
             (format!("Sound problem: {e}"), theme::LIVE())
         } else if !call.e2ee_ready && there.len() > 1 {
             ("Exchanging keys…".into(), theme::EMBER2())
+        } else if let Some((name, _)) = self.engine.ptt_kept().filter(|_| !call.muted && !call.deafened) {
+            (crate::app::talk_key_kept(&name).0, theme::EMBER2())
         } else {
             ("Voice Connected".into(), theme::ONLINE())
         };

@@ -148,8 +148,8 @@ impl PyrApp {
         if card.leaving.is_none() {
             acts.extend(answer.map(Act::Noise));
         }
-        // (A program open inside Pyr keeps clear of it.)
-        self.ui.overlay_rects.push(shown.response.rect);
+        // (It's over a program that's open inside Pyr too.)
+        self.ui.over_program.push(crate::plugins::programs::Card { rect: shown.response.rect, round: 14.0 });
     }
 
     /// What was answered.

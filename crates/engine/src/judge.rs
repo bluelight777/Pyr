@@ -63,8 +63,8 @@ impl How {
 pub(crate) struct Judged {
     /// It pings me: whose it is and where (an app may keep it quiet: `Shared::pinged`), and what the desktop says of it.
     pub ping: Option<(serde_json::Value, Note)>,
-    /// What's said of it in Pyr's own window.
-    pub toast: Option<String>,
+    /// What's said of it in Pyr's own window, and which conversation it's in.
+    pub toast: Option<(ChannelId, String)>,
     /// Read up to here (conversation, message, save now): it came while I was looking.
     pub read: Option<(ChannelId, MessageId, bool)>,
     /// A channel's first unread message (see `mark_read_before`).
@@ -94,7 +94,9 @@ pub(crate) fn judge(shared: &Shared, key: &str, s: &mut ServerView, how: &How, m
     }
     if !muted || mention {
         // The "NEW" line goes above the first message I haven't seen: this one, unless older ones are still unread.
-        if s.unread.insert(cid) {
+        let first = s.unread.insert(cid);
+        s.is_new(cid, mid, first);
+        if first {
             s.new_since.insert(cid, mid);
             if !private {
                 j.unread_from = Some((cid, mid));
@@ -108,12 +110,13 @@ pub(crate) fn judge(shared: &Shared, key: &str, s: &mut ServerView, how: &How, m
     if mention || private {
         *s.mentions.entry(cid).or_default() += 1;
         let said = notes::short(m);
-        j.toast = Some(match place.filter(|_| private) {
+        let said = match place.filter(|_| private) {
             // (In a group: which one.)
             Some(group) => format!("{who} in {group}: {said}"),
             None if private => format!("{who}: {said}"),
             None => format!("{who} mentioned you in #{channel}: {said}"),
-        });
+        };
+        j.toast = Some((cid, said));
     }
     j
 }
@@ -183,8 +186,8 @@ pub(crate) fn opened(shared: &Shared, key: &str, c: ChannelId, late: Option<Mess
                 all.push(judge(shared, key, s, &how, &m));
             }
         }
-        if let Some(t) = all.iter_mut().rev().find_map(|j: &mut Judged| j.toast.take()) {
-            st.toast(t, false);
+        if let Some((c, t)) = all.iter_mut().rev().find_map(|j: &mut Judged| j.toast.take()) {
+            st.toast_of(t, key, c);
         }
     }
     done(shared, key, all);
@@ -253,6 +256,11 @@ fn goes_through(shared: &Shared, key: &str, c: ChannelId, all: Option<Vec<Messag
     let how = How::of(shared, &st, key);
     let Some(s) = st.server_mut(key) else { return Vec::new() };
     let Some(b) = s.behind.remove(&c) else { return Vec::new() };
+    // (All that came since then is here, unless there's more of it than was asked for.)
+    let some = all.as_ref().is_none_or(|a| a.len() >= PAGE as usize && a.iter().all(|m| m.id > b.after));
+    if let Some(f) = s.fresh.get_mut(&c) {
+        (f.gap, f.more) = (false, f.more || some);
+    }
     let Some(all) = all else {
         // (As one that doesn't mention me, then: that's all there is to go by.)
         let quiet = how.muted.contains(&c) || how.blocked.contains(&b.from) || how.looking(shared, c) || !s.unread.contains(&c);

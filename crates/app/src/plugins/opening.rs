@@ -105,6 +105,8 @@ impl PyrApp {
         let area = Rect::from_min_max(pos2(whole.left(), whole.top() + super::ui::PROGRAM_HEAD), whole.max);
         // (Where the game goes is known from the first: its window's put there as soon as there is one.)
         self.ui.program_area = Some(crate::titlebar::clear_of_edges(ctx, area));
+        // (And the bar there will be over it, but for its name and its buttons.)
+        self.notices_over_a_game(whole.left() + 220.0, whole.right() - 170.0, whole.top() + super::ui::PROGRAM_HEAD / 2.0);
         egui::Area::new(egui::Id::new("game-opens")).order(egui::Order::Foreground).fixed_pos(whole.min).show(ctx, |ui| {
             let (_, _) = ui.allocate_exact_size(whole.size(), egui::Sense::click_and_drag());
             self.scene_draws(ui, id, whole, area);

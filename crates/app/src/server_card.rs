@@ -42,9 +42,8 @@ impl PyrApp {
     pub(crate) fn server_card(&mut self, ctx: &egui::Context, st: &AppState, s: &ServerView, icon: Rect) {
         let busy = busy_voice(s);
         let in_my_call = st.call.as_ref().filter(|c| c.server_key == s.key);
-        // What's new: the first channel with unread messages (not direct messages).
-        let mut unread: Vec<_> = s.channels.iter().filter(|c| c.kind == ChannelKind::Text && s.unread.contains(&c.id)).collect();
-        unread.sort_by_key(|c| (c.position, c.id));
+        // What's new: the channels with something in them that I haven't read (not direct messages).
+        let unread: Vec<_> = crate::trail::news(s).into_iter().filter(|(c, _)| !s.mentions.contains_key(&c.id)).collect();
         let mentions: u32 = s.mentions.iter().filter(|(c, _)| !s.is_private(**c)).map(|(_, n)| n).sum();
         let status = match &s.status {
             ConnStatus::Connected => None,
@@ -87,14 +86,20 @@ impl PyrApp {
                             ui.label(egui::RichText::new(text).size(12.5).color(*color));
                         }
                         // What's new.
-                        let news = match (mentions, unread.first()) {
-                            (0, Some(c)) => Some(format!("New activity in #{}", c.name)),
-                            (1, _) => Some("1 mention".to_string()),
-                            (n, _) if n > 1 => Some(format!("{n} mentions")),
-                            _ => None,
-                        };
-                        if let Some(n) = news {
-                            ui.label(egui::RichText::new(n).size(12.5).color(theme::MUTED()));
+                        if mentions > 0 {
+                            let said = if mentions == 1 { "1 mention".to_string() } else { format!("{mentions} mentions") };
+                            ui.label(egui::RichText::new(said).size(12.5).color(theme::MUTED()));
+                        }
+                        for (c, n) in unread.iter().take(3) {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
+                                crate::trail::mark(ui.painter(), r.center(), 15.0);
+                                crate::emoji::label(ui, &c.name, theme::bold_font(12.5), theme::TEXT(), Some(170.0), &mut |_| None);
+                                ui.label(egui::RichText::new(crate::trail::words(*n)).size(12.0).color(theme::MUTED()));
+                            });
+                        }
+                        if unread.len() > 3 {
+                            ui.label(egui::RichText::new(format!("and {} more", unread.len() - 3)).size(12.0).color(theme::MUTED()));
                         }
                         // Who's in voice: a row for each channel with people in it.
                         for (name, here) in &busy {

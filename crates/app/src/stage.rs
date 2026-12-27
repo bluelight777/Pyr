@@ -194,26 +194,18 @@ impl PyrApp {
                         // (A direct message's call has its chat right under it.)
                         if dm_with.is_none() {
                             let open = self.ui.call_chat_open;
-                            let unread = s.unread.contains(&call.channel_id);
                             let mentions = s.mentions.get(&call.channel_id).copied().unwrap_or(0);
-                            let tip = match (open, unread) {
-                                (true, _) => "Hide chat",
-                                (false, true) => "Show chat (new messages)",
-                                (false, false) => "Show chat",
+                            let tip = if open { "Hide chat" } else { "Show chat" };
+                            // The call's chat has messages you haven't seen: the button says so, and how many (0.18.0; it was a white dot on its corner).
+                            let b = match s.new_in(call.channel_id).filter(|_| !open && mentions == 0) {
+                                Some(n) => crate::trail::button(ui, 32.0, n, wide, tip),
+                                None => icon_button(ui, 32.0, tip, open, |p, r, c| icons::chat(p, r, c)),
                             };
-                            let b = icon_button(ui, 32.0, tip, open, |p, r, c| icons::chat(p, r, c));
-                            // The call's chat has messages you haven't seen: a badge on its
-                            // button, like the channel list's.
-                            if !open && (unread || mentions > 0) {
+                            if !open && mentions > 0 {
                                 let c = b.rect.right_top() + vec2(-3.0, 4.0);
-                                if mentions > 0 {
-                                    ui.painter().circle_filled(c, 8.0, theme::STAGE());
-                                    ui.painter().circle_filled(c, 6.5, theme::LIVE());
-                                    ui.painter().text(c, egui::Align2::CENTER_CENTER, mentions.min(9).to_string(), theme::bold_font(9.0), Color32::WHITE);
-                                } else {
-                                    ui.painter().circle_filled(c, 5.0, theme::STAGE());
-                                    ui.painter().circle_filled(c, 3.5, theme::TEXT());
-                                }
+                                ui.painter().circle_filled(c, 8.0, theme::STAGE());
+                                ui.painter().circle_filled(c, 6.5, theme::LIVE());
+                                ui.painter().text(c, egui::Align2::CENTER_CENTER, mentions.min(9).to_string(), theme::bold_font(9.0), Color32::WHITE);
                             }
                             if b.clicked() {
                                 self.ui.call_chat_open = !open;

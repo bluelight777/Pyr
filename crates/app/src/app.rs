@@ -788,13 +788,20 @@ pub struct UiState {
     /// Prop bets: the bet being picked on a card, and the New prop bet window.
     pub prop_betting: Option<crate::props::Betting>,
     pub new_prop: Option<crate::props::NewProp>,
-    /// What's drawn over everything this frame that a program open inside Pyr must keep
-    /// clear of (toasts, a call ringing).
-    pub overlay_rects: Vec<Rect>,
+    /// The bar over that program, but for what's in it already: what's said in passing goes there. (With no program on show there's none.)
+    pub program_bar: Option<Rect>,
+    /// Where the next card under that bar goes: under the last one.
+    pub under_bar: f32,
+    /// What's drawn over everything this frame, a program that's open inside Pyr too (notices, a call ringing): it's seen through the program's window.
+    pub over_program: Vec<crate::plugins::programs::Card>,
     /// How much of the window's foot to leave clear under the notices (0.16.29: a poker table's bets are there).
     pub notices_over: f32,
     /// Where the voice panel is, and the pass it was drawn in: the noise card stands on it.
     pub voice_panel: Option<(Rect, u64)>,
+    /// The channels with something new in them, where the list has them.
+    pub news_rows: crate::trail::Rows,
+    /// The window's wide enough for a call and its chat beside each other (with the servers and the channels).
+    pub wide: bool,
     /// Text selected in a conversation, and the messages' right-click menu.
     pub sel: crate::select::Selection,
     /// Settings opens this tab next frame (one tab sending you to another).
@@ -903,6 +910,7 @@ pub struct PyrApp {
     /// The window's title, and what it shows now (with what's unread, see `unread::Unread`).
     title: String,
     title_shown: String,
+    news: crate::trail::Watch,
     /// The skin on now (or one being tried), its picture and fonts.
     pub looks: crate::looks::Looks,
     /// Everyone's voice meters in my call, eased for drawing, and how they look (Settings, as it was
@@ -975,6 +983,7 @@ impl PyrApp {
             resume,
             voice_sounds: Default::default(),
             title_shown: title.clone(),
+            news: Default::default(),
             title,
             meters: Default::default(),
             noise: None,
@@ -2299,8 +2308,8 @@ impl eframe::App for PyrApp {
             let st = engine.state();
             crate::watchdog::step("drawing the window");
             let chimes = self.voice_sounds.step(&st);
-            self.ui.program_area = None;
-            self.ui.overlay_rects.clear();
+            (self.ui.program_area, self.ui.program_bar) = (None, None);
+            self.ui.over_program.clear();
             self.ui.notices_over = 0.0;
             // (Left, the casino's pictures go from the graphics card after a while: it's asked every few seconds, whatever's on the screen.)
             if self.poker.open.is_none() && self.poker.rested.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
@@ -2313,7 +2322,11 @@ impl eframe::App for PyrApp {
             crate::casino::keys::sync(&st.settings.casino_keys);
             self.frame_ui(ctx, &st, &mut acts);
             // The title (on the taskbar button and in Alt+Tab) says when something's unread.
-            let title = crate::unread::Unread::of(&st).title(&self.title);
+            let unread = crate::unread::Unread::of(&st);
+            if self.news.step(&unread.places, ctx.input(|i| i.focused)) {
+                crate::trail::light(ctx);
+            }
+            let title = unread.title(&self.title, self.ui.streamer_mode);
             if title != self.title_shown {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
                 self.title_shown = title;
@@ -2447,7 +2460,18 @@ impl PyrApp {
             || self.ui.profile_card.is_some()
             || self.soundboard_open()
             || self.plugins.panels.iter().any(|p| p.open);
-        let over = crate::plugins::programs::Overlays { covering, keep_clear: self.ui.overlay_rects.clone() };
+        // (And a tip that's up, or the card by a server's icon: beside the rail, they were under the game.)
+        let mut cards = self.ui.over_program.clone();
+        if let Some(area) = self.ui.program_area.filter(|_| self.ui.plugins_open) {
+            let round = ctx.style().visuals.menu_corner_radius.nw as f32;
+            let tips: Vec<Rect> = ctx.memory(|m| m.areas().visible_layer_ids().iter().filter(|l| l.order == egui::Order::Tooltip).filter_map(|l| m.area_rect(l.id)).filter(|r| r.intersects(area)).collect());
+            if !tips.is_empty() {
+                // (One that's gone was there the frame before, as far as egui tells: it's looked at again, or a hole would stay.)
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            cards.extend(tips.into_iter().map(|rect| crate::plugins::programs::Card { rect, round }));
+        }
+        let over = crate::plugins::programs::Overlays { covering, cards };
         let shown = if self.ui.plugins_open { self.plugins.program_page.clone() } else { None };
         let closed = self.plugins.programs.step(ctx, shown.as_deref(), self.ui.program_area, &over);
         let engine = self.engine.clone();
@@ -2484,15 +2508,16 @@ impl PyrApp {
 
     /// To the conversation a notice on the desktop was about, if it's still there.
     fn note_clicked(&mut self, key: &str, channel: ChannelId) {
-        let private = {
-            let st = self.engine.state();
-            let Some(s) = st.server(key) else { return };
-            let private = s.is_private(channel);
-            if !private && s.channel(channel).is_none() {
-                return;
-            }
-            private
-        };
+        let engine = self.engine.clone();
+        let st = engine.state();
+        self.note_goes(&st, key, channel);
+    }
+
+    /// The same, from a notice in Pyr's own window.
+    fn note_goes(&mut self, st: &AppState, key: &str, channel: ChannelId) {
+        if st.server(key).is_none_or(|s| !s.is_private(channel) && s.channel(channel).is_none()) {
+            return;
+        }
         // (Not behind the settings, nor under a film that fills the screen.)
         if matches!(self.ui.dialog, Some(Dialog::Settings { .. })) {
             self.ui.dialog = None;
@@ -2501,7 +2526,7 @@ impl PyrApp {
         if let Some(t) = &mut self.tube {
             t.leave();
         }
-        self.go_to_message(key, channel, None, private);
+        self.go_to_news(st, key, channel);
     }
 
     /// Whether something of Pyr's has the whole window (and screen): a share, a film, a video, the casino.
@@ -2900,6 +2925,20 @@ pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engi
     }
 }
 
+/// That push to talk's key isn't heard while `name` is in front, in a few words and in full (0.18.0; see the engine's `win_keys::Keeper`).
+pub(crate) fn talk_key_kept(name: &str) -> (String, String) {
+    (
+        format!("Talk key not heard in {name}"),
+        format!("{name} is in front, and it runs as administrator: Windows keeps your keys to it alone. In any other window push to talk works. (Started as administrator, Pyr hears it there too.)"),
+    )
+}
+
+/// Where a click on a server's mark goes: the first channel that mentions me, else the first with something new in it.
+fn first_news(s: &ServerView) -> Option<ChannelId> {
+    let mentioned = s.channels.iter().find(|c| s.mentions.get(&c.id).is_some_and(|n| *n > 0));
+    mentioned.or_else(|| s.channels.iter().find(|c| s.unread.contains(&c.id))).map(|c| c.id)
+}
+
 /// A square icon button that paints its icon with `draw`. Returns the response.
 pub fn icon_button(
     ui: &mut egui::Ui,
@@ -3001,6 +3040,7 @@ impl PyrApp {
 
     /// The page that's open, and what goes over it.
     fn pages(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        self.ui.wide = ctx.content_rect().width() >= 1220.0;
         if self.casino_fullscreen_ui(ctx, st, acts) {
             self.tube_corner(ctx, st, acts, true);
             self.dialogs(ctx, st, acts);
@@ -3668,17 +3708,20 @@ impl PyrApp {
                 // pill indicator
                 // Direct messages and groups count on the home button, not the server's.
                 let unread = s.unread.iter().any(|c| !s.is_private(*c));
-                let pill_h = if selected { 40.0 } else if hovered { 20.0 } else if unread { 8.0 } else { 0.0 };
+                let pill_h = if selected { 40.0 } else if hovered { 20.0 } else if unread { 10.0 } else { 0.0 };
                 if pill_h > 0.0 {
                     let pill = Rect::from_center_size(pos2(ui.max_rect().left() + 2.0, rect.center().y), vec2(4.0, pill_h));
-                    ui.painter().rect_filled(pill, crate::theme::r(2), theme::TEXT());
+                    ui.painter().rect_filled(pill, crate::theme::r(2), if unread && !selected && !hovered { crate::trail::EMBERS } else { theme::TEXT() });
                 }
                 let mentions: u32 = s.mentions.iter().filter(|(c, _)| !s.is_private(**c)).map(|(_, n)| n).sum();
+                let corner = rect.right_bottom() - vec2(6.0, 6.0);
                 if mentions > 0 {
-                    let c = rect.right_bottom() - vec2(6.0, 6.0);
-                    ui.painter().circle_filled(c, 9.0, theme::RAIL());
-                    ui.painter().circle_filled(c, 7.5, theme::LIVE());
-                    ui.painter().text(c, egui::Align2::CENTER_CENTER, mentions.min(99).to_string(), theme::bold_font(10.0), Color32::WHITE);
+                    ui.painter().circle_filled(corner, 9.0, theme::RAIL());
+                    ui.painter().circle_filled(corner, 7.5, theme::LIVE());
+                    ui.painter().text(corner, egui::Align2::CENTER_CENTER, mentions.min(99).to_string(), theme::bold_font(10.0), Color32::WHITE);
+                } else if unread {
+                    ui.painter().circle_filled(corner, 11.0, theme::RAIL());
+                    crate::trail::mark(ui.painter(), corner, 18.0);
                 }
                 if !s.status.is_connected() {
                     let c = rect.right_top() + vec2(-6.0, 6.0);
@@ -3690,7 +3733,11 @@ impl PyrApp {
                     // (who else is talking shows on the card when it's pointed at).
                     crate::server_card::voice_badge(ui.painter(), rect, true);
                 }
-                if resp.clicked() {
+                // (Right on the mark, or its red number: to what it's of.)
+                let to = resp.interact_pointer_pos().filter(|at| resp.clicked() && (unread || mentions > 0) && at.distance(corner) < 12.0).and_then(|_| first_news(s));
+                if let Some(c) = to {
+                    self.go_to_news(st, &s.key, c);
+                } else if resp.clicked() {
                     self.ui.home = false;
 
                     self.ui.plugins_open = false;
@@ -3802,12 +3849,23 @@ impl PyrApp {
             });
         }
 
-        crate::glide::list().show(ui, |ui| {
+        let list = crate::glide::list().show(ui, |ui| {
             ui.add_space(8.0);
             self.plugin_cards(ui, st);
             self.channel_list(ui, st, s, false, acts);
             self.ui.glide.here(ui, "channels");
         });
+        self.ui.news_rows.says(ui, list.inner_rect);
+    }
+
+    /// To what's new in a channel: its chat, beside the call if that's the one I'm in.
+    pub(crate) fn go_to_news(&mut self, st: &AppState, key: &str, channel: ChannelId) {
+        let private = st.server(key).is_some_and(|s| s.is_private(channel));
+        self.go_to_message(key, channel, None, private);
+        let mine = st.call.as_ref().is_some_and(|c| c.server_key == key && c.channel_id == channel);
+        if mine && !private && !self.compact.on() && self.ui.wide {
+            (self.ui.call_view, self.ui.call_chat_open) = (true, true);
+        }
     }
 
     /// A server's channels, and who's in its voice channels. `slim`: in compact mode's window, where voice is first
@@ -3819,6 +3877,7 @@ impl PyrApp {
             self.server_rows(ui, st, s, false, acts);
         }
         let shown = st.shown(&s.key);
+        self.ui.news_rows.begins();
         for kind in if slim { [ChannelKind::Voice, ChannelKind::Text] } else { [ChannelKind::Text, ChannelKind::Voice] } {
             let folded = shown.folded(kind);
             // (The one I'm in was the only one: there's nothing to head.)
@@ -3912,38 +3971,49 @@ impl PyrApp {
                     crate::emoji::paint_faded(ui.painter(), slot, e, &mut |id| self.custom_emoji_tex(&ctx, &s.key, id), faded);
                     x += w + gap;
                 }
-                let room = (rect.right() - 44.0 - x).max(40.0);
+                // Something new in it: the mark, at the end of its row, and how many. (To me: the red number, below.)
+                let news = s.new_in(c.id).or((mentions > 0).then_some(0));
+                let pill = news.filter(|_| mentions == 0).map(|n| crate::trail::pill(ui.painter(), rect.right_center() - vec2(6.0, 0.0), 20.0, n, hot));
+                if news.is_some() && self.ui.news_rows.row(c, rect) {
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                }
+                let room = (pill.map_or(rect.right() - 44.0, |r| (r.left() - 8.0).min(rect.right() - 44.0)) - x).max(40.0);
                 crate::emoji::paint_text(ui.painter(), pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, title, font, fg, Some(room));
                 if mentions > 0 {
                     let b = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(22.0, 16.0));
                     ui.painter().rect_filled(b, crate::theme::r(8), theme::LIVE());
                     ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, mentions.to_string(), theme::bold_font(11.0), Color32::WHITE);
                 }
-                // Unread (text channels, and voice channels' chats): the dot on the left.
+                // (And a bar on the left, for text channels and voice channels' chats.)
                 if unread || mentions > 0 {
                     let p = pos2(rect.left() - 6.0, rect.center().y);
-                    ui.painter().rect_filled(Rect::from_center_size(p, vec2(4.0, 8.0)), crate::theme::r(2), theme::TEXT());
+                    ui.painter().rect_filled(Rect::from_center_size(p, vec2(4.0, 12.0)), crate::theme::r(2), if mentions > 0 { theme::LIVE() } else { crate::trail::EMBERS });
                 }
                 // Voice channels: a chat bubble opens the channel's text chat without joining.
-                // Always there to click; shown while the pointer is on the row (or unread).
+                // Always there to click; shown while the pointer is on the row. (With something new in it the mark's there, and that's what opens it.)
                 let mut chat_clicked = false;
                 if kind == ChannelKind::Voice {
                     // (Left of the mentions badge when there is one.)
                     let x = if mentions > 0 { 46.0 } else { 16.0 };
-                    let cr = Rect::from_center_size(rect.right_center() - vec2(x, 0.0), vec2(26.0, 26.0));
+                    let cr = pill.map_or_else(|| Rect::from_center_size(rect.right_center() - vec2(x, 0.0), vec2(26.0, 26.0)), |r| r.expand(3.0));
                     let cresp = ui.interact(cr, ui.id().with(("chat", c.id)), Sense::click());
-                    if hot || unread {
+                    if pill.is_none() && (hot || unread) {
                         if cresp.hovered() {
                             ui.painter().rect_filled(cr, crate::theme::r(5), theme::ELEV2());
                         }
                         icons::chat(ui.painter(), cr.shrink(5.0), if cresp.hovered() || unread { theme::TEXT() } else { theme::MUTED() });
                     }
-                    if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open chat").clicked() {
+                    let tip = news.filter(|_| mentions == 0).map_or("Open chat".to_string(), |n| format!("{}: read {}", crate::trail::words(n), if n == 1 { "it" } else { "them" }));
+                    if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                         chat_clicked = true;
                     }
                 }
                 if slim && (chat_clicked || resp.clicked() && kind == ChannelKind::Text) {
                     self.compact_read(&s.key, c.id);
+                } else if chat_clicked && in_this_call && self.ui.call_view && self.ui.wide {
+                    // (On the call's own page, it opens beside the call, where there's room for the two.)
+                    self.close_poker();
+                    self.ui.call_chat_open = true;
                 } else if chat_clicked {
                     self.ui.channel.insert(s.key.clone(), c.id);
                     self.ui.call_view = false;
@@ -4346,8 +4416,11 @@ impl PyrApp {
                 let srv = server.map(|s| s.name.clone()).unwrap_or_default();
                 // (Leaving room for the Disconnect button.)
                 let w = (ui.available_width() - 40.0).max(40.0);
-                crate::emoji::label_line(ui, &format!("{channel_name} · {} ms", call.stats.rtt_ms), theme::font(12.0), theme::MUTED(), w, &mut |_| None)
-                    .on_hover_text(format!("{channel_name} / {srv}"));
+                let kept = self.engine.ptt_kept().filter(|_| !call.muted && !call.deafened).map(|k| talk_key_kept(&k.0));
+                match kept {
+                    Some((short, long)) => crate::emoji::label_line(ui, &short, theme::font(12.0), theme::EMBER2(), w, &mut |_| None).on_hover_text(long),
+                    None => crate::emoji::label_line(ui, &format!("{channel_name} · {} ms", call.stats.rtt_ms), theme::font(12.0), theme::MUTED(), w, &mut |_| None).on_hover_text(format!("{channel_name} / {srv}")),
+                };
                 if label.clicked() {
                     if dm_call {
                         self.show_dm(call.server_key.clone(), call.channel_id);
@@ -4894,7 +4967,7 @@ impl PyrApp {
             .filter(|t| match &t.friend {
                 Some(uid) => !self.ui.toasts_dismissed.contains(&t.id) && st.relation(uid) == Some(pyr_proto::control::RelationKind::Incoming),
                 None if t.error => !self.ui.toasts_dismissed.contains(&t.id),
-                None => now.duration_since(t.at) < Duration::from_secs(6),
+                None => !self.ui.toasts_dismissed.contains(&t.id) && now.duration_since(t.at) < Duration::from_secs_f32(crate::game_notice::LASTS),
             })
             .collect();
         if visible.is_empty() {
@@ -4903,16 +4976,32 @@ impl PyrApp {
         if visible.iter().any(|t| !t.error && t.friend.is_none()) {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        // (0.18.0) A game's open: what's only said in passing goes in the bar over it.
+        let bar = self.ui.program_bar;
+        let (passing, visible): (Vec<_>, Vec<_>) = visible.into_iter().partition(|t| bar.is_some() && !t.error && t.friend.is_none());
+        if let Some(t) = bar.and_then(|bar| self.notice_in_bar(ctx, bar, &passing)) {
+            self.ui.toasts_dismissed.insert(t.id);
+            if let Some((key, channel)) = &t.to {
+                self.note_goes(st, key, *channel);
+            }
+        }
+        if visible.is_empty() {
+            return;
+        }
         let mut dismiss = None;
+        let mut goes: Option<(String, ChannelId)> = None;
+        let mut cards = Vec::new();
         let mut copy = None;
         let mut report: Option<String> = None;
         let mut reopen_report = false;
-        let shown = egui::Area::new(egui::Id::new("toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -(self.ui.notices_over + 10.0).max(90.0)))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
+        let area = egui::Area::new(egui::Id::new("toasts")).order(egui::Order::Foreground);
+        let area = match bar {
+            Some(_) => area.pivot(egui::Align2::RIGHT_TOP).fixed_pos(pos2(ctx.content_rect().right() - 20.0, self.ui.under_bar)),
+            None => area.anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -(self.ui.notices_over + 10.0).max(90.0))),
+        };
+        area.show(ctx, |ui| {
                 for t in visible.iter().rev().take(3) {
-                    egui::Frame::new()
+                    let frame = egui::Frame::new()
                         .fill(if t.error { Color32::from_rgb(0x4a, 0x1f, 0x1f) } else { theme::ELEV2() })
                         .stroke(Stroke::new(1.0f32, if t.error { theme::LIVE() } else { theme::LINE() }))
                         .corner_radius(8)
@@ -4942,6 +5031,10 @@ impl PyrApp {
                                         dismiss = Some(t.id);
                                     }
                                 });
+                                return;
+                            }
+                            if t.to.is_some() {
+                                crate::game_notice::card(ui, t);
                                 return;
                             }
                             if !t.error {
@@ -4974,10 +5067,23 @@ impl PyrApp {
                                 }
                             });
                         });
+                    let r = frame.response.rect;
+                    cards.push(r);
+                    // (One of a message is a button, all of it: there.)
+                    if let Some(to) = &t.to {
+                        let resp = ui.interact(r, ui.id().with(("to a message", t.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0f32, crate::trail::EMBERS.gamma_multiply(if resp.hovered() { 1.0 } else { 0.55 })), egui::StrokeKind::Inside);
+                        if resp.clicked() {
+                            (dismiss, goes) = (Some(t.id), Some(to.clone()));
+                        }
+                    }
                     ui.add_space(6.0);
                 }
             });
-        self.ui.overlay_rects.push(shown.response.rect);
+        self.ui.over_program.extend(cards.into_iter().map(|rect| crate::plugins::programs::Card { rect, round: 8.0 }));
+        if let Some((key, channel)) = goes {
+            self.note_goes(st, &key, channel);
+        }
         if let Some(id) = copy {
             if let Some(t) = st.toasts.iter().find(|t| t.id == id) {
                 let when = chrono::Local::now().format("%Y-%m-%d %H:%M");

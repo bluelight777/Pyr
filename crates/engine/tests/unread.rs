@@ -250,6 +250,8 @@ async fn channels_keep_unread_across_restarts() {
         assert_eq!(s.new_since.get(&general), Some(&hello));
         assert!(!s.unread.contains(&clips) && !s.unread.contains(&lounge));
     }
+    // (0.18.0: how many that is, once they've been gone through.)
+    wait_for("how many", 10, || a.state().servers[0].new_in(general) == Some(1)).await;
 
     // She reads it (the app opens it and loads its messages), then quits. Bob writes in
     // #general and in the Lounge's chat while she's gone.
@@ -277,6 +279,14 @@ async fn channels_keep_unread_across_restarts() {
         assert!(s.unread.contains(&lounge), "a voice channel's chat too");
         assert!(!s.unread.contains(&clips), "nothing new there");
     }
+    wait_for("how many in each", 10, || {
+        let st = a.state();
+        (st.servers[0].new_in(general), st.servers[0].new_in(lounge), st.servers[0].new_in(clips)) == (Some(1), Some(1), None)
+    })
+    .await;
+    // One's taken back before she's seen it: there's nothing new there.
+    b.delete_message(&key, id_of(&b, lounge, "in the lounge chat"));
+    wait_for("nothing new", 5, || a.state().servers[0].new_in(lounge).is_none()).await;
 
     // A muted channel stays quiet; her own last message isn't unread.
     a.set_muted(&key, Some(clips), true);

@@ -296,6 +296,8 @@ fn watch_unread(engine: Arc<Engine>) {
         // (The people asking to draw on my screen I've been told of.)
         let mut asked: Vec<(String, u32, std::time::Instant)> = Vec::new();
         let mut missed_told = engine.state().missed_calls;
+        // (0.18.0) The programs that keep push to talk's key from Pyr while they're in front, that I've been told of.
+        let mut kept_told: Vec<String> = Vec::new();
         loop {
             std::thread::sleep(Duration::from_millis(700));
             let tray = TRAY.load(Ordering::Relaxed);
@@ -334,6 +336,19 @@ fn watch_unread(engine: Arc<Engine>) {
                     note = note.or_else(|| Some((format!("Missed call from {}", st.last_missed_from), "They called while you were away.".to_string(), false)));
                 }
                 note
+            };
+            // Nobody hears me, and I'd not know: once for each program. (I'm in a call, and not muted; it's been in front for a moment, not just on its way by.)
+            let kept = engine.ptt_kept().filter(|k| k.1 > Duration::from_millis(1200) && !kept_told.contains(&k.0)).map(|k| k.0);
+            let kept = kept.filter(|_| engine.state().call.as_ref().is_some_and(|c| !c.muted && !c.deafened));
+            let note = match kept {
+                Some(name) if note.is_none() => {
+                    let said = "Windows keeps your keys to it alone, as it runs as administrator. In any other window push to talk works.";
+                    engine.shared.state.write().toast(format!("Push to talk can't hear your key while {name} is in front. {said}"), false);
+                    let note = (format!("Push to talk can't hear you in {name}"), said.to_string(), false);
+                    kept_told.push(name);
+                    Some(note)
+                }
+                _ => note,
             };
             // (Not in Do Not Disturb: the call shows in Pyr, quietly.)
             if note.is_some() && window_in_front() != Some(true) && !engine.state().settings.dnd {
@@ -440,7 +455,7 @@ fn show_unread() {
     let what = if u.pings > 0 {
         format!("{} mention{} or direct message{}", u.pings, if u.pings == 1 { "" } else { "s" }, if u.pings == 1 { "" } else { "s" })
     } else {
-        "Unread messages".to_string()
+        format!("Unread messages: {}", u.places.join(", "))
     };
     // Only GDI in here, which sends no window messages, so the state can stay borrowed.
     let todo = STATE.with(|cell| {
