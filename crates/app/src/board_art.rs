@@ -1,9 +1,10 @@
 //! What the pen's toolbar and the whiteboards are made of (0.17.3, Blue, of the slider a line's thickness was picked with:
 //! "this doesn't look good. fix this particular button and improve the whiteboard with higgsfield"; of the pens, the drops
 //! and the paint he was shown for it: "I like the drops of ink the best, but it looks very similar to the color choices,
-//! maybe you could put the color choices in a box?"). So a colour's a square of paint in a tin box, and a thickness a wet
-//! drop of ink on a dish: nobody takes the one for the other. A whiteboard hangs on the wall in its frame, or it's a
-//! blackboard in a wooden one, chalk and all, with a pen in my colour and an eraser on its ledge.
+//! maybe you could put the color choices in a box?"; and of the drops on a dish as white as the paper: "I don't like that
+//! this is all dark, but white where I select the line size"). So a colour's a square of paint in a tin, and a thickness a
+//! round wet drop of ink in another: nobody takes the one for the other, and they're a set. A whiteboard hangs on the wall
+//! in its frame, or it's a blackboard in a wooden one, chalk and all, with a pen in my colour and an eraser on its ledge.
 //!
 //! The pictures are Higgsfield's, cut by `tools/make-board-art.py`; the colours are put on them here.
 
@@ -47,10 +48,12 @@ const DROP_ROW: f32 = 36.0;
 const BOX_AT: Pos2 = pos2(112.0, 56.0);
 const BOX_END: f32 = 5.5;
 const BOX_MID: f32 = 8.0;
-/// How high the box and the dish are, on a toolbar with room for them.
+/// How high the two tins are, on a toolbar with room for them.
 const HIGH: f32 = 36.0;
 /// How far they go past what's in them, to either side.
 const PAST: f32 = 5.0;
+/// How light a tin is inside.
+const TIN: u8 = 36;
 /// Between two drops.
 const BETWEEN: f32 = 8.0;
 /// All the drops, and what's between them.
@@ -76,7 +79,7 @@ fn under(p: &Painter, r: Rect, round: f32, down: i8, blur: u8, a: u8) {
     p.add(egui::Shadow { offset: [0, down], blur, spread: 0, color: Color32::from_black_alpha(a) }.as_shape(r, CornerRadius::same(round as u8)));
 }
 
-/// Black ink and paint are as dark as the box they're in: a little light in them, and their shine shows.
+/// Black ink and paint are as dark as the tin they're in: a little light in them, and their shine shows.
 fn lit(c: Color32) -> Color32 {
     if c.r().max(c.g()).max(c.b()) >= 70 {
         return c;
@@ -89,13 +92,13 @@ pub(crate) fn round_it(inside: Rect, k: f32) -> Rect {
     Rect::from_center_size(inside.center(), vec2(inside.width() + PAST * 2.0, HIGH * k))
 }
 
-/// The tin box the colours are in, round `inside`.
-pub(crate) fn paint_box(p: &Painter, inside: Rect, k: f32) {
+/// The tin the colours are in, and the one the drops of ink are in, round what's `inside` it. Where it is.
+pub(crate) fn tin(p: &Painter, inside: Rect, k: f32) -> Rect {
     let r = round_it(inside, k);
     under(p, r, 7.0 * k, 1, 5, 190);
     let Some(tex) = sheet(p, k) else {
-        p.rect(r, 7.0 * k, Color32::from_gray(34), Stroke::new(1.0f32, Color32::from_gray(96)), StrokeKind::Inside);
-        return;
+        p.rect(r, 7.0 * k, Color32::from_gray(TIN), Stroke::new(1.0f32, Color32::from_gray(96)), StrokeKind::Inside);
+        return r;
     };
     let mut m = Mesh::with_texture(tex);
     let end = BOX_END * k;
@@ -105,6 +108,7 @@ pub(crate) fn paint_box(p: &Painter, inside: Rect, k: f32) {
         piece(&mut m, Rect::from_min_max(pos2(x, at.y), pos2(x + w, at.y + h.y)), Rect::from_min_size(pos2(to, r.top()), vec2(wide, r.height())), Color32::WHITE);
     }
     p.add(Shape::mesh(m));
+    r
 }
 
 /// How something to pick looks: pointed at, or the one that's picked.
@@ -142,37 +146,6 @@ pub(crate) fn pan(p: &Painter, c: Pos2, n: usize, paint: Option<Color32>, own: O
     if picked {
         p.rect_stroke(r.expand(1.6 * k), 5.0 * k, Stroke::new(1.8 * k, Color32::WHITE), StrokeKind::Outside);
     }
-}
-
-/// Whether what's drawn on this is dark on light.
-fn light(c: Color32) -> bool {
-    c.r() as u32 * 30 + c.g() as u32 * 59 + c.b() as u32 * 11 > 12_800
-}
-
-/// The dish for an ink that's drawn on somebody's screen: white, and for one that's as good as white itself, dark.
-pub(crate) fn dish_for(ink: Color32) -> Color32 {
-    if ink.r().min(ink.g()).min(ink.b()) > 205 { Color32::from_rgb(0x29, 0x2c, 0x30) } else { Color32::from_rgb(0xfb, 0xfa, 0xf9) }
-}
-
-/// The dish the drops of ink lie on, round `inside`: the board's own colour (`on`), so that ink's as easy to see on it as
-/// on the board. Where it is.
-pub(crate) fn dish(p: &Painter, inside: Rect, k: f32, on: Color32) -> Rect {
-    let r = round_it(inside, k);
-    let round = 7.0 * k;
-    under(p, r, round, 1, 5, 190);
-    let rim = if light(on) { Color32::from_rgb(0xc9, 0xc7, 0xcc) } else { Color32::from_rgb(0x64, 0x66, 0x70) };
-    p.rect_filled(r, round, rim);
-    let bowl = r.shrink(1.3 * k);
-    p.rect_filled(bowl, round - 1.3 * k, on);
-    // (Hollow: a shade under its upper edge, and light along the lower one.)
-    let inner = |r: Rect, c: Color32, wide: f32, blur: f32| {
-        let mut s = egui::epaint::RectShape::stroke(r, round - 1.3 * k, Stroke::new(wide, c), StrokeKind::Middle);
-        s.blur_width = blur;
-        p.with_clip_rect(bowl.intersect(p.clip_rect())).add(s);
-    };
-    inner(bowl.translate(vec2(0.0, 1.2 * k)), Color32::from_black_alpha(if light(on) { 44 } else { 120 }), 1.6 * k, 4.0 * k);
-    inner(bowl.translate(vec2(0.0, -0.4 * k)), Color32::from_white_alpha(if light(on) { 90 } else { 26 }), 1.0 * k, 1.0);
-    r
 }
 
 /// Where the drops are in `inside`, thinnest first: each one's middle, and how wide it is.
@@ -213,49 +186,72 @@ pub(crate) fn wide_for(size: u8) -> f32 {
     (DROPS[n] + (DROPS[n + 1] - DROPS[n]) * (s - a) / (b - a)).clamp(5.5, 27.6)
 }
 
-/// A drop of ink on the dish: the `n`th picture of one, `wide` across.
-pub(crate) fn drop_of(p: &Painter, at: Pos2, n: usize, wide: f32, ink: Color32, on: Color32, k: f32, is: Is) {
+/// How bright a colour is to the eye, 0 to 255.
+fn seen(c: Color32) -> f32 {
+    c.r() as f32 * 0.30 + c.g() as f32 * 0.59 + c.b() as f32 * 0.11
+}
+
+/// The edge a drop has that's as dark as the tin it lies in (black ink's, as the black pan has one): the nearer the two
+/// are, the more of it there is.
+fn edge_of(ink: Color32) -> f32 {
+    (1.0 - (seen(lit(ink)) - TIN as f32).abs() / 34.0).clamp(0.0, 1.0)
+}
+
+/// A drop of ink in the tin: the `n`th picture of one, `wide` across.
+pub(crate) fn drop_of(p: &Painter, at: Pos2, n: usize, wide: f32, ink: Color32, k: f32, is: Is) {
     let r = Rect::from_center_size(at, Vec2::splat(wide));
-    let ring = if light(on) { ink } else { Color32::WHITE };
     match is {
         Is::Picked => {
-            p.circle_stroke(at, wide / 2.0 + 3.1 * k, Stroke::new(1.8 * k, ring));
+            p.circle_stroke(at, wide / 2.0 + 3.1 * k, Stroke::new(1.8 * k, Color32::WHITE));
         }
         Is::Under => {
-            p.circle_stroke(at, wide / 2.0 + 3.1 * k, Stroke::new(1.2 * k, ring.gamma_multiply(0.45)));
+            p.circle_stroke(at, wide / 2.0 + 3.1 * k, Stroke::new(1.2 * k, Color32::from_white_alpha(115)));
         }
         Is::There => {}
     }
-    under(p, r, wide / 2.0, 1, 3, if light(on) { 95 } else { 190 });
-    let Some(tex) = sheet(p, k) else {
+    under(p, r, wide / 2.0, 1, 3, 190);
+    if let Some(tex) = sheet(p, k) {
+        let x = CELLS[..n].iter().sum::<f32>() + CELLS[n] / 2.0;
+        let cell = |row: f32| Rect::from_center_size(pos2(x, DROPS_AT + (row + 0.5) * DROP_ROW), Vec2::splat(DROPS[n]));
+        let mut m = Mesh::with_texture(tex);
+        piece(&mut m, cell(0.0), r, lit(ink));
+        piece(&mut m, cell(1.0), r, Color32::WHITE);
+        p.add(Shape::mesh(m));
+    } else {
         p.circle_filled(at, wide / 2.0, lit(ink));
-        return;
-    };
-    let x = CELLS[..n].iter().sum::<f32>() + CELLS[n] / 2.0;
-    let cell = |row: f32| Rect::from_center_size(pos2(x, DROPS_AT + (row + 0.5) * DROP_ROW), Vec2::splat(DROPS[n]));
-    let mut m = Mesh::with_texture(tex);
-    piece(&mut m, cell(0.0), r, lit(ink));
-    piece(&mut m, cell(1.0), r, Color32::WHITE);
-    p.add(Shape::mesh(m));
+    }
+    let edge = edge_of(ink);
+    if edge > 0.0 {
+        p.circle_stroke(at, wide / 2.0 - 0.3 * k, Stroke::new(1.0 * k, Color32::from_gray(150).gamma_multiply(edge)));
+    }
 }
 
-/// The line a size draws, on a card over the drop it's from: as thick as it'll be, and what it's called. `edge`: the edge
-/// it has over somebody's screen. `keys`: a small line under the name.
+/// The line a size draws, on a card over the drop it's from: as thick as it'll be, on a piece of the board's own `paper`
+/// (over somebody's screen there's none, and it has the `edge` it has there), and what it's called. `keys`: a small line
+/// under the name.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn line_card(p: &Painter, tip: Pos2, within: Rect, ink: Color32, half: f32, card: Color32, edge: Option<Color32>, name: &str, keys: Option<&str>) {
-    let on_light = light(card);
-    let name = p.layout_no_wrap(name.into(), theme::bold_font(13.0), if on_light { Color32::from_rgb(0x4c, 0x48, 0x56) } else { Color32::from_rgb(0xd8, 0xd5, 0xde) });
-    let keys = keys.map(|t| p.layout_no_wrap(t.into(), theme::font(11.0), if on_light { Color32::from_rgb(0x6e, 0x6a, 0x78) } else { Color32::from_rgb(0xa9, 0xa5, 0xb2) }));
+pub(crate) fn line_card(p: &Painter, tip: Pos2, within: Rect, ink: Color32, half: f32, paper: Option<Color32>, edge: Option<Color32>, name: &str, keys: Option<&str>) {
+    let ground = Color32::from_rgb(0x17, 0x17, 0x1a);
+    let name = p.layout_no_wrap(name.into(), theme::bold_font(13.0), Color32::from_rgb(0xec, 0xea, 0xf0));
+    let keys = keys.map(|t| p.layout_no_wrap(t.into(), theme::font(11.0), Color32::from_rgb(0xa9, 0xa5, 0xb2)));
     let up = (8.0 - half * 0.18).max(2.5);
     let (keys_wide, keys_high) = keys.as_ref().map_or((0.0, 0.0), |g| (g.size().x, g.size().y + 1.0));
-    let size = vec2((60.0 + half * 2.0).max(name.size().x).max(keys_wide) + 28.0, up * 2.0 + half * 2.0 + name.size().y + keys_high + 25.0);
+    // (The line, and the paper round it.)
+    let sheet = vec2(60.0 + half * 2.0 + 20.0, up * 2.0 + half * 2.0 + 14.0);
+    let size = vec2(sheet.x.max(name.size().x + 12.0).max(keys_wide + 12.0) + 14.0, sheet.y + name.size().y + keys_high + 19.0);
     let x = tip.x.clamp(within.left() + size.x / 2.0 + 4.0, (within.right() - size.x / 2.0 - 4.0).max(within.left() + size.x / 2.0 + 4.0));
     let r = Rect::from_min_max(pos2(x - size.x / 2.0, tip.y - 7.0 - size.y), pos2(x + size.x / 2.0, tip.y - 7.0));
     under(p, r, 10.0, 3, 14, 150);
-    p.rect_filled(r, 10, card);
-    p.add(Shape::convex_polygon(vec![pos2(tip.x - 7.0, r.bottom() - 0.5), pos2(tip.x + 7.0, r.bottom() - 0.5), tip], card, Stroke::NONE));
-    let mid = r.top() + 11.0 + up + half;
-    let pts: Vec<Pos2> = (0..=48).map(|i| i as f32 / 48.0).map(|t| pos2(x - 30.0 + 60.0 * t, mid + (t * std::f32::consts::TAU).sin() * up)).collect();
+    let hair = Stroke::new(1.0f32, Color32::from_white_alpha(34));
+    p.rect(r, 10, ground, hair, StrokeKind::Inside);
+    p.add(Shape::convex_polygon(vec![pos2(tip.x - 7.0, r.bottom() - 1.0), pos2(tip.x + 7.0, r.bottom() - 1.0), tip], ground, Stroke::NONE));
+    p.line_segment([pos2(tip.x - 7.0, r.bottom() - 0.5), tip], hair);
+    p.line_segment([pos2(tip.x + 7.0, r.bottom() - 0.5), tip], hair);
+    let on = Rect::from_center_size(pos2(x, r.top() + 7.0 + sheet.y / 2.0), vec2(size.x - 14.0, sheet.y));
+    if let Some(c) = paper {
+        p.rect_filled(on, 5, c);
+    }
+    let pts: Vec<Pos2> = (0..=48).map(|i| i as f32 / 48.0).map(|t| pos2(x - 30.0 + 60.0 * t, on.center().y + (t * std::f32::consts::TAU).sin() * up)).collect();
     let line = |half: f32, c: Color32| {
         p.add(Shape::line(pts.clone(), Stroke::new(half * 2.0, c)));
         for q in [pts[0], pts[48]] {
@@ -266,9 +262,9 @@ pub(crate) fn line_card(p: &Painter, tip: Pos2, within: Rect, ink: Color32, half
         line(half + 1.4, e);
     }
     line(half, ink);
-    p.galley(pos2(x - name.size().x / 2.0, r.bottom() - name.size().y - keys_high - 7.0), name, Color32::PLACEHOLDER);
+    p.galley(pos2(x - name.size().x / 2.0, r.bottom() - name.size().y - keys_high - 6.0), name, Color32::PLACEHOLDER);
     if let Some(g) = keys {
-        p.galley(pos2(x - g.size().x / 2.0, r.bottom() - g.size().y - 7.0), g, Color32::PLACEHOLDER);
+        p.galley(pos2(x - g.size().x / 2.0, r.bottom() - g.size().y - 6.0), g, Color32::PLACEHOLDER);
     }
 }
 
@@ -495,7 +491,7 @@ mod tests {
         for k in [1.0, 0.86] {
             let at = drops(b, k);
             for (i, (x, wide)) in at.into_iter().enumerate() {
-                assert!(x - wide / 2.0 >= b.left() && x + wide / 2.0 <= b.right(), "the drop {i} is off its dish");
+                assert!(x - wide / 2.0 >= b.left() && x + wide / 2.0 <= b.right(), "the drop {i} is off its tin");
                 assert!((drop_at(&at, x - wide / 2.0), drop_at(&at, x + wide / 2.0), size_at(&at, b, x)) == (i, i, STOPS[i]), "the drop {i}");
                 assert!(i == 0 || at[i - 1].0 + at[i - 1].1 / 2.0 + 6.0 < x - wide / 2.0, "two drops run together at {i}");
             }
@@ -509,6 +505,24 @@ mod tests {
         assert!(STOPS.iter().zip(DROPS).all(|(s, d)| (wide_for(*s) - d).abs() < 0.01));
         // (What a whiteboard and a share start with.)
         assert_eq!((nearest(85), nearest(128)), (1, 2));
+    }
+
+    /// Whatever the ink, a drop of it can be told from the tin it lies in: by how bright it is, by its colour, or by the edge
+    /// it has. (Blue, of the white dish it lay on before: "I don't like that this is all dark, but white where I select the
+    /// line size". So the tin's dark, and black ink mustn't be lost in it.)
+    #[test]
+    fn every_ink_shows_in_the_tin() {
+        let hard = |c: Color32| edge_of(c) < 0.5 && (seen(lit(c)) - TIN as f32).abs() < 17.0 && c.r().max(c.g()).max(c.b()) - c.r().min(c.g()).min(c.b()) < 60;
+        for r in (0..=255u8).step_by(15) {
+            for g in (0..=255u8).step_by(15) {
+                for b in (0..=255u8).step_by(15) {
+                    let c = Color32::from_rgb(r, g, b);
+                    assert!(!hard(c), "{c:?} can't be seen: edge {}, {} to the eye", edge_of(c), seen(lit(c)));
+                }
+            }
+        }
+        assert!(edge_of(Color32::from_rgb(0x1c, 0x19, 0x21)) > 0.8, "black ink has its edge");
+        assert!([Color32::WHITE, Color32::from_rgb(0xff, 0xd2, 0x1f), Color32::from_rgb(0xf2, 0x3f, 0x5b)].into_iter().all(|c| edge_of(c) == 0.0), "bright ones have none");
     }
 
     /// The sheet's as the tool cut it: paint in every pan, ink in every drop, the shine under each, and the box's ends.

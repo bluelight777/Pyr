@@ -30,7 +30,7 @@ use crate::{icons, theme};
 pub(crate) const TOOL: f32 = 30.0;
 pub(crate) const SWATCH: f32 = 26.0;
 pub(crate) const MIX: f32 = SWATCH;
-/// (The drops of ink, and a little at their dish's ends.)
+/// (The drops of ink, and a little at their tin's ends.)
 pub(crate) const SIZES: f32 = board_art::DROPS_WIDE + 12.0;
 pub(crate) const BUTTON: f32 = 28.0;
 pub(crate) const GAP: f32 = 17.0;
@@ -368,7 +368,7 @@ fn too_small(area: Rect) -> bool {
     area.width() < 300.0 || area.height() < 170.0
 }
 
-/// Where everything on the toolbar at `r` is, and the lines between its groups (none by the paint box and the dish of
+/// Where everything on the toolbar at `r` is, and the lines between its groups (none by the paints' tin and the one of
 /// ink: they've edges of their own).
 pub(crate) fn laid_out(rows: &[Vec<Vec<(Item, f32)>>], r: Rect) -> (Vec<(Item, Rect)>, Vec<Pos2>) {
     let high = (r.height() - if rows.len() > 1 { 8.0 } else { 0.0 }) / rows.len() as f32;
@@ -444,7 +444,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, r: Rect, rows: &[Vec<Vec<(Item, f32)>>]
     let mut picked = None;
     let k = paints_k(rows.len());
     if let Some(all) = items.iter().filter(|x| x.0.is_paint()).map(|x| x.1).reduce(|a, b| a.union(b)) {
-        board_art::paint_box(&p, all, k);
+        board_art::tin(&p, all, k);
     }
     for (n, (item, b)) in items.into_iter().enumerate() {
         let sense = if item == Item::Size { Sense::click_and_drag() } else { Sense::click() };
@@ -525,19 +525,16 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, r: Rect, rows: &[Vec<Vec<(Item, f32)>>]
     picked
 }
 
-/// How thick the pen draws: drops of its ink on a dish of the paper's colour, each one's line twice as thick as the last's.
+/// How thick the pen draws: drops of its ink in a tin like the paints', each one's line twice as thick as the last's.
 /// A click on one takes it; pulled along them, it's anything between. Over the one pointed at, the line it draws.
 #[allow(clippy::too_many_arguments)]
 fn drops(ui: &egui::Ui, p: &Painter, b: Rect, resp: &egui::Response, nib: Nib, high: f32, paper: Option<Color32>, k: f32, id: egui::Id) -> Option<Pick> {
     let ctx = ui.ctx();
     // (One colour goes over into the next.)
-    let fades = |n: u8, c: Color32| {
-        let to = |i: u8, v: u8| ctx.animate_value_with_time(id.with((n, i)), v as f32, 0.15).round() as u8;
-        Color32::from_rgb(to(0, c.r()), to(1, c.g()), to(2, c.b()))
-    };
-    let ink_now = fades(0, color(nib.rgb));
-    let on = fades(1, paper.unwrap_or_else(|| board_art::dish_for(color(nib.rgb))));
-    let dish = board_art::dish(p, b, k, on);
+    let fades = |i: u8, v: u8| ctx.animate_value_with_time(id.with(("ink", i)), v as f32, 0.15).round() as u8;
+    let ink_now = color(nib.rgb);
+    let ink_now = Color32::from_rgb(fades(0, ink_now.r()), fades(1, ink_now.g()), fades(2, ink_now.b()));
+    let tin = board_art::tin(p, b, k);
     let at = board_art::drops(b, k);
     let held = resp.is_pointer_button_down_on();
     let (mut size, mut picked, mut tip) = (nib.size, None, None);
@@ -559,7 +556,7 @@ fn drops(ui: &egui::Ui, p: &Painter, b: Rect, resp: &egui::Response, nib: Nib, h
     for (n, (x, wide)) in at.into_iter().enumerate() {
         // (Mine's as big as it's set to, between two of them too.)
         let (is, wide) = if n == mine { (Is::Picked, board_art::wide_for(size) * k) } else { (if under == Some(n) { Is::Under } else { Is::There }, wide) };
-        board_art::drop_of(p, pos2(x, b.center().y), n, wide, ink_now, on, k, is);
+        board_art::drop_of(p, pos2(x, b.center().y), n, wide, ink_now, k, is);
     }
     // The line it draws, over the drop: pointed at, held, or changed by its keys.
     let now = ui.input(|i| i.time);
@@ -583,7 +580,7 @@ fn drops(ui: &egui::Ui, p: &Painter, b: Rect, resp: &egui::Response, nib: Nib, h
         let edge = paper.is_none().then(|| color(ink::edge_color(nib.rgb)));
         // (Its keys are told to whoever's there with the mouse, and not again to who's just pressed them.)
         let keys = pointed_at.then_some("or press [ and ]");
-        board_art::line_card(&p, pos2(x, dish.top() - 3.0 + (1.0 - shown) * 4.0), ui.clip_rect(), ink_now, half, on, edge, board_art::NAMES[board_art::nearest(size)], keys);
+        board_art::line_card(&p, pos2(x, tin.top() - 3.0 + (1.0 - shown) * 4.0), ui.clip_rect(), ink_now, half, paper, edge, board_art::NAMES[board_art::nearest(size)], keys);
     }
     picked
 }
@@ -1149,10 +1146,10 @@ mod tests {
         }
     }
 
-    /// The paint box and the dish of ink have room on every toolbar: off its ends, off each other and off the other row's
+    /// The paints' tin and the ink's have room on every toolbar: off its ends, off each other and off the other row's
     /// things, the one that's picked with its ring round it.
     #[test]
-    fn the_paint_box_and_the_dish_have_room() {
+    fn the_two_tins_have_room() {
         for (w, h) in [(300.0, 170.0), (340.0, 262.0), (480.0, 270.0), (640.0, 360.0), (900.0, 500.0), (2560.0, 1440.0)] {
             let area = Rect::from_min_size(pos2(20.0, 20.0), vec2(w, h));
             let (all, bar) = (rows(area), bar_rect(area, false));

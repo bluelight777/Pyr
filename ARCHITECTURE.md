@@ -642,10 +642,10 @@ Everyone in a call has a page the others can look at and draw on (`pyr_engine::w
   another page. The pictures are made at the size they're shown, off the window's thread (`casino::sharp`), and it's
   flat paper till they're there; a thumbnail stays flat. On the blackboard a line's chalk: the same line as ever with
   a grain in it that goes by the place on the board, so what's drawn costs what it did.
-- **The toolbar** is the pen's on shares too. A colour is a square pan in a tin box and a thickness a round drop of ink
-  on a dish, so neither's taken for the other; the dish has the paper's colour, where any ink shows as it will on the
-  board. Each drop's line is twice as thick as the last's (`board_art::STOPS`); pulled along them it's any size there
-  is, and the line itself is shown over it.
+- **The toolbar** is the pen's on shares too. A colour is a square pan in a tin and a thickness a round drop of ink in
+  another, so neither's taken for the other and the two are a set, dark as the bar they're on; ink as dark as the tin has
+  a bright edge there. Each drop's line is twice as thick as the last's (`board_art::STOPS`); pulled along them it's any
+  size there is, and the line itself is shown over it on a piece of the board's paper.
 
 ## Drawing on a screen share (0.16.22)
 
