@@ -761,7 +761,7 @@ mod tests {
         assert!(seen[0] > 5_000 && seen[1] > 1_000 && seen[2] > 500 && seen[3] > 20, "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("", &[0.99085, 0.99096, 0.99072, 0.99056]);
+    const PROVED: Proved = Proved("3624362cc342148e", &[0.99017, 0.99079, 0.99032, 0.98985]);
 
     #[test]
     fn it_pays_back_what_it_says() {

@@ -241,7 +241,7 @@ impl ShowUi {
             if open.bet.bought() == 0 {
                 self.play = open.bet.play;
             }
-            on.sets(self.bet, open.bet.kept, self.quick);
+            on.sets(self.bet, open.bet.kept, self.play, self.quick);
             on.buys(open.bet.bought(), &mut self.here);
         }
         self.told = Some((open.nonce, parts.len()));
@@ -326,7 +326,7 @@ impl PyrApp {
         let c = &mut self.poker.casino;
         let u = &mut c.show;
         let Some(on) = u.on.as_mut() else { return };
-        on.sets(u.bet, seen, u.quick);
+        on.sets(u.bet, seen, u.play, u.quick);
         if way.spins { on.spins(&mut u.here) } else { on.buys(way.price, &mut u.here) }
         (u.waiting, u.ends, u.paid, u.next_at, u.buys, u.sure) = (Some(Instant::now()), false, 0, None, None, None);
         u.turn.1 = 13.0;
@@ -353,7 +353,7 @@ impl PyrApp {
         let kept = s.poker.casino.kept.get(&(n, u.bet, u.play)).copied().unwrap_or(0);
         let mut said = None;
         if let Some(on) = u.on.as_mut() {
-            on.sets(u.bet, kept, u.quick || u.rushing);
+            on.sets(u.bet, kept, u.play, u.quick || u.rushing);
             if on.show(ui, page, time, &mut u.here) {
                 said = on.said();
             } else {

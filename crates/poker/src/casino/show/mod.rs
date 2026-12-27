@@ -5,7 +5,6 @@
 //! beat; the parts to come can't be told from it, and the round's own seed, which all of them follow from, is shown when it's over, as every round's is.
 
 pub mod candy;
-#[cfg(test)]
 pub mod double;
 pub mod fish;
 pub mod frost;
@@ -77,7 +76,7 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 8] = [
+pub const MACHINES: [Machine; 9] = [
     Machine {
         id: "zeus",
         name: "Don't Anger Zeus",
@@ -165,6 +164,17 @@ pub const MACHINES: [Machine; 8] = [
         bonus: "the long night",
         ground: true,
         was: None,
+    },
+    Machine {
+        id: "double",
+        name: "Double Trouble",
+        pitch: "What bursts fills her jars, and a full jar is a potion that doubles everything.",
+        most: double::RULES.most / 100,
+        wild: 4,
+        plays: &double::PLAYS,
+        bonus: "midnight",
+        ground: true,
+        was: Some("cauldron"),
     },
 ];
 
@@ -269,7 +279,7 @@ macro_rules! machines {
         }
     };
 }
-machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light);
+machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {

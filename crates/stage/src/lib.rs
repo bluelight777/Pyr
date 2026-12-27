@@ -10,6 +10,7 @@ pub mod actor;
 pub mod art;
 pub mod brush;
 pub mod candy;
+pub mod double;
 pub mod fish;
 pub mod frost;
 pub mod fx;
@@ -83,8 +84,8 @@ pub trait Game {
     fn said(&mut self) -> Option<u8>;
     /// All of it goes faster till this beat's over; a celebration is over.
     fn hurries(&mut self);
-    /// Chips a spin; what the machine has kept for me at that; and whether every spin's a quick one.
-    fn sets(&mut self, bet: u64, kept: u64, quick: bool);
+    /// Chips a spin; what the machine has kept for me at that, and played like that (which of the ways to spin); and whether every spin's a quick one.
+    fn sets(&mut self, bet: u64, kept: u64, play: u8, quick: bool);
     /// What this round's paid of what's been shown, in hundredths of the bet.
     fn paid(&self) -> u64;
     /// The bonus is on.
@@ -114,6 +115,7 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
         LIVES => Some(Box::new(kit::Show::<lives::Lives>::new())),
         FROST => Some(Box::new(kit::Show::<frost::Frost>::new())),
         LIGHT => Some(Box::new(kit::Show::<light::LastLight>::new())),
+        DOUBLE => Some(Box::new(kit::Show::<double::Double>::new())),
         _ => None,
     }
 }
@@ -129,6 +131,7 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
         LIVES => lives::film(name),
         FROST => frost::film(name),
         LIGHT => light::film(name),
+        DOUBLE => double::film(name),
         _ => None,
     }
 }
@@ -144,6 +147,7 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         LIVES => lives::SOUNDS,
         FROST => frost::SOUNDS,
         LIGHT => light::SOUNDS,
+        DOUBLE => double::SOUNDS,
         _ => return None,
     };
     all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
@@ -157,6 +161,7 @@ const RONIN: u8 = ZEUS + 4;
 const LIVES: u8 = ZEUS + 5;
 const FROST: u8 = ZEUS + 6;
 const LIGHT: u8 = ZEUS + 7;
+const DOUBLE: u8 = ZEUS + 8;
 
 #[cfg(test)]
 mod tests {
@@ -188,6 +193,7 @@ mod tests {
             (LIVES, include_str!("../assets/lives/him.json")),
             (FROST, include_str!("../assets/frost/him.json")),
             (LIGHT, include_str!("../assets/light/him.json")),
+            (DOUBLE, include_str!("../assets/double/him.json")),
         ];
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
         for (n, pieces) in all {
@@ -248,6 +254,7 @@ mod tests {
             ("lives", &lives::PLACE),
             ("frost", &frost::PLACE),
             ("light", &light::PLACE),
+            ("double", &double::PLACE),
         ];
         assert_eq!(all.len() + 1, pyr_poker::casino::show::MACHINES.len(), "a machine isn't looked at here");
         for (name, s) in all {
@@ -268,7 +275,7 @@ mod tests {
     #[test]
     fn what_a_machine_plays_is_there() {
         let kit = include_str!("kit.rs");
-        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit)] {
+        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit)] {
             let mut seen = 0;
             for name in code.split("Sound { name: \"").skip(1).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {
                 assert!(heard(n, name, 0).is_some(), "{name}");

@@ -305,6 +305,34 @@ fn light_own() -> Own {
     }
 }
 
+fn double_own() -> Own {
+    use pyr_poker::casino::show::double as l;
+    const NAMES: [&str; l::KINDS] = ["The cat", "The moon", "The pumpkin", "The bones", "The toadstool", "The frog", "The crystals", "The bat"];
+    let way = |w: usize, name: &str| {
+        let (spins, [plain, hot]) = l::RULES.ways[w];
+        format!("{name}: {spins} spins, and her number begins at about {} ({} if it's boiling)", (plain + 500) / 1_000, (hot + 500) / 1_000)
+    };
+    Own {
+        tags: ["Every way pays", "Jars that stay"],
+        how: vec![
+            "Five reels of three. The same thing on three reels or more, side by side from the left, pays for every way there is through them. What wins bursts, what's over it falls, more comes in, and it goes on for as long as that wins again.".into(),
+            "The number on the cauldron multiplies everything. It begins at 1 with every spin, and each burst adds one to it.".into(),
+            format!("The toadstools, frogs, crystals and bats that burst drop into a jar each. {} fill one, and what's in there stays: from one spin to the next, and from one day to the next. Each bet has jars of its own, and so does each way to spin.", l::RULES.jar[0]),
+            "A full jar is a potion. Once nothing wins any more she pours it into the cauldron: her number doubles, and something always comes of it. The red one doubles it twice, and blows everything off the reels to come down anew. The green one makes twins of three reels or more. The blue one turns some of the small things into one and the same better one. The purple one lets bats out, and where they land there's a hat, which goes for anything.".into(),
+            format!("Three cauldrons on the reels are midnight. The jars are small ones there, {} to fill one, and her number never goes back to 1. Three cauldrons in a spin there are {} spins more, and the last spin always ends in a potion, whatever's in the jars. How you begin it is up to you. {}. {}. {}. Each is worth the same. Four cauldrons pay {} times the bet besides, and five of them {}.", l::RULES.jar[2], l::RULES.again, way(0, "Stir it slowly"), way(1, "By the book"), way(2, "All at once"), l::RULES.four[0], l::RULES.four[1]),
+        ],
+        pays_head: "Each way through so many reels pays times the bet",
+        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i])).collect(),
+        counts: ["5", "4", "3"],
+        specials: vec![
+            (l::HAT as usize, "The hat", "Goes for any of them. It's never on the first reel.".into()),
+            (l::POT as usize, "The cauldron", "Three of them, wherever they are, and it's midnight.".into()),
+            (10, "A potion", "Her number doubles, and something always comes of it.".into()),
+            (15, "A pinch more", format!("For {} the bet, all that goes in the jars counts twice. ({} fill a jar, then.)", super::times(l::PLAYS[1].price), l::RULES.jar[1])),
+        ],
+    }
+}
+
 /// One of the slots made anew (0.18).
 fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
     let key = pyr_poker::casino::reels_key(machine);
@@ -316,6 +344,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "lives" => lives_own(),
         "frost" => frost_own(),
         "light" => light_own(),
+        "double" => double_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };

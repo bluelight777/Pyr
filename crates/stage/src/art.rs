@@ -9,7 +9,8 @@ use egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2, vec2};
 type Made = Arc<Mutex<Option<Result<ColorImage, String>>>>;
 
 enum Pic {
-    Reading(Made),
+    /// It's being read; and the same in the size it was wanted in before, which does till then.
+    Reading(Made, Option<TextureHandle>),
     Here(TextureHandle),
     Broken,
 }
@@ -33,13 +34,14 @@ impl Art {
         Art { bytes, pics: HashMap::new() }
     }
 
-    /// A picture, no wider than `wide` of the screen's own dots (0: as it is). `None` while it's being read.
+    /// A picture, no wider than `wide` of the screen's own dots (0: as it is). `None` while it's being read, the first time; wanted in another size than it's here in, it's that one till the other's made.
+    /// (Everything on the stage was gone for a moment, every time the window was made wider or a list beside it was opened.)
     pub fn pic(&mut self, ctx: &Context, name: &'static str, how: How, wide: u32) -> Option<TextureHandle> {
         // (In steps: a window that's being pulled bigger doesn't make another at every size it comes by.)
         let wide = if wide == 0 { 0 } else { wide.div_ceil(256) * 256 };
         let key = (name, how);
         if let Some((w, p)) = self.pics.get_mut(&key) {
-            let done = if let Pic::Reading(made) = p { made.lock().unwrap().take() } else { None };
+            let done = if let Pic::Reading(made, _) = p { made.lock().unwrap().take() } else { None };
             if let Some(done) = done {
                 *p = match done {
                     Ok(img) => Pic::Here(ctx.load_texture(name, img, TextureOptions::LINEAR)),
@@ -49,12 +51,12 @@ impl Art {
             match p {
                 Pic::Here(t) if *w == wide => return Some(t.clone()),
                 Pic::Broken => return None,
-                Pic::Reading(_) => return None,
-                // (Another size is wanted: this one does till that's here.)
+                Pic::Reading(_, was) => return was.clone(),
+                // (Another size is wanted.)
                 Pic::Here(_) => {}
             }
         }
-        let old = self.pics.remove(&key);
+        let was = if let Some((_, Pic::Here(t))) = self.pics.remove(&key) { Some(t) } else { None };
         let made: Made = Default::default();
         let (to, ctx2, file) = (made.clone(), ctx.clone(), (self.bytes)(name));
         std::thread::spawn(move || {
@@ -62,10 +64,8 @@ impl Art {
             *to.lock().unwrap() = Some(read);
             ctx2.request_repaint();
         });
-        // (While another size of it is made, nothing's shown: it's a moment, and only as the window changes. The first time, the curtain's down.)
-        drop(old);
-        self.pics.insert(key, (wide, Pic::Reading(made)));
-        None
+        self.pics.insert(key, (wide, Pic::Reading(made, was.clone())));
+        was
     }
 
     /// The same in whatever size it's here or being read; `wide` if nobody's asked for it yet. (There's one of each. Asked for in two sizes, it would be read over and over, and be there for neither.)
@@ -76,12 +76,16 @@ impl Art {
 
     /// The same picture as big as it happens to be here, if it is.
     pub fn here(&self, name: &'static str, how: How) -> Option<TextureHandle> {
-        self.pics.get(&(name, how)).and_then(|(_, p)| if let Pic::Here(t) = p { Some(t.clone()) } else { None })
+        self.pics.get(&(name, how)).and_then(|(_, p)| match p {
+            Pic::Here(t) => Some(t.clone()),
+            Pic::Reading(_, was) => was.clone(),
+            Pic::Broken => None,
+        })
     }
 
     /// Whether all that were asked for are here.
     pub fn ready(&self) -> bool {
-        self.pics.values().all(|(_, p)| !matches!(p, Pic::Reading(_)))
+        self.pics.values().all(|(_, p)| !matches!(p, Pic::Reading(..)))
     }
 }
 

@@ -385,8 +385,9 @@ pub struct Kit {
     hurry: bool,
     /// Chips a spin.
     pub bet: u64,
-    /// What the machine keeps for me at that, as the house last said.
+    /// What the machine keeps for me at that, as the house last said; and which of the ways to spin that goes with.
     pub kept: u64,
+    pub play: u8,
     /// Wins in a row, for the sounds that climb.
     pub chain: usize,
     /// What this spin's won by itself, and times what; and what the whole round's paid (hundredths of the bet).
@@ -429,6 +430,7 @@ impl Kit {
             hurry: false,
             bet: 100,
             kept: 0,
+            play: 0,
             chain: 0,
             won: 0,
             mult: 0,
@@ -791,6 +793,10 @@ pub trait Scene: Sized + 'static {
     /// Its part of a round's beats.
     fn beats(b: Beats) -> Vec<Self::Beat>;
     fn lays(&self, area: Rect) -> Lay;
+    /// The lay its pictures are made for: where the frame moves in the course of things, that's how it is at its biggest.
+    fn sizes(&self, area: Rect) -> Lay {
+        self.lays(area)
+    }
     /// Its pictures are asked for, all of them at once, whichever come first: whether they're all there.
     fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool;
     /// A round's been asked for: what's on the reels goes, and what's left of a bonus. (`spun`: it begins with a spin.)
@@ -982,10 +988,10 @@ impl<S: Scene> Game for Show<S> {
         self.kit.hurries();
     }
 
-    fn sets(&mut self, bet: u64, kept: u64, quick: bool) {
+    fn sets(&mut self, bet: u64, kept: u64, play: u8, quick: bool) {
         (self.kit.bet, self.kit.quick) = (bet, quick);
         if self.is() == Is::Still {
-            self.kit.kept = kept;
+            (self.kit.kept, self.kit.play) = (kept, play);
         }
     }
 
@@ -1004,9 +1010,10 @@ impl<S: Scene> Game for Show<S> {
         let lay = self.scene.lays(area);
         // (All asked for at once, whichever come first.)
         let dots = ctx.pixels_per_point();
-        let own = self.scene.pics(&mut self.kit, &ctx, &lay);
+        let by = self.scene.sizes(area);
+        let own = self.scene.pics(&mut self.kit, &ctx, &by);
         let a = &mut self.kit.art;
-        let words = ((lay.reels.width() * dots) as u32).clamp(500, 1508);
+        let words = ((by.reels.width() * dots) as u32).clamp(500, 1508);
         let all = [a.pic(&ctx, "fx", How::AsItIs, 0), a.pic(&ctx, "numbers", How::AsItIs, 0), a.pic(&ctx, "titles", How::AsItIs, words), a.pic(&ctx, "signs", How::AsItIs, words)];
         if !own || all.iter().any(Option::is_none) {
             self.kit.last = Some(now);
