@@ -3,6 +3,9 @@
 //!
 //! A file called `go` in the folder starts it: how many seconds, and which part of the window (left, top, how wide and how high, in the screen's dots): `5 0 0 1200 900`. Its
 //! pictures are written once it's over, `0000.jpg` and on, and after them `when.txt`: when each was drawn, in milliseconds from the first.
+//!
+//! With a file called `steady` there too, each of the window's frames is a sixtieth of a second after the one before, by the clock all that moves goes by, however long it takes to draw and to
+//! keep: the film has every picture, as on a screen that never waits. (Blue, Dec 26, of one that hadn't: Zeus "aren't always smooth at least in the video". It had left out 24 in a row, twice.)
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,6 +33,28 @@ struct Kept {
     film: Option<Film>,
 }
 
+/// A steady film's clock: since when it goes by that (the window's own time then, and the PC's in milliseconds), and how many frames there have been.
+static STEADY: Mutex<Option<(f64, f64, u64)>> = Mutex::new(None);
+
+/// The window's next frame: a sixtieth after the last, while there's a steady film.
+pub fn ticks(raw: &mut egui::RawInput) {
+    if let Some((from, _, n)) = STEADY.lock().ok().as_mut().and_then(|s| s.as_mut()) {
+        *n += 1;
+        raw.time = Some(*from + *n as f64 / 60.0);
+        raw.predicted_dt = 1.0 / 60.0;
+    }
+}
+
+/// What time it is for a list of what's heard, in milliseconds.
+pub fn now_ms() -> f64 {
+    let steady = STEADY.lock().ok().and_then(|s| *s);
+    steady.map_or_else(pc_ms, |(_, begun, n)| begun + n as f64 * 1000.0 / 60.0)
+}
+
+fn pc_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
 fn dir() -> Option<&'static PathBuf> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| std::env::var_os("PYR_DEV_FILM").map(PathBuf::from)).as_ref()
@@ -51,7 +76,11 @@ pub fn step(ctx: &egui::Context) {
         let n: Vec<f64> = go.split_whitespace().filter_map(|w| w.parse().ok()).collect();
         let [secs, x, y, w, h] = n[..] else { return };
         // (When that was, for the sounds that go with it: `casino::show`'s list says when each was heard.)
-        let _ = std::fs::write(dir.join("begun.txt"), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()).to_string());
+        let begun = pc_ms();
+        let _ = std::fs::write(dir.join("begun.txt"), format!("{begun:.0}"));
+        if dir.join("steady").exists() {
+            *STEADY.lock().unwrap() = Some((ctx.input(|i| i.time), begun, 0));
+        }
         kept.film = Some(Film { since: Instant::now(), long: Duration::from_secs_f64(secs), part: [x, y, w, h].map(|v| v as usize), due: 0, big: Arc::default(), to: small(dir.clone()) });
     }
     let Some(film) = &mut kept.film else { return };
@@ -68,17 +97,27 @@ pub fn step(ctx: &egui::Context) {
         film.big.fetch_add(1, Ordering::AcqRel);
         let _ = film.to.send((t, film.part, image, film.big.clone()));
     }
-    if film.since.elapsed() < film.long {
-        let t = film.since.elapsed().as_secs_f64() * 1000.0;
+    let steady = STEADY.lock().ok().and_then(|s| *s).map(|(_, _, n)| Duration::from_secs_f64(n as f64 / 60.0));
+    if let Some(at) = steady {
+        // (Not faster than it is, or what's clicked by the PC's clock comes late in it; and what's still to be made small is waited for.)
+        std::thread::sleep(at.saturating_sub(film.since.elapsed()));
+        while film.big.load(Ordering::Acquire) > 40 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    let at = steady.unwrap_or_else(|| film.since.elapsed());
+    if at < film.long {
+        let t = at.as_secs_f64() * 1000.0;
         // (With more of them than can be kept up with, some are left out rather than all the PC's memory taken.)
-        if film.due + film.big.load(Ordering::Acquire) < 48 {
+        if steady.is_some() || film.due + film.big.load(Ordering::Acquire) < 48 {
             film.due += 1;
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::new(t)));
         }
         ctx.request_repaint();
-    } else if film.due == 0 || film.since.elapsed() > film.long + Duration::from_secs(3) {
+    } else if film.due == 0 || at > film.long + Duration::from_secs(3) {
         // (Its sender goes with it, and that's the end of the pictures for whoever makes them small.)
         kept.film = None;
+        *STEADY.lock().unwrap() = None;
     } else {
         ctx.request_repaint();
     }

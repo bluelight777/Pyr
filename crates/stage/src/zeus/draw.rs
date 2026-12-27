@@ -1,6 +1,6 @@
 //! How Don't Anger Zeus looks at a given moment: back to front, the sky and its weather, the reels in the temple's front, Zeus, and what's won.
 
-use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
 use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, ORB, RULES, ROWS, THRONE, level};
 
 use super::*;
@@ -83,7 +83,7 @@ impl Zeus {
         let lay = Lay::of(area);
         self.lay = Some(lay);
         self.steps(now, &lay, house);
-        self.films(&ctx, now, house);
+        self.actor.films(&ctx, now, house);
 
         let off = self.fx.off(now);
         self.sky(&all, &pics, &lay, now, off * 0.35);
@@ -98,7 +98,7 @@ impl Zeus {
         self.words(&all, &pics, &lay, house);
         self.fx.draw_flash(&all, area, now);
         self.ways(ui, &all, &pics, &lay, now, house);
-        self.party_shows(ui, &all, &pics, &lay, now);
+        self.party_shows(ui, &all, &pics, &lay, now, house);
         true
     }
 
@@ -411,75 +411,20 @@ impl Zeus {
 
     // ------------------------------------------------------------------ himself
 
-    /// Has the pictures of him made that are wanted.
-    fn films(&mut self, ctx: &Context, now: f64, house: &mut dyn House) {
-        if self.actor.clips.is_empty() {
-            for name in ["idle1", "throw1", "idle2", "throw2", "idle3", "throw3"] {
-                let film = house.film(name).map(|film| Clip { film, tex: None, shown: None });
-                self.actor.clips.push((name, film));
-            }
-        }
-        // A throw that's done: he stands there again.
-        let long = |a: &Actor| a.clips.iter().find(|c| c.0 == a.on).and_then(|c| c.1.as_ref()).map_or(2.0, |c| c.film.pictures() as f64 / c.film.rate());
-        if self.actor.throwing && (now - self.actor.since) * self.actor.speed as f64 >= long(&self.actor) - 0.02 {
-            let to = self.actor.mood.films().0;
-            self.actor.throwing = false;
-            self.actor.goes(to, now, 1.0, false);
-        }
-        let (on, since, speed, throwing) = (self.actor.on, self.actor.since, self.actor.speed, self.actor.throwing);
-        for (name, clip) in &mut self.actor.clips {
-            let Some(c) = clip else { continue };
-            let n = if *name == on {
-                let at = ((now - since) * speed as f64 * c.film.rate()).max(0.0) as u64;
-                if throwing { at.min(c.film.pictures() - 1) } else { at }
-            } else if c.tex.is_none() || c.shown.is_some_and(|n| n % c.film.pictures() != 0) && self.actor.was.is_none_or(|w| w.0 != *name || now - w.1 > 0.2) {
-                // (Each has its first picture ready, for when it's put on.)
-                0
-            } else {
-                continue;
-            };
-            c.film.want(n);
-            let size = c.film.size();
-            let tex = &mut c.tex;
-            if let Some(made) = c.film.take(&mut |px| {
-                let img = egui::ColorImage { size, source_size: vec2(size[0] as f32, size[1] as f32), pixels: px.chunks_exact(4).map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3])).collect() };
-                match tex {
-                    Some(t) => t.set(img, TextureOptions::LINEAR),
-                    None => *tex = Some(ctx.load_texture(*name, img, TextureOptions::LINEAR)),
-                }
-            }) {
-                c.shown = Some(made);
-            }
-        }
-    }
-
     fn himself(&self, p: &Painter, pics: &Pics, lay: &Lay, now: f64) {
         let Some(r) = lay.him else { return };
         // A light behind him, so he stands out from the sky.
         let c = mix(Color32::from_rgb(255, 214, 150), SKY, self.storm);
         let at = r.center() + vec2(-r.width() * 0.02, r.height() * 0.14);
         pic(p, pics.fx.id(), uv(bit::SOFT), at, r.size() * vec2(1.25, 1.15), 0.0, light(c, 0.34 + 0.05 * (now as f32 * 1.3).sin()));
-        let tex = |name: &str| self.actor.clips.iter().find(|c| c.0 == name).and_then(|c| c.1.as_ref()).and_then(|c| c.tex.as_ref());
-        let Some(on) = tex(self.actor.on) else {
-            // (No films here: he stands still, but for his breath.)
-            let k = 1.0 + 0.006 * (now as f32 * 1.6).sin();
-            let h = r.height() * (1.0 - HIM_TOP / HIM.y);
-            let size = vec2(h * 1082.0 / 1264.0, h * k);
-            pic(p, pics.zeus.id(), WHOLE, pos2(r.center().x + r.width() * 0.05, r.bottom() - size.y / 2.0), size, 0.0, Color32::WHITE);
+        if self.actor.draws(p, r, now, Color32::WHITE) {
             return;
-        };
-        // One goes out as the other comes in: they stand in the same place.
-        if let Some((was, since)) = self.actor.was {
-            let u = over((now - since) as f32, 0.0, 0.11);
-            if u < 1.0
-                && let Some(t) = tex(was)
-            {
-                pic(p, t.id(), WHOLE, r.center(), r.size(), 0.0, Color32::WHITE);
-                pic(p, on.id(), WHOLE, r.center(), r.size(), 0.0, ink(Color32::WHITE, u));
-                return;
-            }
         }
-        pic(p, on.id(), WHOLE, r.center(), r.size(), 0.0, Color32::WHITE);
+        // (No film here: he stands still, but for his breath.)
+        let k = 1.0 + 0.006 * (now as f32 * 1.6).sin();
+        let h = r.height() * (1.0 - HIM_TOP / HIM.y);
+        let size = vec2(h * 1082.0 / 1264.0, h * k);
+        pic(p, pics.zeus.id(), WHOLE, pos2(r.center().x + r.width() * 0.05, r.bottom() - size.y / 2.0), size, 0.0, Color32::WHITE);
     }
 
     /// What's nearer than he is: the clouds he stands in, and the rain.
@@ -650,29 +595,39 @@ impl Zeus {
 
     // ------------------------------------------------------------------ a big win
 
-    fn party_shows(&mut self, ui: &mut Ui, p: &Painter, pics: &Pics, lay: &Lay, now: f64) {
+    fn party_shows(&mut self, ui: &mut Ui, p: &Painter, pics: &Pics, lay: &Lay, now: f64, house: &mut dyn House) {
         let Some(party) = &self.party else { return };
         let area = lay.area;
         let t = (self.clock - party.since) as f32;
         let u = if party.done.is_some() { 1.0 } else { over(t, 0.0, party.long) };
         // (Slow, then faster and faster, then it settles.)
         let shown = (party.to as f64 * smooth(u.powf(1.35), 0.0, 1.0) as f64) as u64;
-        let level = if party.done.is_some() { party.level } else { party_level(shown).max(1).min(party.level) };
+        let level = if party.done.is_some() { party.level } else { self.level_of(shown).max(1).min(party.level) };
         let a = self.dark * party.done.map_or(1.0, |d| 1.0 - over((self.clock - d) as f32, 2.0, 2.4));
         p.rect_filled(area, 0.0, ink(Color32::from_rgb(10, 8, 28), 0.74 * a));
         let c = area.center() - vec2(0.0, area.height() * 0.04);
         let tint = [GOLD, GOLD, SKY, ROYAL, Color32::from_rgb(170, 220, 255), Color32::from_rgb(255, 120, 110)][level];
-        for (k, s, b) in [(1.0f32, 1.5f32, 0.50f32), (-0.6, 1.1, 0.35)] {
+        let cheers = if level > 0 { 1.0 } else { 0.35 };
+        for (k, s, b) in [(1.0f32, 1.5f32, 0.50f32 * cheers), (-0.6, 1.1, 0.35 * cheers)] {
             pic(p, pics.fx.id(), uv(bit::RAYS), c, Vec2::splat(area.width().max(area.height()) * s), now as f32 * 0.22 * k, light(tint, b * a));
         }
         pic(p, pics.fx.id(), uv(bit::SOFT), c, area.size() * vec2(1.0, 1.1), 0.0, light(tint, 0.30 * a));
         self.coins(p, pics, area, now, level, t, a);
         // Its name, which comes in anew at each step up.
-        let r = self.titles[level - 1];
-        let size = art_fit(vec2(r.width() * 1508.0, r.height() * 1752.0), vec2(area.width() * 0.66, area.height() * 0.32));
-        let pulse = 1.0 + 0.015 * (now as f32 * 5.0).sin();
         let pop = back(over(t, 0.0, 0.35));
-        pic(p, pics.titles.id(), r, c - vec2(0.0, area.height() * 0.15), size * pulse * pop, 0.0, ink(Color32::WHITE, a));
+        if level > 0 {
+            let r = self.titles[level - 1];
+            let size = art_fit(vec2(r.width() * 1508.0, r.height() * 1752.0), vec2(area.width() * 0.66, area.height() * 0.32));
+            let pulse = 1.0 + 0.015 * (now as f32 * 5.0).sin();
+            pic(p, pics.titles.id(), r, c - vec2(0.0, area.height() * 0.15), size * pulse * pop, 0.0, ink(Color32::WHITE, a));
+        } else {
+            // No more than was paid for the seat: the goat's home, and what it's brought.
+            let size = art_fit(vec2(732.0, 1100.0), vec2(area.width() * 0.34, area.height() * 0.44)) * pop;
+            let way = self.sat.min(2) as f32;
+            pic(p, pics.goats.id(), Rect::from_min_size(pos2(way / 3.0, 0.0), vec2(1.0 / 3.0, 1.0)), c - vec2(0.0, area.height() * 0.20), size, 0.03 * (now as f32 * 1.7).sin(), ink(Color32::WHITE, a));
+            let big = (area.height() * 0.050).min(area.width() * 0.045);
+            p.text(c + vec2(0.0, area.height() * 0.055), Align2::CENTER_CENTER, "Your goat got away with", house.font(big, true), ink(Color32::from_rgb(232, 228, 250), a * over(t, 0.1, 0.4)));
+        }
         let text = commas(self.chips(shown));
         let high = (area.height() * 0.17).min(area.width() * 0.80 / (self.glyphs.wide(&commas(self.chips(party.to)), 1.0)).max(1.0));
         let at = c + vec2(0.0, area.height() * 0.17);

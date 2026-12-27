@@ -1,0 +1,997 @@
+//! What the machines on the stage have in common (0.18): a clock that can be hurried, beats that are shown one after another, a grid that falls and bursts, somebody who stands beside it, a sum that
+//! counts up, words that come and go, a celebration, and the cards that ask how it goes on. What's a machine's own is its [`Scene`]; [`Show`] is the two put together, and that's a [`Game`].
+//!
+//! (Don't Anger Zeus was here first, and has all of this by itself.)
+
+use std::collections::VecDeque;
+
+use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
+use pyr_poker::casino::show::Beats;
+
+use crate::actor::{Actor, Cast};
+use crate::art::{Art, How};
+use crate::brush::{back, ink, light, mix, out, over, pic, quad, smooth};
+use crate::fx::{Fx, Layer, bit, uv};
+use crate::num::{Glyphs, commas};
+use crate::{Game, House, Is, Sound};
+
+/// The steps of a scale, for sounds that climb (hundredths of a halftone).
+pub const CLIMB: [i32; 10] = [0, 200, 400, 700, 900, 1_200, 1_400, 1_600, 1_900, 2_100];
+
+/// Step `n` of it, and its last for all after that.
+pub fn climb(n: usize) -> i32 {
+    CLIMB[n.min(CLIMB.len() - 1)]
+}
+
+/// A number from 0 to 1 that's always the same for the same two.
+pub fn hash(a: u64, b: u64) -> f32 {
+    let mut x = a.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ b.wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    ((x >> 40) & 0xff_ffff) as f32 / 16_777_216.0
+}
+
+/// As big as fits in `room`, in its own shape.
+pub fn fits(size: Vec2, room: Vec2) -> Vec2 {
+    size * (room.x / size.x).min(room.y / size.y).max(0.0)
+}
+
+/// A symbol's place in a sheet of sixteen.
+pub fn sixteenth(i: usize) -> Rect {
+    Rect::from_min_size(pos2((i % 4) as f32 / 4.0, (i / 4) as f32 / 4.0), Vec2::splat(0.25)).shrink(1.0 / 2048.0)
+}
+
+/// Pieces of a picture, one under another: as the packer wrote them down (`{"size": [w, h], "rows": [[x, y, w, h], …]}`), and how big it is.
+pub fn rows(json: &str) -> (Vec<Rect>, Vec2) {
+    let v: serde_json::Value = serde_json::from_str(json).expect("the pieces' list");
+    let f = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+    let size = vec2(f(&v["size"][0]), f(&v["size"][1]));
+    (v["rows"].as_array().expect("the pieces").iter().map(|r| Rect::from_min_size(pos2(f(&r[0]) / size.x, f(&r[1]) / size.y), vec2(f(&r[2]) / size.x, f(&r[3]) / size.y))).collect(), size)
+}
+
+// ---------------------------------------------------------------------- what's a machine's own in all that
+
+/// Its look, in the parts all of them have.
+pub struct Look {
+    /// Its files, by name: "fx", "symbols", "numbers", "titles" and "signs" are what's looked for here.
+    pub file: fn(&str) -> Option<&'static [u8]>,
+    pub numbers: &'static str,
+    pub titles: &'static str,
+    pub signs: &'static str,
+    /// What its signs say, in the order they're in their picture: said by [`Kit::say`], they're drawn as those.
+    pub signed: &'static [&'static str],
+    /// Its brightest: what's won is lit in it.
+    pub gold: Color32,
+    /// Its darkest: what's asked and what's celebrated comes up over that.
+    pub night: Color32,
+    /// The light behind each celebration, from the least.
+    pub lights: [Color32; 5],
+    /// What there is over the cards, and what they ask.
+    pub sign: usize,
+    pub asks: &'static str,
+    /// What a bonus that was paid for and came to less is told by.
+    pub home: &'static str,
+}
+
+/// Where everything is.
+#[derive(Clone, Copy, Debug)]
+pub struct Lay {
+    pub area: Rect,
+    pub frame: Rect,
+    pub reels: Rect,
+    pub cell: Vec2,
+    pub rows: usize,
+    /// Where the pictures of whoever stands there go, if there's room for them.
+    pub him: Option<Rect>,
+    /// How big a dot of the frame's picture is.
+    pub k: f32,
+    /// Where what's been won is said.
+    pub sum: Pos2,
+    /// Where what's kept is seen.
+    pub meter: Rect,
+}
+
+/// Where things are in the frame's own picture, and in that of whoever stands beside it.
+pub struct Place {
+    pub frame: Vec2,
+    pub window: Rect,
+    pub cols: usize,
+    pub rows: usize,
+    pub sum: Pos2,
+    pub meter: Rect,
+    /// How big their picture is, how far down it they begin, how much of its width has to be seen, and how far it goes over the frame's edge.
+    pub him: Vec2,
+    pub top: f32,
+    pub face: f32,
+    pub lap: f32,
+    /// How much of the page's height they are.
+    pub tall: f32,
+    /// They stand to the left of it.
+    pub left: bool,
+}
+
+impl Lay {
+    pub fn of(area: Rect, s: &Place) -> Lay {
+        let (w, h) = (area.width(), area.height());
+        // As tall as there's room for, and no wider; what's left at the side is theirs. The frame gives way a little, if that's what it takes for all of their face to be there.
+        let most = (h * 0.99 / s.frame.y).min(w / s.frame.x);
+        let tall = h * s.tall * s.him.y / (s.him.y - s.top).max(1.0);
+        let wide = tall * s.him.x / s.him.y;
+        let whole = (w - wide * s.face) / s.frame.x;
+        let k = if whole >= most * 0.86 { most.min(whole) } else { most };
+        let frame = s.frame * k;
+        let him = w - frame.x > wide * 0.24;
+        let all = if him { frame.x + (wide * 0.78).min(w - frame.x) } else { frame.x };
+        let from = area.left() + ((w - all) / 2.0).max(0.0);
+        let x = if s.left && him { from + all - frame.x } else { from };
+        let frame = Rect::from_min_size(pos2(x, area.bottom() - frame.y), frame);
+        let on = |r: Rect| Rect::from_min_max(frame.min + r.min.to_vec2() * k, frame.min + r.max.to_vec2() * k);
+        let reels = on(s.window);
+        let him = him.then(|| {
+            let x = if s.left { reels.left() - s.lap * k + wide * 0.165 - wide } else { reels.right() + s.lap * k - wide * 0.165 };
+            Rect::from_min_size(pos2(x, area.bottom() - tall), vec2(wide, tall))
+        });
+        Lay { area, frame, reels, cell: vec2(reels.width() / s.cols as f32, reels.height() / s.rows as f32), rows: s.rows, him, k, sum: frame.min + s.sum.to_vec2() * k, meter: on(s.meter) }
+    }
+
+    pub fn at(&self, i: usize) -> Pos2 {
+        self.reels.min + vec2((i / self.rows) as f32 + 0.5, (i % self.rows) as f32 + 0.5) * self.cell
+    }
+
+    pub fn side(&self) -> f32 {
+        self.cell.y.min(self.cell.x)
+    }
+
+    /// All that's on the stage shakes together.
+    pub fn shaken(self, off: Vec2) -> Lay {
+        Lay { frame: self.frame.translate(off), reels: self.reels.translate(off), him: self.him.map(|r| r.translate(off * 0.6)), sum: self.sum + off, meter: self.meter.translate(off), ..self }
+    }
+}
+
+// ---------------------------------------------------------------------- what falls
+
+/// How fast things fall: rows a second, a second.
+const PULL: f32 = 62.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Cell {
+    pub sym: u8,
+    pub worth: u32,
+    /// It falls from so many rows over its place, from then on (the game's clock); and whether it's been heard to land.
+    pub from: f32,
+    pub at: f64,
+    pub landed: bool,
+    /// It's winning, since then; it was struck, then; it's falling out, since then; it isn't there.
+    pub lit: Option<f64>,
+    pub struck: Option<f64>,
+    pub out: Option<f64>,
+    pub gone: bool,
+}
+
+pub const NOTHING: Cell = Cell { sym: 0, worth: 0, from: 0.0, at: 0.0, landed: true, lit: None, struck: None, out: None, gone: true };
+
+impl Cell {
+    pub fn of(sym: u8) -> Cell {
+        Cell { sym, gone: false, ..NOTHING }
+    }
+
+    pub fn lands(&self) -> f64 {
+        self.at + (2.0 * self.from / PULL).sqrt() as f64
+    }
+
+    /// How far off its place it is, in rows, and how it's stretched by falling and squashed by landing. (`soft`: 1 for stone, more for jelly.)
+    pub fn off(&self, clock: f64, soft: f32) -> (f32, Vec2) {
+        if let Some(o) = self.out {
+            let t = (clock - o).max(0.0) as f32;
+            return (0.5 * PULL * t * t, vec2(1.0, 1.0));
+        }
+        let t = (clock - self.at) as f32;
+        let whole = (2.0 * self.from / PULL).sqrt();
+        if t <= 0.0 {
+            return (-self.from, Vec2::splat(1.0));
+        }
+        if t < whole {
+            let v = PULL * t * soft;
+            return (-(self.from - 0.5 * PULL * t * t), vec2(1.0 - 0.0025 * v, 1.0 + 0.0035 * v));
+        }
+        let u = t - whole;
+        let hard = (self.from / 5.0).clamp(0.25, 1.0);
+        let k = (-10.0 * u / soft.sqrt()).exp() * hard;
+        let s = 0.13 * soft * k * (17.0 * u).cos();
+        (-0.10 * k * (15.0 * u).sin().abs(), vec2(1.0 + s, 1.0 - s))
+    }
+}
+
+/// Columns of them.
+pub struct Board {
+    pub cols: usize,
+    pub rows: usize,
+    pub cells: Vec<Cell>,
+}
+
+/// What's just come to rest: the columns that are whole now, and each by itself.
+#[derive(Default)]
+pub struct Landed {
+    pub cols: Vec<usize>,
+    pub cells: Vec<usize>,
+}
+
+impl Board {
+    pub fn new(cols: usize, rows: usize, first: impl Fn(usize) -> u8) -> Board {
+        Board { cols, rows, cells: (0..cols * rows).map(|i| Cell::of(first(i))).collect() }
+    }
+
+    /// Puts a whole new grid over its places, column after column (`late`: how much later than that each column comes, in seconds). How long till it all lies there.
+    pub fn drops(&mut self, grid: &[u8], since: f64, late: impl Fn(usize) -> f64) -> f32 {
+        for c in 0..self.cols {
+            for r in 0..self.rows {
+                let i = c * self.rows + r;
+                let up = (self.rows - 1 - r) as f32;
+                self.cells[i] = Cell { sym: grid[i], from: self.rows as f32 + 0.3 + up * 0.32, at: since + late(c) + c as f64 * 0.062 + up as f64 * 0.010, landed: false, gone: false, ..NOTHING };
+            }
+        }
+        (self.cells.iter().map(|c| c.lands()).fold(0.0, f64::max) - since) as f32 + 0.09
+    }
+
+    /// What's left falls into the holes, and more comes in over it.
+    pub fn falls(&mut self, grid: &[u8], since: f64) -> f32 {
+        let (was, rows) = (self.cells.clone(), self.rows);
+        for c in 0..self.cols {
+            let mut low = rows;
+            for r in (0..rows).rev() {
+                let i = c * rows + r;
+                if !was[i].gone {
+                    low -= 1;
+                    let to = c * rows + low;
+                    self.cells[to] = Cell { sym: grid[to], from: (low - r) as f32, at: since + (rows - 1 - low) as f64 * 0.014, landed: low == r, lit: None, out: None, ..was[i] };
+                }
+            }
+            for r in 0..low {
+                let i = c * rows + r;
+                let up = (low - 1 - r) as f32;
+                self.cells[i] = Cell { sym: grid[i], from: low as f32 + 0.35 + up * 0.22, at: since + 0.05 + c as f64 * 0.018 + up as f64 * 0.012, landed: false, gone: false, ..NOTHING };
+            }
+        }
+        (self.cells.iter().map(|c| c.lands()).fold(0.0, f64::max) - since).max(0.0) as f32 + 0.07
+    }
+
+    /// All of it falls out, from the left.
+    pub fn leaves(&mut self, clock: f64) {
+        let rows = self.rows;
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            if !c.gone && c.out.is_none() {
+                c.out = Some(clock + (i / rows) as f64 * 0.026 + (rows - 1 - i % rows) as f64 * 0.012);
+                c.lit = None;
+            }
+        }
+    }
+
+    /// When the last of what's falling out is out of the way (as good as).
+    pub fn left_by(&self) -> f64 {
+        self.cells.iter().filter_map(|c| c.out).fold(0.0f64, f64::max) + 0.14
+    }
+
+    /// It's all back as it was: the round wasn't to be.
+    pub fn back(&mut self, clock: f64) {
+        for c in &mut self.cells {
+            if c.out.take().is_some() {
+                (c.from, c.at, c.landed) = (self.rows as f32 + 1.0, clock, false);
+            }
+        }
+    }
+
+    /// What's come to rest since this was last asked.
+    pub fn lands(&mut self, clock: f64) -> Landed {
+        let mut l = Landed::default();
+        for i in 0..self.cells.len() {
+            let c = self.cells[i];
+            if c.landed || c.gone || c.out.is_some() || clock < c.lands() {
+                continue;
+            }
+            self.cells[i].landed = true;
+            if i % self.rows == self.rows - 1 && c.from > 3.0 {
+                l.cols.push(i / self.rows);
+            }
+            l.cells.push(i);
+        }
+        l
+    }
+
+    /// Whether anything here is winning just now.
+    pub fn lit(&self) -> bool {
+        self.cells.iter().any(|c| c.lit.is_some() && !c.gone)
+    }
+}
+
+// ---------------------------------------------------------------------- what's won
+
+/// Which celebration a win of so many times the bet has (hundredths): 0 for none.
+pub fn party_level(x100: u64) -> usize {
+    crate::zeus::party_level(x100)
+}
+
+/// How long it's counted, by its level.
+const COUNTS: [f32; 6] = [1.1, 3.6, 5.2, 7.0, 9.5, 13.0];
+
+/// A win that's celebrated.
+pub struct Party {
+    /// Hundredths of the bet it goes up to.
+    to: u64,
+    since: f64,
+    long: f32,
+    /// It was cut short, or it's all counted: since then.
+    done: Option<f64>,
+    pub level: usize,
+}
+
+/// Something that flies from one place to another.
+pub struct Flight {
+    pub from: Pos2,
+    pub to: Pos2,
+    pub since: f64,
+    pub long: f32,
+    /// How high it goes over the straight way, in parts of a symbol.
+    pub arch: f32,
+    pub what: Flies,
+}
+
+#[derive(Clone, Copy)]
+pub enum Flies {
+    /// One of the symbols (of the sheet's sixteen), so big.
+    Symbol(usize, f32),
+    Light(Color32),
+    /// A number out of the numbers' picture: so many times.
+    Times(u32),
+}
+
+/// Words that come up over the reels, and go.
+pub struct Says {
+    text: String,
+    at: Pos2,
+    since: f64,
+    big: f32,
+    c: Color32,
+}
+
+/// One beat being shown.
+pub struct Doing<B> {
+    pub beat: B,
+    pub since: f64,
+    pub long: f32,
+    /// How far through what happens in it we are.
+    pub step: u32,
+}
+
+/// All that a machine has of what they have in common.
+pub struct Kit {
+    pub look: &'static Look,
+    pub art: Art,
+    pub fx: Fx,
+    pub glyphs: Glyphs,
+    titles: (Vec<Rect>, Vec2),
+    signs: (Vec<Rect>, Vec2),
+    pub actor: Actor,
+    /// The game's own clock (it goes faster when that's wanted), and the time it was last looked at.
+    pub clock: f64,
+    last: Option<f64>,
+    /// Every spin's quick.
+    pub quick: bool,
+    hurry: bool,
+    /// Chips a spin.
+    pub bet: u64,
+    /// What the machine keeps for me at that, as the house last said.
+    pub kept: u32,
+    /// Wins in a row, for the sounds that climb.
+    pub chain: usize,
+    /// What this spin's won by itself, and times what; and what the whole round's paid (hundredths of the bet).
+    pub won: u64,
+    pub mult: u32,
+    pub paid: u64,
+    /// The sum as it's shown: from what, to what, since when, for how long.
+    count: (u64, u64, f64, f32),
+    /// The cards are up, since then; and the one that was picked, then; and that, till the page has heard of it.
+    choice: Option<f64>,
+    picked: Option<(usize, f64)>,
+    told: Option<u8>,
+    party: Option<Party>,
+    /// What was paid for the bonus this time, in hundredths of the bet (0: it came by itself, or it's a spin).
+    cost: u64,
+    /// Whether what this round comes to has been celebrated.
+    partied: bool,
+    asked: bool,
+    pub flights: Vec<Flight>,
+    says: Vec<Says>,
+    /// What's just burst: its light, a moment longer than it (where, which, since when).
+    pub ghosts: Vec<(Pos2, usize, f64)>,
+    pub dark: f32,
+}
+
+impl Kit {
+    fn new(look: &'static Look, cast: &'static Cast) -> Kit {
+        Kit {
+            look,
+            art: Art::new(look.file),
+            fx: Fx::default(),
+            glyphs: Glyphs::read(look.numbers),
+            titles: rows(look.titles),
+            signs: rows(look.signs),
+            actor: Actor::new(cast),
+            clock: 0.0,
+            last: None,
+            quick: false,
+            hurry: false,
+            bet: 100,
+            kept: 0,
+            chain: 0,
+            won: 0,
+            mult: 0,
+            paid: 0,
+            count: (0, 0, 0.0, 0.1),
+            choice: None,
+            picked: None,
+            told: None,
+            party: None,
+            cost: 0,
+            partied: true,
+            asked: false,
+            flights: Vec::new(),
+            says: Vec::new(),
+            ghosts: Vec::new(),
+            dark: 0.0,
+        }
+    }
+
+    /// So many hundredths of the bet, in chips.
+    pub fn chips(&self, x100: u64) -> u64 {
+        ((x100 as u128 * self.bet as u128 + 50) / 100) as u64
+    }
+
+    pub fn pace(&self) -> f32 {
+        if self.hurry {
+            2.8
+        } else if self.quick {
+            1.8
+        } else {
+            1.0
+        }
+    }
+
+    /// Nothing's won yet in this spin.
+    pub fn fresh(&mut self) {
+        (self.won, self.mult, self.chain) = (0, 0, 0);
+        self.says.clear();
+        self.flights.clear();
+    }
+
+    pub fn say(&mut self, text: &str, at: Pos2, big: f32, c: Color32) {
+        self.says.push(Says { text: text.into(), at, since: self.clock, big, c });
+    }
+
+    /// The sum goes up to that, in so long.
+    pub fn counts(&mut self, to: u64, long: f32) {
+        self.count = (self.counted(), to, self.clock, long);
+    }
+
+    /// The sum is that, at once.
+    pub fn counts_from(&mut self, now: u64) {
+        self.count = (now, now, self.clock, 0.01);
+    }
+
+    /// What the sum says just now.
+    pub fn counted(&self) -> u64 {
+        let (a, b, since, long) = self.count;
+        let u = out(((self.clock - since) as f32 / long).clamp(0.0, 1.0));
+        if u >= 1.0 { b } else { (a as f64 + (b as f64 - a as f64) * u as f64) as u64 }
+    }
+
+    /// This spin's come to so much: it goes on what the round's paid.
+    pub fn banks(&mut self, x100: u64, long: f32) {
+        self.paid += x100;
+        self.won = 0;
+        self.counts(self.paid, long);
+    }
+
+    /// The cards come up: how it goes on is asked.
+    pub fn asks(&mut self) {
+        self.choice = Some(self.clock);
+    }
+
+    pub fn asking(&self) -> bool {
+        self.choice.is_some()
+    }
+
+    /// One's been picked, and it's had its moment.
+    pub fn answered(&self) -> bool {
+        self.picked.is_some_and(|(_, at)| self.clock - at > 0.55)
+    }
+
+    pub fn cards_down(&mut self) {
+        (self.choice, self.picked) = (None, None);
+    }
+
+    /// How big a win that is. Where the bonus was paid for, that's by what's left with its price off it.
+    fn level_of(&self, paid: u64) -> usize {
+        match self.cost {
+            0 => party_level(paid),
+            cost if paid <= cost => 0,
+            cost => party_level(paid - cost).max(1),
+        }
+    }
+
+    /// A round that's come to so much is celebrated, if it's worth it. (What a bonus that was paid for came to is said, whatever it was, and only that where it's no more than its price.)
+    fn party_of(&mut self, paid: u64, house: &mut dyn House) {
+        let level = self.level_of(paid);
+        if level > 0 || self.cost > 0 {
+            self.party = Some(Party { to: paid, since: self.clock, long: COUNTS[level], done: None, level });
+            house.sound(Sound { name: ["gather", "big1", "big2", "big3", "big4", "big5"][level], loud: 1.0, pan: 0.0, cents: 0 });
+        }
+    }
+
+    /// All that goes by itself, on to `now`.
+    fn ticks(&mut self, now: f64) -> f32 {
+        let dt = (now - self.last.unwrap_or(now)).clamp(0.0, 0.1) as f32;
+        self.last = Some(now);
+        self.clock += (dt * self.pace()) as f64;
+        self.fx.step(now);
+        let want = if self.choice.is_some() || self.party.is_some() { 1.0 } else { 0.0 };
+        self.dark += (want - self.dark) * (1.0 - (-7.0 * dt).exp());
+        if let Some(p) = &mut self.party {
+            if p.done.is_none() && (self.clock - p.since) as f32 >= p.long {
+                p.done = Some(self.clock);
+            }
+            if p.done.is_some_and(|d| self.clock - d > 2.4) {
+                self.party = None;
+            }
+        }
+        let clock = self.clock;
+        self.says.retain(|s| clock - s.since < 1.4);
+        self.ghosts.retain(|g| now - g.2 < 0.17);
+        self.flights.retain(|f| ((clock - f.since) as f32) < f.long);
+        dt
+    }
+
+    // ------------------------------------------------------------------ how that's drawn
+
+    /// A number out of its own numbers, with something dark under it.
+    pub fn number(&self, p: &Painter, text: &str, at: Pos2, high: f32, a: f32) {
+        let Some(n) = self.art.here("numbers", How::AsItIs) else { return };
+        self.glyphs.draw(p, &n, text, at + vec2(high * 0.05, high * 0.07), high * 1.03, ink(Color32::BLACK, 0.55 * a), |_| (1.0, Vec2::ZERO, 1.0));
+        self.glyphs.draw(p, &n, text, at, high, ink(Color32::WHITE, a), |_| (1.0, Vec2::ZERO, 1.0));
+    }
+
+    /// What flies, and the sum on its plate.
+    pub fn sum(&self, p: &Painter, lay: &Lay) {
+        let Some(fx) = self.art.here("fx", How::AsItIs) else { return };
+        let side = lay.side();
+        for f in &self.flights {
+            let u = over((self.clock - f.since) as f32, 0.0, f.long);
+            let e = u * u * (3.0 - 2.0 * u);
+            let mid = f.from + (f.to - f.from) * e + vec2(0.0, -side * f.arch * (u * std::f32::consts::PI).sin());
+            match f.what {
+                Flies::Symbol(i, big) => {
+                    if let Some(s) = self.art.here("symbols", How::AsItIs) {
+                        pic(p, fx.id(), uv(bit::SOFT), mid, Vec2::splat(side * big * 1.8), 0.0, light(self.look.gold, 0.35));
+                        pic(p, s.id(), sixteenth(i), mid, Vec2::splat(side * big * (1.0 - 0.3 * u)), 0.0, Color32::WHITE);
+                    }
+                }
+                Flies::Light(c) => {
+                    pic(p, fx.id(), uv(bit::SPARK), mid, Vec2::splat(side * 0.7), 0.0, light(c, 1.0));
+                    pic(p, fx.id(), uv(bit::SOFT), mid, Vec2::splat(side * 0.9), 0.0, light(c, 0.7 * (1.0 - u)));
+                }
+                Flies::Times(n) => self.number(p, &format!("{n}x"), mid, side * 0.62, 1.0),
+            }
+        }
+        let shown = self.chips(self.counted());
+        if shown == 0 {
+            return;
+        }
+        let (at, high) = (lay.sum, 128.0 * lay.k);
+        let text = commas(shown);
+        let more = (self.mult > 1 && self.won > 0).then(|| format!("{}x", self.mult));
+        let wide = self.glyphs.wide(&text, high) + more.as_ref().map_or(0.0, |m| self.glyphs.wide(m, high * 0.92) + high * 0.5);
+        let plate = Rect::from_center_size(at, vec2(wide + high * 1.3, high * 1.42));
+        let round = CornerRadius::same((plate.height() / 2.0).min(120.0) as u8);
+        p.rect_filled(plate, round, ink(self.look.night, 0.90));
+        p.rect_stroke(plate, round, Stroke::new((3.0 * lay.k).max(1.0), self.look.gold), StrokeKind::Inside);
+        // It jumps as it grows.
+        let t = (self.clock - self.count.2) as f32;
+        let jump = if self.count.1 > self.count.0 { 0.16 * (1.0 - over(t, 0.0, 0.28)) } else { 0.0 };
+        let Some(n) = self.art.here("numbers", How::AsItIs) else { return };
+        let x = at.x - more.as_ref().map_or(0.0, |m| (self.glyphs.wide(m, high * 0.92) + high * 0.5) / 2.0);
+        self.glyphs.draw(p, &n, &text, pos2(x, at.y), high * (1.0 + jump), Color32::WHITE, |_| (1.0, Vec2::ZERO, 1.0));
+        if let Some(m) = more {
+            let mx = at.x + wide / 2.0 - self.glyphs.wide(&m, high * 0.92) / 2.0;
+            self.glyphs.draw(p, &n, &m, pos2(mx, at.y), high * 0.92, mix(Color32::WHITE, self.look.lights[1], 0.25), |_| (1.0, Vec2::ZERO, 1.0));
+        }
+    }
+
+    /// Words that come up, and go.
+    pub fn words(&self, p: &Painter, lay: &Lay, house: &mut dyn House) {
+        for s in &self.says {
+            let t = (self.clock - s.since) as f32;
+            let big = back(over(t, 0.0, 0.22));
+            let sign = self.look.signed.iter().position(|x| *x == s.text);
+            let (stay, long) = if sign.is_some() { (0.85, 1.2) } else { (0.55, 0.95) };
+            let a = 1.0 - over(t, stay, long);
+            if a <= 0.0 {
+                continue;
+            }
+            if let Some(i) = sign {
+                self.sign(p, i, s.at, vec2(lay.reels.width() * 0.80, lay.reels.height() * 0.30), big * s.big.min(1.2), a);
+                continue;
+            }
+            let at = s.at - vec2(0.0, lay.side() * (0.25 * out(over(t, 0.0, 0.3)) + 0.5 * over(t, 0.45, long)));
+            let high = lay.side() * s.big * big;
+            if s.text.chars().all(|c| "0123456789,.x+KM".contains(c)) {
+                self.number(p, &s.text, at, high, a);
+            } else {
+                p.text(at, Align2::CENTER_CENTER, &s.text, house.font(high, true), ink(s.c, a));
+            }
+        }
+    }
+
+    /// One of its signs, as big as fits in `room`.
+    pub fn sign(&self, p: &Painter, i: usize, at: Pos2, room: Vec2, big: f32, a: f32) {
+        let (Some(fx), Some(signs), Some(r)) = (self.art.here("fx", How::AsItIs), self.art.here("signs", How::AsItIs), self.signs.0.get(i)) else { return };
+        let size = fits(r.size() * self.signs.1, room) * big;
+        pic(p, fx.id(), uv(bit::SOFT), at, size * vec2(1.5, 2.6), 0.0, ink(Color32::BLACK, 0.55 * a));
+        pic(p, signs.id(), *r, at, size, 0.0, ink(Color32::WHITE, a));
+    }
+
+    /// The celebration, over everything.
+    fn party_shows(&mut self, ui: &mut Ui, p: &Painter, area: Rect, now: f64, house: &mut dyn House, home: &mut dyn FnMut(&Kit, &Painter, Rect, f32, f32)) {
+        let Some(party) = &self.party else { return };
+        let (Some(fx), Some(titles)) = (self.art.here("fx", How::AsItIs), self.art.here("titles", How::AsItIs)) else { return };
+        let t = (self.clock - party.since) as f32;
+        let u = if party.done.is_some() { 1.0 } else { over(t, 0.0, party.long) };
+        // (Slow, then faster and faster, then it settles.)
+        let shown = (party.to as f64 * smooth(u.powf(1.35), 0.0, 1.0) as f64) as u64;
+        let level = if party.done.is_some() { party.level } else { self.level_of(shown).max(1).min(party.level) };
+        let a = self.dark * party.done.map_or(1.0, |d| 1.0 - over((self.clock - d) as f32, 2.0, 2.4));
+        p.rect_filled(area, 0.0, ink(self.look.night, 0.76 * a));
+        let c = area.center() - vec2(0.0, area.height() * 0.04);
+        let tint = self.look.lights[level.saturating_sub(1)];
+        let cheers = if level > 0 { 1.0 } else { 0.35 };
+        for (k, s, b) in [(1.0f32, 1.5f32, 0.50f32 * cheers), (-0.6, 1.1, 0.35 * cheers)] {
+            pic(p, fx.id(), uv(bit::RAYS), c, Vec2::splat(area.width().max(area.height()) * s), now as f32 * 0.22 * k, light(tint, b * a));
+        }
+        pic(p, fx.id(), uv(bit::SOFT), c, area.size() * vec2(1.0, 1.1), 0.0, light(tint, 0.30 * a));
+        self.coins(p, &fx, area, now, level, t, a);
+        let pop = back(over(t, 0.0, 0.35));
+        if level > 0 {
+            let r = self.titles.0[level - 1];
+            let size = fits(r.size() * self.titles.1, vec2(area.width() * 0.66, area.height() * 0.32));
+            let pulse = 1.0 + 0.015 * (now as f32 * 5.0).sin();
+            pic(p, titles.id(), r, c - vec2(0.0, area.height() * 0.15), size * pulse * pop, 0.0, ink(Color32::WHITE, a));
+        } else {
+            home(self, p, Rect::from_center_size(c - vec2(0.0, area.height() * 0.20), vec2(area.width() * 0.34, area.height() * 0.44) * pop.max(0.01)), now as f32, a);
+            let big = (area.height() * 0.050).min(area.width() * 0.045);
+            p.text(c + vec2(0.0, area.height() * 0.055), Align2::CENTER_CENTER, self.look.home, house.font(big, true), ink(Color32::from_rgb(240, 236, 250), a * over(t, 0.1, 0.4)));
+        }
+        let text = commas(self.chips(shown));
+        let high = (area.height() * 0.17).min(area.width() * 0.80 / (self.glyphs.wide(&commas(self.chips(party.to)), 1.0)).max(1.0));
+        let at = c + vec2(0.0, area.height() * 0.17);
+        let up = if party.done.is_some() { 1.0 } else { 1.0 + 0.02 * (now as f32 * 26.0).sin() };
+        self.number(p, &text, at, high * up, a);
+        let x = format!("{}x", if shown >= 10_000 { commas(shown / 100) } else { format!("{}.{}", shown / 100, shown % 100 / 10) });
+        self.number(p, &x, at + vec2(0.0, high * 0.92), high * 0.42, a);
+        if ui.interact(area, ui.id().with("stage-party"), Sense::click()).clicked() {
+            self.hurries();
+        }
+    }
+
+    /// It's all to go faster till this beat's over; a celebration's count is over, and then the celebration.
+    fn hurries(&mut self) {
+        match &mut self.party {
+            Some(p) if p.done.is_none() => p.done = Some(self.clock),
+            Some(_) => self.party = None,
+            None => self.hurry = true,
+        }
+    }
+
+    /// Coins going up from below, and down again.
+    fn coins(&self, p: &Painter, fx: &TextureHandle, area: Rect, now: f64, level: usize, t: f32, a: f32) {
+        let mut m = Mesh::with_texture(fx.id());
+        for i in 0..[0, 26, 44, 64, 90, 120][level] as u64 {
+            let every = 1.7 + 0.9 * hash(i, 60);
+            let at = t - hash(i, 61) * every;
+            if at < 0.0 {
+                continue;
+            }
+            let round = (at / every) as u64;
+            let u = at % every;
+            let side = if hash(i, 62) < 0.5 { 0.0 } else { 1.0 };
+            let x0 = area.left() + area.width() * side;
+            let vx = (0.18 + 0.62 * hash(i, 63 + round)) * area.width() * if side < 0.5 { 1.0 } else { -1.0 } * 0.62;
+            let vy = -(1.15 + 0.55 * hash(i, 64 + round)) * area.height();
+            let pos = pos2(x0 + vx * u, area.bottom() + 20.0 + vy * u + 0.5 * 1.55 * area.height() * u * u);
+            if pos.y > area.bottom() + 40.0 {
+                continue;
+            }
+            let big = area.height() * (0.030 + 0.022 * hash(i, 65));
+            // (It turns over as it goes: thin when it's on its edge, and it catches the light flat on.)
+            let spin = (now as f32 * (7.0 + 5.0 * hash(i, 66)) + i as f32).cos();
+            let size = vec2(big * spin.abs().max(0.14), big);
+            let turn = 0.5 * hash(i, 67) - 0.25;
+            quad(&mut m, uv(bit::DOT), pos, size * 1.12, turn, ink(Color32::from_rgb(150, 92, 20), a));
+            quad(&mut m, uv(bit::DOT), pos, size, turn, ink(mix(Color32::from_rgb(232, 168, 44), Color32::from_rgb(255, 238, 160), (spin.abs() - 0.6).max(0.0) * 2.0), a));
+            quad(&mut m, uv(bit::HOOP), pos, size * 0.94, turn, ink(Color32::from_rgb(190, 126, 30), 0.8 * a));
+        }
+        if !m.is_empty() {
+            p.add(Shape::mesh(m));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- the two put together
+
+/// What's a machine's own.
+pub trait Scene: Sized + 'static {
+    type Beat: Clone + 'static;
+    const LOOK: Look;
+    /// Whoever stands there, and all they do.
+    const CAST: Cast;
+    fn new() -> Self;
+    /// Its part of a round's beats.
+    fn beats(b: Beats) -> Vec<Self::Beat>;
+    fn lays(&self, area: Rect) -> Lay;
+    /// Its pictures are asked for, all of them at once, whichever come first: whether they're all there.
+    fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool;
+    /// A round's been asked for: what's on the reels goes, and what's left of a bonus. (`spun`: it begins with a spin.)
+    fn leaves(&mut self, k: &mut Kit, spun: bool, house: &mut dyn House);
+    /// The house said no.
+    fn stays(&mut self, k: &mut Kit);
+    /// The next beat begins (`next`: those after it). How long it takes (for ever: [`goes_on`](Scene::goes_on) says when it's over).
+    fn begins(&mut self, k: &mut Kit, beat: &Self::Beat, next: &VecDeque<Self::Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32;
+    /// Goes on with what's being shown. Whether it's over. (`more`: what comes after it is here.)
+    fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Self::Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool;
+    /// What goes by itself.
+    fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House);
+    /// All of it, back to front, but what's won and what's asked. (`off`: how far it's shaken.)
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64, house: &mut dyn House);
+    /// What's on one of the cards that ask: in `r`, at a scale of `s`, `hot` as it's pointed at, so much of it there.
+    #[allow(clippy::too_many_arguments)]
+    fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House);
+    /// Whoever comes home with less than was paid, in `r`.
+    fn home(&self, k: &Kit, p: &Painter, r: Rect, now: f32, a: f32);
+    /// The bonus is on.
+    fn seated(&self) -> bool;
+    fn music(&self) -> &'static str;
+    /// The picture that goes with one of its ways to play: which of the sheet's sixteen.
+    fn badge(&self, way: u8) -> usize;
+    /// What there is to say with nothing going on.
+    fn quips(&self) -> &'static [&'static str];
+}
+
+pub struct Show<S: Scene> {
+    pub kit: Kit,
+    pub scene: S,
+    beats: VecDeque<S::Beat>,
+    doing: Option<Doing<S::Beat>>,
+}
+
+impl<S: Scene> Default for Show<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S: Scene> Show<S> {
+    pub fn new() -> Show<S> {
+        Show { kit: Kit::new(const { &S::LOOK }, const { &S::CAST }), scene: S::new(), beats: VecDeque::new(), doing: None }
+    }
+
+    /// (For the lab, which has beats of its own.)
+    pub fn told(&mut self, beats: impl IntoIterator<Item = S::Beat>) {
+        (self.kit.asked, self.kit.partied) = (false, false);
+        self.beats.extend(beats);
+    }
+
+    fn begins(&mut self, spun: bool, cost: u64, house: &mut dyn House) {
+        let k = &mut self.kit;
+        k.asked = true;
+        k.fresh();
+        (k.paid, k.cost, k.party, k.partied) = (0, cost, None, true);
+        k.counts_from(0);
+        k.cards_down();
+        k.told = None;
+        self.scene.leaves(k, spun, house);
+    }
+
+    fn picks(&mut self, way: usize, house: &mut dyn House) {
+        let k = &mut self.kit;
+        (k.picked, k.told, k.asked) = (Some((way, k.clock)), Some(way as u8), true);
+        house.sound(Sound { name: "pick", loud: 1.0, pan: 0.0, cents: way as i32 * 200 });
+    }
+
+    /// Goes on to `now`: the beats, and all that's moving.
+    fn steps(&mut self, now: f64, lay: &Lay, house: &mut dyn House) {
+        let dt = self.kit.ticks(now);
+        self.kit.actor.steps(now);
+        self.scene.steps(&mut self.kit, dt, now, lay, house);
+        // (Several may be over between one frame and the next.)
+        for _ in 0..8 {
+            if let Some(mut d) = self.doing.take() {
+                if !self.scene.goes_on(&mut self.kit, &mut d, !self.beats.is_empty(), now, lay, house) {
+                    self.doing = Some(d);
+                    break;
+                }
+                self.kit.hurry = false;
+            }
+            let Some(beat) = self.beats.pop_front() else { break };
+            let since = self.kit.clock;
+            let long = self.scene.begins(&mut self.kit, &beat, &self.beats, now, lay, house);
+            self.doing = Some(Doing { beat, since, long, step: 0 });
+        }
+        if self.doing.is_none() && self.beats.is_empty() && !self.kit.asked && !self.kit.partied {
+            self.kit.partied = true;
+            self.kit.party_of(self.kit.paid, house);
+        }
+    }
+
+    /// The cards that ask how it goes on.
+    fn cards(&mut self, ui: &mut Ui, p: &Painter, area: Rect, now: f64, house: &mut dyn House) {
+        let k = &self.kit;
+        let Some(since) = k.choice else { return };
+        let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
+        let t = (k.clock - since) as f32;
+        p.rect_filled(area, 0.0, ink(k.look.night, 0.82 * k.dark));
+        k.sign(p, k.look.sign, pos2(area.center().x, area.top() + area.height() * 0.105), vec2(area.width() * 0.62, area.height() * 0.15), back(over(t, 0.0, 0.3)), 1.0);
+        let s = (area.width() / 1500.0).min(area.height() / 860.0);
+        p.text(pos2(area.center().x, area.top() + area.height() * 0.205), Align2::CENTER_CENTER, k.look.asks, house.font(24.0 * s.max(0.55), false), ink(Color32::from_rgb(232, 228, 246), over(t, 0.15, 0.4)));
+        let gap = 34.0 * s;
+        let card = vec2(((area.width() * 0.90 - 2.0 * gap) / 3.0).min(400.0 * s), area.height() * 0.70);
+        let left = area.center().x - (card.x * 3.0 + gap * 2.0) / 2.0;
+        let mut pressed = None;
+        for i in 0..3 {
+            let up = back(over(t, 0.12 + 0.09 * i as f32, 0.46 + 0.09 * i as f32));
+            let mid = pos2(left + card.x / 2.0 + i as f32 * (card.x + gap), area.top() + area.height() * 0.605 + (1.0 - up) * area.height() * 0.5);
+            let r = Rect::from_center_size(mid, card);
+            let resp = ui.interact(r, ui.id().with(("stage-way", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let mut hot = ui.ctx().animate_bool_with_time(ui.id().with(("stage-way-hot", i)), resp.hovered() && k.picked.is_none(), 0.12);
+            let (mut big, mut a) = (1.0 + 0.03 * hot, 1.0);
+            if let Some((way, at)) = k.picked {
+                let u = over((k.clock - at) as f32, 0.0, 0.5);
+                if way == i { (big, hot) = (1.0 + 0.10 * back(u), 1.0) } else { a = 1.0 - out(u) }
+            }
+            if a > 0.02 {
+                let r = Rect::from_center_size(mid, card * big);
+                let round = CornerRadius::same((26.0 * s) as u8);
+                let glow = k.look.lights[[1, 2, 4][i]];
+                pic(p, fx.id(), uv(bit::SOFT), r.center(), r.size() * vec2(1.7, 1.45), 0.0, light(glow, (0.24 + 0.34 * hot) * a));
+                p.rect_filled(r, round, ink(mix(k.look.night, Color32::WHITE, 0.08), 0.97 * a));
+                p.rect_stroke(r, round, Stroke::new((2.5 + 2.0 * hot) * s.max(0.6), ink(mix(k.look.gold, Color32::WHITE, 0.4 * hot), a)), StrokeKind::Inside);
+                pic(p, fx.id(), uv(bit::RAYS), pos2(r.center().x, r.top() + r.height() * 0.335), Vec2::splat(r.width() * 1.5), now as f32 * 0.12, light(glow, 0.20 * a));
+                self.scene.card(k, p, r, i, s, hot, a, now, house);
+            }
+            if resp.clicked() && t > 0.35 && k.picked.is_none() {
+                pressed = Some(i);
+            }
+        }
+        if let Some(i) = pressed {
+            self.picks(i, house);
+        }
+    }
+}
+
+/// A line on a card, about its middle: how far down (a fraction of it), how big, how it's coloured.
+pub fn line(p: &Painter, r: Rect, y: f32, text: &str, size: f32, bold: bool, c: Color32, house: &dyn House) {
+    p.text(pos2(r.center().x, r.top() + r.height() * y), Align2::CENTER_CENTER, text, house.font(size, bold), c);
+}
+
+impl<S: Scene> Game for Show<S> {
+    fn is(&self) -> Is {
+        let k = &self.kit;
+        if k.choice.is_some() && k.picked.is_none() {
+            Is::Asks
+        } else if k.asked || self.doing.is_some() || !self.beats.is_empty() || k.party.is_some() || !k.partied {
+            Is::Going
+        } else {
+            Is::Still
+        }
+    }
+
+    fn spins(&mut self, house: &mut dyn House) {
+        self.begins(true, 0, house);
+    }
+
+    fn buys(&mut self, cost: u64, house: &mut dyn House) {
+        self.begins(false, cost, house);
+    }
+
+    fn refused(&mut self) {
+        // (What I said hasn't been heard: it's asked again.)
+        if self.kit.picked.take().is_some() {
+            self.kit.told = None;
+        }
+        self.kit.asked = false;
+        self.scene.stays(&mut self.kit);
+    }
+
+    fn comes(&mut self, beats: Beats) {
+        self.told(S::beats(beats));
+    }
+
+    fn picks(&mut self, way: usize, house: &mut dyn House) {
+        if self.is() == Is::Asks {
+            Show::picks(self, way, house);
+        }
+    }
+
+    fn said(&mut self) -> Option<u8> {
+        self.kit.told.take()
+    }
+
+    fn hurries(&mut self) {
+        self.kit.hurries();
+    }
+
+    fn sets(&mut self, bet: u64, kept: u32, quick: bool) {
+        (self.kit.bet, self.kit.quick) = (bet, quick);
+        if self.is() == Is::Still {
+            self.kit.kept = kept;
+        }
+    }
+
+    fn paid(&self) -> u64 {
+        self.kit.paid + self.kit.won
+    }
+
+    fn seated(&self) -> bool {
+        self.scene.seated()
+    }
+
+    fn show(&mut self, ui: &mut Ui, area: Rect, now: f64, house: &mut dyn House) -> bool {
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+        p.rect_filled(area, 0.0, S::LOOK.night);
+        let lay = self.scene.lays(area);
+        // (All asked for at once, whichever come first.)
+        let dots = ctx.pixels_per_point();
+        let own = self.scene.pics(&mut self.kit, &ctx, &lay);
+        let a = &mut self.kit.art;
+        let words = ((lay.reels.width() * dots) as u32).clamp(500, 1508);
+        let all = [a.pic(&ctx, "fx", How::AsItIs, 0), a.pic(&ctx, "numbers", How::AsItIs, 0), a.pic(&ctx, "titles", How::AsItIs, words), a.pic(&ctx, "signs", How::AsItIs, words)];
+        if !own || all.iter().any(Option::is_none) {
+            self.kit.last = Some(now);
+            return false;
+        }
+        self.steps(now, &lay, house);
+        self.kit.actor.films(&ctx, now, house);
+        let off = self.kit.fx.off(now);
+        let lay = lay.shaken(off);
+        self.scene.draws(&mut self.kit, &p, &lay, off, now, house);
+        let fx = all[0].as_ref().unwrap().id();
+        self.kit.fx.draw(&p, fx, Layer::Over, now);
+        self.kit.sum(&p, &lay);
+        self.kit.words(&p, &lay, house);
+        self.kit.fx.draw_flash(&p, area, now);
+        self.cards(ui, &p, area, now, house);
+        let scene = &self.scene;
+        self.kit.party_shows(ui, &p, area, now, house, &mut |k, p, r, t, a| scene.home(k, p, r, t, a));
+        true
+    }
+
+    fn music(&self) -> &'static str {
+        self.scene.music()
+    }
+
+    fn accent(&self) -> Color32 {
+        S::LOOK.lights[1]
+    }
+
+    fn symbol(&mut self, ctx: &Context, cell: usize, dots: u32) -> Option<(egui::TextureId, Rect)> {
+        let t = self.kit.art.pic(ctx, "symbols", How::AsItIs, (dots * 4).clamp(256, 2048))?;
+        Some((t.id(), sixteenth(cell)))
+    }
+
+    fn badge(&mut self, ctx: &Context, way: u8, dots: u32) -> Option<(egui::TextureId, Rect)> {
+        let cell = self.scene.badge(way);
+        self.symbol(ctx, cell, dots)
+    }
+
+    fn quip(&self, now: f64) -> &'static str {
+        let all = self.scene.quips();
+        all[(now / 9.0) as usize % all.len()]
+    }
+}

@@ -6,7 +6,8 @@
 //! longer to set up than the whole of one lasts.
 //!
 //! What's asked for is which of its pictures is up. A thread of the reel's own makes it, and sleeps till another's wanted: whoever's drawing never waits for it, and
-//! has it for the next frame.
+//! has it for the next frame. Any of them may be next (0.18: whoever stands beside a slot is one film, and goes about in it): it's made from the last one before it that's
+//! whole by itself.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -126,6 +127,7 @@ fn run(film: &'static [u8], track: &Track, desk: &Desk) {
         }
     };
     let (mut next, mut made) = (0usize, None);
+    let whole: Vec<usize> = track.pieces.iter().enumerate().filter(|(_, p)| p.key).map(|(i, _)| i).collect();
     loop {
         let (want, room) = {
             let mut on = desk.on.lock();
@@ -138,9 +140,10 @@ fn run(film: &'static [u8], track: &Track, desk: &Desk) {
             (on.want.unwrap_or(0), on.spare.take())
         };
         let to = (want % n) as usize;
-        // (Its first picture's whole in itself: gone round, or back, it's from there on again.)
-        if to < next {
-            next = 0;
+        // (The nearest that's whole in itself, unless it's further back than where it's got to: gone round, or back, or far on, it's from there on again.)
+        let near = whole[whole.partition_point(|k| *k <= to) - 1];
+        if to < next || near > next {
+            next = near;
         }
         let mut got: Option<Picture> = None;
         let from = track.pieces[to].when;

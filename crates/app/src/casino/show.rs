@@ -42,23 +42,46 @@ struct Here {
     music: Option<&'static str>,
 }
 
-struct Moves(Reel);
+struct Moves {
+    reel: Reel,
+    /// Since when a picture of it's been waited for, and how long they've been in coming: for the log of a development build (`PYR_DEV_TIMES`).
+    #[cfg(debug_assertions)]
+    waits: (Option<Instant>, u64, Vec<f32>),
+}
 
 impl Film for Moves {
     fn size(&self) -> [usize; 2] {
-        self.0.size()
+        self.reel.size()
     }
     fn pictures(&self) -> u64 {
-        self.0.pictures()
+        self.reel.pictures()
     }
     fn rate(&self) -> f64 {
-        self.0.pictures() as f64 / self.0.long().max(0.001)
+        self.reel.pictures() as f64 / self.reel.long().max(0.001)
     }
     fn want(&mut self, n: u64) {
-        self.0.want(n);
+        self.reel.want(n);
+        #[cfg(debug_assertions)]
+        if n != self.waits.1 {
+            self.waits.1 = n;
+            self.waits.0.get_or_insert_with(Instant::now);
+        }
     }
     fn take(&mut self, show: &mut dyn FnMut(&[u8])) -> Option<u64> {
-        self.0.take(|b| show(b))
+        let made = self.reel.take(|b| show(b));
+        // (How long the newest picture that's wanted has been behind: a hitch is one that took long.)
+        #[cfg(debug_assertions)]
+        if made == Some(self.waits.1)
+            && let Some(since) = self.waits.0.take()
+        {
+            self.waits.2.push(since.elapsed().as_secs_f32() * 1000.0);
+            if self.waits.2.len() == 600 {
+                let mut all = std::mem::take(&mut self.waits.2);
+                all.sort_by(f32::total_cmp);
+                tracing::info!("reel: 600 pictures, each there {:.1} ms after it was wanted (median), {:.1} (99 of 100), {:.1} at the most; {} took over 34", all[300], all[594], all[599], all.iter().filter(|w| **w > 34.0).count());
+            }
+        }
+        made
     }
 }
 
@@ -67,7 +90,7 @@ fn heard_in_a_film(what: impl FnOnce() -> String) {
     #[cfg(debug_assertions)]
     if let Ok(dir) = std::env::var("PYR_DEV_FILM") {
         use std::io::Write as _;
-        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let ms = crate::dev_film::now_ms() as u64;
         if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(std::path::Path::new(&dir).join("heard.txt")) {
             let _ = writeln!(f, "{ms} {}", what());
         }
@@ -87,7 +110,11 @@ impl Here {
 impl House for Here {
     fn film(&mut self, name: &'static str) -> Option<Box<dyn Film>> {
         match Reel::open(stage::film(self.machine, name)?) {
-            Ok(r) => Some(Box::new(Moves(r))),
+            Ok(reel) => Some(Box::new(Moves {
+                reel,
+                #[cfg(debug_assertions)]
+                waits: (None, u64::MAX, Vec::new()),
+            })),
             Err(e) => {
                 tracing::warn!("{name} can't be shown: {}", e.words());
                 None
@@ -113,6 +140,11 @@ impl House for Here {
     fn font(&self, size: f32, bold: bool) -> FontId {
         if bold { theme::bold_font(size) } else { theme::font(size) }
     }
+}
+
+/// Whether the older machine of that name (its pictures') was made anew, and that one's here.
+pub(super) fn made_anew(s: &ServerView, id: &str) -> bool {
+    here(s).any(|(_, m)| m.was == Some(id))
 }
 
 /// What the page has.
@@ -207,7 +239,7 @@ impl ShowUi {
             // (One from before: it's taken up where it was left.)
             self.bet = open.bet.bet;
             on.sets(self.bet, open.bet.kept, self.quick);
-            on.buys(&mut self.here);
+            on.buys(open.bet.bought(), &mut self.here);
         }
         self.told = Some((open.nonce, parts.len()));
         parts.into_iter().skip(had).for_each(|p| on.comes(p));
@@ -289,7 +321,7 @@ impl PyrApp {
         let u = &mut c.show;
         let Some(on) = u.on.as_mut() else { return };
         on.sets(u.bet, bet.kept, u.quick);
-        if way.spins { on.spins(&mut u.here) } else { on.buys(&mut u.here) }
+        if way.spins { on.spins(&mut u.here) } else { on.buys(way.price, &mut u.here) }
         (u.waiting, u.ends, u.paid, u.next_at, u.buys, u.sure) = (Some(Instant::now()), false, 0, None, None, None);
         u.turn.1 = 13.0;
         c.end_celebration();

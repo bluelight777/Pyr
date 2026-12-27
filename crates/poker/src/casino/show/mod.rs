@@ -4,6 +4,9 @@
 //! Each part has a seed of its own, made from the round's ([`part_seed`]): the house gives it as the part's played, so the player's Pyr plays it too and shows it beat by
 //! beat; the parts to come can't be told from it, and the round's own seed, which all of them follow from, is shown when it's over, as every round's is.
 
+pub mod candy;
+#[cfg(test)]
+mod lab;
 pub mod zeus;
 
 use serde::{Deserialize, Serialize};
@@ -45,6 +48,10 @@ pub struct Machine {
     pub wild: u8,
     /// How it's played: a spin first, always.
     pub plays: &'static [Play],
+    /// What a round with its bonus in it is called ("... on Don't Anger Zeus").
+    pub bonus: &'static str,
+    /// The older machine that was made anew as this one (by its pictures' name), if any was: where this is, that isn't listed.
+    pub was: Option<&'static str>,
 }
 
 /// A way to play a round.
@@ -60,14 +67,28 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 1] = [Machine {
-    id: "zeus",
-    name: "Don't Anger Zeus",
-    pitch: "Every win makes Zeus angrier, and an angry Zeus throws multipliers.",
-    most: zeus::RULES.most / 100,
-    wild: 4,
-    plays: &zeus::PLAYS,
-}];
+pub const MACHINES: [Machine; 2] = [
+    Machine {
+        id: "zeus",
+        name: "Don't Anger Zeus",
+        pitch: "Every win makes Zeus angrier, and an angry Zeus throws multipliers.",
+        most: zeus::RULES.most / 100,
+        wild: 4,
+        plays: &zeus::PLAYS,
+        bonus: "the goat in his seat",
+        was: None,
+    },
+    Machine {
+        id: "candy",
+        name: "Candy Quake",
+        pitch: "Every burst heats the ground under it, and hot ground multiplies whatever bursts there next.",
+        most: candy::RULES.most / 100,
+        wild: 5,
+        plays: &candy::PLAYS,
+        bonus: "a trip down the mine",
+        was: Some("sugar"),
+    },
+];
 
 pub fn machine(n: u8) -> Option<&'static Machine> {
     MACHINES.get(n.checked_sub(FIRST)? as usize)
@@ -101,6 +122,11 @@ impl Bet {
         Ok(())
     }
 
+    /// What's paid for it where nothing's spun, in hundredths of the bet (0: it's a spin).
+    pub fn bought(&self) -> u64 {
+        machine(self.machine).and_then(|m| m.plays.get(self.play as usize)).filter(|p| !p.spins).map_or(0, |p| p.price)
+    }
+
     pub fn total(&self) -> u64 {
         machine(self.machine).and_then(|m| m.plays.get(self.play as usize)).map_or(u64::MAX, |p| super::feature::cost(self.bet, p.price))
     }
@@ -122,11 +148,41 @@ pub struct Stand {
     pub kept: u32,
 }
 
-/// What happens in a part of a round, as its machine tells it.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Beats {
-    Zeus(Vec<zeus::Beat>),
+/// All that's a machine's own: its number (from [`FIRST`]), its beats, and its part of a round.
+macro_rules! machines {
+    ($($n:literal $kind:ident $own:ident),* $(,)?) => {
+        /// What happens in a part of a round, as its machine tells it.
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum Beats {
+            $($kind(Vec<$own::Beat>),)*
+            /// There's no such machine.
+            Nothing,
+        }
+
+        /// A part of a round, played and not told: its first (`next`: none), or the next, from how it stood and what's been said.
+        fn plays(b: &Bet, seed: &[u8; 32], next: Option<(Stand, u8)>) -> Stand {
+            let mut s = Stream::new(*seed);
+            match b.machine.checked_sub(FIRST) {
+                $(Some($n) => $own::part(b, next, &mut s, &mut Silent),)*
+                _ => Stand::default(),
+            }
+        }
+
+        /// The same, and all that happens in it.
+        pub fn part(b: &Bet, seed: &[u8; 32], next: Option<(Stand, u8)>) -> (Stand, Beats) {
+            let mut s = Stream::new(*seed);
+            match b.machine.checked_sub(FIRST) {
+                $(Some($n) => {
+                    let mut tape = Vec::new();
+                    let stand = $own::part(b, next, &mut s, &mut tape);
+                    (stand, Beats::$kind(tape))
+                })*
+                _ => (Stand::default(), Beats::Nothing),
+            }
+        }
+    };
 }
+machines!(0 Zeus zeus, 1 Candy candy);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {
@@ -137,30 +193,15 @@ pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// A part of a round, played: its first (`said` nothing), or the next, from how it stood and what's been said.
-fn plays(b: &Bet, seed: &[u8; 32], next: Option<(Stand, u8)>, zeus: &mut impl Tape<zeus::Beat>) -> Stand {
-    let mut s = Stream::new(*seed);
-    match b.machine {
-        _ => zeus::part(b, next, &mut s, zeus),
-    }
-}
-
-/// The same, and all that happens in it.
-pub fn part(b: &Bet, seed: &[u8; 32], next: Option<(Stand, u8)>) -> (Stand, Beats) {
-    let mut tape = Vec::new();
-    let s = plays(b, seed, next, &mut tape);
-    (s, Beats::Zeus(tape))
-}
-
 /// A round as far as it goes with what's been said (all that's been said has to have been asked).
 pub fn round(b: &Bet, seed: &[u8; 32], said: &[u8]) -> Result<Stand, String> {
     b.check()?;
-    let mut s = plays(b, &part_seed(seed, 0), None, &mut Silent);
+    let mut s = plays(b, &part_seed(seed, 0), None);
     for (i, w) in said.iter().enumerate() {
         if *w >= s.asks {
             return Err("that isn't one of the ways to go on".into());
         }
-        s = plays(b, &part_seed(seed, i as u32 + 1), Some((s, *w)), &mut Silent);
+        s = plays(b, &part_seed(seed, i as u32 + 1), Some((s, *w)));
     }
     Ok(s)
 }
@@ -191,13 +232,8 @@ impl Outcome {
     }
 
     pub fn headline(&self) -> String {
-        let name = machine(self.bet.machine).map_or("the slots", |m| m.name);
-        let bonus = !self.said.is_empty();
-        match (self.bet.machine, bonus) {
-            (FIRST, true) => format!("the goat in his seat on {name}"),
-            (_, true) => format!("the bonus on {name}"),
-            _ => format!("a spin on {name}"),
-        }
+        let (name, bonus) = machine(self.bet.machine).map_or(("the slots", "the bonus"), |m| (m.name, m.bonus));
+        format!("{} on {name}", if self.said.is_empty() { "a spin" } else { bonus })
     }
 }
 
@@ -277,9 +313,10 @@ mod tests {
     #[test]
     fn a_round_is_the_same_told_or_not() {
         let mut asked = 0;
-        for n in 0..3_000u64 {
-            let play = (n % 4) as u8 % machine(FIRST).unwrap().plays.len() as u8;
-            let b = Bet { machine: FIRST, bet: 100, play, kept: (n % 290) as u32 };
+        for n in 0..3_000 * MACHINES.len() as u64 {
+            let (which, n) = ((n % MACHINES.len() as u64) as u8, n / MACHINES.len() as u64);
+            let play = (n % 4) as u8 % MACHINES[which as usize].plays.len() as u8;
+            let b = Bet { machine: FIRST + which, bet: 100, play, kept: (n % 290) as u32 };
             let (house, me) = (seed(n), seed(n + 1_000_000));
             let all = super::super::round_seed(&house, &me, super::super::Game::Reels, n);
             let mut said = Vec::new();
@@ -303,7 +340,24 @@ mod tests {
                 said.push((n % s.asks as u64) as u8);
             }
         }
-        assert!(asked > 1_000, "{asked}");
+        assert!(asked > 1_000 * MACHINES.len(), "{asked}");
+    }
+
+    /// Every machine there is has beats of its own, and what's said of it fits where it's said.
+    #[test]
+    fn every_machine_plays_by_itself() {
+        for (i, m) in MACHINES.iter().enumerate() {
+            let b = Bet { machine: FIRST + i as u8, bet: 100, play: 0, kept: 0 };
+            let (_, beats) = part(&b, &seed(i as u64), None);
+            let kind = format!("{beats:?}");
+            assert!(kind.to_lowercase().starts_with(m.id), "{}: {}", m.id, &kind[..20]);
+            assert!(m.plays[0].spins && m.plays[0].price == 100, "{}", m.name);
+            assert!(m.pitch.len() <= 100 && m.pitch.ends_with('.') && (1..=5).contains(&m.wild) && m.most >= 1_000, "{}", m.name);
+            assert!(MACHINES.iter().filter(|x| x.id == m.id || x.name == m.name).count() == 1);
+            let won = Outcome { bet: b, said: vec![0], paid: 5, keeps: 0 }.headline();
+            assert_eq!(won, format!("{} on {}", m.bonus, m.name));
+        }
+        assert_eq!(part(&Bet { machine: 200, bet: 100, play: 0, kept: 0 }, &seed(1), None), (Stand::default(), Beats::Nothing));
     }
 
     #[test]

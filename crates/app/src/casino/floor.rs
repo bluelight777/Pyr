@@ -77,6 +77,7 @@ pub(super) fn lettering(art: &str) -> (&'static [&'static str], &'static str, &'
         "tile-sevens" => (&["PYR", "SEVENS"], "barlow-black", PYR),
         "tile-dragon" => (&["EMBER", "DRAGON"], "anton", PYR),
         "tile-zeus" => (&["DON'T ANGER", "ZEUS"], "anton", PYR),
+        "tile-candy" => (&["CANDY", "QUAKE"], "squada", PYR),
         "reels-scoville-tile" => (&["SCOVILLE", "SLOTS"], "anton", CHIMBITA),
         "reels-deepsea-tile" => (&["DEEP SEA", "TREASURE"], "bebas", CHIMBITA),
         "reels-cosmic-tile" => (&["COSMIC", "JACKPOT"], "barlow-black", CHIMBITA),
@@ -143,7 +144,7 @@ impl PyrApp {
         slots.push(game_card(Game::Slots, "tile-sevens", vec![("JACKPOT", col::EMBER)]));
         if reel_row {
             slots.push(game_card(Game::Dragon, "tile-dragon", if v13 { vec![("JACKPOTS", col::EMBER), ("BONUS BUY", NEW)] } else { vec![("JACKPOTS", col::EMBER), ("NEW", NEW)] }));
-            for (m, th) in THEMES.iter().enumerate() {
+            for (m, th) in THEMES.iter().enumerate().filter(|(_, th)| !super::show::made_anew(s, th.id)) {
                 let mut badges = Vec::new();
                 if remastered {
                     // Its feature and its reach (0.13.28's).
@@ -404,6 +405,7 @@ pub(super) fn poster(art: &str) -> &'static str {
         "tile-sevens" => "poster-sevens",
         "tile-dragon" => "poster-dragon",
         "tile-zeus" => "poster-zeus",
+        "tile-candy" => "poster-candy",
         "reels-scoville-tile" => "poster-scoville",
         "reels-deepsea-tile" => "poster-deepsea",
         "reels-cosmic-tile" => "poster-cosmic",

@@ -1819,6 +1819,8 @@ impl eframe::App for PyrApp {
         if pyr_proto::env_set("DEV_KEEP_MOUSE") {
             raw_input.events.retain(|e| !matches!(e, egui::Event::PointerGone));
         }
+        #[cfg(debug_assertions)]
+        crate::dev_film::ticks(raw_input);
         // (0.16.29) What ends a middle-click scroll ends that, and does nothing else.
         self.ui.glide.hear(ctx.cumulative_pass_nr(), raw_input);
     }

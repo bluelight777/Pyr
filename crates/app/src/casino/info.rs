@@ -101,37 +101,94 @@ fn focus(id: &str) -> f32 {
     }
 }
 
-/// One of the slots made anew (0.18).
-fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
+/// What's a machine's own in what's said of the slots made anew.
+struct Own {
+    tags: [&'static str; 2],
+    how: Vec<String>,
+    pays_head: &'static str,
+    /// Its symbols that pay: what each is called, and what so many of them pay, the fewest first (hundredths of the bet).
+    pays: Vec<(&'static str, [u32; 3])>,
+    counts: [&'static str; 3],
+    /// And those that do something else.
+    specials: Vec<(usize, &'static str, String)>,
+}
+
+fn zeus_own() -> Own {
     use pyr_poker::casino::show::zeus as z;
-    let key = pyr_poker::casino::reels_key(machine);
-    let of = |x100: u32| super::times(x100 as u64);
-    let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };
     const NAMES: [&str; z::KINDS] = ["His crown", "His helmet", "Medusa's shield", "The lyre", "The golden apple", "The wine", "The grapes", "The wreath", "The evil eye"];
+    let of = |x100: u32| super::times(x100 as u64);
     let [polite, feet, crown] = z::RULES.seats;
     let seat = |s: (u32, u32, u32, u32), how: &str| format!("{how}: {} spins{}", s.0, if s.2 > 0 { format!(", {}× on the pile already", s.2) } else { ", the pile empty".into() });
+    Own {
+        tags: ["Pays anywhere", "Tumbles"],
+        how: vec![
+            "Six columns of five. Eight or more of a kind pay, wherever they lie. They burst, what's over them falls, more comes in, and it goes on for as long as that wins again.".into(),
+            format!("Every burst makes Zeus angrier. The angrier he is, the more lightning he throws, and whatever it hits becomes a multiplier, from {}× to {}×. When the spin's over, all of them together multiply everything it won. At his angriest he loses it: he blasts the whole board, and all of it falls anew.", z::VALUES[0], chips_text(z::VALUES[z::VALUES.len() - 1] as u64)),
+            format!("Four of his thrones and you're in his seat. How your goat sits there is up to you. {}. {}. {}. Every multiplier goes on the pile, the pile multiplies every win, and it never goes back down. Each way is worth the same.", seat(polite, "Politely"), seat(feet, "Feet up"), seat(crown, "Wearing his crown")),
+            format!("Thrones that weren't enough aren't lost: he remembers every one, and once there are {}, the seat's yours. Each bet has a count of its own.", z::RULES.grudge),
+        ],
+        pays_head: "So many of a kind, anywhere, pay times the bet",
+        pays: (0..z::KINDS).map(|i| (NAMES[i], z::PAYS[i])).collect(),
+        counts: ["12+", "10", "8"],
+        specials: vec![
+            (z::THRONE as usize, "His throne", format!("Four, five or six anywhere put you in his seat, and pay {}, {} or {} times the bet.", of(z::THRONES_PAY[0]), of(z::THRONES_PAY[1]), of(z::THRONES_PAY[2]))),
+            (10, "His lightning", "What a bolt hits becomes a multiplier: blue, purple, red and gold, from small to huge.".into()),
+        ],
+    }
+}
+
+fn candy_own() -> Own {
+    use pyr_poker::casino::show::candy as c;
+    const NAMES: [&str; c::KINDS] = ["The ruby", "The heart", "The star", "The bear", "The swirl", "The beans", "The orange slice"];
+    let ladder: Vec<String> = c::LADDER.iter().filter(|x| **x > 0).map(|x| format!("{x}×")).collect();
+    let (full, tiles, how) = c::RULES.jar;
+    let hot = c::tiles_hot(&c::RULES, 3);
+    let way = |w: usize, name: &str| {
+        let (spins, _, how) = c::RULES.ways[w];
+        format!("{name}: {spins} spins, about {} tiles {}", hot[w], if c::times(how) > 0 { format!("at {}× already", c::times(how)) } else { "cracked already".into() })
+    };
+    Own {
+        tags: ["Clusters", "Hot ground"],
+        how: vec![
+            "Seven columns of seven. Five or more of a kind that touch burst, what's over them falls, more comes in, and it goes on for as long as that wins again.".into(),
+            format!("The ground remembers. Where something bursts, the tile under it cracks. Where something bursts on a cracked tile it's worth {} from then on, then {} and at last {}. What bursts pays times all the tiles under it, added up. And a tile that gets to {}× quakes, and cracks the four beside it.", ladder[0], ladder[1..ladder.len() - 1].join(", "), ladder[ladder.len() - 1], c::times(c::QUAKES)),
+            format!("Every sweet that bursts drops into the jar, and stays there. At {full} it tips over, and the next spin begins with {tiles} tiles at {}×. Each bet has a jar of its own.", c::times(how)),
+            format!("Three gumball machines open the mine. Down there the ground stays hot from the first spin to the last. How you go down is up to you. {}. {}. {}. Each way is worth the same.", way(0, "Take the stairs"), way(1, "Take the cart"), way(2, "Jump")),
+            "Now and then, when nothing's won, the miner loses his patience and hits the ground, and then something is. He always does on the last spin down there, if it needs him.".into(),
+        ],
+        pays_head: "So many of a kind that touch pay times the bet",
+        pays: (0..c::KINDS).map(|i| (NAMES[i], [c::PAYS[i][0], c::PAYS[i][5], c::PAYS[i][10]])).collect(),
+        counts: ["15+", "10", "5"],
+        specials: vec![
+            (c::MACHINE as usize, "The gumball machine", format!("Three anywhere open the mine, and every one more makes its ground hotter. Three down there are {} spins more.", c::RULES.again)),
+            (10, "Hot ground", "What it's worth is on the tile, and it multiplies whatever bursts there.".into()),
+        ],
+    }
+}
+
+/// One of the slots made anew (0.18).
+fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
+    let key = pyr_poker::casino::reels_key(machine);
+    let own = match m.id {
+        "candy" => candy_own(),
+        _ => zeus_own(),
+    };
+    let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };
+    let mut paragraphs = own.how;
+    paragraphs.push(format!("Other ways to play: {}. Each pays back what a spin does.", m.plays.iter().skip(1).map(|w| format!("{} ({})", w.name, super::times(w.price))).collect::<Vec<_>>().join(", ")));
+    paragraphs.push("It pays back 99% of what's bet over a long run, however it's played: worked out by playing it billions of times. What comes of a round is decided by the house's secret seed and yours before anything moves; nothing's steered as it goes.".into());
     About {
         name: m.name,
         cover: super::floor::poster(&format!("tile-{}", m.id)).into(),
         focus: 0.5,
         by: "Pyr Originals",
-        tags: vec![rtp_tag(&key).unwrap_or_default(), "Slots".into(), "Pays anywhere".into(), "Tumbles".into(), format!("Up to {}×", chips_text(m.most)), "Bonus buy".into(), "Provably fair".into(), "Only on Pyr".into()],
+        tags: vec![rtp_tag(&key).unwrap_or_default(), "Slots".into(), own.tags[0].into(), own.tags[1].into(), format!("Up to {}×", chips_text(m.most)), "Bonus buy".into(), "Provably fair".into(), "Only on Pyr".into()],
         key,
-        paragraphs: vec![
-            "Six columns of five. Eight or more of a kind pay, wherever they lie. They burst, what's over them falls, more comes in, and it goes on for as long as that wins again.".into(),
-            format!("Every burst makes Zeus angrier. The angrier he is, the more lightning he throws, and whatever it hits becomes a multiplier, from {}× to {}×. When the spin's over, all of them together multiply everything it won. At his angriest he loses it: he blasts the whole board, and all of it falls anew.", z::VALUES[0], chips_text(z::VALUES[z::VALUES.len() - 1] as u64)),
-            format!("Four of his thrones and you're in his seat. How your goat sits there is up to you. {}. {}. {}. Every multiplier goes on the pile, the pile multiplies every win, and it never goes back down. Each way is worth the same.", seat(polite, "Politely"), seat(feet, "Feet up"), seat(crown, "Wearing his crown")),
-            format!("Thrones that weren't enough aren't lost: he remembers every one, and once there are {}, the seat's yours. Each bet has a count of its own.", z::RULES.grudge),
-            format!("Other ways to play: {}. Each pays back what a spin does.", m.plays.iter().skip(1).map(|w| format!("{} ({})", w.name, super::times(w.price))).collect::<Vec<_>>().join(", ")),
-            "It pays back 99% of what's bet over a long run, however it's played: worked out by playing it billions of times. What comes of a round is decided by the house's secret seed and yours before anything moves; nothing's steered as it goes.".into(),
-        ],
-        pays_head: "So many of a kind, anywhere, pay times the bet".into(),
-        pays: (0..z::KINDS).map(|i| PayRow { pays: [0, 1, 2].map(|k| of(z::PAYS[i][k])), ..row(i, NAMES[i]) }).collect(),
-        counts: ["12+", "10", "8"],
-        specials: vec![
-            (row(z::THRONE as usize, "His throne"), format!("Four, five or six anywhere put you in his seat, and pay {}, {} or {} times the bet.", of(z::THRONES_PAY[0]), of(z::THRONES_PAY[1]), of(z::THRONES_PAY[2]))),
-            (row(10, "His lightning"), "What a bolt hits becomes a multiplier: blue, purple, red and gold, from small to huge.".into()),
-        ],
+        paragraphs,
+        pays_head: own.pays_head.into(),
+        pays: own.pays.into_iter().enumerate().map(|(i, (name, pays))| PayRow { pays: pays.map(|p| super::times(p as u64)), ..row(i, name) }).collect(),
+        counts: own.counts,
+        specials: own.specials.into_iter().map(|(cell, name, what)| (row(cell, name), what)).collect(),
         challenges: vec!["casino_first", "big_win", "whale"],
         accent: col::GOLD,
     }

@@ -3,11 +3,15 @@
 //!   lab film <out.mp4> <wide> <high> <dots a point> <films' folder> <what happens…>
 //!   lab stills <folder> <wide> <high> <dots a point> <films' folder> <what happens…>
 //!
+//! `LAB_ON=candy`: which machine (Zeus, if it isn't said).
+//!
 //! What happens, one after another, each once the one before it is over:
-//!   spin:any | none | win | chain:<n> | bolt | mult:<n> | fit | storm | tease | seat | party:<level> [:<seed to look from>]
-//!   way:<0-2>      how the goat sits, once it's asked
+//!   spin:any | none | win | chain:<n> | tease | party:<level> [:<seed to look from>]
+//!        and on Zeus  bolt | mult:<n> | fit | storm | seat;  on Candy Quake  quake:<n> | times:<n> | strike | mine
+//!   buy[:<which>]    the bonus, paid for
+//!   way:<0-2>[:less | :more]      how it goes on, once it's asked (and that it comes to less than was paid, or more)
 //!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
-//!   bet:<chips>   grudge:<n>   quick   hurry   mouse:<x>,<y>
+//!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>
 //!
 //! The sounds go to <out>.txt, each with its time, for the track to be mixed from.
 
@@ -17,8 +21,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::zeus::{self as rules, Beat, RULES};
-use pyr_stage::zeus::Zeus;
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, zeus};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -35,6 +38,8 @@ impl Draw for Quick {
 /// A film as Pyr plays it: H.264, the colours over how much of them there is.
 struct H264 {
     units: Vec<Vec<u8>>,
+    /// Those that are whole by themselves.
+    whole: Vec<usize>,
     dec: openh264::decoder::Decoder,
     next: usize,
     size: [usize; 2],
@@ -48,15 +53,19 @@ impl H264 {
         let mut units: Vec<Vec<u8>> = Vec::new();
         // (One picture is all its units up to the next picture's first.)
         let mut now: Vec<u8> = Vec::new();
+        let mut whole = Vec::new();
         for n in openh264::nal_units(&all) {
             let at = if n[2] == 1 { 3 } else { 4 };
             let kind = n[at] & 31;
             now.extend_from_slice(n);
+            if kind == 5 {
+                whole.push(units.len());
+            }
             if kind == 1 || kind == 5 {
                 units.push(std::mem::take(&mut now));
             }
         }
-        let mut f = H264 { units, dec: openh264::decoder::Decoder::new().ok()?, next: 0, size: [0, 0], made: None, want: None };
+        let mut f = H264 { units, whole, dec: openh264::decoder::Decoder::new().ok()?, next: 0, size: [0, 0], made: None, want: None };
         f.make(0);
         Some(f)
     }
@@ -64,9 +73,10 @@ impl H264 {
     fn make(&mut self, n: u64) {
         use openh264::formats::YUVSource;
         let i = (n % self.units.len() as u64) as usize;
-        if i < self.next {
+        let near = self.whole[self.whole.partition_point(|k| *k <= i) - 1];
+        if i < self.next || near > self.next {
             self.dec = openh264::decoder::Decoder::new().unwrap();
-            self.next = 0;
+            self.next = near;
         }
         while self.next <= i {
             let last = self.next == i;
@@ -166,41 +176,104 @@ fn fonts(ctx: &egui::Context) {
     ctx.set_fonts(f);
 }
 
-/// A round of the kind that's asked for, looked for from `seed` on: its beats, and the source of numbers as it left it (his seat goes on from there).
-fn look_for(what: &str, seed: u64, grudge: u32) -> (Vec<Beat>, u64, u32) {
+/// A round of the kind that's asked for, or of what goes on from it, as the lab needs it.
+struct Round {
+    beats: Beats,
+    /// The source of numbers as it was left (what comes after goes on from there), what the bonus hangs on, and what's kept.
+    numbers: u64,
+    with: u32,
+    kept: u32,
+    /// Hundredths of the bet.
+    paid: u64,
+}
+
+/// `what`: a kind, what that hangs on, and a seed to look from.
+fn look_for(on: &str, what: &str, seed: u64, kept: u32) -> Round {
     let mut parts = what.split(':');
     let kind = parts.next().unwrap_or("any");
     let n: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
     let from: u64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(seed);
     for s in from..from + 40_000_000 {
         let mut d = Quick(s.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let mut tape: Vec<Beat> = Vec::new();
-        let r = rules::play(&RULES, grudge, false, &mut d, &mut tape);
-        let bursts = tape.iter().filter(|b| matches!(b, Beat::Burst { .. })).count() as u32;
-        let bolts = tape.iter().filter(|b| matches!(b, Beat::Bolts { .. })).count() as u32;
-        let mult = tape.iter().find_map(|b| if let Beat::Over { won, mult, .. } = b { (*won > 0).then_some(*mult) } else { None }).unwrap_or(0);
-        let fit = tape.iter().any(|b| matches!(b, Beat::Fit { .. }));
-        let storm = tape.iter().any(|b| matches!(b, Beat::Storm { .. }));
-        let thrones = tape.iter().find_map(|b| if let Beat::Drop { grid } = b { Some(grid.iter().filter(|x| **x == rules::THRONE).count() as u32) } else { None }).unwrap_or(0);
-        let ok = match kind {
-            "none" => bursts == 0 && !fit && thrones < 2,
-            "win" => bursts == 1 && bolts == 0 && !fit,
-            "chain" => bursts == n && !fit && !r.seat,
-            "bolt" => bursts <= 2 && bolts == 1 && !fit && !r.seat,
-            "mult" => mult >= n && !fit && !r.seat,
-            "fit" => fit && !r.seat,
-            "storm" => storm && !r.seat,
-            "tease" => thrones == 3 && bursts == 0 && !fit,
-            "seat" => r.seat && thrones >= 4 && bursts <= 1,
-            "party" => pyr_stage::zeus::party_level(r.paid) as u32 == n && !r.seat,
-            _ => true,
-        };
-        if ok {
+        let r = if on == "candy" { of_candy(kind, n, kept, &mut d) } else { of_zeus(kind, n, kept, &mut d) };
+        if let Some(r) = r {
             println!("{what}: seed {s}, pays {:.2} times the bet", r.paid as f64 / 100.0);
-            return (tape, d.0, r.thrones);
+            return r;
         }
     }
     panic!("no {what} to be found");
+}
+
+fn of_zeus(kind: &str, n: u32, grudge: u32, d: &mut Quick) -> Option<Round> {
+    use zeus::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let r = zeus::play(&zeus::RULES, grudge, false, d, &mut tape);
+    let bursts = tape.iter().filter(|b| matches!(b, Beat::Burst { .. })).count() as u32;
+    let bolts = tape.iter().filter(|b| matches!(b, Beat::Bolts { .. })).count() as u32;
+    let mult = tape.iter().find_map(|b| if let Beat::Over { won, mult, .. } = b { (*won > 0).then_some(*mult) } else { None }).unwrap_or(0);
+    let fit = tape.iter().any(|b| matches!(b, Beat::Fit { .. }));
+    let storm = tape.iter().any(|b| matches!(b, Beat::Storm { .. }));
+    let thrones = tape.iter().find_map(|b| if let Beat::Drop { grid } = b { Some(grid.iter().filter(|x| **x == zeus::THRONE).count() as u32) } else { None }).unwrap_or(0);
+    let ok = match kind {
+        "none" => bursts == 0 && !fit && thrones < 2,
+        "win" => bursts == 1 && bolts == 0 && !fit,
+        "chain" => bursts == n && !fit && !r.seat,
+        "bolt" => bursts <= 2 && bolts == 1 && !fit && !r.seat,
+        "mult" => mult >= n && !fit && !r.seat,
+        "fit" => fit && !r.seat,
+        "storm" => storm && !r.seat,
+        "tease" => thrones == 3 && bursts == 0 && !fit,
+        "seat" => r.seat && thrones >= 4 && bursts <= 1,
+        "party" => pyr_stage::zeus::party_level(r.paid) as u32 == n && !r.seat,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Zeus(tape), numbers: d.0, with: r.thrones, kept: 0, paid: r.paid })
+}
+
+fn of_candy(kind: &str, n: u32, jar: u32, d: &mut Quick) -> Option<Round> {
+    use candy::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let r = candy::play(&candy::RULES, jar, false, d, &mut tape);
+    let bursts = tape.iter().filter(|b| matches!(b, Beat::Burst { .. })).count() as u32;
+    let quakes = tape.iter().map(|b| if let Beat::Burst { quakes, .. } = b { quakes.len() as u32 } else { 0 }).sum::<u32>();
+    let times = tape.iter().flat_map(|b| if let Beat::Burst { wins, .. } = b { wins.iter().map(|w| w.times).collect() } else { Vec::new() }).max().unwrap_or(0);
+    let struck = tape.iter().any(|b| matches!(b, Beat::Strike { .. }));
+    let machines = tape.iter().find_map(|b| if let Beat::Fresh { grid } = b { Some(grid.iter().filter(|x| **x == candy::MACHINE).count() as u32) } else { None }).unwrap_or(0);
+    let shut = r.machines < 3;
+    let ok = match kind {
+        "none" => bursts == 0 && !struck && machines < 2,
+        "win" => bursts == 1 && !struck && shut && quakes == 0,
+        "chain" => bursts == n && !struck && shut,
+        "quake" => quakes >= n.max(1) && !struck && shut,
+        "times" => times >= n && !struck && shut,
+        "strike" => struck && shut,
+        "tease" => machines == 2 && bursts == 0 && !struck,
+        "mine" => machines >= 3 && bursts <= 1,
+        "party" => pyr_stage::kit::party_level(r.paid) as u32 == n && shut,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Candy(tape), numbers: d.0, with: r.machines, kept: r.jar, paid: r.paid })
+}
+
+/// The bonus, paid for: as it asks.
+fn bought(on: &str, which: usize) -> (Beats, u32, u64) {
+    if on == "candy" {
+        let with = [3, 99][which.min(1)];
+        return (Beats::Candy(vec![candy::Beat::Mine { hot: candy::tiles_hot(&candy::RULES, with) }]), with, candy::PLAYS[2 + which.min(1)].price);
+    }
+    (Beats::Zeus(vec![zeus::Beat::Seat { piles: zeus::piles(&zeus::RULES, 4) }]), 4, 5_000)
+}
+
+/// How it goes on, `way`, from what it's paid before: its beats, and what it's paid with that.
+fn goes_on(on: &str, way: usize, with: u32, paid: u64, d: &mut Quick) -> (Beats, u64) {
+    if on == "candy" {
+        let mut tape = Vec::new();
+        let paid = candy::down(&candy::RULES, way, with, paid, d, &mut tape);
+        return (Beats::Candy(tape), paid);
+    }
+    let mut tape = Vec::new();
+    let paid = zeus::sit(&zeus::RULES, way, with, paid, d, &mut tape);
+    (Beats::Zeus(tape), paid)
 }
 
 fn main() {
@@ -234,7 +307,10 @@ fn main() {
     ctx.set_pixels_per_point(dots);
     fonts(&ctx);
     let mut lab = Lab { films, heard: Vec::new(), now: 0.0 };
-    let mut game = Zeus::new();
+    let on = std::env::var("LAB_ON").unwrap_or_else(|_| "zeus".into());
+    let which = MACHINES.iter().position(|m| m.id == on).expect("such a machine") as u8;
+    let mut game = pyr_stage::open(FIRST + which).expect("its stage");
+    let (mut bet, mut kept, mut quick) = (100u64, 0u32, false);
     let mut pipe = (mode == "film").then(|| {
         Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{w}x{h}"), "-r", "60", "-i", "-", "-vf", "scale=out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", &out])
@@ -248,7 +324,8 @@ fn main() {
     let mut after: Option<f64> = None;
     let mut numbers = 0u64;
     let mut seed = 1u64;
-    let mut thrones = 4;
+    let mut with = 4;
+    let mut price = 0u64;
     let mut mouse = Pos2::new(-100.0, -100.0);
     let mut slowest = 0.0f64;
     let mut shot: Option<String> = None;
@@ -262,10 +339,10 @@ fn main() {
                 let (c, rest) = cmd.split_once(':').unwrap_or((cmd.as_str(), ""));
                 let free = game.is() == Is::Still || after.is_some_and(|x| t >= x);
                 match c {
-                    "bet" => game.bet = rest.parse().unwrap(),
-                    "grudge" => game.grudge = rest.parse().unwrap(),
-                    "quick" => game.quick = true,
-                    "slow" => game.quick = false,
+                    "bet" => bet = rest.parse().unwrap(),
+                    "kept" => kept = rest.parse().unwrap(),
+                    "quick" => quick = true,
+                    "slow" => quick = false,
                     "hurry" => game.hurries(),
                     "mouse" => {
                         let (x, y) = rest.split_once(',').unwrap();
@@ -279,20 +356,36 @@ fn main() {
                     }
                     "shot" => shot = Some(rest.into()),
                     "spin" if free => {
-                        let (beats, left, t4) = look_for(rest, seed, game.grudge);
-                        (numbers, seed, thrones) = (left, seed + 1_000_003, t4);
+                        let r = look_for(&on, rest, seed, kept);
+                        game.sets(bet, kept, quick);
+                        (numbers, seed, with, kept) = (r.numbers, seed + 1_000_003, r.with, r.kept);
                         game.spins(&mut lab);
+                        game.comes(r.beats);
+                        after = None;
+                    }
+                    "buy" if free => {
+                        let (beats, w, p) = bought(&on, rest.parse().unwrap_or(0));
+                        (with, price) = (w, p);
+                        game.sets(bet, kept, quick);
+                        game.buys(price, &mut lab);
                         game.comes(beats);
                         after = None;
                     }
                     "way" if game.is() == Is::Asks => {
-                        let way: usize = rest.parse().unwrap();
-                        game.sits(way, &mut lab);
-                        let mut d = Quick(numbers);
-                        let mut tape = Vec::new();
-                        let paid = rules::sit(&RULES, way, thrones, game.paid, &mut d, &mut tape);
-                        println!("the goat sits ({way}): {:.2} times the bet", paid as f64 / 100.0);
-                        game.comes(tape);
+                        let (way, what) = rest.split_once(':').unwrap_or((rest, ""));
+                        let way: usize = way.parse().unwrap();
+                        game.picks(way, &mut lab);
+                        let _ = game.said();
+                        let (mut beats, mut paid) = (Beats::Nothing, 0);
+                        for n in 0..100_000u64 {
+                            let mut d = Quick(numbers.wrapping_add(n.wrapping_mul(0x9e37_79b9_7f4a_7c15)));
+                            (beats, paid) = goes_on(&on, way, with, game.paid(), &mut d);
+                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, _ => true } {
+                                break;
+                            }
+                        }
+                        println!("the bonus ({way}): {:.2} times the bet", paid as f64 / 100.0);
+                        game.comes(beats);
                         after = None;
                     }
                     _ => break,
@@ -342,7 +435,7 @@ fn main() {
         }
         if !began {
             began = true;
-            lab.heard.push((0.0, "music:calm 1 0 0".into()));
+            lab.heard.push((0.0, format!("music:{} 1 0 0", game.music())));
         }
         if frame > 5 {
             slowest = slowest.max(cpu);

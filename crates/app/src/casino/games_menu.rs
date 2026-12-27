@@ -120,7 +120,7 @@ fn columns(s: &ServerView) -> [(Chapter, Vec<Entry>); 4] {
     slots.push(entry(Game::Slots, "tile-sevens", Some(("JACKPOT", col::EMBER))));
     if reel_row {
         slots.push(entry(Game::Dragon, "tile-dragon", None));
-        for (m, th) in THEMES.iter().enumerate() {
+        for (m, th) in THEMES.iter().enumerate().filter(|(_, th)| !super::show::made_anew(s, th.id)) {
             let focus = if th.id == "goldrush" { 0.3 } else { 0.5 };
             slots.push(Entry { name: th.name, art: format!("reels-{}-tile", th.id), focus, sub: "Play now", pill: None, opens: Opens::Machine(m as u8) });
         }

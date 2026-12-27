@@ -6,15 +6,16 @@ mod draw;
 
 use std::collections::VecDeque;
 
-use egui::{Color32, Pos2, Rect, TextureHandle, Vec2, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
 use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, Grid, ORB, Places, ROWS, THRONE};
 
+use crate::actor::{Act, Actor, Cast, Mood};
 use crate::art::Art;
 use crate::brush::out;
 use crate::fx::{Bit, Fx, Layer, bit};
 use crate::num::{Glyphs, commas};
-use crate::{Film, House, Is, Sound};
+use crate::{House, Is, Sound};
 
 /// The game's files, by name (the pictures; its films and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
@@ -38,12 +39,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
 /// Its films.
 pub fn film(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "idle1" => include_bytes!("../assets/zeus/films/idle1.mp4"),
-        "idle2" => include_bytes!("../assets/zeus/films/idle2.mp4"),
-        "idle3" => include_bytes!("../assets/zeus/films/idle3.mp4"),
-        "throw1" => include_bytes!("../assets/zeus/films/throw1.mp4"),
-        "throw2" => include_bytes!("../assets/zeus/films/throw2.mp4"),
-        "throw3" => include_bytes!("../assets/zeus/films/throw3.mp4"),
+        "him" => include_bytes!("../assets/zeus/him.mp4"),
         _ => return None,
     })
 }
@@ -213,101 +209,31 @@ struct Doing {
     step: u32,
 }
 
-/// Which way he's in, by how angry he is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mood {
-    Calm,
-    Annoyed,
-    Furious,
-}
-
-impl Mood {
-    fn of(level: u8) -> Mood {
-        match level {
-            0..=1 => Mood::Calm,
-            2..=3 => Mood::Annoyed,
-            _ => Mood::Furious,
-        }
-    }
-
-    /// The film of him standing there, and of him throwing.
-    fn films(self) -> (&'static str, &'static str) {
-        match self {
-            Mood::Calm => ("idle1", "throw1"),
-            Mood::Annoyed => ("idle2", "throw2"),
-            Mood::Furious => ("idle3", "throw3"),
-        }
-    }
-
-    /// When he lets go in the film of it, in seconds, and where his hand is then (a fraction of the picture).
-    fn lets_go(self) -> (f32, Vec2) {
-        match self {
-            Mood::Calm => (1.34, vec2(0.17, 0.36)),
-            Mood::Annoyed => (1.15, vec2(0.10, 0.54)),
-            Mood::Furious => (1.17, vec2(0.07, 0.62)),
-        }
+/// Which of his moods he's in, by how angry he is.
+fn mood_of(level: u8) -> usize {
+    match level {
+        0..=1 => 0,
+        2..=3 => 1,
+        _ => 2,
     }
 }
+const FURIOUS: usize = 2;
 
-/// One of his films, and the last picture of it that's been made.
-struct Clip {
-    film: Box<dyn Film>,
-    tex: Option<TextureHandle>,
-    shown: Option<u64>,
-}
+/// All he does: he stands there, calm, annoyed and furious; he throws; and he goes over from the one into the other.
+static CAST: Cast = Cast {
+    film: "him",
+    pieces: include_str!("../assets/zeus/him.json"),
+    moods: &[
+        Mood { stands: "stands1", into: &[None, Some("1to2"), None], sways: 0.0 },
+        Mood { stands: "stands2", into: &[Some("2to1"), None, Some("2to3")], sways: 0.0 },
+        Mood { stands: "stands3", into: &[Some("3to1"), None, None], sways: 0.0 },
+    ],
+    acts: &[Act(&[("throws1", 33), ("throws2", 34), ("throws3", 35)])],
+};
+const THROWS: usize = 0;
 
-/// Him.
-struct Actor {
-    clips: Vec<(&'static str, Option<Clip>)>,
-    mood: Mood,
-    /// The film that's on, since when, how fast, and whether it's of a throw.
-    on: &'static str,
-    since: f64,
-    speed: f32,
-    throwing: bool,
-    /// The one before it, going out since then.
-    was: Option<(&'static str, f64)>,
-}
-
-impl Actor {
-    fn new() -> Actor {
-        Actor { clips: Vec::new(), mood: Mood::Calm, on: "idle1", since: 0.0, speed: 1.0, throwing: false, was: None }
-    }
-
-    fn goes(&mut self, to: &'static str, now: f64, speed: f32, throwing: bool) {
-        if self.on == to && !throwing {
-            return;
-        }
-        self.was = Some((self.on, now));
-        (self.on, self.since, self.speed, self.throwing) = (to, now, speed, throwing);
-    }
-
-    fn feels(&mut self, mood: Mood, now: f64) {
-        if self.mood != mood {
-            self.mood = mood;
-            if !self.throwing {
-                self.goes(mood.films().0, now, 1.0, false);
-            }
-        }
-    }
-
-    /// Winds up, to let go `after` from now.
-    fn throws(&mut self, now: f64, after: f32) {
-        let (at, _) = self.mood.lets_go();
-        let speed = (at / after.max(0.25)).clamp(1.0, 3.4);
-        self.goes(self.mood.films().1, now, speed, true);
-    }
-
-    /// How long till he lets go (0: he has).
-    fn left(&self, now: f64) -> f32 {
-        if !self.throwing { 0.0 } else { ((self.throw_of().lets_go().0 / self.speed) - (now - self.since) as f32).max(0.0) }
-    }
-
-    /// The mood he was in as this throw began: it's that one's film.
-    fn throw_of(&self) -> Mood {
-        [Mood::Calm, Mood::Annoyed, Mood::Furious].into_iter().find(|m| m.films().1 == self.on).unwrap_or(self.mood)
-    }
-}
+/// Where his hand is as he lets go, in each mood (a fraction of the picture).
+const HANDS: [Vec2; 3] = [Vec2 { x: 0.17, y: 0.36 }, Vec2 { x: 0.10, y: 0.54 }, Vec2 { x: 0.07, y: 0.62 }];
 
 /// How the bonus stands.
 #[derive(Clone, Copy, Debug, Default)]
@@ -452,6 +378,10 @@ pub struct Zeus {
     pub grudge: u32,
     grudge_at: f64,
     party: Option<Party>,
+    /// What was paid for his seat this time, in hundredths of the bet (0: it came by itself, or it's a spin).
+    cost: u64,
+    /// How the goat sat, the last time it did.
+    sat: usize,
     /// Whether what this round comes to has been celebrated.
     partied: bool,
     flights: Vec<Flight>,
@@ -472,6 +402,19 @@ fn places(at: Places) -> impl Iterator<Item = usize> {
     (0..CELLS).filter(move |i| at & (1 << i) != 0)
 }
 
+/// How long it takes for the holes these leave to be filled: as [`Zeus::falls`] has it.
+fn settles(gone: Places) -> f32 {
+    let mut long = 0.0f32;
+    for c in 0..COLS {
+        let low = (0..ROWS).filter(|r| gone & (1 << (c * ROWS + r)) != 0).count();
+        for r in 0..low {
+            let up = (low - 1 - r) as f32;
+            long = long.max(0.05 + c as f32 * 0.018 + up * 0.012 + (2.0 * (low as f32 + 0.35 + up * 0.22) / PULL).sqrt());
+        }
+    }
+    long + 0.07
+}
+
 /// Which celebration a win of so many times the bet has (hundredths): 0 for none.
 pub fn party_level(x100: u64) -> usize {
     match x100 {
@@ -485,7 +428,7 @@ pub fn party_level(x100: u64) -> usize {
 }
 
 /// How long it's counted, by its level.
-const COUNTS: [f32; 6] = [0.0, 3.6, 5.2, 7.0, 9.5, 13.0];
+const COUNTS: [f32; 6] = [1.1, 3.6, 5.2, 7.0, 9.5, 13.0];
 
 impl Zeus {
     pub fn new() -> Zeus {
@@ -498,7 +441,7 @@ impl Zeus {
             fx: Fx::default(),
             glyphs: Glyphs::read(include_str!("../assets/zeus/numbers.json")),
             titles,
-            actor: Actor::new(),
+            actor: Actor::new(&CAST),
             cells: [NOTHING; CELLS],
             beats: VecDeque::new(),
             doing: None,
@@ -524,6 +467,8 @@ impl Zeus {
             grudge: 0,
             grudge_at: -10.0,
             party: None,
+            cost: 0,
+            sat: 0,
             partied: true,
             flights: Vec::new(),
             says: Vec::new(),
@@ -563,8 +508,9 @@ impl Zeus {
     }
 
     /// The bonus has been bought: there's no spin before it.
-    pub fn buys(&mut self, house: &mut dyn House) {
+    pub fn buys(&mut self, cost: u64, house: &mut dyn House) {
         self.begin_round(house);
+        self.cost = cost;
     }
 
     fn begin_round(&mut self, house: &mut dyn House) {
@@ -573,7 +519,7 @@ impl Zeus {
         }
         self.asked = true;
         self.fresh();
-        (self.paid, self.count, self.party, self.partied) = (0, (0, 0, self.clock, 0.01), None, true);
+        (self.paid, self.cost, self.count, self.party, self.partied) = (0, 0, (0, 0, self.clock, 0.01), None, true);
         (self.choice, self.picked, self.told) = (None, None, None);
     }
 
@@ -715,7 +661,7 @@ impl Zeus {
                 self.drops(grid, from) + (from - since) as f32
             }
             Beat::Fit { .. } => {
-                self.actor.throws(now, 0.75 / pace);
+                self.actor.does(THROWS, now + (0.75 / pace) as f64);
                 f32::INFINITY
             }
             Beat::Burst { at, level, .. } => {
@@ -728,21 +674,22 @@ impl Zeus {
                 let mut next = self.beats.iter();
                 let throws = matches!((next.next(), next.next()), (Some(Beat::Fall { .. }), Some(Beat::Bolts { .. })));
                 if throws {
-                    self.actor.feels(Mood::of(*level), now);
-                    self.actor.throws(now, (takes::BURST + 0.45) / pace);
+                    self.actor.feels(mood_of(*level));
+                    // (Just as it all lies there: a moment sooner, and he'd thrown at nothing and had to throw again.)
+                    self.actor.does(THROWS, now + ((takes::BURST + settles(*at) + 0.02) / pace) as f64);
                 }
                 takes::BURST
             }
             Beat::Storm { .. } => {
-                self.actor.feels(Mood::Furious, now);
-                self.actor.throws(now, 0.95 / pace);
+                self.actor.feels(FURIOUS);
+                self.actor.does(THROWS, now + (0.95 / pace) as f64);
                 house.sound(Sound { name: "roar", loud: 1.0, pan: 0.4, cents: 0 });
                 f32::INFINITY
             }
             Beat::Fall { grid } => self.falls(grid, since),
             Beat::Bolts { .. } => {
-                if !self.actor.throwing {
-                    self.actor.throws(now, 0.5 / pace);
+                if !self.actor.busy() && self.actor.came_ago(now) > 0.5 {
+                    self.actor.does(THROWS, now + (0.5 / pace) as f64);
                 }
                 f32::INFINITY
             }
@@ -770,10 +717,11 @@ impl Zeus {
                 house.sound(Sound { name: "seat", loud: 1.0, pan: 0.0, cents: 0 });
                 f32::INFINITY
             }
-            Beat::Sits { spins, level, pile, .. } => {
+            Beat::Sits { way, spins, level, pile } => {
+                self.sat = *way as usize;
                 self.seat = Some(Seat { n: 0, of: *spins, pile: *pile, grew: since });
                 self.calms(*level);
-                self.actor.feels(Mood::of(*level), now);
+                self.actor.feels(mood_of(*level));
                 house.music(Some("storm"));
                 1.6
             }
@@ -816,7 +764,7 @@ impl Zeus {
                 if d.step == 0 && t >= takes::LIT {
                     d.step = 1;
                     self.calms(*level);
-                    self.actor.feels(Mood::of(*level), now);
+                    self.actor.feels(mood_of(*level));
                     let mut mid = [(Vec2::ZERO, 0.0f32); 9];
                     for i in places(*at) {
                         let sym = (self.cells[i].sym as usize).min(8);
@@ -997,7 +945,7 @@ impl Zeus {
                 if d.step == 0 {
                     d.step = 1;
                     self.storm_to = 0.75;
-                    self.actor.feels(Mood::Annoyed, now);
+                    self.actor.feels(1);
                 }
                 if d.step == 1 && t >= 0.6 {
                     d.step = 2;
@@ -1043,7 +991,7 @@ impl Zeus {
     fn hits(&mut self, i: usize, now: f64, wide: f32, c: Color32, life: f32, lay: &Lay) {
         let to = lay.at(i);
         let from = match lay.him {
-            Some(r) => r.min + self.actor.throw_of().lets_go().1 * r.size(),
+            Some(r) => r.min + HANDS[self.actor.mood] * r.size(),
             None => pos2(lay.reels.right() + 40.0, lay.reels.top() - 30.0),
         };
         self.fx.bolt(now, from, to, wide * lay.side() / 60.0, c, life);
@@ -1063,6 +1011,7 @@ impl Zeus {
 
     /// Goes on to `now`: the beats, and all that's moving.
     fn steps(&mut self, now: f64, lay: &Lay, house: &mut dyn House) {
+        self.actor.steps(now);
         let dt = (now - self.last.unwrap_or(now)).clamp(0.0, 0.1) as f32;
         self.last = Some(now);
         self.clock += (dt * self.pace()) as f64;
@@ -1103,12 +1052,21 @@ impl Zeus {
         self.flights.retain(|f| ((self.clock - f.since) as f32) < f.long);
     }
 
-    /// A round that's come to so much is celebrated, if it's worth it.
+    /// How big a win that is. Where his seat was paid for, that's by what's left with its price off it: BIG WIN over three and a half thousand that had cost five was no win at all.
+    fn level_of(&self, paid: u64) -> usize {
+        match self.cost {
+            0 => party_level(paid),
+            cost if paid <= cost => 0,
+            cost => party_level(paid - cost).max(1),
+        }
+    }
+
+    /// A round that's come to so much is celebrated, if it's worth it. (What a seat that was paid for came to is said, whatever it was, and only that where it's no more than the seat.)
     fn party_of(&mut self, paid: u64, house: &mut dyn House) {
-        let level = party_level(paid);
-        if level > 0 {
+        let level = self.level_of(paid);
+        if level > 0 || self.cost > 0 {
             self.party = Some(Party { to: paid, since: self.clock, long: COUNTS[level], done: None, level });
-            house.sound(Sound { name: ["", "big1", "big2", "big3", "big4", "big5"][level], loud: 1.0, pan: 0.0, cents: 0 });
+            house.sound(Sound { name: ["gather", "big1", "big2", "big3", "big4", "big5"][level], loud: 1.0, pan: 0.0, cents: 0 });
         }
     }
 
@@ -1154,8 +1112,8 @@ impl crate::Game for Zeus {
     fn spins(&mut self, house: &mut dyn House) {
         Zeus::spins(self, house);
     }
-    fn buys(&mut self, house: &mut dyn House) {
-        Zeus::buys(self, house);
+    fn buys(&mut self, cost: u64, house: &mut dyn House) {
+        Zeus::buys(self, cost, house);
     }
     fn refused(&mut self) {
         // (What I said hasn't been heard: it's asked again.)
@@ -1165,9 +1123,13 @@ impl crate::Game for Zeus {
         Zeus::refused(self);
     }
     fn comes(&mut self, beats: Beats) {
-        let Beats::Zeus(b) = beats;
+        let Beats::Zeus(b) = beats else { return };
         Zeus::comes(self, b);
     }
+    fn picks(&mut self, way: usize, house: &mut dyn House) {
+        self.sits(way, house);
+    }
+
     fn said(&mut self) -> Option<u8> {
         self.told.take()
     }
@@ -1232,3 +1194,24 @@ impl crate::Game for Zeus {
 
 /// The steps a chain's sounds climb by: a scale of five notes, so each goes with whatever's playing.
 const CLIMB: [i32; 10] = [0, 200, 400, 700, 900, 1_200, 1_400, 1_600, 1_900, 2_100];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How long it takes for the holes to be filled is what it's said to take, whichever they are: he lets go by that.
+    #[test]
+    fn what_falls_settles_when_its_said_to() {
+        let mut d = crate::brush::Dice(3);
+        for _ in 0..500 {
+            let mut z = Zeus::new();
+            let mut gone: Places = 0;
+            for _ in 0..8 + d.below(8) {
+                gone |= 1 << d.below(CELLS);
+            }
+            places(gone).for_each(|i| z.cells[i].gone = true);
+            let long = z.falls(&[4; CELLS], 100.0);
+            assert!((long - settles(gone)).abs() < 0.12 && settles(gone) >= long - 0.001, "{long} and {}", settles(gone));
+        }
+    }
+}

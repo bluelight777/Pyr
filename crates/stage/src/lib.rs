@@ -6,9 +6,12 @@
 
 use pyr_poker::casino::show::Beats;
 
+pub mod actor;
 pub mod art;
 pub mod brush;
+pub mod candy;
 pub mod fx;
+pub mod kit;
 pub mod num;
 pub mod zeus;
 
@@ -61,11 +64,14 @@ pub trait Game {
     fn is(&self) -> Is;
     /// A spin's been asked for (what's on the reels goes at once); or a way in that has no spin before it.
     fn spins(&mut self, house: &mut dyn House);
-    fn buys(&mut self, house: &mut dyn House);
+    /// (`cost`: what's paid for it, in hundredths of the bet.)
+    fn buys(&mut self, cost: u64, house: &mut dyn House);
     /// The house said no: things are as they were.
     fn refused(&mut self);
     /// What came of it, or of what I said.
     fn comes(&mut self, beats: Beats);
+    /// One of the ways to go on is picked, as by a press of its card.
+    fn picks(&mut self, way: usize, house: &mut dyn House);
     /// Which way I've just said it goes on, once.
     fn said(&mut self) -> Option<u8>;
     /// All of it goes faster till this beat's over; a celebration is over.
@@ -94,6 +100,7 @@ pub trait Game {
 pub fn open(n: u8) -> Option<Box<dyn Game>> {
     match n {
         ZEUS => Some(Box::new(zeus::Zeus::new())),
+        CANDY => Some(Box::new(kit::Show::<candy::Candy>::new())),
         _ => None,
     }
 }
@@ -102,6 +109,7 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
 pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
     match n {
         ZEUS => zeus::film(name),
+        CANDY => candy::film(name),
         _ => None,
     }
 }
@@ -110,12 +118,14 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
 pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
     let all = match n {
         ZEUS => zeus::SOUNDS,
+        CANDY => candy::SOUNDS,
         _ => return None,
     };
     all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
 }
 
 const ZEUS: u8 = pyr_poker::casino::show::FIRST;
+const CANDY: u8 = ZEUS + 1;
 
 #[cfg(test)]
 mod tests {
@@ -130,19 +140,25 @@ mod tests {
             assert_eq!(g.is(), Is::Still);
             assert!(heard(n, &format!("music-{}", g.music()), 0).is_some(), "{}", m.name);
         }
-        assert!(open(200).is_none() && film(200, "idle1").is_none() && heard(200, "win", 0).is_none());
+        assert!(open(200).is_none() && film(200, "him").is_none() && heard(200, "win", 0).is_none());
     }
 
     /// Each sound that's asked for in a machine's code is one it has; and one that climbs is at most a tone and a half off what's kept.
     #[test]
     fn what_a_machine_plays_is_there() {
-        for (n, code) in [(ZEUS, include_str!("zeus.rs"))] {
+        for (n, code) in [(ZEUS, include_str!("zeus.rs")), (CANDY, concat!(include_str!("candy.rs"), include_str!("kit.rs")))] {
             let mut seen = 0;
             for name in code.split("Sound { name: \"").skip(1).map(|r| r.split('"').next().unwrap()) {
                 assert!(heard(n, name, 0).is_some(), "{name}");
                 seen += 1;
             }
             assert!(seen > 15, "{seen}");
+            for name in ["gather", "big1", "big2", "big3", "big4", "big5"] {
+                assert!(heard(n, name, 0).is_some(), "{n}: {name}");
+            }
+            for c in kit::CLIMB {
+                assert_eq!(heard(n, "win", c).unwrap().1, 0, "{n}: {c}");
+            }
         }
         for name in ["win", "gather", "throne"] {
             for c in [0, 200, 400, 700, 900, 1_200, 1_400, 1_600, 1_900, 2_100] {
