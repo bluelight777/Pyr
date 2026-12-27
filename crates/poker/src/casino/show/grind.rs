@@ -408,7 +408,7 @@ fn night<B: Tape<Beat>>(r: &Rules, way: usize, hot: bool, paid: u64, d: &mut imp
 }
 
 /// A round as it begins: a spin, or Friday night bought.
-fn starts<B: Tape<Beat>>(r: &Rules, play: usize, kept: u64, d: &mut impl Draw, tape: &mut B) -> super::Stand {
+pub fn starts<B: Tape<Beat>>(r: &Rules, play: usize, kept: u64, d: &mut impl Draw, tape: &mut B) -> super::Stand {
     if !PLAYS[play].spins {
         let hot = play == HOT;
         tape.add(|| Beat::Friday { hot });
@@ -424,7 +424,7 @@ fn starts<B: Tape<Beat>>(r: &Rules, play: usize, kept: u64, d: &mut impl Draw, t
 }
 
 /// And how it goes on.
-fn goes_on<B: Tape<Beat>>(r: &Rules, was: super::Stand, way: u8, d: &mut impl Draw, tape: &mut B) -> super::Stand {
+pub fn goes_on<B: Tape<Beat>>(r: &Rules, was: super::Stand, way: u8, d: &mut impl Draw, tape: &mut B) -> super::Stand {
     super::Stand { paid: night(r, way as usize, was.with & 1 != 0, was.paid, d, tape), asks: 0, with: 0, ..was }
 }
 

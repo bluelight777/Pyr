@@ -447,6 +447,8 @@ pub struct Kit {
     pub hot: [f32; 3],
     /// The spins go by themselves: what's asked in the middle of them may be answered by itself, too ([`Scene::alone`]).
     pub alone: bool,
+    /// Nothing's being shown, and nothing's asked: it's waiting for the next spin.
+    pub still: bool,
 }
 
 impl Kit {
@@ -485,6 +487,7 @@ impl Kit {
             open: false,
             hot: [0.0; 3],
             alone: false,
+            still: true,
         }
     }
 
@@ -521,8 +524,11 @@ impl Kit {
         let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * lay.side() * 0.5;
         let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < SAID && is_sum(&s.text)).map(|s| (s.at, half(&s.text, s.big))).collect();
         let down = vec2(0.0, lay.side() * big * hang * 0.5);
-        let over: Vec<Pos2> = over.iter().map(|c| *c + down).collect();
-        let at = clear_of(&there, &over, mid + down, half(&text, big) * vec2(1.0, 1.0 + hang), lay.cell.y) - down;
+        // (All of it over the reels, not over what's beside them: a long one at the edge comes in a little.)
+        let (wide, r) = (half(&text, big), lay.reels);
+        let within = |c: Pos2| if r.width() > wide.x * 2.0 { pos2(c.x.clamp(r.left() + wide.x, r.right() - wide.x), c.y) } else { pos2(r.center().x, c.y) };
+        let over: Vec<Pos2> = over.iter().map(|c| within(*c) + down).collect();
+        let at = clear_of(&there, &over, within(mid) + down, wide * vec2(1.0, 1.0 + hang), lay.cell.y) - down;
         self.say(&text, at, big, self.look.gold);
         at
     }
@@ -988,6 +994,7 @@ impl<S: Scene> Show<S> {
             self.kit.partied = true;
             self.kit.party_of(self.kit.paid, house);
         }
+        self.kit.still = self.is() == Is::Still;
     }
 
     /// The ways to go on that are on the machine itself: they're pointed at and pressed there.

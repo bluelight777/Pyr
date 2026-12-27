@@ -384,6 +384,36 @@ fn high_own() -> Own {
     }
 }
 
+fn grind_own() -> Own {
+    use pyr_poker::casino::show::grind as l;
+    const NAMES: [&str; l::GOLDEN as usize] = ["The espresso", "The cup to go", "The red mug", "The latte", "The iced coffee", "The moka pot", "The carafe", "The espresso machine", "The coffee truck", "The golden mug"];
+    let r = &l::RULES;
+    let way = |i: usize, how: &str| format!("{how} ({} to start with, then {} a spin)", r.ways[i].0, r.ways[i].1);
+    Own {
+        tags: ["Merge the cups", "The desk stays"],
+        how: vec![
+            format!("A desk with room for {} cups. Every spin brings one to four more, each to an empty place. (An empty desk gets {}.) Two of a kind that touch, side by side or one over the other, become one, a size bigger, and making it pays. Three at once pay double, four three times. If what's been made touches one of its own kind, it goes on.", l::CELLS, r.first),
+            "What's on the desk stays there, from one spin to the next and from one day to the next. Once there's no room left it's payday: every cup on the desk pays, and it's cleared. Each bet has a desk of its own, and so does each way to spin.".into(),
+            "A thermos fills every cup it touches up to the next size. And now and then his mother calls. She thinks he works in an office, so he tidies the desk first, and then all that's of a kind stands together.".into(),
+            format!(
+                "Five paydays are a week, and Friday night is overtime. There the hour on the clock multiplies everything, and every spin is half an hour, so what's made late is worth far more than what's made early. It goes on for as long as there's room on the desk. When it's full his mother calls one last time, and what comes of that, and every cup that's left, is paid by the hour too. How he takes his coffee is up to you: {}, {} or {}. The fewer the cups, the longer the night, and the more, the later it is when he starts. Each is worth the same.",
+                way(0, "by the cup"),
+                way(1, "by the pot"),
+                way(2, "by the bucket")
+            ),
+        ],
+        pays_head: "What each of them pays, times the bet",
+        pays: (0..l::GOLDEN as usize).map(|i| (NAMES[i], vec![r.stands.get(i).copied().unwrap_or(0), if i == 0 { 0 } else { r.made[i - 1] }])).collect(),
+        counts: &["When it's made", "On payday"],
+        specials: vec![
+            (l::THERMOS as usize - 1, "The thermos", "It only comes where there's something to fill. The one thing it can't fill is a coffee truck: that takes another truck.".into()),
+            (l::GOLDEN as usize - 1, "World's best son", format!("Two coffee trucks make the golden mug. It pays {}, and it goes straight home to his mother.", super::times(r.made[l::GOLDEN as usize - 2] as u64))),
+            (11, "Overtime", "Five paydays, or right away for its price. What time it is is what everything counts.".into()),
+            (12, "All-nighter", "Friday night with bigger cups, and the clock runs twice as fast: every spin is a whole hour.".into()),
+        ],
+    }
+}
+
 /// One of the slots made anew (0.18).
 fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
     let key = pyr_poker::casino::reels_key(machine);
@@ -398,6 +428,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "double" => double_own(),
         "moon" => moon_own(),
         "high" => high_own(),
+        "grind" => grind_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };
@@ -413,7 +444,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         key,
         paragraphs,
         pays_head: own.pays_head.into(),
-        pays: own.pays.into_iter().enumerate().map(|(i, (name, pays))| PayRow { pays: pays.into_iter().map(|p| super::times(p as u64)).collect(), ..row(i, name) }).collect(),
+        pays: own.pays.into_iter().enumerate().map(|(i, (name, pays))| PayRow { pays: pays.into_iter().map(|p| if p == 0 { "–".into() } else { super::times(p as u64) }).collect(), ..row(i, name) }).collect(),
         counts: own.counts,
         specials: own.specials.into_iter().map(|(cell, name, what)| (row(cell, name), what)).collect(),
         challenges: vec!["casino_first", "big_win", "whale"],

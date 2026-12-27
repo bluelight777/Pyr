@@ -12,6 +12,7 @@
 //!        on Frostbeard  freezes:<n> | four (four frozen) | melts | bridge;
 //!        on Last Light  lit (one more) | out (the little flame) | under:<n> (a win, more than so many times over) | wildfire | all (all lit);
 //!        on Double Trouble  red | green | blue | purple (she pours that one) | pours:<n> | tease (two cauldrons) | pots:<n>
+//!        on The Daily Grind  make:<size> | chain:<n> | triple | pours:<n> | calls | payday | friday | golden | party:<n> (desk:<sixteen digits, row by row>[:<days>] lays the desk)
 //!        on High Note  chain:<n> | glass:<n> (so many break) | mood | tease (two roses) | gala | encore (kept:9) | house | highc
 //!        on To the Moon  lines:<n> | fuel:<n> | lifts:<n> | red (kept:19) | both (kept:19) | tease (two moons) | moons:<n> | moonlift (a flight, and three moons)
 //!   buy[:<which>]    the bonus, paid for
@@ -30,7 +31,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, double, fish, frost, high, light, lives, mole, moon, ronin, zeus, Stand};
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, double, fish, frost, grind, high, light, lives, mole, moon, ronin, zeus, Stand};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -224,6 +225,7 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool) -> Round {
             "double" => of_double(kind, n, kept, glass, &mut d),
             "moon" => of_moon(kind, n, kept, glass, &mut d),
             "high" => of_high(kind, n, kept, glass, &mut d),
+            "grind" => of_grind(kind, n, kept, glass, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
         if let Some(r) = r {
@@ -504,6 +506,31 @@ fn of_high(kind: &str, n: u32, kept: u64, front: bool, d: &mut Quick) -> Option<
     ok.then(|| Round { beats: Beats::High(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
 }
 
+fn of_grind(kind: &str, n: u32, kept: u64, twice: bool, d: &mut Quick) -> Option<Round> {
+    use grind::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let s = grind::starts(&grind::RULES, usize::from(twice), kept, d, &mut tape);
+    let makes: Vec<(u32, u32)> = tape.iter().filter_map(|b| if let Beat::Makes { at, size, .. } = b { Some((at.count_ones(), *size as u32)) } else { None }).collect();
+    let pours = tape.iter().find_map(|b| if let Beat::Pours { at, .. } = b { Some(at.count_ones()) } else { None });
+    let has = |f: &dyn Fn(&Beat) -> bool| tape.iter().any(f);
+    let (calls, payday, golden) = (has(&|b| matches!(b, Beat::Calls { .. })), has(&|b| matches!(b, Beat::Payday { .. })), has(&|b| matches!(b, Beat::Golden { .. })));
+    let ok = match kind {
+        "none" => makes.is_empty() && pours.is_none() && !payday,
+        "win" => makes.len() == 1 && makes[0].1 > 2 && pours.is_none() && !calls && !payday,
+        "make" => makes.iter().any(|m| m.1 == n) && !payday && !calls,
+        "chain" => makes.len() as u32 >= n && !calls && !payday,
+        "triple" => makes.iter().any(|m| m.0 > 2 && m.1 >= n) && !calls && !payday,
+        "pours" => pours.is_some_and(|k| k >= n) && !calls && !payday,
+        "calls" => calls && makes.len() as u32 >= n && !payday,
+        "payday" => payday && s.asks == 0,
+        "friday" => s.asks > 0,
+        "golden" => golden && !payday,
+        "party" => pyr_stage::kit::party_level(s.paid) as u32 == n && s.asks == 0,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Grind(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
+}
+
 /// What's meant by a word for how a flight goes on, or for what floats.
 fn moon_goes(what: &str, tape: &[moon::Beat]) -> bool {
     use moon::Beat;
@@ -532,6 +559,9 @@ fn bought(on: &str, which: usize) -> (Beats, u32, u64) {
     if on == "frost" {
         return (Beats::Frost(vec![frost::Beat::Night { frozen: frost::begins(with) }]), with, frost::PLAYS[2 + which.min(1)].price);
     }
+    if on == "grind" {
+        return (Beats::Grind(vec![grind::Beat::Friday { hot: which > 0 }]), which.min(1) as u32, grind::PLAYS[2 + which.min(1)].price);
+    }
     if on == "light" {
         return (Beats::Light(vec![light::Beat::Bought { hot: which > 0 }]), 1 + which.min(1) as u32, light::PLAYS[2 + which.min(1)].price);
     }
@@ -556,6 +586,11 @@ fn goes_on(on: &str, way: usize, with: u32, kept: u64, paid: u64, d: &mut Quick)
         let mut tape = Vec::new();
         let s = high::goes_on(&high::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
         return (Beats::High(tape), s.paid);
+    }
+    if on == "grind" {
+        let mut tape = Vec::new();
+        let s = grind::goes_on(&grind::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
+        return (Beats::Grind(tape), s.paid);
     }
     if on == "light" {
         let mut tape = Vec::new();
@@ -669,6 +704,13 @@ fn main() {
                 match c {
                     "bet" => bet = rest.parse().unwrap(),
                     "kept" => kept = rest.parse().unwrap(),
+                    "desk" => {
+                        // (Row by row, as it's seen.)
+                        let (cups, days) = rest.split_once(':').unwrap_or((rest, "0"));
+                        let rows: Vec<u8> = cups.bytes().map(|b| b - b'0').collect();
+                        let desk = std::array::from_fn(|i| rows[i % grind::SIDE * grind::SIDE + i / grind::SIDE]);
+                        kept = grind::pack(&desk, days.parse().unwrap());
+                    }
                     "candles" => {
                         // (Which, and how high: always the same.)
                         let mut all: Vec<u64> = (0..light::CELLS as u64).collect();
@@ -781,7 +823,7 @@ fn main() {
                     _ => break,
                 }
                 // (As the page does it, all the time: what's kept is seen before the first spin, too.)
-                if ["bet", "kept", "candles", "jars", "glass", "dark", "quick", "slow"].contains(&c) {
+                if ["bet", "kept", "desk", "candles", "jars", "glass", "dark", "quick", "slow"].contains(&c) {
                     game.sets(bet, kept, u8::from(glass), quick);
                 }
                 todo.pop_front();
