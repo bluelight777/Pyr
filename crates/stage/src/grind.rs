@@ -1013,6 +1013,8 @@ impl Scene for Grind {
                 long.max(0.45)
             }
             Beat::Makes { at, to, size, .. } => {
+                // (What was called out for the one before goes, or this one's sum would lie on it.)
+                k.hush();
                 let to_ = *to as usize;
                 for i in each(*at) {
                     let into = spot(to_) - spot(i);

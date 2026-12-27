@@ -217,7 +217,7 @@ pub const MACHINES: [Machine; 12] = [
     Machine {
         id: "grind",
         name: "The Daily Grind",
-        pitch: "Two of a kind that touch become one, a size bigger. The desk stays till it's full.",
+        pitch: "Cups of a kind that touch become a bigger one. The desk stays till it's full.",
         most: grind::RULES.most / 100,
         wild: 2,
         plays: &grind::PLAYS,
