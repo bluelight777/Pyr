@@ -2464,9 +2464,12 @@ impl PyrApp {
         let mut cards = self.ui.over_program.clone();
         if let Some(area) = self.ui.program_area.filter(|_| self.ui.plugins_open) {
             let round = ctx.style().visuals.menu_corner_radius.nw as f32;
-            let tips: Vec<Rect> = ctx.memory(|m| m.areas().visible_layer_ids().iter().filter(|l| l.order == egui::Order::Tooltip).filter_map(|l| m.area_rect(l.id)).filter(|r| r.intersects(area)).collect());
-            if !tips.is_empty() {
-                // (One that's gone was there the frame before, as far as egui tells: it's looked at again, or a hole would stay.)
+            let mut tips: Vec<Rect> = ctx.memory(|m| m.areas().visible_layer_ids().iter().filter(|l| l.order == egui::Order::Tooltip).filter_map(|l| m.area_rect(l.id)).filter(|r| r.intersects(area)).collect());
+            // (In an order of their own, or the same two would be other holes each time.)
+            tips.sort_by(|a, b| a.min.x.total_cmp(&b.min.x).then(a.min.y.total_cmp(&b.min.y)));
+            if !tips.is_empty() && ctx.input(|i| !i.events.is_empty()) {
+                // (One that's gone was there the frame before, as far as egui tells: it's looked at again, or a hole would stay. It goes by something that's done, though, so while
+                // nothing is there's nothing to look at.)
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
             cards.extend(tips.into_iter().map(|rect| crate::plugins::programs::Card { rect, round }));
@@ -4994,7 +4997,8 @@ impl PyrApp {
         // (0.17.2) A game's open: what's only said in passing goes in the bar over it.
         let bar = self.ui.program_bar;
         let (passing, visible): (Vec<_>, Vec<_>) = visible.into_iter().partition(|t| bar.is_some() && !t.error && t.friend.is_none());
-        if let Some(t) = bar.and_then(|bar| self.notice_in_bar(ctx, bar, &passing)) {
+        let tells = crate::game_notice::Tells::now(st, self.streamer_mode());
+        if let Some(t) = bar.and_then(|bar| self.notice_in_bar(ctx, bar, &passing, tells)) {
             self.ui.toasts_dismissed.insert(t.id);
             if let Some((key, channel)) = &t.to {
                 self.note_goes(st, key, *channel);
@@ -5049,7 +5053,7 @@ impl PyrApp {
                                 return;
                             }
                             if t.to.is_some() {
-                                crate::game_notice::card(ui, t);
+                                crate::game_notice::card(ui, t, tells);
                                 return;
                             }
                             if !t.error {
@@ -5083,7 +5087,10 @@ impl PyrApp {
                             });
                         });
                     let r = frame.response.rect;
-                    cards.push(r);
+                    // (The first time it's only measured, wherever that is, and not seen.)
+                    if !ui.is_sizing_pass() {
+                        cards.push(r);
+                    }
                     // (One of a message is a button, all of it: there.)
                     if let Some(to) = &t.to {
                         let resp = ui.interact(r, ui.id().with(("to a message", t.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);

@@ -266,7 +266,7 @@ impl Hypr {
             }
             if self.looked.elapsed() > LOOKS {
                 self.looked = Instant::now();
-                if self.slots.iter().any(|s| self.ipc.has_bind(&s.name) == Some(false)) {
+                if !self.slots.is_empty() && self.ipc.has_binds(self.slots.iter().map(|s| s.name.as_str())) == Some(false) {
                     tracing::warn!("the shortcuts that work anywhere: a bind of Hyprland's was gone: binding them again");
                     self.bind_all();
                 }

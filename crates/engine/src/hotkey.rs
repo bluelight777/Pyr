@@ -137,26 +137,8 @@ impl PttWatcher {
                     let here = match name.as_str() {
                         "Mouse4" => win_keys::side_button(false),
                         "Mouse5" => win_keys::side_button(true),
-                        other => Keycode::from_str(other).is_ok_and(|c| win_keys::pressed(&c)),
+                        other => Keycode::from_str(other).is_ok_and(|c| win_keys::talks(&c)),
                     };
-                    #[cfg(windows)]
-                    if looked.elapsed() > RESTS * 2 {
-                        looked = Instant::now();
-                        let by = keeper.look(here);
-                        let mut had = keeps.lock();
-                        if had.as_ref().map(|h| h.0.as_str()) != by {
-                            match (by, had.take()) {
-                                (Some(name), _) => {
-                                    tracing::info!("push to talk: {name} is in front and runs as administrator, so Windows keeps the keys from Pyr");
-                                    *had = Some((name.to_string(), Instant::now()));
-                                }
-                                (None, Some((name, since))) => tracing::info!("push to talk: the keys are heard again ({name} had them for {} s)", since.elapsed().as_secs()),
-                                (None, None) => {}
-                            }
-                            drop(had);
-                            on_change();
-                        }
-                    }
                     #[cfg(not(any(target_os = "linux", windows)))]
                     let here = match &state {
                         None => false,
@@ -177,6 +159,25 @@ impl PttWatcher {
                         was = pressed;
                         down.store(pressed, Ordering::Relaxed);
                         on_change();
+                    }
+                    // (Once the key's been passed on: who's in front takes a look at their file, and the microphone isn't to be open for that long.)
+                    #[cfg(windows)]
+                    if looked.elapsed() > RESTS * 2 {
+                        looked = Instant::now();
+                        let by = keeper.look(here);
+                        let mut had = keeps.lock();
+                        if had.as_ref().map(|h| h.0.as_str()) != by {
+                            match (by, had.take()) {
+                                (Some(name), _) => {
+                                    tracing::info!("push to talk: {name} is in front and runs as administrator, so Windows keeps the keys from Pyr");
+                                    *had = Some((name.to_string(), Instant::now()));
+                                }
+                                (None, Some((name, since))) => tracing::info!("push to talk: the keys are heard again ({name} had them for {} s)", since.elapsed().as_secs()),
+                                (None, None) => {}
+                            }
+                            drop(had);
+                            on_change();
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(8));
                 }

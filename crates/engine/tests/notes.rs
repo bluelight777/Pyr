@@ -596,3 +596,151 @@ async fn what_came_while_the_line_was_down() {
     assert_eq!(told.take(), NOTHING);
     server.shutdown().await;
 }
+
+/// The line to it drops, this happens meanwhile, and it's back.
+async fn drops(a: &Engine, key: &str, whole: &AtomicBool, away: impl AsyncFnOnce()) {
+    whole.store(false, Ordering::Relaxed);
+    let conn = a.shared.servers.lock().get(key).and_then(|h| h.connection()).unwrap();
+    conn.close(0u32.into(), b"gone");
+    wait_for("it's noticed", 5, || !up(a)).await;
+    away().await;
+    whole.store(true, Ordering::Relaxed);
+    wait_for("the line's back", 30, || up(a)).await;
+    wait_for("it's been gone through", 10, || a.state().servers[0].behind.is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+}
+
+/// I open it, and look at it to its end.
+async fn reads(a: &Engine, key: &str, c: i64, newest: &str) {
+    a.set_window_focused(true);
+    a.note_activity();
+    a.load_history(key, c, false);
+    wait_for(newest, 8, || has(a, c, newest)).await;
+    a.set_active_channel(key, c);
+    a.clear_active_channel();
+    a.set_window_focused(false);
+    assert_eq!(marks(a, c), (false, 0));
+}
+
+/// What's been read or taken back while the line was down is nobody's news once it's back (0.17.2, a reader before it went out): it's what I've answered on another PC of mine, with only
+/// what came after that still new, and messages that aren't there any more. It said "3 new messages" till the channel was opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whats_read_or_gone_while_the_line_was_down() {
+    let server = camp().await;
+    let (port, whole) = line(server.local_addr).await;
+    let b = joins("Bob", &server.invite_link()).await;
+    let through = server.owner_link().unwrap().replace(&format!(":{}", server.local_addr.port()), &format!(":{port}"));
+    let (here, there) = (temp_dir("Alice"), temp_dir("Alice-too"));
+    let a = joins_at(&here, "Alice", &through).await;
+    let key = a.state().servers[0].key.clone();
+    let (general, dm) = (channel(&a, "General"), dm(&a, &b, &key).await);
+    // (My other PC, by a line of its own.)
+    a.settings_saved();
+    for f in std::fs::read_dir(&here).unwrap().flatten().filter(|f| f.path().is_file()) {
+        std::fs::copy(f.path(), there.join(f.file_name())).unwrap();
+    }
+    let its = there.join("config.json");
+    let mut cfg: serde_json::Value = serde_json::from_slice(&std::fs::read(&its).unwrap()).unwrap();
+    assert_eq!(cfg["servers"][0]["port"], port);
+    cfg["servers"][0]["port"] = server.local_addr.port().into();
+    std::fs::write(&its, serde_json::to_vec(&cfg).unwrap()).unwrap();
+    let too = opens(&there);
+    wait_for("on both", 15, || up(&too)).await;
+    a.set_window_focused(false);
+    let new = |c: i64| a.state().servers[0].new_in(c);
+
+    // Answered there: there's nothing new here.
+    says(&b, &a, &key, general, "one").await;
+    says(&b, &a, &key, general, "two").await;
+    says(&b, &a, &key, dm, "you there?").await;
+    assert_eq!((new(general), marks(&a, dm)), (Some(2), (true, 1)));
+    drops(&a, &key, &whole, async || {
+        says(&too, &b, &key, general, "three").await;
+        says(&too, &b, &key, dm, "here").await;
+    })
+    .await;
+    assert_eq!((new(general), marks(&a, general), marks(&a, dm)), (None, (false, 0), (false, 0)));
+
+    // More came after the answer: that's what's new, and no more of it.
+    says(&b, &a, &key, general, "@Alice four").await;
+    says(&b, &a, &key, dm, "good").await;
+    drops(&a, &key, &whole, async || {
+        says(&too, &b, &key, general, "five").await;
+        says(&too, &b, &key, dm, "soon").await;
+        for t in ["six", "seven"] {
+            says(&b, &too, &key, general, t).await;
+        }
+        says(&b, &too, &key, dm, "great").await;
+    })
+    .await;
+    assert_eq!((new(general), marks(&a, general)), (Some(2), (true, 0)));
+    assert_eq!((new(dm), marks(&a, dm)), (Some(1), (true, 1)));
+
+    // Taken back: some of what was new, then the rest, and what's come and gone while nobody was told of it.
+    reads(&a, &key, general, "seven").await;
+    reads(&a, &key, dm, "great").await;
+    let takes_back = async |c: i64, text: &str| {
+        let id = b.state().servers[0].logs[&c].messages.iter().find(|m| m.content == text).unwrap().id;
+        b.delete_message(&key, id);
+        wait_for("it's gone", 8, || !has(&b, c, text)).await;
+    };
+    for t in ["x", "y", "z"] {
+        says(&b, &a, &key, general, t).await;
+    }
+    says(&b, &a, &key, dm, "never mind").await;
+    assert_eq!((new(general), marks(&a, dm)), (Some(3), (true, 1)));
+    drops(&a, &key, &whole, async || {
+        takes_back(general, "y").await;
+        takes_back(general, "z").await;
+        takes_back(dm, "never mind").await;
+    })
+    .await;
+    assert_eq!((new(general), marks(&a, dm)), (Some(1), (false, 0)));
+    drops(&a, &key, &whole, async || {
+        takes_back(general, "x").await;
+        says(&b, &too, &key, general, "w").await;
+        takes_back(general, "w").await;
+    })
+    .await;
+    assert_eq!((new(general), marks(&a, general)), (None, (false, 0)));
+    server.shutdown().await;
+}
+
+/// Muted, what was new there has nothing more to say (0.17.2: its mark stayed on the server, the title and the taskbar). What's to me does, whatever comes after it; and somebody's I've
+/// muted by themselves makes no notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whats_muted_says_nothing_more() {
+    let server = camp().await;
+    let a = joins("Alice", &server.owner_link().unwrap()).await;
+    let b = joins("Bob", &server.invite_link()).await;
+    let key = a.state().servers[0].key.clone();
+    let (general, clips, dm) = (channel(&a, "General"), channel(&a, "Links and clips"), dm(&a, &b, &key).await);
+    a.set_window_focused(false);
+    let new = |c: i64| a.state().servers[0].new_in(c);
+    says(&b, &a, &key, general, "hello").await;
+    says(&b, &a, &key, clips, "a clip").await;
+    says(&b, &a, &key, dm, "psst").await;
+    a.set_muted(&key, Some(general), true);
+    assert_eq!((new(general), new(clips)), (None, Some(1)));
+    says(&b, &a, &key, general, "anybody?").await;
+    a.set_muted(&key, Some(general), false);
+    assert_eq!(new(general), None);
+    // All of the server: but not who's written to me.
+    says(&b, &a, &key, general, "@Alice look").await;
+    a.set_muted(&key, None, true);
+    assert_eq!((new(clips), marks(&a, general), marks(&a, dm)), (None, (true, 1), (true, 1)));
+    // (There's one to me, and more that nobody was told of: it's marked, and doesn't say how many.)
+    says(&b, &a, &key, general, "nice, isn't it").await;
+    assert_eq!((new(general), marks(&a, general)), (Some(0), (true, 1)));
+    a.set_muted(&key, None, false);
+
+    let noticed = |text: &str| a.state().toasts.iter().any(|t| t.text.contains(text));
+    assert!(noticed("psst"));
+    a.set_muted(&key, Some(dm), true);
+    says(&b, &a, &key, dm, "are you ignoring me").await;
+    assert!(!noticed("ignoring"));
+    a.set_muted(&key, Some(dm), false);
+    says(&b, &a, &key, dm, "there you are").await;
+    assert!(noticed("there you are") && a.state().toasts.last().unwrap().to == Some((key.clone(), dm)));
+    server.shutdown().await;
+}

@@ -132,7 +132,7 @@ fn left(k: f32) -> u8 {
 }
 
 #[cfg(windows)]
-pub use win::{Opening, Taken};
+pub use win::{Coming, Opening, Taken, answers};
 
 #[cfg(windows)]
 mod win {
@@ -188,6 +188,8 @@ mod win {
         over: AtomicBool,
         /// Nothing's seen of its window (or it has something to say in a box of its own): Pyr needn't stay in front of it.
         out_of_sight: AtomicBool,
+        /// Its window's as it was to be made here ([`Coming`]).
+        made: AtomicBool,
     }
 
     struct State {
@@ -204,6 +206,17 @@ mod win {
 
     /// A program that's opening, out of sight.
     pub struct Opening(Arc<Shared>);
+
+    /// (0.17.2) One that's been told to come up: what its window's cut down to is for its opening to say till there's a picture over it and it's been made whole under that. With a card over
+    /// the page as it opened (a little player, an invite) it was cut at once: it was there for a frame before its picture was, and then it was made whole, card and all.
+    pub struct Coming(Arc<Shared>);
+
+    impl Coming {
+        /// From now on it's `programs`' to say.
+        pub fn over(&self) -> bool {
+            self.0.made.load(Ordering::Acquire)
+        }
+    }
 
     impl Drop for Opening {
         fn drop(&mut self) {
@@ -224,7 +237,7 @@ mod win {
         /// From now on nothing's seen of any window this program makes, till it's told to come up. `main`: Pyr's own.
         pub fn begins(pid: u32, main: isize, repaint: Arc<dyn Fn() + Send + Sync>) -> Opening {
             let state = State { opens: Opens::new(Instant::now()), ready: false, place: None, taken: None, up: None, free: false };
-            let o = Arc::new(Shared { pid, main, repaint, s: Mutex::new(state), over: AtomicBool::new(false), out_of_sight: AtomicBool::new(false) });
+            let o = Arc::new(Shared { pid, main, repaint, s: Mutex::new(state), over: AtomicBool::new(false), out_of_sight: AtomicBool::new(false), made: AtomicBool::new(false) });
             let its = o.clone();
             if let Err(e) = std::thread::Builder::new().name("pyr-in-front".into()).spawn(move || stays_in_front(&its)) {
                 tracing::warn!("Pyr doesn't stay in front of a program's window: {e}");
@@ -233,6 +246,7 @@ mod win {
             if let Err(e) = std::thread::Builder::new().name("pyr-veil".into()).spawn(move || Veil { o: its, veiled: Vec::new(), nudged: 0, from: Instant::now() }.sees_to_it()) {
                 tracing::warn!("a program's window opens as it does by itself: {e}");
                 o.over.store(true, Ordering::Release);
+                o.made.store(true, Ordering::Release);
             }
             Opening(o)
         }
@@ -256,10 +270,10 @@ mod win {
         }
 
         /// It comes up. What it has is `programs`' from now on.
-        pub fn up(self, picture: Option<Picture>) -> Option<Taken> {
+        pub fn up(self, picture: Option<Picture>) -> Option<(Taken, Coming)> {
             let mut s = self.0.now();
             s.up = Some(picture);
-            s.taken
+            s.taken.map(|t| (t, Coming(self.0.clone())))
         }
 
         /// It's to be a window of its own, whatever it's at (popped out). Its thread sees to that, last of all it does: the program may be at its files yet and take nothing, and what had been
@@ -301,7 +315,7 @@ mod win {
                         if elsewhere {
                             let _ = unsafe { ShowWindow(hwnd(t.window), SW_HIDE) };
                         }
-                        comes_up(t, picture);
+                        comes_up(&self.o, t, picture);
                     }
                     break;
                 }
@@ -311,6 +325,7 @@ mod win {
                     _ => 60,
                 }));
             }
+            self.o.made.store(true, Ordering::Release);
             // Whatever else it has is seen as it is.
             for h in std::mem::take(&mut self.veiled) {
                 uncover(h, None);
@@ -509,7 +524,7 @@ mod win {
     }
 
     /// Whether its program's at its window: one that's loading takes nothing that's sent to it.
-    fn answers(w: HWND) -> bool {
+    pub fn answers(w: HWND) -> bool {
         unsafe { SendMessageTimeoutW(w, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 12, None).0 != 0 }
     }
 
@@ -537,7 +552,7 @@ mod win {
     const FADES: f32 = 0.26;
 
     /// It comes up: the picture over it first, then it's whole under that, and the picture goes.
-    fn comes_up(t: Taken, picture: Option<Picture>) {
+    fn comes_up(o: &Shared, t: Taken, picture: Option<Picture>) {
         let (h, i) = (t.window, t.inset);
         let part = t.placed.filter(|_| !i.is_none()).map(|p| (i.left, i.top, p.2 - i.right, p.3 - i.bottom));
         let curtain = picture.and_then(|p| Curtain::over(h, (i.left, i.top), p));
@@ -545,6 +560,9 @@ mod win {
             frames(2);
         }
         uncover(h, part);
+        // (Whatever's over the page is seen through it from here on, and it's in the picture too: it stays where it is as that goes.)
+        o.made.store(true, Ordering::Release);
+        (o.repaint)();
         let Some(c) = curtain else { return };
         // (What it has to show is there, under the picture, before any of that goes.)
         frames(4);

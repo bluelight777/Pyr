@@ -105,10 +105,16 @@ pub(crate) fn judge(shared: &Shared, key: &str, s: &mut ServerView, how: &How, m
             let since = s.new_since.entry(cid).or_insert(mid);
             *since = (*since).min(mid);
         }
+    } else if s.unread.contains(&cid) {
+        // (It's not told of. But with one that mentions me unread there, this one's unread with it: how many there are isn't known, then.)
+        s.fresh.entry(cid).or_default().more = true;
     }
     // Every direct message counts like a mention (the red badge).
     if mention || private {
         *s.mentions.entry(cid).or_default() += 1;
+    }
+    // (0.17.2: not of a conversation I've muted, unless it's to me. There was no sound and no mark, and a notice for every message.)
+    if mention || private && !muted {
         let said = notes::short(m);
         let said = match place.filter(|_| private) {
             // (In a group: which one.)
@@ -272,7 +278,9 @@ fn goes_through(shared: &Shared, key: &str, c: ChannelId, all: Option<Vec<Messag
     let after = b.after.max(mine).max(read.unwrap_or(0));
     let news: Vec<&Message> = all.iter().filter(|m| m.id > after && m.id <= b.upto && !how.blocked.contains(&m.author)).collect();
     if mine > b.after {
-        s.new_since.remove(&c);
+        // (All that was new till then, and what mentioned me of it: what's come after it is among these.)
+        s.unjudged.retain(|u| u.0 != c || u.1 > mine);
+        s.nothing_new(c);
     }
     // (The one that's counted is among them; or it's been taken back meanwhile, and there's nothing unread.)
     if b.counted && after < b.upto && let Some(n) = s.mentions.get_mut(&c) {
@@ -287,6 +295,11 @@ fn goes_through(shared: &Shared, key: &str, c: ChannelId, all: Option<Vec<Messag
     }
     let private = s.is_private(c);
     let judged: Vec<(UserId, Judged)> = news.into_iter().map(|m| (m.author.clone(), judge(shared, key, s, &how, m))).collect();
+    // (All that had come has been taken back since the line was made: a mark would lead to nothing.)
+    let waits = s.unjudged.iter().any(|u| u.0 == c) || s.mentions.contains_key(&c);
+    if judged.is_empty() && !waits && s.fresh.get(&c).is_none_or(|f| f.ids.is_empty() && !f.more) {
+        s.nothing_new(c);
+    }
     drop(st);
     if mine > b.after {
         shared.mark_read(key, c, mine, private);

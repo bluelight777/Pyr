@@ -390,17 +390,36 @@ impl ServerView {
         self.at_ready.clear();
         // (Gone while there was no connection.)
         self.behind.retain(|id, _| all.iter().any(|a| a.0 == *id));
+        let says = self.has(CHANNEL_NEWEST_FEATURE);
         for (id, last, from, private) in all {
             let before = self.heard.get(&id).copied();
-            let Some(last) = last else { continue };
-            self.hears(id, last);
-            self.at_ready.insert(id, last);
-            // (I've written there since: what's before that I've read.)
-            let Some(from) = from.filter(|f| f != me) else {
-                self.behind.remove(&id);
+            let Some(last) = last else {
+                // (There's nothing in it, any more maybe, so there's nothing new in it. A server before 0.6.4 doesn't say what's newest in a channel.)
+                if (private || says) && self.unread.contains(&id) {
+                    self.nothing_new(id);
+                }
                 continue;
             };
+            self.hears(id, last);
+            self.at_ready.insert(id, last);
+            // (What was new there may have been taken back while there was no line: all of it, if the newest there is now is one I've read.)
+            if let Some(f) = self.fresh.get_mut(&id) {
+                f.ids.retain(|i| *i <= last);
+            }
             let read = read.get(&id).copied();
+            if read.is_some_and(|r| r >= last) && self.unread.contains(&id) {
+                self.nothing_new(id);
+            }
+            let mine = from.as_deref() == Some(me);
+            let Some(from) = from.filter(|_| !mine) else {
+                self.behind.remove(&id);
+                // (I've written there since, on another PC of mine: what's before that I've read.)
+                if mine {
+                    self.unjudged.retain(|u| u.0 != id);
+                    self.nothing_new(id);
+                }
+                continue;
+            };
             let after = match first {
                 // (A channel I've never been in here starts out as read, and somebody's conversation with me with its newest.)
                 true => read.or(private.then_some(last - 1)),
@@ -435,6 +454,14 @@ impl ServerView {
             *f = Fresh::default();
         }
         f.ids.insert(id);
+    }
+
+    /// There's nothing new in it any more: it's been read, on this PC or another, or taken back, or there's nothing more to be said of it.
+    pub(crate) fn nothing_new(&mut self, c: ChannelId) {
+        self.unread.remove(&c);
+        self.mentions.remove(&c);
+        self.new_since.remove(&c);
+        self.fresh.remove(&c);
     }
 
     /// It's been taken back. With the last of what was new in a conversation gone, there's nothing new in it.

@@ -716,7 +716,7 @@ pub(super) mod win {
     use windows::core::{BOOL, PCWSTR};
 
     use super::{Hole, Insets};
-    use super::super::veil::{Opening, Picture, STARTING};
+    use super::super::veil::{Coming, Opening, Picture, STARTING, answers};
 
     /// The frame, title bar and their buttons: what comes off a program's window.
     const FRAME: u32 = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
@@ -781,6 +781,8 @@ pub(super) mod win {
         frame_back: u32,
         /// (0.17.1) It's opening, out of sight: all that's done with its window till it's open is done there.
         opening: Option<Opening>,
+        /// It's coming up: till that's over, what its window's cut down to isn't for here to say.
+        coming: Option<Coming>,
     }
 
     impl Drop for Embedded {
@@ -791,7 +793,7 @@ pub(super) mod win {
 
     impl Embedded {
         pub fn new(pid: u32, opening: Option<Opening>) -> Embedded {
-            Embedded { pid, opening, hwnd: None, styles: None, placed: None, showing: false, inset: Insets::default(), clipped: None, hook: 0, shown_once: false, taken_hidden: false, taken_at: None, let_go: None, hung_since: None, frame_back: 0 }
+            Embedded { pid, opening, hwnd: None, styles: None, placed: None, showing: false, inset: Insets::default(), clipped: None, hook: 0, shown_once: false, taken_hidden: false, taken_at: None, let_go: None, hung_since: None, frame_back: 0, coming: None }
         }
 
         /// `place`: where it goes (physical pixels in Pyr's window), or hidden. `holes`: where Pyr's own window is seen through it.
@@ -906,7 +908,12 @@ pub(super) mod win {
                             self.placed = Some(at);
                         }
                         let cut = !self.inset.is_none() || !holes.is_empty();
-                        self.clip(w, cut.then_some(Cut { inset: self.inset, width: target.2, height: target.3, holes }));
+                        let to = cut.then_some(Cut { inset: self.inset, width: target.2, height: target.3, holes });
+                        // (It waits for the window's own program: one that's at its files, or that's stuck, gets it at a later step. With the mouse on Close and its tip over a game that
+                        // had stopped, Pyr's window stopped with it: a reader before 0.17.2.)
+                        if self.clipped == to || answers(w) {
+                            self.clip(w, to);
+                        }
                         // (Hidden meanwhile with Pyr, to the tray say: shown again. And a window
                         // just taken in shows only now, already in its place: 0.13.10.)
                         if !self.showing || !IsWindowVisible(w).as_bool() {
@@ -938,7 +945,8 @@ pub(super) mod win {
 
         /// It comes up, out of this picture: from now on it's kept in its place here.
         pub fn comes_up(&mut self, picture: Option<Picture>) {
-            let Some(t) = self.opening.take().and_then(|o| o.up(picture)) else { return };
+            let Some((t, coming)) = self.opening.take().and_then(|o| o.up(picture)) else { return };
+            self.coming = Some(coming);
             (self.hwnd, self.styles, self.placed, self.inset) = (Some(t.window), Some(t.styles), t.placed, t.inset);
             // (What it's cut down to is seen to as it comes up.)
             self.clipped = t.placed.filter(|_| !t.inset.is_none()).map(|p| Cut { inset: t.inset, width: p.2 - t.inset.left - t.inset.right, height: p.3 - t.inset.top - t.inset.bottom, holes: Vec::new() });
@@ -1008,6 +1016,11 @@ pub(super) mod win {
 
         /// Cuts its window down to the part it draws in (`Insets`), with these holes in it, or (none) back to whole.
         fn clip(&mut self, w: HWND, to: Option<Cut>) {
+            // (It's coming up: that's its opening's to say, till it's up.)
+            if self.coming.as_ref().is_some_and(|c| !c.over()) {
+                return;
+            }
+            self.coming = None;
             if self.clipped == to {
                 return;
             }
@@ -1621,5 +1634,42 @@ mod tests {
             assert!(there(250, 240) && there(389, 240) && there(250, 289) && there(389, 289), "round its corners it's the game again");
             unsafe { _ = DeleteObject(all.into()) };
         }
+    }
+
+    /// A game that doesn't answer isn't waited for: what's asked of its window waits till there's somebody at it. (With its tip over a game that had stopped, the mouse on Close stopped Pyr.)
+    #[cfg(windows)]
+    #[test]
+    fn a_game_that_doesnt_answer_isnt_waited_for() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE, WS_POPUP};
+        use windows::core::w;
+        let (tell, told) = std::sync::mpsc::channel();
+        let (done, over) = std::sync::mpsc::channel::<()>();
+        // (A window of its own, that's never shown. Its program's at something else for a second and a half.)
+        let its = std::thread::spawn(move || unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 300, 200, None, None, None, None).unwrap();
+            tell.send(h.0 as isize).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            while over.try_recv().is_err() {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let _ = DestroyWindow(h);
+        });
+        let h = HWND(told.recv().unwrap() as *mut core::ffi::c_void);
+        let t = Instant::now();
+        assert!(!super::super::veil::answers(h));
+        assert!(t.elapsed() < Duration::from_millis(700), "{:?}", t.elapsed());
+        while !super::super::veil::answers(h) {
+            assert!(t.elapsed() < Duration::from_secs(20), "it's back at its window, and doesn't answer");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(t.elapsed() > Duration::from_millis(1000));
+        done.send(()).unwrap();
+        its.join().unwrap();
     }
 }

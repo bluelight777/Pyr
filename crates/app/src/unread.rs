@@ -359,6 +359,18 @@ mod tests {
         assert_eq!((plain("🍻 The Tavern"), plain("🍻"), plain("general")), ("The Tavern", "🍻", "general"));
     }
 
+    /// (0.17.2) The number on the home button is of those whose pictures are under it: not of a conversation I've muted.
+    #[test]
+    fn as_many_as_theres_somebody_for() {
+        use crate::compact::{waiting, waiting_count};
+        let mut st = state();
+        st.servers[0].dms.push(Dm { id: 10, with: "mara".into(), last_message: Some(51), last_from: None });
+        st.servers[0].mentions.extend([(9, 2), (10, 3), (1, 7)]);
+        assert_eq!((waiting(&st).len(), waiting_count(&st)), (2, 5));
+        st.muted_channels.insert(("k".into(), 10));
+        assert_eq!((waiting(&st).len(), waiting_count(&st)), (1, 2));
+    }
+
     fn channel(id: i64, name: &str) -> Channel {
         Channel { id, kind: ChannelKind::Text, name: name.into(), ..Default::default() }
     }

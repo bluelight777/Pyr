@@ -3099,6 +3099,14 @@ impl Engine {
                 st.muted_channels.remove(&(key.to_string(), c));
             }
         }
+        // (0.17.2) What was new there has nothing more to say, or its mark stayed on the server, the title and the taskbar, and with muted channels out of sight nothing in the list said
+        // why. What's to me still does; and in a server that's muted, so do direct messages and groups.
+        if muted && let Some(s) = st.server_mut(key) {
+            let quiet: Vec<ChannelId> = channel.map_or_else(|| s.channels.iter().map(|c| c.id).collect(), |c| vec![c]);
+            for c in quiet.into_iter().filter(|c| s.unread.contains(c) && !s.mentions.contains_key(c)).collect::<Vec<_>>() {
+                s.nothing_new(c);
+            }
+        }
     }
 
     /// Opens (starting it if needed) the direct message conversation with a member of this

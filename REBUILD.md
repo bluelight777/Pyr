@@ -709,12 +709,26 @@ only the first time, and adds to the Keeper's list after.
     been there for a second, in a call, unmuted, Pyr says so on the desktop and in its window, once for each program; the call's panel says it for as long as it lasts, and so does pyr.log.
   - The thread that looked at the key took its turn with everything else: with two processors kept busy by threads a step above normal it waited up to 254 and 316 ms between two looks. It
     goes first now: 9 ms (`a_busy_pc_doesnt_hold_the_key_up`, `--ignored`).
-  - A letter's or a sign's number goes by the language of the program in front (Alt + Shift pressed by mistake): it's asked about by its place on the keyboard.
+  - The ` key's number goes by the language of the program in front (Alt + Shift pressed by mistake): it's asked about by its place too, left of 1 (`win_keys::talks`). It's the only one of
+    push to talk's keys that does. Its number's asked about as well, wherever a language has that: British and German keyboards have it on another key, and that's been push to talk's there.
   - Which of these it was for him can't be told from here. Nothing of how a voice sounds was touched.
 - **And on Hyprland** it's got back whenever it's lost (`hotkey::wayland`, `anywhere`): its connection gone was the end of it till Pyr was opened again, and so was a bind that a script took
   away. Asked for again every second, looked for every 15; an update's old Pyr lets go before the new one opens; X11 is asked beside the rest, so an X server that doesn't answer holds nothing
   up. Tried on 0.57.2, headless (`pyr-lab/trail/hypr.sh`): two Pyrs at once, its config read again, the bind taken off by a script (heard again within 15 s; before, not at all).
   (The commit that brought this in, 921cd1c, says Hyprland ends the connection of whoever asks for a shortcut that somebody has. 0.57.2 doesn't: both have it.)
+
+- **Two outside readers** of 71e03f4, and what they found (all of it followed through the code before it was changed, each with its test where there can be one):
+  - Setting the shape of a game's window waits for the game. With its tip over a game that had stopped, the mouse on Close stopped Pyr's window too: it's set only where the game answers now
+    (`veil::answers`), and at a later step if it doesn't.
+  - A card that was up as a game opened (YouTube's little player, an invite) had the game cut at once, before its picture was over it, and then the opening made it whole again, card and all:
+    till it's up that's the opening's to say (`veil::Coming`).
+  - Every key was asked about by its place, worked out in the language of the thread that asks, which has none of its own: with German as Windows' default and English being typed, ` wasn't
+    heard and ; opened the microphone. (In 921cd1c, never out.)
+  - A notice in Pyr's window had a private message's words in it on a stream and on a shared screen: it says what the desktop's say there (`game_notice::Tells`).
+  - What I'd answered on another PC of mine while this one's line was down stayed new here, and so did messages that had been taken back meanwhile ("3 new messages" that weren't there).
+  - Muted, a channel kept its mark on the server, the title and the taskbar; a conversation that's muted by itself still made a notice for every message, and a number on the home button.
+  - Who's in front was looked up before the key's release was passed on. A program that runs under another account's password was never named. The noise card stood on the foot of the game and
+    a ringing call lay across the bar: both are under it. A tip over a game had Pyr draw twenty times a second. Hyprland was asked for all its binds once for each shortcut.
 
 0.17.1 (begun Dec 26, 2026, while 0.17.0 was in its last tests; published the same day, 9:08 PM, built from 980a348, and all pyr.gg serves of it checked):
 - **Pretend friends in the Studio** (`studio::friends`, `door`'s `friends`, `pyr-mcp`'s `studio_friends`): a game for a call tried by one person. The first real AI in the Studio

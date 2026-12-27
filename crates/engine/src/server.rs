@@ -671,9 +671,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 if mine {
                     // I've written here (on this PC or another of mine), so I've read it: no "NEW" line above my reply, and nothing unread. (Its red mark stayed till it was opened
                     // on this one: 0.17.1.)
-                    s.new_since.remove(&cid);
-                    s.unread.remove(&cid);
-                    s.mentions.remove(&cid);
+                    s.nothing_new(cid);
                     s.unjudged.retain(|u| u.0 != cid);
                     s.behind.remove(&cid);
                     judged = Some(Judged { read: Some((cid, mid, s.is_private(cid))), ..Default::default() });

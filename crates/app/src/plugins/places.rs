@@ -172,6 +172,7 @@ impl PyrApp {
                 ui.label(RichText::new(name).font(theme::font(11.5)).color(theme::DIM()));
             });
         });
+        self.ui.over_program.push(super::programs::Card { rect: shown.response.rect, round: 12.0 });
         let values = Value::Object(o.values.clone().into_iter().collect());
         let r = shown.response.rect;
         // (Not at the press it was opened with, and a list that's open from it goes over its edge.)
@@ -277,7 +278,7 @@ impl PyrApp {
         for (nth, (id, at)) in all.into_iter().enumerate() {
             let Some(name) = self.plugins.scripts.get(&id).map(|o| o.name().to_string()) else { continue };
             let mut open = true;
-            egui::Window::new(RichText::new(name).font(theme::bold_font(15.0)))
+            let shown = egui::Window::new(RichText::new(name).font(theme::bold_font(15.0)))
                 .id(egui::Id::new(("plugin-window", &id, at)))
                 .open(&mut open)
                 .resizable([true, false])
@@ -292,6 +293,10 @@ impl PyrApp {
                         self.plugin_panel(ui, &id, at, place, here.clone());
                     });
                 });
+            // (Seen through a game that's open, too.)
+            if let Some(w) = &shown {
+                self.ui.over_program.push(super::programs::Card { rect: w.response.rect, round: ctx.style().visuals.window_corner_radius.nw as f32 });
+            }
             if !open && at == "side" {
                 self.plugins.scripts.sides_up = false;
             } else if !open {

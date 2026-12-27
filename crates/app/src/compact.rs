@@ -519,10 +519,9 @@ pub(crate) fn waiting(st: &AppState) -> Vec<(&ServerView, ChannelId, Option<Stri
     all
 }
 
-/// How many direct messages, groups' and friend requests are waiting, all told.
+/// How many direct messages, groups' and friend requests are waiting, all told. (0.17.2: those of [`waiting`], or a muted conversation was a number with nobody's picture under it.)
 pub(crate) fn waiting_count(st: &AppState) -> u32 {
-    st.servers.iter().map(|s| s.mentions.iter().filter(|(c, _)| s.is_private(**c)).map(|(_, n)| n).sum::<u32>()).sum::<u32>()
-        + st.relations().iter().filter(|r| r.1 == RelationKind::Incoming).count() as u32
+    waiting(st).iter().map(|w| w.3).sum::<u32>() + st.relations().iter().filter(|r| r.1 == RelationKind::Incoming).count() as u32
 }
 
 /// A red badge with how many, `at` its middle, in a ring of what's behind it.

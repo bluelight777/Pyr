@@ -881,8 +881,13 @@ pub mod hyprland {
         /// (0.16.19) Whether a bind sets off the shortcut `name`, by Hyprland's list of binds (None:
         /// it gave no list).
         pub fn has_bind(&self, name: &str) -> Option<bool> {
+            self.has_binds([name])
+        }
+
+        /// Whether there's one for each of these. (0.17.2: the list's asked for once, however many there are.)
+        pub fn has_binds<'a>(&self, all: impl IntoIterator<Item = &'a str>) -> Option<bool> {
             let list = self.request("j/binds").ok()?;
-            list.trim_start().starts_with('[').then(|| names(&list, name))
+            list.trim_start().starts_with('[').then(|| all.into_iter().all(|name| names(&list, name)))
         }
 
         /// The whole name Hyprland has for the shortcut `id` (`<app id>:<id>`), once a program's

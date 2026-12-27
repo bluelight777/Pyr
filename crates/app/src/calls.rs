@@ -113,7 +113,9 @@ impl PyrApp {
         // Slides in from above as it starts ringing.
         let age = c.since.elapsed().as_secs_f32();
         let ease = 1.0 - (1.0 - (age / 0.28).clamp(0.0, 1.0)).powi(3);
-        let top = screen.top() + crate::titlebar::HEIGHT + 10.0 - (1.0 - ease) * 24.0;
+        // (0.17.2: under the bar over a game, not across it: a notice goes there.)
+        let game = self.ui.program_bar.is_some();
+        let top = if game { self.ui.under_bar } else { screen.top() + crate::titlebar::HEIGHT + 10.0 } - (1.0 - ease) * 24.0;
         let pos = pos2(screen.center().x - w / 2.0, top);
         let id = egui::Id::new(("incoming-call", &c.server_key, c.channel_id));
         let card = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
@@ -130,7 +132,12 @@ impl PyrApp {
                 });
         });
         // (It's over a program that's open inside Pyr too.)
-        self.ui.over_program.push(crate::plugins::programs::Card { rect: card.response.rect, round: 16.0 });
+        let r = card.response.rect;
+        self.ui.over_program.push(crate::plugins::programs::Card { rect: r, round: 16.0 });
+        // (Where there's no room for the others beside it, they go under it.)
+        if game && r.right() + 400.0 > screen.right() {
+            self.ui.under_bar = self.ui.under_bar.max(r.bottom() + 10.0);
+        }
         ctx.request_repaint_after(Duration::from_millis(33));
     }
 

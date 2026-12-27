@@ -8,14 +8,14 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use device_query::Keycode;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
 use windows::core::{PCWSTR, PWSTR};
 
 /// Windows' number for a key (device_query's names; `None`: one it never says is held).
@@ -112,55 +112,48 @@ pub fn held(number: i32) -> bool {
     unsafe { GetAsyncKeyState(number) as u16 & 0x8000 != 0 }
 }
 
-/// Whether a key's held now, wherever the language that's typed in has it.
-///
-/// (0.17.2) Windows numbers letters and signs by what the language makes of them, and each program has a language of its own: with another one on in the program in front (Alt + Shift or
-/// Win + Space, pressed by mistake), the ` key is another number there, and push to talk's on a key nobody has. So it's the key itself that's asked about, by its place on the keyboard.
+/// Whether a key's held now, by what it's called.
 pub fn pressed(k: &Keycode) -> bool {
-    number(k).is_some_and(|n| held(in_front(n)))
+    number(k).is_some_and(held)
 }
 
-/// The keys whose numbers go by the language: letters, and those with signs on them.
-fn by_language(number: i32) -> bool {
-    (0x41..=0x5a).contains(&number) || (0xba..=0xc0).contains(&number) || (0xdb..=0xdf).contains(&number) || number == 0xe2
+/// Whether push to talk's key is held now, wherever the language that's typed in has it.
+///
+/// (0.17.2) Windows numbers the keys with signs on them by what the language makes of them, and each program has a language of its own: with another one on in the program in front (Alt + Shift
+/// or Win + Space, pressed by mistake) the ` key is another number there, and push to talk was on a key nobody has. It's the only one of push to talk's keys that goes by the language, and
+/// it's left of 1 on any keyboard: so whatever the language calls the key there is asked about too. (Too: British and German keyboards have its number on another key, which has been push to
+/// talk's for whoever has it on that, and stays so.)
+pub fn talks(k: &Keycode) -> bool {
+    number(k).is_some_and(|n| held(n) || n == VK_OEM_3.0 as i32 && left_of_1().is_some_and(held))
 }
 
-/// What the key `n` is here is what there? (`here`: its place on the keyboard; `there`: what's at that place.)
-fn moved(n: i32, here: impl Fn(u32) -> u32, there: impl Fn(u32) -> u32) -> i32 {
-    match here(n as u32) {
-        0 => n,
-        place => Some(there(place) as i32).filter(|v| *v != 0).unwrap_or(n),
-    }
-}
+/// The place on the keyboard of the key left of 1, whatever's printed on it.
+const LEFT_OF_1: u32 = 0x29;
 
-/// `n`'s number in the program that's in front now.
-fn in_front(n: i32) -> i32 {
-    /// Which language that is, looked at this often.
+/// What the key left of 1 is called in the program that's in front now. (None: that one's language isn't told.)
+fn left_of_1() -> Option<i32> {
+    /// It's looked at this often.
     const LOOKS: Duration = Duration::from_millis(100);
-    thread_local!(static FRONT: RefCell<Option<(Instant, isize)>> = const { RefCell::new(None) });
-    if !by_language(n) {
-        return n;
-    }
-    // SAFETY: these take windows' and languages' handles as Windows gave them, or none, and say what they know.
-    unsafe {
-        let mine = GetKeyboardLayout(0);
-        let front = FRONT.with(|f| {
-            let mut f = f.borrow_mut();
-            match *f {
-                Some((at, l)) if at.elapsed() < LOOKS => l,
-                _ => {
-                    let l = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)).0 as isize;
-                    *f = Some((Instant::now(), l));
-                    l
-                }
+    thread_local!(static THERE: RefCell<Option<(Instant, Option<i32>)>> = const { RefCell::new(None) });
+    THERE.with(|t| {
+        let mut t = t.borrow_mut();
+        match *t {
+            Some((at, n)) if at.elapsed() < LOOKS => n,
+            _ => {
+                // SAFETY: these take a window's handle as Windows gave it, or none, and say what they know.
+                let language = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
+                let n = called(LEFT_OF_1, language);
+                *t = Some((Instant::now(), n));
+                n
             }
-        });
-        // (Some programs' languages aren't told: 0.)
-        if front == 0 || front == mine.0 as isize {
-            return n;
         }
-        moved(n, |v| MapVirtualKeyExW(v, MAPVK_VK_TO_VSC_EX, Some(mine)), |s| MapVirtualKeyExW(s, MAPVK_VSC_TO_VK_EX, Some(HKL(front as *mut core::ffi::c_void))))
-    }
+    })
+}
+
+/// What a language calls the key at that place on the keyboard. (Some programs' languages aren't told: 0.)
+fn called(place: u32, language: HKL) -> Option<i32> {
+    // SAFETY: a language's handle as Windows gave it.
+    (!language.0.is_null()).then(|| unsafe { MapVirtualKeyExW(place, MAPVK_VSC_TO_VK_EX, Some(language)) } as i32).filter(|n| *n != 0)
 }
 
 /// The thread that looks at the keys goes before the rest of the PC's work (0.17.2): with every processor busy, a game's threads before all others say, it was let in seconds later, and
@@ -190,20 +183,37 @@ fn rights(process: HANDLE) -> windows::core::Result<u32> {
     }
 }
 
-/// Whether that program runs with more rights than Pyr, and what it's called then. (None: it doesn't, or there's no telling.)
-fn above_me(pid: u32) -> Option<String> {
+/// Whether that program runs with more rights than Pyr, and what it's called then (`window`: its own that's in front, to go by its title). (None: it doesn't, or there's no telling.)
+fn above_me(pid: u32, window: HWND) -> Option<String> {
+    let denied = |e: &windows::core::Error| e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult();
     // SAFETY: a process that's opened to be asked about, and closed again.
     unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let p = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(p) => p,
+            // (Nothing of it is Pyr's to ask: it was started with somebody else's password, an administrator's as a rule, on an account that's none.)
+            Err(e) => return denied(&e).then(|| title_of(window)),
+        };
         let above = match rights(p) {
             Ok(its) => rights(GetCurrentProcess()).is_ok_and(|mine| its > mine),
             // (What it may do isn't Pyr's to ask: that's one with more rights too.)
-            Err(e) => e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
+            Err(e) => denied(&e),
         };
         let name = above.then(|| name_of(p));
         let _ = CloseHandle(p);
         name
     }
+}
+
+/// What there's to call one by that says nothing of itself.
+const NO_NAME: &str = "a program";
+
+/// What's written on a window.
+fn title_of(window: HWND) -> String {
+    let mut text = [0u16; 128];
+    // SAFETY: a window as Windows gave it, or none, and room for as much as is said.
+    let n = unsafe { GetWindowTextW(window, &mut text) }.max(0) as usize;
+    let title: String = String::from_utf16_lossy(&text[..n.min(text.len())]).trim().chars().take(40).collect();
+    if title.is_empty() { NO_NAME.into() } else { title }
 }
 
 /// What a program calls itself ("Task Manager"), or its file's name.
@@ -212,10 +222,10 @@ fn name_of(process: HANDLE) -> String {
     let mut n = path.len() as u32;
     // SAFETY: the process is open, and there's as much room as is said.
     if unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n) }.is_err() {
-        return "the program in front".into();
+        return NO_NAME.into();
     }
     let file = String::from_utf16_lossy(&path[..n as usize]);
-    described(&file).unwrap_or_else(|| std::path::Path::new(&file).file_stem().map_or_else(|| "the program in front".into(), |s| s.to_string_lossy().into_owned()))
+    described(&file).unwrap_or_else(|| std::path::Path::new(&file).file_stem().map_or_else(|| NO_NAME.into(), |s| s.to_string_lossy().into_owned()))
 }
 
 /// What a program's file says it is.
@@ -261,9 +271,13 @@ impl Keeper {
     pub fn look(&mut self, heard: bool) -> Option<&str> {
         let mut pid = 0u32;
         // SAFETY: the window in front, or none; and room for a number.
-        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        let window = unsafe {
+            let w = GetForegroundWindow();
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            w
+        };
         if pid != self.front {
-            (self.front, self.name) = (pid, if pid == 0 || pid == std::process::id() { None } else { above_me(pid) });
+            (self.front, self.name) = (pid, if pid == 0 || pid == std::process::id() { None } else { above_me(pid, window) });
         }
         if heard {
             self.name = None;
@@ -296,20 +310,23 @@ mod tests {
         assert_eq!(number(&Keycode::Command), None);
     }
 
-    /// The key's asked about by its place: with Swedish on in the program in front, the ` key (0x29) is Windows' 0xdc there, and a letter that's the same in both is itself.
+    /// The ` key's asked about by its place, too: that's where every language this PC has says it has one, and on an American keyboard it's the ` key itself. It's the only one that can be
+    /// picked for push to talk whose number goes by the language (another with a sign on it would need as much).
     #[test]
     fn its_the_key_itself_that_is_heard() {
-        let english = |v: u32| match v { 0xc0 => 0x29, 0x56 => 0x2f, _ => 0 };
-        let swedish = |s: u32| match s { 0x29 => 0xdc, 0x2f => 0x56, _ => 0 };
-        assert_eq!((moved(0xc0, english, swedish), moved(0x56, english, swedish)), (0xdc, 0x56));
-        assert_eq!(moved(0xbf, english, swedish), 0xbf, "one that's nowhere on it is left as it is");
-        assert!(by_language(0xc0) && by_language(0x56) && by_language(0xe2));
-        // (The number pad's keys, the modifiers, F13 and the mouse are what they are in any language; asked by their place, the pad's 5 would be another key.)
-        for (name, k) in [("Numpad5", 0x65), ("LControl", 0xa2), ("F13", 0x7c), ("Space", 0x20), ("Key1", 0x31)] {
-            assert!(!by_language(k) && in_front(k) == k, "{name}");
+        let mut all = [HKL::default(); 16];
+        // SAFETY: room for as many as is said. (They're only read: a language that's put on for a test would be on for whoever's at the PC.)
+        let n = unsafe { GetKeyboardLayoutList(Some(&mut all)) }.clamp(0, 16) as usize;
+        for l in &all[..n] {
+            let there = called(LEFT_OF_1, *l);
+            assert!(there.is_some(), "{l:?}");
+            if l.0 as usize as u32 == 0x0409_0409 {
+                assert_eq!(there, Some(0xc0));
+            }
         }
-        // With the same language in both, as it nearly always is, nothing moves.
-        assert_eq!((in_front(0xc0), in_front(0x56)), (0xc0, 0x56));
+        assert_eq!(called(LEFT_OF_1, HKL::default()), None, "one that isn't told");
+        let signs: Vec<_> = super::super::KEY_CHOICES.iter().filter(|k| Keycode::from_str(k).ok().and_then(|k| number(&k)).is_some_and(|n| (0xba..=0xc0).contains(&n) || (0xdb..=0xdf).contains(&n) || n == 0xe2)).collect();
+        assert_eq!(signs, [&"Grave"]);
     }
 
     /// Who keeps the keys from Pyr: not Pyr itself, nor what's opened as it is; what runs with more rights does, and it's called what it calls itself.
@@ -322,9 +339,13 @@ mod tests {
             c.args(args).creation_flags(0x0800_0000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
             c
         };
-        assert_eq!((above_me(std::process::id()), above_me(0)), (None, None));
+        let none = HWND::default();
+        assert_eq!(above_me(std::process::id(), none), None);
+        // Windows' own, that's nobody's to ask about: it's called something all the same.
+        assert!(above_me(4, none).is_some_and(|n| !n.is_empty()));
+        assert_eq!(title_of(none), NO_NAME);
         let mut other = run("ping.exe", &["-n", "20", "127.0.0.1"]).spawn().unwrap();
-        assert_eq!(above_me(other.id()), None, "one that's opened by me is as I am");
+        assert_eq!(above_me(other.id(), none), None, "one that's opened by me is as I am");
         let _ = other.kill();
         let _ = other.wait();
         // One that Windows runs with an administrator's rights for whoever's at the PC, on every Windows since 10.
@@ -332,9 +353,9 @@ mod tests {
         let list = String::from_utf8_lossy(&list.stdout).to_string();
         let pid = list.split("\",\"").nth(1).and_then(|p| p.parse::<u32>().ok());
         let mine = rights(unsafe { GetCurrentProcess() }).unwrap();
-        println!("my rights {mine:#x}; ctfmon is {pid:?}: {:?}", pid.and_then(above_me));
+        println!("my rights {mine:#x}; ctfmon is {pid:?}: {:?}", pid.and_then(|p| above_me(p, none)));
         if let Some(pid) = pid.filter(|_| mine < 0x3000) {
-            assert_eq!(above_me(pid).as_deref(), Some("CTF Loader"));
+            assert_eq!(above_me(pid, none).as_deref(), Some("CTF Loader"));
         }
         assert_eq!(described("C:\\Windows\\System32\\Taskmgr.exe").as_deref(), Some("Task Manager"));
         assert_eq!(described("C:\\nothing\\here.exe"), None);
