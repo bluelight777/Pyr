@@ -269,12 +269,39 @@ fn frost_own() -> Own {
         how: vec![
             "Five reels of four and ten lines, from the left. The rune goes for anything.".into(),
             format!("Where a rune lands it freezes. It stays there for {} spins more, whatever goes by behind it, and then it thaws: the lights on its ice say how many it has yet. Every time a line pays by it, it gets bigger, up to {}×, and a line through it pays that many times over. Go through two of them, and they're added up. What's frozen is kept from one spin to the next and from one day to the next, and each bet has ice of its own.", f::HOLDS, f::BIGGEST[0]),
-            format!("With one frozen on every reel there's a bridge, and Frostbeard walks over it into the long night. Nothing thaws there, and they grow up to {}×. What he takes with him is up to you. {}. {}. {}. Each is worth the same. A bridge in the night holds: it's {} spins longer then, and every rune's one bigger.", f::BIGGEST[1], night(0, "The mead"), night(1, "The old wolf"), night(2, "The golden ship"), f::RULES.again),
+            format!("With one frozen on every reel there's a bridge, and Frostbeard walks over it into the great winter. Nothing thaws there, and they grow up to {}×. What he takes with him is up to you. {}. {}. {}. Each is worth the same. A bridge out there holds: it's {} spins longer then, and every rune's one bigger.", f::BIGGEST[1], night(0, "The mead"), night(1, "The old wolf"), night(2, "The golden ship"), f::RULES.again),
         ],
         pays_head: "So many of a kind on a line, from the left, pay times the bet",
         pays: (0..f::KINDS).map(|i| (NAMES[i], f::PAYS[i])).collect(),
         counts: FIVES,
         specials: vec![(f::RUNE as usize, "The rune", format!("It goes for anything, one to a reel, and it freezes. Runes alone on a line pay as ships do. In a cold snap ({} the bet) they freeze more often.", super::times(f::PLAYS[1].price)))],
+    }
+}
+
+fn light_own() -> Own {
+    use pyr_poker::casino::show::light as l;
+    const NAMES: [&str; l::KINDS] = ["The sword", "The crown", "The raven", "The key", "The lantern", "The chalice", "The stone"];
+    let way = |w: usize, name: &str| {
+        let (spins, up) = l::RULES.ways[w];
+        format!("{name}: {spins} spins, and its numbers begin at {}× to {}×", l::times(up), l::times(up + 2))
+    };
+    Own {
+        tags: ["Clusters", "Stays lit"],
+        how: vec![
+            "Five columns of five, and a candle in every niche. Five or more of a kind that touch pay, what's over them falls, more comes in, and it goes on for as long as that wins again.".into(),
+            format!("A spin that wins nothing lights a candle, and one that's burning already burns higher. Whatever pays over lit candles pays that many times more: once more for a small one, twice for a tall one, {} times for one that blazes, all added up. Then they go out, and the hall's a bit darker. What's lit stays lit from one spin to the next and from one day to the next, and each bet has a hall of its own.", l::BLAZES),
+            "Now and then the little flame gets out of its lantern, and lights three, four or five in one run. And the more of the hall is lit, the likelier it is that an empty spin sets off a wildfire, which lights all the rest at once.".into(),
+            format!("With all {} lit the long night begins. Every niche has a number there, by how high its candle burned. What pays pays times the highest number under it, every number under it doubles, up to {}×, and none of them ever goes down. A spin that wins nothing doubles {} of them anyway. What the Lamplighter carries through it is up to you. {}. {}. {}. Each is worth the same.", l::CELLS, l::times(l::HOTTEST), ["none", "one", "two", "three", "four"][l::RULES.flares.min(4) as usize], way(0, "The candelabra"), way(1, "The torch"), way(2, "The match")),
+        ],
+        pays_head: "So many of a kind that touch pay times the bet",
+        pays: (0..l::KINDS).map(|i| (NAMES[i], [l::PAYS[i][0], l::PAYS[i][4], l::PAYS[i][8]])).collect(),
+        counts: ["13+", "9", "5"],
+        specials: vec![
+            (9, "A small candle", "One time more for whatever pays over it.".into()),
+            (10, "A tall candle", "Two times more.".into()),
+            (11, "One that blazes", "Three times more. They don't get any higher.".into()),
+            (7, "Storm glass", format!("For {} the bet there's glass round every candle: a win burns them down one step, and not out.", super::times(l::PLAYS[1].price))),
+        ],
     }
 }
 
@@ -288,6 +315,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "ronin" => ronin_own(),
         "lives" => lives_own(),
         "frost" => frost_own(),
+        "light" => light_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };

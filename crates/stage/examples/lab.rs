@@ -9,11 +9,13 @@
 //!   spin:any | none | win | chain:<n> | tease | party:<level> [:<seed to look from>]
 //!        and on Zeus  bolt | mult:<n> | fit | storm | seat;  on Candy Quake  quake:<n> | times:<n> | strike | mine;  on Mole Money  chest:<kind> | blast | drill | sings | lift;
 //!        on Fish & Chips  eats:<n> | ways:<reels> | koi | tide;  on Neon Ronin  duel:<n> | loses | ko | dojo;  on Nine Lives  wakes (kept:8) | tomb;
-//!        on Frostbeard  freezes:<n> | four (four frozen) | melts | bridge
+//!        on Frostbeard  freezes:<n> | four (four frozen) | melts | bridge;
+//!        on Last Light  lit (one more) | out (the little flame) | under:<n> (a win, more than so many times over) | wildfire | all (all lit)
 //!   buy[:<which>]    the bonus, paid for
 //!   way:<0-2>[:less | :more]      how it goes on, once it's asked (and that it comes to less than was paid, or more)
 //!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
 //!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>
+//!   candles:<n> (Last Light: so many are lit already)   glass | dark (its spins are under storm glass from here on, or not)
 //!
 //! The sounds go to <out>.txt, each with its time, for the track to be mixed from.
 
@@ -23,7 +25,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, fish, frost, lives, mole, ronin, zeus};
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, fish, frost, light, lives, mole, ronin, zeus};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -193,7 +195,7 @@ struct Round {
 }
 
 /// `what`: a kind, what that hangs on, and a seed to look from.
-fn look_for(on: &str, what: &str, seed: u64, kept: u64) -> Round {
+fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool) -> Round {
     let mut parts = what.split(':');
     let kind = parts.next().unwrap_or("any");
     let n: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -207,6 +209,7 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64) -> Round {
             "ronin" => of_ronin(kind, n, kept as u32, &mut d),
             "lives" => of_lives(kind, n, kept as u32, &mut d),
             "frost" => of_frost(kind, n, kept, &mut d),
+            "light" => of_light(kind, n, kept, glass, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
         if let Some(r) = r {
@@ -380,6 +383,30 @@ fn of_frost(kind: &str, n: u32, kept: u64, d: &mut Quick) -> Option<Round> {
     ok.then(|| Round { beats: Beats::Frost(tape), numbers: d.0, with: 1, kept: r.kept, paid: r.paid })
 }
 
+fn of_light(kind: &str, n: u32, kept: u64, glass: bool, d: &mut Quick) -> Option<Round> {
+    use light::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let r = light::play(&light::RULES, kept, glass, d, &mut tape);
+    let bursts = tape.iter().filter(|b| matches!(b, Beat::Burst { .. })).count() as u32;
+    let times = tape.iter().flat_map(|b| if let Beat::Burst { wins, .. } = b { wins.iter().map(|w| w.times).collect() } else { Vec::new() }).max().unwrap_or(0);
+    let ran = tape.iter().any(|b| matches!(b, Beat::Lit { out: true, .. }));
+    let one = tape.iter().any(|b| matches!(b, Beat::Lit { out: false, .. }));
+    let wild = tape.iter().any(|b| matches!(b, Beat::Wildfire { .. }));
+    let ok = match kind {
+        "none" => r.paid == 0 && !ran && !wild && !r.night,
+        "win" => bursts == 1 && !wild && !r.night,
+        "chain" => bursts == n && !wild && !r.night,
+        "lit" => one && !wild && !r.night,
+        "out" => ran && !wild && !r.night,
+        "under" => times > n && !wild && !r.night,
+        "wildfire" => wild,
+        "all" => r.night,
+        "party" => pyr_stage::kit::party_level(r.paid) as u32 == n && !r.night,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Light(tape), numbers: d.0, with: 0, kept: light::pack(&r.lights), paid: r.paid })
+}
+
 /// The bonus, paid for: as it asks.
 fn bought(on: &str, which: usize) -> (Beats, u32, u64) {
     let with = [3, 99][which.min(1)];
@@ -391,6 +418,9 @@ fn bought(on: &str, which: usize) -> (Beats, u32, u64) {
     }
     if on == "frost" {
         return (Beats::Frost(vec![frost::Beat::Night { frozen: frost::begins(with) }]), with, frost::PLAYS[2 + which.min(1)].price);
+    }
+    if on == "light" {
+        return (Beats::Light(vec![light::Beat::Bought { hot: which > 0 }]), 1 + which.min(1) as u32, light::PLAYS[2 + which.min(1)].price);
     }
     if on == "lives" {
         return (Beats::Lives(vec![lives::Beat::Tomb { chosen: lives::begins(with) }]), with, lives::PLAYS[2 + which.min(1)].price);
@@ -405,7 +435,13 @@ fn bought(on: &str, which: usize) -> (Beats, u32, u64) {
 }
 
 /// How it goes on, `way`, from what it's paid before: its beats, and what it's paid with that.
-fn goes_on(on: &str, way: usize, with: u32, paid: u64, d: &mut Quick) -> (Beats, u64) {
+fn goes_on(on: &str, way: usize, with: u32, kept: u64, paid: u64, d: &mut Quick) -> (Beats, u64) {
+    if on == "light" {
+        let mut tape = Vec::new();
+        let lights = if with == 0 { std::array::from_fn(|i| (kept >> (2 * i) & 3) as u8) } else { light::bought(&light::RULES, with == 2, d) };
+        let paid = light::inside(&light::RULES, way, &lights, with == 2, paid, d, &mut tape);
+        return (Beats::Light(tape), paid);
+    }
     if on == "mole" {
         let mut tape = Vec::new();
         let paid = mole::down(&mole::RULES, way, with, paid, d, &mut tape);
@@ -475,7 +511,7 @@ fn main() {
     let which = MACHINES.iter().position(|m| m.id == on).expect("such a machine") as u8;
     let mut lab = Lab { films, on: FIRST + which, heard: Vec::new(), now: 0.0 };
     let mut game = pyr_stage::open(FIRST + which).expect("its stage");
-    let (mut bet, mut kept, mut quick) = (100u64, 0u64, false);
+    let (mut bet, mut kept, mut quick, mut glass) = (100u64, 0u64, false, false);
     let mut pipe = (mode == "film").then(|| {
         Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{w}x{h}"), "-r", "60", "-i", "-", "-vf", "scale=out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", &out])
@@ -506,6 +542,18 @@ fn main() {
                 match c {
                     "bet" => bet = rest.parse().unwrap(),
                     "kept" => kept = rest.parse().unwrap(),
+                    "candles" => {
+                        // (Which, and how high: always the same.)
+                        let mut all: Vec<u64> = (0..light::CELLS as u64).collect();
+                        all.sort_by_key(|i| (i + 3).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40);
+                        let mut l = [0u8; light::CELLS];
+                        for (n, i) in all.into_iter().take(rest.parse().unwrap()).enumerate() {
+                            l[i as usize] = [1, 2, 1, 3, 1, 2, 2, 1, 3][n % 9];
+                        }
+                        kept = light::pack(&l);
+                    }
+                    "glass" => glass = true,
+                    "dark" => glass = false,
                     "quick" => quick = true,
                     "slow" => quick = false,
                     "hurry" => game.hurries(),
@@ -521,7 +569,7 @@ fn main() {
                     }
                     "shot" => shot = Some(rest.into()),
                     "spin" if free => {
-                        let r = look_for(&on, rest, seed, kept);
+                        let r = look_for(&on, rest, seed, kept, glass);
                         game.sets(bet, kept, quick);
                         (numbers, seed, with, kept) = (r.numbers, seed + 1_000_003, r.with, r.kept);
                         game.spins(&mut lab);
@@ -544,7 +592,7 @@ fn main() {
                         let (mut beats, mut paid) = (Beats::Nothing, 0);
                         for n in 0..100_000u64 {
                             let mut d = Quick(numbers.wrapping_add(n.wrapping_mul(0x9e37_79b9_7f4a_7c15)));
-                            (beats, paid) = goes_on(&on, way, with, game.paid(), &mut d);
+                            (beats, paid) = goes_on(&on, way, with, kept, game.paid(), &mut d);
                             if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, _ => true } {
                                 break;
                             }
@@ -552,6 +600,9 @@ fn main() {
                         println!("the bonus ({way}): {:.2} times the bet", paid as f64 / 100.0);
                         game.comes(beats);
                         after = None;
+                        if on == "light" && with == 0 {
+                            kept = 0;
+                        }
                     }
                     _ => break,
                 }
@@ -604,6 +655,9 @@ fn main() {
         }
         if frame > 5 {
             slowest = slowest.max(cpu);
+            if cpu > 0.040 {
+                println!("{:.0} ms at {t:.2} s", cpu * 1000.0);
+            }
         }
         if mode == "film" || shot.is_some() {
             let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: dots };

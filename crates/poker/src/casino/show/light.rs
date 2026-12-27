@@ -108,6 +108,8 @@ pub struct Win {
 /// What happens, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Beat {
+    /// This spin's under storm glass.
+    Glass,
     /// A whole new grid comes down.
     Fresh { grid: Grid },
     /// All that touched and paid; and the candles after it: those under it are out.
@@ -126,6 +128,8 @@ pub enum Beat {
     AllLit,
     /// The long night: how it's to be is to be said. (How the candles burn as it begins.)
     Night { lights: Lights },
+    /// It's been paid for: the same is to be said. (How its candles burn is only known as it begins.)
+    Bought { hot: bool },
     /// It begins, like this.
     In { way: u8, spins: u32, heat: Heat },
     /// One of its spins begins: which, of how many.
@@ -347,6 +351,9 @@ pub struct After {
 
 pub fn play(r: &Rules, kept: u64, glass: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> After {
     let mut lights = unpack(kept).unwrap_or_default();
+    if glass {
+        tape.add(|| Beat::Glass);
+    }
     let mut paid = spin(r, usize::from(glass), &mut Under::Hall { lights: &mut lights, glass }, d, tape);
     tape.add(|| Beat::Over { paid });
     if paid >= r.most {
@@ -405,7 +412,7 @@ pub fn begins(r: &Rules, way: usize, lights: &Lights) -> Heat {
 }
 
 /// The candles of a night that was bought.
-fn bought(r: &Rules, hot: bool, d: &mut impl Draw) -> Lights {
+pub fn bought(r: &Rules, hot: bool, d: &mut impl Draw) -> Lights {
     let w = &r.bought[usize::from(hot)];
     std::array::from_fn(|_| pick(w, w.iter().sum(), d) as u8 + 1)
 }
@@ -457,7 +464,11 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
     let r = &RULES;
     match next {
         // (What's lit in the hall stays as it is; and the candles that are bought are only known as one goes in.)
-        None if b.play >= 2 => super::Stand { paid: 0, asks: 3, with: if b.play == 2 { BOUGHT } else { HOT }, kept: b.kept },
+        None if b.play >= 2 => {
+            let hot = b.play == 3;
+            tape.add(|| Beat::Bought { hot });
+            super::Stand { paid: 0, asks: 3, with: if hot { HOT } else { BOUGHT }, kept: b.kept }
+        }
         None => {
             let a = play(r, b.kept, b.play == 1, d, tape);
             // (With all of them lit what's kept is how they burn, till the night's had it.)
@@ -692,9 +703,12 @@ mod tests {
                 let l = if a.night { a.lights } else { bought(&RULES, true, &mut d) };
                 paid = inside(&RULES, (n % 3) as usize, &l, !a.night, a.paid, &mut d, &mut tape);
             }
+            assert_eq!(tape[0] == Beat::Glass, glass);
             let (mut grid, mut heat, mut sum, mut won, mut of, mut spins, mut longer) = ([STONE; CELLS], [0; CELLS], 0u64, 0u64, 0, 0, false);
             for b in &tape {
                 match b {
+                    Beat::Glass => assert!(won == 0 && spins == 0),
+                    Beat::Bought { .. } => panic!("nobody's paid for it"),
                     Beat::Fresh { grid: g } | Beat::Fall { grid: g } => grid = *g,
                     Beat::Burst { wins: w, lights: after } => {
                         let (all, m) = wins(&grid);

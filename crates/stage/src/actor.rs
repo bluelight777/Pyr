@@ -97,6 +97,11 @@ impl Actor {
         Actor { cast, pieces, homes, film: None, tex: None, mood: 0, wants: 0, on: On::Stands, since: 0.0, speed: 1.0, due: None, came: false, came_at: f64::NEG_INFINITY, swayed: 0.0 }
     }
 
+    /// There's no film of them to be had: a still is what there is.
+    pub fn filmless(&self) -> bool {
+        matches!(self.film, Some(None))
+    }
+
     fn piece(&self, name: &str) -> (u64, u64) {
         *self.pieces.get(name).unwrap_or_else(|| panic!("there's no {name}"))
     }

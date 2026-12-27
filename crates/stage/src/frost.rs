@@ -1,7 +1,7 @@
 //! Frostbeard, as it's seen: a frozen fjord by night, and the Viking beside the reels with his daughter's daisies in his beard.
 //!
 //! What it has in common with the other machines is in `kit.rs`, and its reels in `reels.rs`. Its own are the runes that stay where they froze while the reels go by behind them, each in a block of ice with how many
-//! times over it counts and how many spins it has yet; the cold that creeps in from the window's edges as there are more of them; the bridge of light over all five; and the long night behind it.
+//! times over it counts and how many spins it has yet; the cold that creeps in from the window's edges as there are more of them; the bridge of light over all five; and the great winter behind it.
 
 use std::collections::VecDeque;
 
@@ -149,7 +149,7 @@ impl Frost {
             let t = now as f32 * (4.6 + i as f32 * 0.6) + i as f32 * 2.3;
             pic(p, fx.id(), uv(bit::SOFT), on(x, y), Vec2::splat(area.height() * big), 0.0, light(EMBER, 0.30 + 0.05 * t.sin() + 0.04 * (t * 2.3).sin()));
         }
-        // The northern lights: curtains that hang from the sky and drift, faint till the night's a long one.
+        // The northern lights: curtains that hang from the sky and drift, faint till it's the great winter.
         let mut m = Mesh::with_texture(fx.id());
         for (row, (x0, x1, y, c)) in [(0.12f32, 0.52f32, 0.20f32, AURORA), (0.46, 0.88, 0.16, AURORA), (0.22, 0.80, 0.11, VIOLET)].into_iter().enumerate() {
             for i in 0..26 {
@@ -379,7 +379,7 @@ impl Scene for Frost {
         numbers: include_str!("../assets/zeus/numbers.json"),
         titles: include_str!("../assets/frost/titles.json"),
         signs: include_str!("../assets/frost/signs.json"),
-        signed: &["FROZEN!", "LAST SPIN", "THE LONG NIGHT", "+3 SPINS", "THE BRIDGE HOLDS!"],
+        signed: &["FROZEN!", "LAST SPIN", "THE GREAT WINTER", "+3 SPINS", "THE BRIDGE HOLDS!"],
         gold: GOLD,
         night: NIGHT,
         lights: [ICE, AURORA, VIOLET, SNOW, GOLD],
@@ -774,7 +774,7 @@ impl Scene for Frost {
             "A rune stays frozen for three spins more. Then it's only a rune.",
             "What's frozen keeps till tomorrow. It's cold enough.",
             "Five reels frozen, and he walks across.",
-            "Nothing thaws in the long night.",
+            "Nothing thaws in the great winter.",
             "Every line a rune's part of makes it bigger.",
             "Two runes on one line? Add them up.",
             "His daughter does his beard. He wouldn't move a daisy.",
