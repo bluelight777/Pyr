@@ -978,7 +978,9 @@ mod tests {
                 })
             })
             .collect();
+        // (Till it's a flood, however slow the PC is with whatever else it has to do.)
         std::thread::sleep(Duration::from_millis(300));
+        wait("a flood", || sent.load(std::sync::atomic::Ordering::Acquire) > 20_000);
         let t = Instant::now();
         web.does(Do::Mouse(Mouse::Move, 100, 50, false));
         web.does(Do::Mouse(Mouse::Down, 100, 50, true));

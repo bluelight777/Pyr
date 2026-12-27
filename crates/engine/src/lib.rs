@@ -2999,7 +2999,7 @@ impl Engine {
         }
     }
 
-    /// The program in front that keeps push to talk's key from Pyr, and since how long: it runs as administrator, and Windows lets nobody else hear keys there (0.18.0).
+    /// The program in front that keeps push to talk's key from Pyr, and since how long: it runs as administrator, and Windows lets nobody else hear keys there (0.17.2).
     pub fn ptt_kept(&self) -> Option<(String, std::time::Duration)> {
         self._ptt.as_ref().and_then(|p| p.kept())
     }
@@ -4990,7 +4990,7 @@ impl Engine {
 
     /// Save config (e.g. last-read markers) before quitting.
     pub fn shutdown(&self) {
-        // (0.18.0) The keys the desktop passes on, before the next Pyr asks for them: on Hyprland they're one program's at a time.
+        // (0.17.2) The keys the desktop passes on, before the next Pyr asks for them.
         if let Some(p) = &self._ptt {
             p.let_go();
         }

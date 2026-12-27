@@ -2925,7 +2925,16 @@ pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engi
     }
 }
 
-/// That push to talk's key isn't heard while `name` is in front, in a few words and in full (0.18.0; see the engine's `win_keys::Keeper`).
+/// The program in front that keeps push to talk's key from Pyr, and since how long. (Development builds: `PYR_DEV_KEPT=Task Manager`, to see how that's said.)
+pub(crate) fn key_kept(engine: &Engine) -> Option<(String, Duration)> {
+    #[cfg(debug_assertions)]
+    if let Some(name) = pyr_proto::env_var("DEV_KEPT").filter(|n| !n.is_empty()) {
+        return Some((name, Duration::from_secs(9)));
+    }
+    engine.ptt_kept()
+}
+
+/// That push to talk's key isn't heard while `name` is in front, in a few words and in full (0.17.2; see the engine's `win_keys::Keeper`).
 pub(crate) fn talk_key_kept(name: &str) -> (String, String) {
     (
         format!("Talk key not heard in {name}"),
@@ -4416,7 +4425,7 @@ impl PyrApp {
                 let srv = server.map(|s| s.name.clone()).unwrap_or_default();
                 // (Leaving room for the Disconnect button.)
                 let w = (ui.available_width() - 40.0).max(40.0);
-                let kept = self.engine.ptt_kept().filter(|_| !call.muted && !call.deafened).map(|k| talk_key_kept(&k.0));
+                let kept = key_kept(&self.engine).filter(|_| !call.muted && !call.deafened).map(|k| talk_key_kept(&k.0));
                 match kept {
                     Some((short, long)) => crate::emoji::label_line(ui, &short, theme::font(12.0), theme::EMBER2(), w, &mut |_| None).on_hover_text(long),
                     None => crate::emoji::label_line(ui, &format!("{channel_name} · {} ms", call.stats.rtt_ms), theme::font(12.0), theme::MUTED(), w, &mut |_| None).on_hover_text(format!("{channel_name} / {srv}")),
@@ -4976,7 +4985,7 @@ impl PyrApp {
         if visible.iter().any(|t| !t.error && t.friend.is_none()) {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
-        // (0.18.0) A game's open: what's only said in passing goes in the bar over it.
+        // (0.17.2) A game's open: what's only said in passing goes in the bar over it.
         let bar = self.ui.program_bar;
         let (passing, visible): (Vec<_>, Vec<_>) = visible.into_iter().partition(|t| bar.is_some() && !t.error && t.friend.is_none());
         if let Some(t) = bar.and_then(|bar| self.notice_in_bar(ctx, bar, &passing)) {

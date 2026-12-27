@@ -167,7 +167,7 @@ pub fn corner_dot(px: &mut [u8], w: usize, h: usize, red: bool) {
     if red { paint_dot(px, w, h, (cx, cy), r + ring, 0.0, RED) } else { paint_dot(px, w, h, (cx, cy), r, ring, LIGHT) }
 }
 
-/// The taskbar's mark for what's unread and isn't to me (0.18.0; Blue, Dec 26, of the white circle with a black rim there was: "this white icon looks lousy"): a disc
+/// The taskbar's mark for what's unread and isn't to me (0.17.2; Blue, Dec 26, of the white circle with a black rim there was: "this white icon looks lousy"): a disc
 /// the color of embers across the whole icon, as big as the red one and with no outline either, and a speech bubble on it. BGRA with straight alpha, top row first.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn news_pixels(w: usize, h: usize) -> Vec<u8> {

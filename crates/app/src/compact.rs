@@ -1604,7 +1604,7 @@ impl PyrApp {
             (format!("Sound problem: {e}"), theme::LIVE())
         } else if !call.e2ee_ready && there.len() > 1 {
             ("Exchanging keys…".into(), theme::EMBER2())
-        } else if let Some((name, _)) = self.engine.ptt_kept().filter(|_| !call.muted && !call.deafened) {
+        } else if let Some((name, _)) = crate::app::key_kept(&self.engine).filter(|_| !call.muted && !call.deafened) {
             (crate::app::talk_key_kept(&name).0, theme::EMBER2())
         } else {
             ("Voice Connected".into(), theme::ONLINE())

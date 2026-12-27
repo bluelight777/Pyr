@@ -99,7 +99,7 @@ pub enum Do {
     HangUp,
 }
 
-/// What it says to whoever asks for a shortcut that's somebody else's (Hyprland's own words).
+/// What it says to whoever asks for a shortcut that's somebody else's.
 pub const TAKEN: &str = "Combination is taken";
 
 /// A stand-in's end of a connection: what it was asked, and what tells it what to do.
@@ -148,7 +148,7 @@ pub fn wayland(s: UnixStream) -> End {
 }
 
 /// The same, where these shortcuts are taken already: it ends the connection of whoever asks for one
-/// of them, as Hyprland does.
+/// of them, as Hyprland's protocol has it.
 pub fn wayland_where(mut s: UnixStream, taken: Arc<Mutex<Vec<String>>>) -> End {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let (tx, rx) = mpsc::channel::<Do>();

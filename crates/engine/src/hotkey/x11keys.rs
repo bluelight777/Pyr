@@ -267,7 +267,7 @@ pub fn keycode(x11: usize) -> Option<Keycode> {
 
 /// Push to talk's key, as X11 has it.
 ///
-/// (0.18.0) On Wayland X11's only one of those who may say it's held, and it's asked on a thread of its own there: an X server that doesn't answer (another program has it to itself for a
+/// (0.17.2) On Wayland X11's only one of those who may say it's held, and it's asked on a thread of its own there: an X server that doesn't answer (another program has it to itself for a
 /// while, or it's only now being started) held up the desktop's own word, and Pyr's window's.
 pub enum Held {
     /// Asked right here.

@@ -160,7 +160,7 @@ pub struct ServerView {
     /// Kept after you've read them, until you leave the conversation (or write in it), so you
     /// can see who wrote what you missed.
     pub new_since: HashMap<ChannelId, MessageId>,
-    /// Which those are, where something's unread (0.18.0; what's left here of a conversation that's been read says nothing: see [`new_in`](ServerView::new_in)).
+    /// Which those are, where something's unread (0.17.2; what's left here of a conversation that's been read says nothing: see [`new_in`](ServerView::new_in)).
     pub fresh: HashMap<ChannelId, Fresh>,
     /// The newest message this Pyr knows of in each conversation here (0.17.1): with the connection back, what's newer came while it was down
     /// ([`caught_up`](ServerView::caught_up)).
@@ -824,7 +824,7 @@ pub struct Toast {
     /// error, shown with Accept and Ignore until it's answered (here or anywhere else), taken
     /// back, or closed.
     pub friend: Option<UserId>,
-    /// It's of a message (0.18.0): which server's, and which conversation there. A click on it goes there.
+    /// It's of a message (0.17.2): which server's, and which conversation there. A click on it goes there.
     pub to: Option<(String, ChannelId)>,
 }
 

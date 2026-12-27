@@ -114,7 +114,7 @@ pub fn held(number: i32) -> bool {
 
 /// Whether a key's held now, wherever the language that's typed in has it.
 ///
-/// (0.18.0) Windows numbers letters and signs by what the language makes of them, and each program has a language of its own: with another one on in the program in front (Alt + Shift or
+/// (0.17.2) Windows numbers letters and signs by what the language makes of them, and each program has a language of its own: with another one on in the program in front (Alt + Shift or
 /// Win + Space, pressed by mistake), the ` key is another number there, and push to talk's on a key nobody has. So it's the key itself that's asked about, by its place on the keyboard.
 pub fn pressed(k: &Keycode) -> bool {
     number(k).is_some_and(|n| held(in_front(n)))
@@ -163,7 +163,7 @@ fn in_front(n: i32) -> i32 {
     }
 }
 
-/// The thread that looks at the keys goes before the rest of the PC's work (0.18.0): with every processor busy, a game's threads before all others say, it was let in seconds later, and
+/// The thread that looks at the keys goes before the rest of the PC's work (0.17.2): with every processor busy, a game's threads before all others say, it was let in seconds later, and
 /// a word was over by then. (It asks Windows a thing or two, and sleeps.)
 pub fn goes_first() {
     // SAFETY: this thread's own.
@@ -244,7 +244,7 @@ fn described(file: &str) -> Option<String> {
     }
 }
 
-/// (0.18.0) Who has the keys, when Windows keeps them from Pyr. Blue, Dec 26: "Prog's push to talk didn't work for a moment there, it seems to be working now. can you find any
+/// (0.17.2) Who has the keys, when Windows keeps them from Pyr. Blue, Dec 26: "Prog's push to talk didn't work for a moment there, it seems to be working now. can you find any
 /// complication that is preventing him from being able to successfully use push to talk every time?"
 ///
 /// With a program in front that runs as administrator (Task Manager, an installer, a game or a terminal that's been opened so), Windows says no key's held, whatever is: no program without

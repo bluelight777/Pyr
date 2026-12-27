@@ -35,10 +35,11 @@
 //! table of Pyr's own there (`pyr_binds`): never two for one shortcut, and gone when the key changes
 //! or Pyr closes.
 //!
-//! (0.18.0) Blue, Dec 26: "can you find any complication that is preventing him from being able to successfully use push to talk every time?" (That was Windows, `win_keys::Keeper`; these are
-//! what was found here on the way.) One name is one program's with Hyprland, and it ends the connection of whoever asks for it next: as an update opened the new Pyr with the old one
-//! still up, the new one's push to talk was over before it began, till it was opened again. And the same for whatever else ended that connection. So it's asked again every second till
-//! it's had; the old Pyr lets go of it first; and the bind's looked for now and then, for there are more ways to lose it than Hyprland tells of.
+//! (0.17.2) Blue, Dec 26: "can you find any complication that is preventing him from being able to successfully use push to talk every time?" (That was Windows, `win_keys::Keeper`; these are
+//! what was found here on the way.) Once Hyprland's connection was gone, for whatever reason, push to talk was over till Pyr was opened again: it's asked for again every second now, till it's
+//! had. And the bind can go with nobody told of it (a script's `unbind`; the Pyr an update came from takes the one of that name away as it closes, where the new one had found it there and
+//! left it): so it's looked for every 15 seconds, and the old Pyr lets go of it before the new one opens. (Tried on Hyprland 0.57.2: it lets two programs have a shortcut of the same name,
+//! though its protocol has an error for that, which ends the connection.)
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -893,7 +894,7 @@ pub mod hyprland {
         /// Calls `again` each time Hyprland reads its config again, till that says it needn't any
         /// more (false).
         ///
-        /// (0.18.0: read as bytes. What it tells of has windows' names in it, cut at so many bytes:
+        /// (0.17.2: read as bytes. What it tells of has windows' names in it, cut at so many bytes:
         /// half a letter at the end of one was an error, and nothing was heard after it. And it's
         /// listened to again if Hyprland hangs up, as it does on whoever's too slow for it.)
         pub fn on_reload(&self, mut again: impl FnMut() -> bool) {
@@ -1127,9 +1128,9 @@ mod tests {
         assert!(until(&|| binds.lock().is_empty()), "its bind too: {:?}", binds.lock());
     }
 
-    /// (0.18.0) An update opens the new Pyr with the old one still up, and the shortcut's the old
-    /// one's: Hyprland ends the new one's connection for asking. It asks again till it's had, on
-    /// another; it's asked for again when that one goes; and let go of when Pyr is.
+    /// (0.17.2) A Hyprland that ends the connection of whoever asks for a shortcut somebody else has
+    /// (the Pyr an update came from, say): it's asked for again till it's had, on another; and again
+    /// when that one goes; and let go of when Pyr is.
     #[test]
     fn whats_refused_or_lost_is_asked_for_again() {
         use super::super::stand_in::{End, TAKEN, wayland_where};
@@ -1150,7 +1151,7 @@ mod tests {
         d.want(Some("F13".into()));
         assert!(until(&|| matches!(&inner.lock().note, Note::Without(why) if why.contains(TAKEN))), "{:?}", inner.lock().note);
         assert!(until(&|| ends.lock().len() >= 2), "and it asks again");
-        // The old Pyr closes.
+        // The other one closes.
         taken.lock().clear();
         assert!(until(&|| inner.lock().note == Note::Hyprland("F13".into())), "{:?}", inner.lock().note);
         let last = || ends.lock().last().unwrap().1.clone();

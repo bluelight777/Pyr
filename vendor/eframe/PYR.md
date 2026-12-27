@@ -89,7 +89,7 @@ show it, all the time. Now:
 - **A window being moved isn't laid out for each step** (`Redraws::moved`, 0.17.1): it looks the same
   wherever it is, and Windows waits for each step to be seen to, so the window trailed behind the mouse.
   The app's run once, 60 ms after the last step.
-- **Nor for each move of the pointer over it** (`Redraws::pointed`, 0.18.0, gorpnostic's): with no button down, at most once
+- **Nor for each move of the pointer over it** (`Redraws::pointed`, 0.17.2, gorpnostic's): with no button down, at most once
   16 ms after the app was last run. A click, a drag, the wheel, a key or an animation has it run at once.
 
 `redraws.rs` is apart from winit, with tests of its own: Pyr's app has them among its own tests

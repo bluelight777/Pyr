@@ -1,4 +1,4 @@
-//! What's said in passing while a game's open in Pyr (0.18.0). Blue, Dec 26: "sometimes when hearthbound opens or someone messages me Hearthbound cuts off the bottom to show me some
+//! What's said in passing while a game's open in Pyr (0.17.2). Blue, Dec 26: "sometimes when hearthbound opens or someone messages me Hearthbound cuts off the bottom to show me some
 //! message, this looks terrible, please fix it". A game's window is over Pyr's, and it was made smaller to clear a strip for the notice, the whole of its page across. Now the game's left
 //! alone: what passes is in the bar over it, which is Pyr's own, in one line, so nothing of the game is covered either; and what waits for an answer (a friend request, something that
 //! went wrong) is a card under the bar, seen through the game (`plugins::programs::Hole`).
@@ -80,7 +80,7 @@ impl PyrApp {
     }
 }
 
-/// One of a message, in the corner: the mark, whose it is and where, and what they said under it. (0.18.0: it was a line of text in a box, and a click on it did nothing.)
+/// One of a message, in the corner: the mark, whose it is and where, and what they said under it. (0.17.2: it was a line of text in a box, and a click on it did nothing.)
 pub fn card(ui: &mut egui::Ui, t: &Toast) -> egui::Response {
     let (who, said) = parts(t);
     let w = crate::compact::popup_width(ui.ctx(), 340.0, 44.0);

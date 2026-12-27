@@ -1,6 +1,6 @@
 # Pyr's copy of egui 0.33.3
 
-crates.io's egui 0.33.3 (MIT OR Apache-2.0), with one thing of Pyr's (0.18.0, gorpnostic's). Patched in by Pyr's Cargo.toml; keep it at the version eframe takes.
+crates.io's egui 0.33.3 (MIT OR Apache-2.0), with one thing of Pyr's (0.17.2, gorpnostic's). Patched in by Pyr's Cargo.toml; keep it at the version eframe takes.
 
 ## The mouse going over the window doesn't keep it drawing (`wants_repaint_after`, `src/input_state/mod.rs`; `src/containers/tooltip.rs`)
 

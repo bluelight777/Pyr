@@ -593,7 +593,7 @@ pub struct Closed {
     pub updating: Option<Option<String>>,
 }
 
-/// (0.18.0) A part of a program's page that Pyr's own window is seen through, in pixels from the page's top left corner.
+/// (0.17.2) A part of a program's page that Pyr's own window is seen through, in pixels from the page's top left corner.
 ///
 /// A program's window is over Pyr's, so what Pyr draws there isn't seen. Till 0.17.1 the program was made smaller for a notice, over the whole width of its page, and bigger again after
 /// it. Blue, Dec 26, Hearthbound open: "when hearthbound opens or someone messages me Hearthbound cuts off the bottom to show me some message, this looks terrible". Now it's left as

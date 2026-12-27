@@ -196,7 +196,7 @@ impl PyrApp {
                             let open = self.ui.call_chat_open;
                             let mentions = s.mentions.get(&call.channel_id).copied().unwrap_or(0);
                             let tip = if open { "Hide chat" } else { "Show chat" };
-                            // The call's chat has messages you haven't seen: the button says so, and how many (0.18.0; it was a white dot on its corner).
+                            // The call's chat has messages you haven't seen: the button says so, and how many (0.17.2; it was a white dot on its corner).
                             let b = match s.new_in(call.channel_id).filter(|_| !open && mentions == 0) {
                                 Some(n) => crate::trail::button(ui, 32.0, n, wide, tip),
                                 None => icon_button(ui, 32.0, tip, open, |p, r, c| icons::chat(p, r, c)),

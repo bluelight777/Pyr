@@ -258,9 +258,7 @@ impl Hypr {
                 (ears.on_change)();
             }
             if let Err(e) = crate::wl::pump(&mut self.line.queue, &mut self.state, 200) {
-                // (0.18.0: that was the end of them, till Pyr was opened again. Another Pyr that has
-                // the same ones, as there is for a moment after an update, is one way to it: see
-                // `wayland`.)
+                // (0.17.2: that was the end of them, till Pyr was opened again.)
                 if !self.back(&e, &rx, &ears) {
                     return;
                 }
@@ -432,9 +430,9 @@ mod tests {
         Desk { s, asked, press, binds, off, typing }
     }
 
-    /// (0.18.0) Somebody else has one of them (the Pyr an update came from, for a moment), and
-    /// Hyprland ends the connection of whoever asks: they're asked for again till they're had, all of
-    /// them; and they go off by what Hyprland says on the new one.
+    /// (0.17.2) Somebody else has one of them, and a Hyprland that ends the connection of whoever asks
+    /// for it then: they're asked for again till they're had, all of them; and they go off by what
+    /// Hyprland says on the new one.
     #[test]
     fn theyre_asked_for_again_till_theyre_had() {
         use super::super::stand_in::{End, wayland_where};

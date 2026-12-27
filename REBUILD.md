@@ -673,7 +673,7 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
-0.18.0 (begun Dec 26, 2026; the slots made anew are on a copy of their own till they're all there):
+0.17.2 (begun Dec 26, 2026; the slots made anew, 0.18.0, are on a copy of their own till they're all there):
 - **The mouse going over the window doesn't have it drawn over and over** (gorpnostic's pull request #12: `Redraws::pointed` in `vendor/eframe`, `vendor/egui`, `eguis_rest.rs`): egui drew
   twice more at once after each move, and by then the mouse had moved again. Sixty times a second at most now; a click, a drag, the wheel or what's animated is seen to at once.
   - Measured here before it was merged, on Windows at 120 Hz with a mouse of 1,000 moves a second: over a chat 120 pictures a second came down to 70 and 30% of a processor to 17%, over the
@@ -682,6 +682,39 @@ only the first time, and adds to the Keeper's list after.
 - **What's unread is a speech bubble on embers on the taskbar's button** (`unread::news_pixels`; Blue, Dec 26, with a picture of it: "this white icon looks lousy, fix it please"): it was an
   empty white circle with a black rim over the icon's corner. As big as the red number, and with no rim either. The icon by the clock keeps its light dot: there it lies on the fire, and
   embers on fire can't be told from it.
+- **And from there on it leads to the message** (`trail.rs`; Blue, Dec 26, with a picture of his whole screen and an arrow at the mark: "what does this even mean? when I have Pyr fully open I
+  don't know where to go, this indicator doesn't indicate much"). What was new was in the chat of the voice channel he was in, and all that said so was a white dash and two white dots, four
+  points across. It's the taskbar's mark all the way now, whatever skin's on: on the server's icon (right on the mark, a click goes to what's new), at the end of the channel's row with how
+  many are new, on the button that opens the call's chat ("1 new message"), on the card by a server's icon, and in compact mode.
+  - They light up (two rings go out from each) as Pyr's brought to the front with something waiting, and as something comes; at rest nothing's drawn for them.
+  - What's new and out of sight, the list being longer than the window, is said at that end of it ("New in general"): a click goes there.
+  - The window's title says where, over its little picture on the taskbar and in Alt+Tab: "New in The Tavern · Pyr", "(2) Mara and 1 more · Pyr" (it was "• Pyr", "(2) Pyr"). With streamer
+    mode on it names nobody, as before.
+  - How many: the engine keeps which messages those are (`state::Fresh`), by what `judge` says of each, live or gone through after the line was down. Where some came that it never went
+    through, more than a hundred at once say, there's the mark and no number. One that's taken back isn't new any more, and with the last of them the mark goes.
+  - A click on the mark of the voice channel I'm in opens its chat beside the call (it left the call's page), where the window has room for both.
+- **A game's left alone by what Pyr has to say** (`game_notice.rs`, `plugins::programs::Hole`; Blue, Dec 26: "sometimes when hearthbound opens or someone messages me Hearthbound cuts off the
+  bottom to show me some message, this looks terrible, please fix it"). A game's window is over Pyr's, so for anything Pyr drew over it the game was made smaller, its page's whole width.
+  Measured on 0.17.1, a message over Hearthbound: 1,383 pixels high, 645 for 50 ms (egui measures a new card before it places it), 1,168 for six seconds, 1,383 again; and the game lays
+  itself out anew each time. It's 1,383 all along now.
+  - What's said in passing is in the bar over the game, which is Pyr's own: one line, with whose it is; a click goes to the message. Nothing of the game's covered.
+  - What waits for an answer (a friend request, a call, an invite, something that went wrong) is a card, and the game's window has a hole the shape of it (its region: Windows' own way, used
+    since 0.16 for frames that won't come off). They're under the bar, at the top: at the foot of a game's page is what it's played with. YouTube's little player is seen the same way.
+  - So are tips and the card by a server's icon, which were behind the game.
+  - A notice of a message is a button everywhere now, with the mark on it.
+- **Push to talk on Windows says who has its key** (`hotkey::win_keys`; Blue, Dec 26: "Prog's push to talk didn't work for a moment there, it seems to be working now. can you find any
+  complication that is preventing him from being able to successfully use push to talk every time?" and "this issue is on Windows").
+  - With a program in front that runs as administrator (Task Manager, an installer, some games, a terminal opened so) Windows says no key's held, to every program that isn't one itself
+    (GetAsyncKeyState's own page: "UIPI"; Discord's the same). There's no way round it that's fit for a chat app: `Keeper` looks at the program in front four times a second, and once it's
+    been there for a second, in a call, unmuted, Pyr says so on the desktop and in its window, once for each program; the call's panel says it for as long as it lasts, and so does pyr.log.
+  - The thread that looked at the key took its turn with everything else: with two processors kept busy by threads a step above normal it waited up to 254 and 316 ms between two looks. It
+    goes first now: 9 ms (`a_busy_pc_doesnt_hold_the_key_up`, `--ignored`).
+  - A letter's or a sign's number goes by the language of the program in front (Alt + Shift pressed by mistake): it's asked about by its place on the keyboard.
+  - Which of these it was for him can't be told from here. Nothing of how a voice sounds was touched.
+- **And on Hyprland** it's got back whenever it's lost (`hotkey::wayland`, `anywhere`): its connection gone was the end of it till Pyr was opened again, and so was a bind that a script took
+  away. Asked for again every second, looked for every 15; an update's old Pyr lets go before the new one opens; X11 is asked beside the rest, so an X server that doesn't answer holds nothing
+  up. Tried on 0.57.2, headless (`pyr-lab/trail/hypr.sh`): two Pyrs at once, its config read again, the bind taken off by a script (heard again within 15 s; before, not at all).
+  (The commit that brought this in, 921cd1c, says Hyprland ends the connection of whoever asks for a shortcut that somebody has. 0.57.2 doesn't: both have it.)
 
 0.17.1 (begun Dec 26, 2026, while 0.17.0 was in its last tests; published the same day, 9:08 PM, built from 980a348, and all pyr.gg serves of it checked):
 - **Pretend friends in the Studio** (`studio::friends`, `door`'s `friends`, `pyr-mcp`'s `studio_friends`): a game for a call tried by one person. The first real AI in the Studio

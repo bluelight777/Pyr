@@ -296,7 +296,7 @@ fn watch_unread(engine: Arc<Engine>) {
         // (The people asking to draw on my screen I've been told of.)
         let mut asked: Vec<(String, u32, std::time::Instant)> = Vec::new();
         let mut missed_told = engine.state().missed_calls;
-        // (0.18.0) The programs that keep push to talk's key from Pyr while they're in front, that I've been told of.
+        // (0.17.2) The programs that keep push to talk's key from Pyr while they're in front, that I've been told of.
         let mut kept_told: Vec<String> = Vec::new();
         loop {
             std::thread::sleep(Duration::from_millis(700));
@@ -338,7 +338,7 @@ fn watch_unread(engine: Arc<Engine>) {
                 note
             };
             // Nobody hears me, and I'd not know: once for each program. (I'm in a call, and not muted; it's been in front for a moment, not just on its way by.)
-            let kept = engine.ptt_kept().filter(|k| k.1 > Duration::from_millis(1200) && !kept_told.contains(&k.0)).map(|k| k.0);
+            let kept = crate::app::key_kept(&engine).filter(|k| k.1 > Duration::from_millis(1200) && !kept_told.contains(&k.0)).map(|k| k.0);
             let kept = kept.filter(|_| engine.state().call.as_ref().is_some_and(|c| !c.muted && !c.deafened));
             let note = match kept {
                 Some(name) if note.is_none() => {

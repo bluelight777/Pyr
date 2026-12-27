@@ -1,4 +1,4 @@
-//! What leads to a message nobody's read (0.18.0). Blue, Dec 26, the taskbar's mark on and Pyr full on his screen: "what does this even mean? when I have Pyr fully open I don't know where to
+//! What leads to a message nobody's read (0.17.2). Blue, Dec 26, the taskbar's mark on and Pyr full on his screen: "what does this even mean? when I have Pyr fully open I don't know where to
 //! go, this indicator doesn't indicate much". It was in the chat of the voice channel he was in, and all that said so were three dots a few points across. So it's the taskbar's very mark
 //! the whole way now: on the server, on the channel, and on the button that opens its chat, with how many are new; a click on any of them goes there; and they light up for a moment as
 //! Pyr's brought to the front, and as something comes.

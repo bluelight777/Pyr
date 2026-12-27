@@ -38,7 +38,7 @@ pub struct PttWatcher {
     pub window: Arc<AtomicBool>,
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::WaylandPtt>,
-    /// (0.18.0) The program in front that has the keys to itself, and since when: Windows keeps them from Pyr there (`win_keys::Keeper`).
+    /// (0.17.2) The program in front that has the keys to itself, and since when: Windows keeps them from Pyr there (`win_keys::Keeper`).
     kept: Arc<Mutex<Option<(String, Instant)>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -96,7 +96,7 @@ impl PttWatcher {
                 #[cfg(not(target_os = "linux"))]
                 use device_query::Keycode;
                 // (Linux, 0.16.7: X11 asked through x11rb, see `x11keys`; reconnected if the X
-                // server goes away, where Xlib ended Pyr. 0.18.0: beside the rest on Wayland.)
+                // server goes away, where Xlib ended Pyr. 0.17.2: beside the rest on Wayland.)
                 #[cfg(target_os = "linux")]
                 let mut x11 = x11keys::Held::new(!also.is_empty(), k.clone(), st.clone(), wants.clone());
                 #[cfg(target_os = "linux")]

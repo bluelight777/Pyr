@@ -250,7 +250,7 @@ async fn channels_keep_unread_across_restarts() {
         assert_eq!(s.new_since.get(&general), Some(&hello));
         assert!(!s.unread.contains(&clips) && !s.unread.contains(&lounge));
     }
-    // (0.18.0: how many that is, once they've been gone through.)
+    // (0.17.2: how many that is, once they've been gone through.)
     wait_for("how many", 10, || a.state().servers[0].new_in(general) == Some(1)).await;
 
     // She reads it (the app opens it and loads its messages), then quits. Bob writes in

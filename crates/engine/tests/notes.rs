@@ -529,7 +529,7 @@ async fn what_came_while_the_line_was_down() {
     })
     .await;
     assert_eq!(told.take(), one("#General", "New messages came in while Pyr was reconnecting."));
-    // (0.18.0: the channel list says how many.)
+    // (0.17.2: the channel list says how many.)
     assert_eq!(a.state().servers[0].new_in(general), Some(3));
     // One by itself is told of as if it had just come; and that's what's told of, whatever else came.
     drops(&|| {

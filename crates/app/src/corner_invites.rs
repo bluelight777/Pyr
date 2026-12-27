@@ -177,7 +177,7 @@ impl PyrApp {
         // (Compact mode's call has its buttons along the bottom: over them.)
         let dock = self.ui.voice_panel.filter(|(_, pass)| self.compact.on() && *pass == ctx.cumulative_pass_nr()).map(|(r, _)| r.top());
         let mut bottom = dock.unwrap_or(screen.bottom()) - 4.0;
-        // (0.18.0: with a game open they're under the bar over it: at the foot of its page is what it's played with, or its chat.)
+        // (0.17.2: with a game open they're under the bar over it: at the foot of its page is what it's played with, or its chat.)
         let game = self.ui.program_bar.is_some();
         let side = if self.compact.on() { 8.0 } else { 16.0 };
         for (s, what, from, since) in shown.into_iter().rev().take(3) {
