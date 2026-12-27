@@ -121,7 +121,7 @@ const EMPTY: f32 = 1.16;
 const HOME: f32 = 1.90;
 const DOUBLES: f32 = 0.98;
 const AGAIN: f32 = 1.24;
-const THROWN: f32 = 1.48;
+const THROWN: f32 = 1.70;
 const FASTER: f32 = 1.35;
 
 /// The three ways through midnight, as they're said.
@@ -544,12 +544,33 @@ impl Double {
         let Some(col) = (0..REELS).find(|c| (0..ROWS).any(|r| !cells[c * ROWS + r].landed && cells[c * ROWS + r].from > 3.0)) else { return };
         let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
         let r = Rect::from_min_size(pos2(lay.reels.left() + col as f32 * lay.cell.x, lay.reels.top() - 20.0), vec2(lay.cell.x, lay.reels.height() + 40.0));
-        let a = 0.48 + 0.20 * (now as f32 * 14.0).sin();
-        pic4(p, fx.id(), Rect::from_center_size(uv(bit::DOT).center(), Vec2::ZERO), r, [light(SLIME, a * 0.35), light(SLIME, a * 0.35), light(SLIME, a), light(SLIME, a)]);
+        let (t, side) = (now as f32, lay.side());
+        let a = 0.78 + 0.22 * (t * 11.0).sin();
+        // (It's dark in there, and it boils up from below: light over the violet by itself was grey.)
+        let flat = Rect::from_center_size(uv(bit::DOT).center(), Vec2::ZERO);
+        let dark = Color32::from_rgb(12, 30, 10);
+        pic4(p, fx.id(), flat, r, [ink(dark, 0.30), ink(dark, 0.30), ink(dark, 0.78), ink(dark, 0.78)]);
+        pic4(p, fx.id(), flat, r, [Color32::TRANSPARENT, Color32::TRANSPARENT, light(SLIME, 0.42 * a), light(SLIME, 0.42 * a)]);
         let mut m = Mesh::with_texture(fx.id());
-        for i in 0..14u64 {
-            let u = (now * (0.9 + 0.7 * hash(i, 31) as f64) + hash(i, 32) as f64).fract() as f32;
-            quad(&mut m, uv(bit::HOOP), pos2(r.left() + r.width() * (0.08 + 0.84 * hash(i, 33)), r.bottom() - r.height() * u), Vec2::splat(lay.side() * (0.06 + 0.10 * hash(i, 34))), 0.0, light(SLIME, 0.8 * (1.0 - u)));
+        // Its two sides are lit, and something runs up them.
+        for x in [r.left(), r.right()] {
+            quad(&mut m, uv(bit::BAND), pos2(x, r.center().y), vec2(r.height(), side * 0.34), std::f32::consts::FRAC_PI_2, light(SLIME, 0.75 * a));
+            quad(&mut m, uv(bit::CORE), pos2(x, r.center().y), vec2(r.height(), side * 0.14), std::f32::consts::FRAC_PI_2, light(mix(SLIME, Color32::WHITE, 0.45), 0.70 * a));
+            let up = (now * 1.7 + if x > r.left() { 0.5 } else { 0.0 }).fract() as f32;
+            quad(&mut m, uv(bit::GLINT), pos2(x, r.bottom() - r.height() * up), Vec2::splat(side * 0.62), t, light(Color32::WHITE, 0.8 * (up * std::f32::consts::PI).sin()));
+        }
+        // The brew, its steam and its bubbles.
+        quad(&mut m, uv(bit::SOFT), pos2(r.center().x, r.bottom()), vec2(r.width() * 2.0, side * 1.5), 0.0, light(SLIME, 0.70 * a));
+        for i in 0..7u64 {
+            let u = (now * (0.55 + 0.3 * hash(i, 35) as f64) + i as f64 / 7.0).fract() as f32;
+            let at = pos2(r.left() + r.width() * (0.2 + 0.6 * hash(i, 36)) + side * 0.10 * (t * 2.0 + i as f32).sin(), r.bottom() - r.height() * 0.95 * u);
+            quad(&mut m, uv(bit::SMOKE + (i % 3) as u8), at, Vec2::splat(side * (0.55 + 0.75 * u)), t * 0.6 + i as f32, light(SLIME, 0.36 * (1.0 - u) * over(u, 0.0, 0.15)));
+        }
+        for i in 0..18u64 {
+            let u = (now * (0.8 + 0.7 * hash(i, 31) as f64) + hash(i, 32) as f64).fract() as f32;
+            let (at, big) = (pos2(r.left() + r.width() * (0.08 + 0.84 * hash(i, 33)) + side * 0.05 * (t * 5.0 + i as f32).sin(), r.bottom() - r.height() * u), side * (0.07 + 0.12 * hash(i, 34)));
+            quad(&mut m, uv(bit::HOOP), at, Vec2::splat(big), 0.0, light(mix(SLIME, Color32::WHITE, 0.3), 0.85 * (1.0 - u)));
+            quad(&mut m, uv(bit::SPARK), at - Vec2::splat(big * 0.17), Vec2::splat(big * 0.45), 0.0, light(Color32::WHITE, 0.8 * (1.0 - u)));
         }
         p.add(Shape::mesh(m));
     }
@@ -1032,6 +1053,10 @@ impl Scene for Double {
                 }
                 if d.step == 4 && u >= THROWN - 0.20 {
                     d.step = 5;
+                    // (What comes now is to be seen.)
+                    if j != RED {
+                        k.hush();
+                    }
                     // What she throws: out of her hand, over to the reels.
                     let hand = lay.him.map_or(brew, |r| pos2(r.left() + r.width() * 0.10, r.top() + r.height() * 0.46));
                     if j != PURPLE {
@@ -1170,13 +1195,14 @@ impl Scene for Double {
                     k.cards_down();
                     self.board.leaves(k.clock);
                     k.actor.feels(1);
+                    // (What it was by day runs out of it; then it goes up and up.)
+                    self.goes(k.clock, 1, 0.45);
                     (self.to, self.count) = ([0; JARS], [0; JARS]);
                     self.wins.0.clear();
                     k.fx.flash(now, VIOLET, 0.55, 0.7);
                     k.fx.shake(now, 9.0, 0.8);
                     house.sound(Sound { name: "rises", loud: 0.85, pan: 0.3, cents: 0 });
                 }
-                // Her number goes up and up.
                 if d.step == 1 && t >= 0.72 {
                     d.step = 2;
                     self.number = (1, *number, k.clock, 0.95);
@@ -1359,22 +1385,28 @@ impl Scene for Double {
 
 /// One that's burst: a puff of its colour, a few bubbles, and sparks.
 fn poof(k: &mut Kit, at: Pos2, side: f32, c: Color32, now: f64) {
-    k.fx.add(Bit { at, size: (side * 0.5, side * 1.5), born: now, life: 0.34, cell: bit::RING, c, a: 0.75, layer: Layer::Board, ..Default::default() });
-    k.fx.add(Bit { at, size: (side * 1.7, side * 0.9), born: now, life: 0.26, cell: bit::SOFT, c, a: 0.70, layer: Layer::Board, ..Default::default() });
-    for j in 0..5u8 {
-        let (turn, far, t2) = {
+    k.fx.add(Bit { at, size: (side * 0.4, side * 1.2), born: now, life: 0.30, cell: bit::RING, c, a: 0.42, layer: Layer::Board, ..Default::default() });
+    k.fx.add(Bit { at, size: (side * 1.7, side * 0.9), born: now, life: 0.26, cell: bit::SOFT, c, a: 0.75, layer: Layer::Board, ..Default::default() });
+    // (Puffs that go out from its middle and up, each in a time of its own.)
+    for j in 0..6u8 {
+        let (turn, far, t2, l) = {
             let d = k.fx.dice();
-            (j as f32 * 1.257 + d.range(0.0, 1.0), d.range(0.5, 1.0), d.range(0.0, 6.0))
+            (j as f32 * 1.047 + d.range(0.0, 0.9), d.range(0.5, 1.15), d.range(0.0, 6.0), d.range(0.42, 0.72))
         };
         let v = Vec2::angled(turn) * side * far;
-        k.fx.add(Bit { at: at + v * 0.18, vel: v * 1.5 - vec2(0.0, side * 0.35), drag: 2.6, size: (side * 0.45, side * 1.05), turn: t2, spin: 0.9, born: now, life: 0.60, cell: bit::SMOKE + j % 3, c, a: 0.40, layer: Layer::Board, ..Default::default() });
+        k.fx.add(Bit { at: at + v * 0.14, vel: v * 1.9 - vec2(0.0, side * 0.40), drag: 3.2, size: (side * 0.30, side * 0.92), turn: t2, spin: 1.1, born: now, life: l, cell: bit::SMOKE + j % 3, c, a: 0.36, layer: Layer::Board, ..Default::default() });
     }
+    // Bubbles: a skin, what's seen through it, and a light on it.
     for _ in 0..4 {
-        let (x, y, s, l) = {
+        let (x, y, up, s, l) = {
             let d = k.fx.dice();
-            (d.range(-0.35, 0.35), d.range(0.5, 1.3), d.range(0.08, 0.20), d.range(0.45, 0.8))
+            (d.range(-0.38, 0.38), d.range(-0.34, 0.36), d.range(0.5, 1.3), d.range(0.07, 0.19), d.range(0.40, 0.85))
         };
-        k.fx.add(Bit { at: at + vec2(x, 0.1) * side, vel: vec2(x * 1.2, -y) * side, drag: 1.2, size: (side * s, side * s * 1.4), born: now, life: l, cell: bit::HOOP, c: mix(c, Color32::WHITE, 0.4), a: 0.9, layer: Layer::Board, ..Default::default() });
+        let (at, vel) = (at + vec2(x, y) * side, vec2(x * 1.2, -up) * side);
+        let one = |cell: u8, off: Vec2, big: f32, c: Color32, a: f32| Bit { at: at + off * side * s, vel, drag: 1.2, size: (side * s * big, side * s * big * 1.35), born: now, life: l, cell, c, a, layer: Layer::Board, ..Default::default() };
+        k.fx.add(one(bit::SOFT, Vec2::ZERO, 1.5, c, 0.55));
+        k.fx.add(one(bit::HOOP, Vec2::ZERO, 1.0, mix(c, Color32::WHITE, 0.35), 0.60));
+        k.fx.add(one(bit::SPARK, vec2(-0.17, -0.18), 0.50, Color32::WHITE, 0.85));
     }
     k.fx.sparks(now, at, 9, side * 3.2, side * 0.13, mix(c, Color32::WHITE, 0.3), 0.55, Layer::Board);
 }

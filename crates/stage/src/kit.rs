@@ -476,6 +476,13 @@ impl Kit {
         self.says.push(Says { text: text.into(), at, since: self.clock, big, c });
     }
 
+    /// The signs that stand there already make way for what comes now.
+    pub fn hush(&mut self) {
+        for s in self.says.iter_mut().filter(|s| self.look.signed.contains(&s.text.as_str())) {
+            s.since = s.since.min(self.clock - 0.93);
+        }
+    }
+
     /// The sum goes up to that, in so long.
     pub fn counts(&mut self, to: u64, long: f32) {
         self.count = (self.counted(), to, self.clock, long);
@@ -665,8 +672,10 @@ impl Kit {
             p.rect_filled(Rect::from_min_max(q.min, pos2(q.left() + (q.width() * full.min(1.0)).max(h), q.bottom())), round, mix(c[0], c[1], full));
         }
         p.rect_stroke(q, round, Stroke::new((h * 0.05).max(1.0), self.look.gold), StrokeKind::Inside);
-        // (As big as fits beside the number.)
-        let room = q.width() - h * 1.5;
+        // The number that counts, and what it's of, side by side in the middle of it. (The words are as big as fits beside the number.)
+        let (high, gap) = (h * 1.15, h * 0.20);
+        let wide = self.glyphs.wide(number, high);
+        let room = q.width() - h * 0.60 - wide - gap;
         let mut size = (h * 0.42).max(11.0);
         let ink_ = Color32::from_rgb(255, 246, 226);
         let mut g = p.layout_no_wrap(words.to_string(), house.font(size, true), ink_);
@@ -674,15 +683,15 @@ impl Kit {
             size *= room / g.size().x;
             g = p.layout_no_wrap(words.to_string(), house.font(size, true), ink_);
         }
-        let mid = pos2(q.center().x + h * 0.42, q.center().y);
-        p.galley(mid - g.size() / 2.0 + vec2(0.0, h * 0.03), g.clone(), Color32::BLACK.gamma_multiply(0.5));
-        p.galley(mid - g.size() / 2.0, g, ink_);
-        // The number that counts, at its left.
+        let left = q.center().x - (wide + gap + g.size().x) / 2.0;
+        let words = pos2(left + wide + gap, q.center().y - g.size().y / 2.0);
+        p.galley(words + vec2(0.0, h * 0.03), g.clone(), Color32::BLACK.gamma_multiply(0.5));
+        p.galley(words, g, ink_);
         let t = (self.clock - since) as f32;
-        let at = pos2(q.left() + h * 0.18, q.center().y);
+        let at = pos2(left + wide / 2.0, q.center().y);
         pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(h * 2.6), 0.0, ink(Color32::BLACK, 0.7));
         pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(h * 2.4), 0.0, light(self.look.gold, 0.30 + 0.10 * (now as f32 * 3.0).sin() + 0.6 * (1.0 - over(t, 0.0, 0.8))));
-        self.number(p, number, at, h * 1.15 * (1.0 + 0.9 * (1.0 - back(over(t, 0.0, 0.45)))), 1.0);
+        self.number(p, number, at, high * (1.0 + 0.9 * (1.0 - back(over(t, 0.0, 0.45)))), 1.0);
     }
 
     /// Something written on a dark plate, as big as fits.
