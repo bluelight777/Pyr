@@ -131,11 +131,11 @@ impl Fish {
         }
     }
 
-    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64) {
+    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
         let (area, d) = (lay.area, smooth(self.out, 0.0, 1.0));
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
         // (The tide goes out: the sea sinks away, and it's the sand that's lit.)
-        let r = Rect::from_center_size(area.center() + vec2(0.0, area.height() * 0.20 * d), area.size() * (1.03 + 0.38 * d)).translate(off * 0.35 + vec2((now * 0.13).sin() as f32 * area.width() * 0.006, (now * 0.21).cos() as f32 * area.height() * 0.006));
+        let r = Rect::from_center_size(area.center() + vec2(0.0, area.height() * 0.20 * d), area.size() * (1.03 + 0.38 * d)).translate(hall + vec2((now * 0.13).sin() as f32 * area.width() * 0.006, (now * 0.21).cos() as f32 * area.height() * 0.006));
         pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(255, 224, 186), d));
         // The bulbs on their strings, and the windows.
         for (i, (x, y)) in [(0.135f32, 0.36f32), (0.255, 0.22), (0.72, 0.20), (0.855, 0.30), (0.015, 0.33), (0.985, 0.30)].into_iter().enumerate() {
@@ -626,8 +626,8 @@ impl Scene for Fish {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64, house: &mut dyn House) {
-        self.backdrop(k, p, lay, off, now);
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+        self.backdrop(k, p, lay, hall, now);
         self.window(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
             pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, Color32::WHITE);
@@ -650,7 +650,7 @@ impl Scene for Fish {
             let size = fits(vec2(1_300.0, 816.0), room.size());
             let down = (him.top() + him.height() * 0.11 - room.top() - size.y).min(0.0);
             if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + down * 0.2 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, Color32::WHITE);
+                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + down * 0.2 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
             }
         }
         self.himself(k, p, lay, now);

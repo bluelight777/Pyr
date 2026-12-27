@@ -142,9 +142,9 @@ impl Lay {
         self.cell.y.min(self.cell.x)
     }
 
-    /// All that's on the stage shakes together.
-    pub fn shaken(self, off: Vec2) -> Lay {
-        Lay { frame: self.frame.translate(off), reels: self.reels.translate(off), him: self.him.map(|r| r.translate(off * 0.6)), sum: self.sum + off, meter: self.meter.translate(off), ..self }
+    /// The board shakes, and all that's on it; whoever stands there goes with the `hall`.
+    pub fn shaken(self, off: Vec2, hall: Vec2) -> Lay {
+        Lay { frame: self.frame.translate(off), reels: self.reels.translate(off), him: self.him.map(|r| r.translate(hall)), sum: self.sum + off, meter: self.meter.translate(off), ..self }
     }
 }
 
@@ -403,6 +403,7 @@ pub struct Kit {
     says: Vec<Says>,
     /// What's just burst: its light, a moment longer than it (where, which, since when).
     pub ghosts: Vec<(Pos2, usize, f64)>,
+    /// How dark it is behind the cards, or behind what's said of a big win (a game's own name makes way for theirs).
     pub dark: f32,
 }
 
@@ -793,8 +794,8 @@ pub trait Scene: Sized + 'static {
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Self::Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool;
     /// What goes by itself.
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House);
-    /// All of it, back to front, but what's won and what's asked. (`off`: how far it's shaken.)
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64, house: &mut dyn House);
+    /// All of it, back to front, but what's won and what's asked. (`hall`: how far what's behind it all is shaken.)
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House);
     /// What's on one of the cards that ask: in `r`, at a scale of `s`, `hot` as it's pointed at, so much of it there.
     #[allow(clippy::too_many_arguments)]
     fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House);
@@ -1004,9 +1005,9 @@ impl<S: Scene> Game for Show<S> {
         }
         self.steps(now, &lay, house);
         self.kit.actor.films(&ctx, now, house);
-        let off = self.kit.fx.off(now);
-        let lay = lay.shaken(off);
-        self.scene.draws(&mut self.kit, &p, &lay, off, now, house);
+        let hall = self.kit.fx.quakes(now);
+        let lay = lay.shaken(self.kit.fx.off(now), hall);
+        self.scene.draws(&mut self.kit, &p, &lay, hall, now, house);
         let fx = all[0].as_ref().unwrap().id();
         self.kit.fx.draw(&p, fx, Layer::Over, now);
         self.kit.sum(&p, &lay);

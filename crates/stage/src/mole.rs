@@ -299,12 +299,12 @@ impl Mole {
         pays as u64
     }
 
-    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64) {
+    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
         let (area, d) = (lay.area, self.down);
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
         // (Down in the deep it's the bottom of the same hill, nearer.)
         let big = 1.03 + 0.62 * smooth(d, 0.0, 1.0);
-        let r = Rect::from_center_size(area.center() - vec2(0.0, area.height() * 0.30 * smooth(d, 0.0, 1.0)), area.size() * big).translate(off * 0.35 + vec2((now * 0.11).sin() as f32 * area.width() * 0.005, 0.0));
+        let r = Rect::from_center_size(area.center() - vec2(0.0, area.height() * 0.30 * smooth(d, 0.0, 1.0)), area.size() * big).translate(hall + vec2((now * 0.11).sin() as f32 * area.width() * 0.005, 0.0));
         pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(190, 206, 255), d));
         // The lamps down there flicker, and the crystals glow.
         for (i, (x, y, c)) in [(0.088f32, 0.415f32, EMBER), (0.100, 0.900, EMBER), (0.810, 0.560, EMBER), (0.935, 0.520, EMBER), (0.045, 0.725, ICE), (0.355, 0.915, ICE), (0.700, 0.900, ICE), (0.935, 0.755, ICE)].into_iter().enumerate() {
@@ -833,8 +833,8 @@ impl Scene for Mole {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64, house: &mut dyn House) {
-        self.backdrop(k, p, lay, off, now);
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+        self.backdrop(k, p, lay, hall, now);
         self.shafts(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
             pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(196, 208, 255), self.down * 0.7));
@@ -849,7 +849,7 @@ impl Scene for Mole {
             let room = Rect::from_min_max(pos2(lay.frame.right() - 20.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, him.top() + him.height() * (PLACE.top / PLACE.him.y) + 4.0));
             let size = fits(vec2(1_300.0, 784.0), room.size());
             if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, Color32::WHITE);
+                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
             }
         }
         self.meter(k, p, lay, now, house);

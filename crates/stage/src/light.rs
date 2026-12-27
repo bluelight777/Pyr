@@ -445,12 +445,12 @@ impl LastLight {
         gone
     }
 
-    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64) {
+    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
         let area = lay.area;
-        let (Some(fx), Some(hall)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
-        let r = Rect::from_center_size(area.center(), area.size() * 1.03).translate(off * 0.35 + vec2((now * 0.09).sin() as f32 * area.width() * 0.006, (now * 0.071).cos() as f32 * area.height() * 0.005));
+        let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
+        let r = Rect::from_center_size(area.center(), area.size() * 1.03).translate(hall + vec2((now * 0.09).sin() as f32 * area.width() * 0.006, (now * 0.071).cos() as f32 * area.height() * 0.005));
         let part = cover(vec2(16.0, 9.0), r, (0.5, 0.5));
-        pic(p, hall.id(), part, r.center(), r.size(), 0.0, Color32::WHITE);
+        pic(p, back.id(), part, r.center(), r.size(), 0.0, Color32::WHITE);
         let waves = 1.0 + 0.03 * (now as f32 * 2.3).sin() + 0.02 * (now as f32 * 5.9).sin();
         for (name, a) in [("back2", self.bright * waves), ("back3", self.deep)] {
             if let Some(t) = k.art.here(name, How::AsItIs).filter(|_| a > 0.004) {
@@ -1267,8 +1267,8 @@ impl Scene for LastLight {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64, house: &mut dyn House) {
-        self.backdrop(k, p, lay, off, now);
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+        self.backdrop(k, p, lay, hall, now);
         self.wall(k, p, lay, now);
         self.frame(k, p, lay, now);
         // Its name, over whoever stands there.
@@ -1278,9 +1278,9 @@ impl Scene for LastLight {
             if size.x > 90.0 {
                 let at = pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin());
                 if let Some(fx) = k.art.here("fx", How::AsItIs) {
-                    pic(p, fx.id(), uv(bit::SOFT), at, size * vec2(1.5, 1.6), 0.0, light(FLAME, 0.16 * flicker(60, now)));
+                    pic(p, fx.id(), uv(bit::SOFT), at, size * vec2(1.5, 1.6), 0.0, light(FLAME, 0.16 * flicker(60, now) * (1.0 - k.dark)));
                 }
-                pic(p, l.id(), WHOLE, at, size, 0.0, Color32::WHITE);
+                pic(p, l.id(), WHOLE, at, size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
             }
         }
         let c = [Color32::from_rgb(120, 52, 24), mix(EMBER, FLAME, 0.6)];

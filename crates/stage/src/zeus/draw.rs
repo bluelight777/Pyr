@@ -85,10 +85,10 @@ impl Zeus {
         self.steps(now, &lay, house);
         self.actor.films(&ctx, now, house);
 
-        let off = self.fx.off(now);
-        self.sky(&all, &pics, &lay, now, off * 0.35);
-        // (All that's on the stage shakes together.)
-        let lay = Lay { frame: lay.frame.translate(off), reels: lay.reels.translate(off), him: lay.him.map(|r| r.translate(off * 0.6)), ..lay };
+        let (off, hall) = (self.fx.off(now), self.fx.quakes(now));
+        self.sky(&all, &pics, &lay, now, hall);
+        // (The board shakes, and all that's on it. He goes with the sky: only what's big moves him.)
+        let lay = Lay { frame: lay.frame.translate(off), reels: lay.reels.translate(off), him: lay.him.map(|r| r.translate(hall)), ..lay };
         self.reels(&all, &pics, &lay, now);
         self.front(&all, &pics, &lay, now, house);
         self.himself(&all, &pics, &lay, now);

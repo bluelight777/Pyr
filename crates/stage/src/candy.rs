@@ -143,12 +143,12 @@ impl Candy {
         house.sound(Sound { name: "quake", loud: 0.95, pan: (i / SIDE) as f32 / 6.0 * 0.8 - 0.4, cents: climb(n) / 2 });
     }
 
-    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64) {
+    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
         let (area, d) = (lay.area, self.deep);
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
         // (Down in the mine it's nearer the lava: the same cavern, closer, and lit from below.)
         let big = 1.03 + 0.30 * smooth(d, 0.0, 1.0);
-        let r = Rect::from_center_size(area.center() - vec2(0.0, area.height() * 0.13 * d), area.size() * big).translate(off * 0.35 + vec2((now * 0.11).sin() as f32 * area.width() * 0.006, (now * 0.083).cos() as f32 * area.height() * 0.005));
+        let r = Rect::from_center_size(area.center() - vec2(0.0, area.height() * 0.13 * d), area.size() * big).translate(hall + vec2((now * 0.11).sin() as f32 * area.width() * 0.006, (now * 0.083).cos() as f32 * area.height() * 0.005));
         pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(255, 196, 178), d));
         let glow = 0.16 + 0.05 * (now as f32 * 1.7).sin() + 0.034 * (now as f32 * 4.3).sin() + 0.34 * d;
         pic(p, fx.id(), uv(bit::SOFT), pos2(area.center().x, area.bottom()), vec2(area.width() * 1.5, area.height() * (0.9 + 0.5 * d)), 0.0, light(mix(PINK, LAVA, 0.65), glow));
@@ -736,8 +736,8 @@ impl Scene for Candy {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64, house: &mut dyn House) {
-        self.backdrop(k, p, lay, off, now);
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+        self.backdrop(k, p, lay, hall, now);
         self.reels(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
             pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(255, 214, 200), self.deep));
@@ -754,7 +754,7 @@ impl Scene for Candy {
             let room = Rect::from_min_max(pos2(lay.frame.right() - 30.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, him.top() + him.height() * (PLACE.top / PLACE.him.y) + 4.0));
             let size = fits(vec2(1300.0, 832.0), room.size());
             if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, Color32::WHITE);
+                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
             }
         }
         self.meter(k, p, lay, now, house);

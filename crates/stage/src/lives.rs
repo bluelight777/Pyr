@@ -126,11 +126,11 @@ impl Lives {
         (lay.frame.min + vec2(x, 336.0) * lay.k, 150.0 * lay.k)
     }
 
-    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64) {
+    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
         let (area, d) = (lay.area, smooth(self.inside, 0.0, 1.0));
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
         // (Further in: past the statues.)
-        let r = Rect::from_center_size(area.center() + vec2(0.0, area.height() * 0.04 * d), area.size() * (1.03 + 0.42 * d)).translate(off * 0.35 + vec2((now * 0.09).sin() as f32 * area.width() * 0.005, 0.0));
+        let r = Rect::from_center_size(area.center() + vec2(0.0, area.height() * 0.04 * d), area.size() * (1.03 + 0.42 * d)).translate(hall + vec2((now * 0.09).sin() as f32 * area.width() * 0.005, 0.0));
         pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(196, 176, 255), 0.5 * d));
         let on = |x: f32, y: f32| r.min + r.size() * vec2(x, y);
         // Fire, and the sun through the hole in the roof.
@@ -716,8 +716,8 @@ impl Scene for Lives {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64, house: &mut dyn House) {
-        self.backdrop(k, p, lay, off, now);
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+        self.backdrop(k, p, lay, hall, now);
         self.window(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
             pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, Color32::WHITE);
@@ -735,7 +735,7 @@ impl Scene for Lives {
             let size = fits(vec2(1_300.0, 1_040.0), room.size());
             let down = (him.top() + him.height() * 0.11 - room.top() - size.y).min(0.0);
             if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + down * 0.2 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, Color32::WHITE);
+                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + down * 0.2 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
             }
         }
         self.himself(k, p, lay, now);

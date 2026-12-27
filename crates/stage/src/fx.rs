@@ -138,16 +138,15 @@ impl Fx {
         self.flashes.push((now, a, long, c));
     }
 
-    /// How far off its place everything is.
+    /// How far off its place the board is, and all that's on it.
     pub fn off(&self, now: f64) -> Vec2 {
-        self.shakes.iter().fold(Vec2::ZERO, |v, (t0, far, long)| {
-            let t = (now - t0) as f32;
-            if t < 0.0 {
-                return v;
-            }
-            let k = (1.0 - t / long).max(0.0).powi(2) * far;
-            v + vec2((t * 71.0).sin() * 0.7 + (t * 113.0).sin() * 0.5, (t * 89.0).cos() * 0.8 + (t * 131.0).sin() * 0.4) * k
-        })
+        self.shakes.iter().map(|&(t0, far, long)| jolt((now - t0) as f32, long) * far).fold(Vec2::ZERO, |v, d| v + d)
+    }
+
+    /// How far off its place the hall is, and whoever stands in it: they only move with what's big. (A small win's
+    /// knock is the board's own: he'd look as if his film skipped, each time.)
+    pub fn quakes(&self, now: f64) -> Vec2 {
+        self.shakes.iter().map(|&(t0, far, long)| jolt((now - t0) as f32, long) * far * ((far - 6.0) / 6.0).clamp(0.0, 1.0) * 0.4).fold(Vec2::ZERO, |v, d| v + d)
     }
 
     pub fn bolt(&mut self, now: f64, from: Pos2, to: Pos2, wide: f32, c: Color32, life: f32) {
@@ -238,10 +237,21 @@ impl Fx {
         for (t0, a, long, c) in &self.flashes {
             let t = (now - t0) as f32;
             if t >= 0.0 {
-                p.rect_filled(r, 0.0, light(*c, a * (1.0 - t / long).powi(2)));
+                // (It swells for a picture before it's all there: at once, it'd be a flicker.)
+                p.rect_filled(r, 0.0, light(*c, a * (0.35 + t * 40.0).min(1.0) * (1.0 - t / long).powi(2)));
             }
         }
     }
+}
+
+/// How a knock goes, `t` after it, over `long`: from nothing, there and back a few times, and still again. Slow enough
+/// that sixty pictures a second show it as something moving, and never as a jump from one to the next.
+fn jolt(t: f32, long: f32) -> Vec2 {
+    if t <= 0.0 || t >= long {
+        return Vec2::ZERO;
+    }
+    let k = (t * 30.0).min(1.0) * (1.0 - t / long).powi(2);
+    vec2((t * 43.0).sin() * 0.80 + (t * 67.0).sin() * 0.35, (t * 53.0).sin() * 0.95 - (t * 79.0).sin() * 0.35) * k
 }
 
 /// The way lightning takes.
@@ -325,5 +335,45 @@ pub fn crackle(p: &Painter, tex: TextureId, at: Pos2, r: f32, now: f64, seed: u6
         let t = d.range(0.0, std::f32::consts::TAU);
         let b = t + d.range(0.5, 1.5);
         lightning(p, tex, at + Vec2::angled(t) * r * d.range(0.8, 1.05), at + Vec2::angled(b) * r * d.range(0.8, 1.1), d.next(), wide, c, a * d.range(0.5, 1.0), 1.0, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn knocked(far: f32, long: f32) -> Fx {
+        let mut fx = Fx::default();
+        fx.shake(5.0, far, long);
+        fx
+    }
+
+    /// The biggest step from one picture to the next, at sixty a second, wherever the pictures fall.
+    fn step(at: impl Fn(f64) -> Vec2) -> f32 {
+        (0..800).map(|i| 4.98 + i as f64 / 600.0).map(|t| (at(t + 1.0 / 60.0) - at(t)).length()).fold(0.0, f32::max)
+    }
+
+    /// A knock starts from nothing, and it's seen to go there and back: it doesn't jump from one picture to the next.
+    #[test]
+    fn a_knock_moves_and_never_jumps() {
+        for (far, long, most) in [(2.5, 0.20, 0.65), (4.0, 0.22, 0.65), (7.0, 0.40, 0.85), (20.0, 0.95, 1.05)] {
+            let fx = knocked(far, long);
+            assert_eq!((fx.off(5.0), fx.off(5.0 + long as f64)), (Vec2::ZERO, Vec2::ZERO));
+            let (goes, step) = ((0..600).map(|i| fx.off(5.0 + i as f64 / 600.0).length()).fold(0.0, f32::max), step(|t| fx.off(t)));
+            assert!(goes > far * 0.8 && step < far * most, "{far} for {long}: it goes {goes}, and {step} at once");
+        }
+    }
+
+    /// Whoever stands there, and the hall, aren't moved by a win, and are by what's big: less than the board is.
+    #[test]
+    fn a_win_leaves_him_standing() {
+        for far in [1.5, 2.5, 4.0, 6.0] {
+            let fx = knocked(far, 0.22);
+            assert!((0..60).all(|i| fx.quakes(5.0 + i as f64 / 240.0) == Vec2::ZERO), "{far} moves him");
+        }
+        let fx = knocked(20.0, 0.95);
+        let most = |f: &dyn Fn(f64) -> Vec2| (0..600).map(|i| f(5.0 + i as f64 / 600.0).length()).fold(0.0, f32::max);
+        let (board, hall) = (most(&|t| fx.off(t)), most(&|t| fx.quakes(t)));
+        assert!(hall > 4.0 && hall < board * 0.5, "the board goes {board}, the hall {hall}");
     }
 }
