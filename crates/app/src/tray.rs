@@ -7,9 +7,9 @@
 //! messages keep coming in, like Discord. Only the icon's Quit Pyr (or Settings → Quit)
 //! ends it.
 //!
-//! Unread messages show here too: a dot on the icon (red for mentions and direct messages,
-//! light for the rest) with where they are in its tooltip, and the same dot on the taskbar
-//! button while the window is open.
+//! Unread messages show here too: a speech bubble on the icon (red for mentions and direct
+//! messages, the color of embers for the rest) with where they are in its tooltip, and the same
+//! sign on the taskbar button, with how many in it, while the window is open.
 //!
 //! While you talk, the icon's campfire burns (0.16.24, see [`crate::tray_fire`]).
 //!
@@ -50,6 +50,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_MOUSEMOVE, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
+
+use crate::unread::For;
 
 /// Class of our hidden window. Its title names the config folder (see [`window_name`]).
 const CLASS: PCWSTR = w!("PyrTray");
@@ -101,11 +103,10 @@ struct State {
     taskbar_created: u32,
     /// What the icon shows now: the plain icon, or one with a dot, and the tooltip.
     shown: (HICON, String),
-    /// The icon with a light dot, and with a red one; and the taskbar's light dot and red
-    /// badges, by what they say (1 to 9, 9+), made when first needed.
-    dotted: [Option<HICON>; 2],
-    taskbar_dots: [Option<HICON>; 2],
-    taskbar_badges: std::collections::HashMap<String, HICON>,
+    /// The icon with the sign that something's waiting on it, by whose that is; and the taskbar's
+    /// signs, by that and by what they say (1 to 9, 9+). Made when first needed.
+    signed: std::collections::HashMap<For, HICON>,
+    taskbar_signs: std::collections::HashMap<(For, String), HICON>,
     /// The taskbar, for its button's dot (`None` if Windows wouldn't give it to us).
     taskbar: Option<Option<ITaskbarList3>>,
 }
@@ -245,9 +246,8 @@ impl Tray {
                 tip: tip.to_string(),
                 taskbar_created,
                 shown: (icon, tip.to_string()),
-                dotted: [None; 2],
-                taskbar_dots: [None; 2],
-                taskbar_badges: std::collections::HashMap::new(),
+                signed: std::collections::HashMap::new(),
+                taskbar_signs: std::collections::HashMap::new(),
                 taskbar: None,
             })
         });
@@ -273,7 +273,7 @@ impl Drop for Tray {
         if let Some(s) = STATE.with(|s| s.borrow_mut().take()) {
             unsafe {
                 let _ = DestroyWindow(s.tray);
-                for icon in [Some(s.icon)].into_iter().chain(s.dotted).chain(s.taskbar_dots).flatten().chain(s.taskbar_badges.values().copied()) {
+                for icon in std::iter::once(s.icon).chain(s.signed.values().copied()).chain(s.taskbar_signs.values().copied()) {
                     if !icon.is_invalid() {
                         let _ = DestroyIcon(icon);
                     }
@@ -411,7 +411,7 @@ fn watch_voice(engine: Arc<Engine>) {
             fire.step(dt.min(0.083), voice);
             let tray = HWND(TRAY.load(Ordering::Relaxed) as *mut core::ffi::c_void);
             if fire.out() || tray.is_invalid() {
-                // Settled: the icon as it was, its dot as it is now.
+                // Settled: the icon as it was, its sign as it is now.
                 fire = Default::default();
                 BURNING.store(false, Ordering::Relaxed);
                 unsafe {
@@ -421,9 +421,9 @@ fn watch_voice(engine: Arc<Engine>) {
             }
             BURNING.store(true, Ordering::Relaxed);
             let (mut px, side) = (f.draw(&fire), f.side());
-            let level = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, unread_level);
-            if level > 0 {
-                crate::unread::corner_dot(&mut px, side, side, level == 2);
+            let sign = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|u| u.sign());
+            if let Some((whose, _)) = sign {
+                crate::unread::corner_mark(&mut px, side, side, whose);
             }
             unsafe {
                 if let Some(icon) = icon_from_pixels(&px, side, side) {
@@ -437,21 +437,10 @@ fn watch_voice(engine: Arc<Engine>) {
     });
 }
 
-/// 0: nothing, 1: unread messages, 2: mentions or direct messages.
-fn unread_level(u: &crate::unread::Unread) -> usize {
-    if u.pings > 0 {
-        2
-    } else if u.any() {
-        1
-    } else {
-        0
-    }
-}
-
-/// Show what's unread on the icon (its dot and tooltip) and on the taskbar button (UI thread).
+/// Show what's unread on the icon (its sign and tooltip) and on the taskbar button (UI thread).
 fn show_unread() {
     let Some(u) = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-    let level = unread_level(&u);
+    let sign = u.sign();
     let what = if u.pings > 0 {
         format!("{} mention{} or direct message{}", u.pings, if u.pings == 1 { "" } else { "s" }, if u.pings == 1 { "" } else { "s" })
     } else {
@@ -461,30 +450,26 @@ fn show_unread() {
     let todo = STATE.with(|cell| {
         let mut b = cell.try_borrow_mut().ok()?;
         let s = b.as_mut()?;
-        let icon = match level {
-            0 => s.icon,
-            _ => *s.dotted[level - 1].get_or_insert_with(|| unsafe { dotted_icon(s.icon, level == 2) }.unwrap_or(s.icon)),
+        let icon = match sign {
+            None => s.icon,
+            Some((whose, _)) => *s.signed.entry(whose).or_insert_with(|| unsafe { signed_icon(s.icon, whose) }.unwrap_or(s.icon)),
         };
         s.shown = (icon, u.tooltip(&s.tip));
         let nid = icon_data(s);
-        // The taskbar button: a red badge with how many mentions and direct messages (9+ past
-        // nine), like Discord's; the light dot for other unread messages.
+        // The taskbar button: the same sign, with how many (9+ past nine) in it: red for mentions and
+        // direct messages, the color of embers for other new messages.
         let (cx, cy) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
-        let dot = match level {
-            0 => None,
-            1 => Some(*s.taskbar_dots[0].get_or_insert_with(|| unsafe { news_icon(cx, cy) }.unwrap_or_default())),
-            _ => {
-                let label = crate::unread::badge_label(u.pings);
-                Some(*s.taskbar_badges.entry(label.clone()).or_insert_with(|| unsafe { badge_icon(cx, cy, &label) }.unwrap_or_default()))
-            }
-        };
+        let dot = sign.map(|(whose, n)| {
+            let label = crate::unread::label(n);
+            *s.taskbar_signs.entry((whose, label.clone())).or_insert_with(|| unsafe { sign_icon(cx, cy, whose, &label) }.unwrap_or_default())
+        });
         let taskbar = s.taskbar.get_or_insert_with(taskbar_list).clone();
         Some((nid, s.main, dot, taskbar))
     });
     let Some((mut nid, main, dot, taskbar)) = todo else { return };
     unsafe {
         if SHOWN.load(Ordering::Relaxed) {
-            // (While the icon's fire burns, the next of its pictures has the dot.)
+            // (While the icon's fire burns, the next of its pictures has the sign.)
             let icon = if BURNING.load(Ordering::Relaxed) { Default::default() } else { NIF_ICON };
             nid.uFlags = icon | NIF_TIP | NIF_SHOWTIP;
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -596,26 +581,19 @@ unsafe fn icon_from_pixels(px: &[u8], w: usize, h: usize) -> Option<HICON> {
     }
 }
 
-/// The tray icon with a dot in its bottom right corner.
-unsafe fn dotted_icon(icon: HICON, red: bool) -> Option<HICON> {
+/// The tray icon with the sign that something's waiting in its bottom right corner.
+unsafe fn signed_icon(icon: HICON, whose: For) -> Option<HICON> {
     unsafe {
         let (mut px, w, h) = icon_pixels(icon)?;
-        crate::unread::corner_dot(&mut px, w, h, red);
+        crate::unread::corner_mark(&mut px, w, h, whose);
         icon_from_pixels(&px, w, h)
     }
 }
 
-/// The taskbar button's mark for what's only unread: a speech bubble on embers.
-unsafe fn news_icon(w: i32, h: i32) -> Option<HICON> {
+/// The taskbar button's sign, with how many are waiting in it.
+unsafe fn sign_icon(w: i32, h: i32, whose: For, says: &str) -> Option<HICON> {
     let (w, h) = (w.max(8) as usize, h.max(8) as usize);
-    let px = crate::unread::news_pixels(w, h);
-    unsafe { icon_from_pixels(&px, w, h) }
-}
-
-/// The taskbar button's red badge with a number on it.
-unsafe fn badge_icon(w: i32, h: i32, label: &str) -> Option<HICON> {
-    let (w, h) = (w.max(8) as usize, h.max(8) as usize);
-    let px = crate::unread::badge_pixels(w, h, label);
+    let px = crate::unread::mark_pixels(w, h, whose, says);
     unsafe { icon_from_pixels(&px, w, h) }
 }
 

@@ -69,10 +69,9 @@ impl PyrApp {
             for i in 0..3 {
                 p.circle_filled(b.center() + vec2((i as f32 - 1.0) * 6.0, 0.0), 1.8, fill);
             }
+            // (Said to everybody here, and so it's never red.)
             if unread > 0 {
-                let at = r.right_top() + vec2(-6.0, 6.0);
-                p.circle_filled(at, 10.0, theme::LIVE());
-                p.text(at, Align2::CENTER_CENTER, if unread > 99 { "99+".to_string() } else { unread.to_string() }, theme::bold_font(10.5), Color32::WHITE);
+                crate::trail::corner(p, r, crate::trail::For::All, unread as u32, col::NIGHT);
             }
             if resp.on_hover_text(if open { "Close the casino's chat" } else { "The casino's chat: everyone in Pyr Casino" }).clicked() {
                 toggle = true;

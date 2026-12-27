@@ -86,9 +86,9 @@ impl PyrApp {
             let of_a_message = t.to.is_some();
             let round = theme::r(10);
             p.rect_filled(r, round, theme::mix(theme::ELEV2(), Color32::WHITE, if resp.hovered() { 0.08 } else { 0.0 }));
-            p.rect_stroke(r, round, Stroke::new(1.0f32, if of_a_message { crate::trail::EMBERS.gamma_multiply(0.75) } else { theme::LINE() }), egui::StrokeKind::Inside);
+            p.rect_stroke(r, round, Stroke::new(1.0f32, if of_a_message { crate::trail::For::Me.color().gamma_multiply(0.75) } else { theme::LINE() }), egui::StrokeKind::Inside);
             let icon = pos2(r.left() + 19.0, r.center().y);
-            if of_a_message { crate::trail::mark(p, icon, 20.0) } else { icons::info(p, Rect::from_center_size(icon, vec2(17.0, 17.0)), theme::MUTED()) }
+            if of_a_message { crate::trail::mark(p, icon, 20.0, crate::trail::For::Me) } else { icons::info(p, Rect::from_center_size(icon, vec2(17.0, 17.0)), theme::MUTED()) }
             let (x, y, to) = (r.left() + lead, r.center().y, r.right() - end - more_w);
             if !who.is_empty() {
                 crate::emoji::paint_text(p, pos2(x, y), Align2::LEFT_CENTER, who, bold.clone(), theme::TEXT(), Some((to - x).max(1.0)));
@@ -114,7 +114,7 @@ pub fn card(ui: &mut egui::Ui, t: &Toast, tells: Tells) -> egui::Response {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 11.0;
         let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-        crate::trail::mark(ui.painter(), r.center(), 22.0);
+        crate::trail::mark(ui.painter(), r.center(), 22.0, crate::trail::For::Me);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.set_max_width(w - 35.0);

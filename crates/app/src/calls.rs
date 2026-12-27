@@ -497,19 +497,15 @@ impl PyrApp {
         let name = s.group_name(g, &st.my_uid);
         let unread = s.mentions.get(&g.id).copied().unwrap_or(0);
         let col = if selected || unread > 0 { theme::TEXT() } else { theme::MUTED() };
-        let room = r.width() - 48.0 - 34.0;
+        let sign = (unread > 0).then(|| crate::trail::pill(&p, r.right_center() - vec2(6.0, 0.0), crate::trail::For::Me, unread, resp.hovered()));
+        let ends = sign.map_or(r.right() - 4.0, |r| r.left() - 6.0);
+        let room = ends - r.left() - 48.0 - if s.voice_in(g.id).is_empty() { 0.0 } else { 26.0 };
         let members = if g.members.len() == 1 { "1 member".to_string() } else { format!("{} members", g.members.len()) };
         let sub = if show_server { format!("{members} · {}", s.name) } else { members };
         crate::emoji::paint_text(&p, pos2(r.left() + 48.0, r.center().y - 7.0), Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col, Some(room));
         p.text(pos2(r.left() + 48.0, r.center().y + 9.0), Align2::LEFT_CENTER, sub, theme::font(11.5), theme::DIM());
-        if unread > 0 {
-            let b = pos2(r.right() - 16.0, r.center().y);
-            p.circle_filled(b, 8.5, theme::LIVE());
-            p.text(b, Align2::CENTER_CENTER, unread.min(99).to_string(), theme::bold_font(10.5), Color32::WHITE);
-        }
         if !s.voice_in(g.id).is_empty() {
-            let x = if unread > 0 { r.right() - 40.0 } else { r.right() - 16.0 };
-            icons::phone(&p, Rect::from_center_size(pos2(x, r.center().y), vec2(15.0, 15.0)), theme::ONLINE());
+            icons::phone(&p, Rect::from_center_size(pos2(ends - 12.0, r.center().y), vec2(15.0, 15.0)), theme::ONLINE());
         }
         if resp.clicked() {
             self.ui.dm = Some((s.key.clone(), g.id));

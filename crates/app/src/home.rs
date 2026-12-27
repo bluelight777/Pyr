@@ -161,9 +161,7 @@ impl PyrApp {
             ui.painter().text(pos2(r.left() + 48.0, r.center().y), egui::Align2::LEFT_CENTER, "Friends", theme::bold_font(14.5), theme::TEXT());
             let pending = st.relations().iter().filter(|r| r.1 == pyr_proto::control::RelationKind::Incoming).count();
             if pending > 0 {
-                let b = pos2(r.right() - 16.0, r.center().y);
-                ui.painter().circle_filled(b, 8.5, theme::LIVE());
-                ui.painter().text(b, egui::Align2::CENTER_CENTER, pending.min(99).to_string(), theme::bold_font(10.5), Color32::WHITE);
+                crate::trail::pill(ui.painter(), r.right_center() - vec2(6.0, 0.0), crate::trail::For::Me, pending as u32, resp.hovered());
             }
             if resp.clicked() {
                 self.ui.dm = None;
@@ -262,27 +260,23 @@ impl PyrApp {
         }
         let unread = s.mentions.get(&id).copied().unwrap_or(0);
         let col = if selected || unread > 0 { theme::TEXT() } else { theme::MUTED() };
+        let sign = (unread > 0).then(|| crate::trail::pill(ui.painter(), r.right_center() - vec2(6.0, 0.0), crate::trail::For::Me, unread, resp.hovered()));
+        let ends = sign.map_or(r.right() - 4.0, |r| r.left() - 6.0);
         let named = if show_server {
             let n = ui.painter().text(pos2(r.left() + 48.0, r.center().y - 7.0), egui::Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col);
             ui.painter().text(pos2(r.left() + 48.0, r.center().y + 9.0), egui::Align2::LEFT_CENTER, &s.name, theme::font(11.5), theme::DIM());
             n
         } else if let Some(t) = s.members.get(with).filter(|_| presence.here()).and_then(|m| crate::custom_status::of(st, m, pyr_proto::now_ms())) {
             // (What they say is going on, 0.16.25: clear of the unread count and the phone.)
-            crate::emoji::paint_text(ui.painter(), pos2(r.left() + 48.0, r.center().y + 9.0), egui::Align2::LEFT_CENTER, t, theme::font(11.5), theme::DIM(), Some(r.width() - 48.0 - 30.0));
+            crate::emoji::paint_text(ui.painter(), pos2(r.left() + 48.0, r.center().y + 9.0), egui::Align2::LEFT_CENTER, t, theme::font(11.5), theme::DIM(), Some(ends - r.left() - 48.0 - if s.voice_in(id).is_empty() { 0.0 } else { 26.0 }));
             ui.painter().text(pos2(r.left() + 48.0, r.center().y - 7.0), egui::Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col)
         } else {
             ui.painter().text(pos2(r.left() + 48.0, r.center().y), egui::Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col)
         };
         crate::trust::badge_at(ui, st, with, &name, pos2(named.right() + 5.0, named.center().y), 13.0);
-        if unread > 0 {
-            let b = pos2(r.right() - 16.0, r.center().y);
-            ui.painter().circle_filled(b, 8.5, theme::LIVE());
-            ui.painter().text(b, egui::Align2::CENTER_CENTER, unread.min(99).to_string(), theme::bold_font(10.5), Color32::WHITE);
-        }
-        // A call going on in it: a green phone (left of the unread count).
+        // A call going on in it: a green phone (left of how many wait to be read).
         if !s.voice_in(id).is_empty() {
-            let x = if unread > 0 { r.right() - 40.0 } else { r.right() - 16.0 };
-            crate::icons::phone(ui.painter(), Rect::from_center_size(pos2(x, r.center().y), vec2(15.0, 15.0)), theme::ONLINE());
+            crate::icons::phone(ui.painter(), Rect::from_center_size(pos2(ends - 12.0, r.center().y), vec2(15.0, 15.0)), theme::ONLINE());
         }
         if resp.clicked() {
             self.ui.dm = Some((s.key.clone(), id));
@@ -335,10 +329,7 @@ impl PyrApp {
                             .corner_radius(4);
                         let r = ui.add(b);
                         if tab == 2 && pending > 0 {
-                            let c = pos2(r.rect.right() + 2.0, r.rect.center().y);
-                            ui.add_space(14.0);
-                            ui.painter().circle_filled(c + vec2(6.0, 0.0), 8.0, theme::LIVE());
-                            ui.painter().text(c + vec2(6.0, 0.0), egui::Align2::CENTER_CENTER, pending.min(99).to_string(), theme::bold_font(10.5), Color32::WHITE);
+                            crate::trail::beside(ui, crate::trail::For::Me, pending as u32);
                         }
                         if r.clicked() {
                             self.ui.friends_tab = tab;

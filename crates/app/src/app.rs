@@ -12,6 +12,7 @@ use pyr_engine::state::{AppState, ConnStatus, ServerView, VideoKey};
 use pyr_proto::control::{Attachment, ChannelId, ChannelKind, MessageId, Role, RoleId, SessionId, perm};
 use pyr_proto::media::track;
 
+use crate::trail::For;
 use crate::{icons, theme};
 
 pub enum Act {
@@ -3672,10 +3673,7 @@ impl PyrApp {
             // (Direct messages and groups count here, not on their server's icon.)
             let dm_count = crate::compact::waiting_count(st);
             if dm_count > 0 {
-                let c = r.right_bottom() - vec2(6.0, 6.0);
-                ui.painter().circle_filled(c, 9.0, theme::RAIL());
-                ui.painter().circle_filled(c, 7.5, theme::LIVE());
-                ui.painter().text(c, egui::Align2::CENTER_CENTER, dm_count.min(99).to_string(), theme::bold_font(10.0), Color32::WHITE);
+                crate::trail::corner(ui.painter(), r, For::Me, dm_count, theme::RAIL());
             }
             if resp.on_hover_text("Direct messages").clicked() {
                 self.ui.home = true;
@@ -3700,12 +3698,9 @@ impl PyrApp {
                     }
                     (None, None) => continue,
                 };
-                let pill = Rect::from_center_size(pos2(ui.max_rect().left() + 2.0, r.center().y), vec2(4.0, if resp.hovered() { 20.0 } else { 8.0 }));
-                ui.painter().rect_filled(pill, crate::theme::r(2), theme::TEXT());
-                let c = r.right_bottom() - vec2(6.0, 6.0);
-                ui.painter().circle_filled(c, 9.0, theme::RAIL());
-                ui.painter().circle_filled(c, 7.5, theme::LIVE());
-                ui.painter().text(c, egui::Align2::CENTER_CENTER, n.min(99).to_string(), theme::bold_font(10.0), Color32::WHITE);
+                let pill = Rect::from_center_size(pos2(ui.max_rect().left() + 2.0, r.center().y), vec2(4.0, if resp.hovered() { 20.0 } else { 10.0 }));
+                ui.painter().rect_filled(pill, crate::theme::r(2), if resp.hovered() { theme::TEXT() } else { For::Me.color() });
+                crate::trail::corner(ui.painter(), r, For::Me, n, theme::RAIL());
                 let tip = format!("{name}: {n} unread message{}", if n == 1 { "" } else { "s" });
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                     self.ui.home = true;
@@ -3755,22 +3750,13 @@ impl PyrApp {
                 }
                 // pill indicator
                 // Direct messages and groups count on the home button, not the server's.
-                let unread = s.unread.iter().any(|c| !s.is_private(*c));
-                let pill_h = if selected { 40.0 } else if hovered { 20.0 } else if unread { 10.0 } else { 0.0 };
+                let news = crate::trail::whole(s);
+                let pill_h = if selected { 40.0 } else if hovered { 20.0 } else if news.is_some() { 10.0 } else { 0.0 };
                 if pill_h > 0.0 {
                     let pill = Rect::from_center_size(pos2(ui.max_rect().left() + 2.0, rect.center().y), vec2(4.0, pill_h));
-                    ui.painter().rect_filled(pill, crate::theme::r(2), if unread && !selected && !hovered { crate::trail::EMBERS } else { theme::TEXT() });
+                    ui.painter().rect_filled(pill, crate::theme::r(2), news.filter(|_| !selected && !hovered).map_or(theme::TEXT(), |(whose, _)| whose.color()));
                 }
-                let mentions: u32 = s.mentions.iter().filter(|(c, _)| !s.is_private(**c)).map(|(_, n)| n).sum();
-                let corner = rect.right_bottom() - vec2(6.0, 6.0);
-                if mentions > 0 {
-                    ui.painter().circle_filled(corner, 9.0, theme::RAIL());
-                    ui.painter().circle_filled(corner, 7.5, theme::LIVE());
-                    ui.painter().text(corner, egui::Align2::CENTER_CENTER, mentions.min(99).to_string(), theme::bold_font(10.0), Color32::WHITE);
-                } else if unread {
-                    ui.painter().circle_filled(corner, 11.0, theme::RAIL());
-                    crate::trail::mark(ui.painter(), corner, 18.0);
-                }
+                let sign = news.map(|(whose, n)| crate::trail::corner(ui.painter(), rect, whose, n, theme::RAIL()));
                 if !s.status.is_connected() {
                     let c = rect.right_top() + vec2(-6.0, 6.0);
                     let col = if matches!(s.status, ConnStatus::Failed(_)) { theme::LIVE() } else { theme::DIM() };
@@ -3781,8 +3767,8 @@ impl PyrApp {
                     // (who else is talking shows on the card when it's pointed at).
                     crate::server_card::voice_badge(ui.painter(), rect, true);
                 }
-                // (Right on the mark, or its red number: to what it's of.)
-                let to = resp.interact_pointer_pos().filter(|at| resp.clicked() && (unread || mentions > 0) && at.distance(corner) < 12.0).and_then(|_| first_news(s));
+                // (Right on the sign: to what it's of.)
+                let to = resp.interact_pointer_pos().filter(|at| resp.clicked() && sign.is_some_and(|r| r.expand(3.0).contains(*at))).and_then(|_| first_news(s));
                 if let Some(c) = to {
                     self.go_to_news(st, &s.key, c);
                 } else if resp.clicked() {
@@ -3964,7 +3950,6 @@ impl PyrApp {
                 let selected = (kind == ChannelKind::Text && is_current && !self.ui.call_view)
                     || (kind == ChannelKind::Voice && ((in_this_call && self.ui.call_view) || (is_current && !self.ui.call_view)));
                 let unread = s.unread.contains(&c.id);
-                let mentions = s.mentions.get(&c.id).copied().unwrap_or(0);
                 let sense = if can_drag { Sense::click_and_drag() } else { Sense::click() };
                 let (rect, resp) = crate::menu::own(ui, ("channel", c.id), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 32.0), sense));
                 let rect = rect.translate(vec2(8.0, 0.0)).with_max_x(rect.right());
@@ -4020,31 +4005,24 @@ impl PyrApp {
                     crate::emoji::paint_faded(ui.painter(), slot, e, &mut |id| self.custom_emoji_tex(&ctx, &s.key, id), faded);
                     x += w + gap;
                 }
-                // Something new in it: the mark, at the end of its row, and how many. (To me: the red number, below.)
-                let news = s.new_in(c.id).or((mentions > 0).then_some(0));
-                let pill = news.filter(|_| mentions == 0).map(|n| crate::trail::pill(ui.painter(), rect.right_center() - vec2(6.0, 0.0), 20.0, n, hot));
-                if news.is_some() && self.ui.news_rows.row(c, rect) {
+                // Something new in it: the sign, at the end of its row, and how many. (Red, what's to me.)
+                let news = crate::trail::of(s, c.id);
+                let pill = news.map(|(whose, n)| crate::trail::pill(ui.painter(), rect.right_center() - vec2(6.0, 0.0), whose, n, hot));
+                if news.is_some_and(|(whose, _)| self.ui.news_rows.row(c, whose, rect)) {
                     ui.scroll_to_rect(rect, Some(egui::Align::Center));
                 }
                 let room = (pill.map_or(rect.right() - 44.0, |r| (r.left() - 8.0).min(rect.right() - 44.0)) - x).max(40.0);
                 crate::emoji::paint_text(ui.painter(), pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, title, font, fg, Some(room));
-                if mentions > 0 {
-                    let b = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(22.0, 16.0));
-                    ui.painter().rect_filled(b, crate::theme::r(8), theme::LIVE());
-                    ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, mentions.to_string(), theme::bold_font(11.0), Color32::WHITE);
-                }
                 // (And a bar on the left, for text channels and voice channels' chats.)
-                if unread || mentions > 0 {
+                if let Some((whose, _)) = news {
                     let p = pos2(rect.left() - 6.0, rect.center().y);
-                    ui.painter().rect_filled(Rect::from_center_size(p, vec2(4.0, 12.0)), crate::theme::r(2), if mentions > 0 { theme::LIVE() } else { crate::trail::EMBERS });
+                    ui.painter().rect_filled(Rect::from_center_size(p, vec2(4.0, 12.0)), crate::theme::r(2), whose.color());
                 }
                 // Voice channels: a chat bubble opens the channel's text chat without joining.
                 // Always there to click; shown while the pointer is on the row. (With something new in it the mark's there, and that's what opens it.)
                 let mut chat_clicked = false;
                 if kind == ChannelKind::Voice {
-                    // (Left of the mentions badge when there is one.)
-                    let x = if mentions > 0 { 46.0 } else { 16.0 };
-                    let cr = pill.map_or_else(|| Rect::from_center_size(rect.right_center() - vec2(x, 0.0), vec2(26.0, 26.0)), |r| r.expand(3.0));
+                    let cr = pill.map_or_else(|| Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(26.0, 26.0)), |r| r.expand(3.0));
                     let cresp = ui.interact(cr, ui.id().with(("chat", c.id)), Sense::click());
                     if pill.is_none() && (hot || unread) {
                         if cresp.hovered() {
@@ -4052,7 +4030,7 @@ impl PyrApp {
                         }
                         icons::chat(ui.painter(), cr.shrink(5.0), if cresp.hovered() || unread { theme::TEXT() } else { theme::MUTED() });
                     }
-                    let tip = news.filter(|_| mentions == 0).map_or("Open chat".to_string(), |n| format!("{}: read {}", crate::trail::words(n), if n == 1 { "it" } else { "them" }));
+                    let tip = news.map_or("Open chat".to_string(), |(whose, n)| format!("{}: read {}", crate::trail::words(whose, n), if n == 1 { "it" } else { "them" }));
                     if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                         chat_clicked = true;
                     }
@@ -4327,10 +4305,7 @@ impl PyrApp {
             ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, "Bug reports", theme::font(15.0), theme::MUTED());
             let n = s.info.new_bug_reports;
             if n > 0 {
-                let t = if n > 99 { "99+".to_string() } else { n.to_string() };
-                let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(14.0 + 7.0 * t.len() as f32, 18.0));
-                ui.painter().rect_filled(b, crate::theme::r(9), theme::LIVE());
-                ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, t, theme::bold_font(11.5), Color32::WHITE);
+                crate::trail::pill(ui.painter(), row.right_center() - vec2(6.0, 0.0), For::Me, n.min(999) as u32, resp.hovered());
             }
             if resp.on_hover_text("Pyr bug reports people sent here. Only you see this.").clicked() {
                 acts.push(Act::ListBugs(s.key.clone()));
@@ -4383,10 +4358,7 @@ impl PyrApp {
                 ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::font(15.0), theme::MUTED());
                 let n = if skins { s.info.new_skin_submissions } else { s.info.new_plugin_submissions };
                 if n > 0 {
-                    let t = if n > 99 { "99+".to_string() } else { n.to_string() };
-                    let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(14.0 + 7.0 * t.len() as f32, 18.0));
-                    ui.painter().rect_filled(b, crate::theme::r(9), theme::LIVE());
-                    ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, t, theme::bold_font(11.5), Color32::WHITE);
+                    crate::trail::pill(ui.painter(), row.right_center() - vec2(6.0, 0.0), For::Me, n.min(999) as u32, resp.hovered());
                 }
                 let tip = if skins { "Skins people sent in for the Pyr Library. Only you see this." } else { "Apps people sent in for the Pyr Library. Only you see this." };
                 if resp.on_hover_text(tip).clicked() {
@@ -5128,7 +5100,7 @@ impl PyrApp {
                     // (One of a message is a button, all of it: there.)
                     if let Some(to) = &t.to {
                         let resp = ui.interact(r, ui.id().with(("to a message", t.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0f32, crate::trail::EMBERS.gamma_multiply(if resp.hovered() { 1.0 } else { 0.55 })), egui::StrokeKind::Inside);
+                        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0f32, For::Me.color().gamma_multiply(if resp.hovered() { 1.0 } else { 0.55 })), egui::StrokeKind::Inside);
                         if resp.clicked() {
                             (dismiss, goes) = (Some(t.id), Some(to.clone()));
                         }

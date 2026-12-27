@@ -2783,11 +2783,7 @@ fn new_below(ui: &egui::Ui, panel: Rect, n: usize) -> bool {
     if n == 0 {
         return false;
     }
-    let words = match n {
-        1 => "1 new message".to_string(),
-        2..=99 => format!("{n} new messages"),
-        _ => "99+ new messages".to_string(),
-    };
+    let words = crate::trail::words(crate::trail::For::All, n as u32);
     let ink = theme::on_ember();
     let words = ui.painter().layout_no_wrap(words, theme::bold_font(13.0), ink);
     let size = vec2(words.size().x + 46.0, 30.0);

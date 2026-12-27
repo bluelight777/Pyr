@@ -8,6 +8,7 @@ use pyr_proto::control::{ChannelKind, VoiceParticipant};
 use pyr_proto::media::track;
 
 use crate::app::{PyrApp, avatar};
+use crate::trail::For;
 use crate::{icons, theme};
 
 /// Faces shown in a voice channel's row (the rest are "+n").
@@ -42,9 +43,9 @@ impl PyrApp {
     pub(crate) fn server_card(&mut self, ctx: &egui::Context, st: &AppState, s: &ServerView, icon: Rect) {
         let busy = busy_voice(s);
         let in_my_call = st.call.as_ref().filter(|c| c.server_key == s.key);
-        // What's new: the channels with something in them that I haven't read (not direct messages).
-        let unread: Vec<_> = crate::trail::news(s).into_iter().filter(|(c, _)| !s.mentions.contains_key(&c.id)).collect();
-        let mentions: u32 = s.mentions.iter().filter(|(c, _)| !s.is_private(**c)).map(|(_, n)| n).sum();
+        // What's new: the channels with something in them that I haven't read (not direct messages), what's to me first.
+        let mut unread = crate::trail::news(s);
+        unread.sort_by_key(|x| x.1 != For::Me);
         let status = match &s.status {
             ConnStatus::Connected => None,
             ConnStatus::Failed(e) => Some((format!("Can't connect: {e}"), theme::LIVE())),
@@ -86,16 +87,12 @@ impl PyrApp {
                             ui.label(egui::RichText::new(text).size(12.5).color(*color));
                         }
                         // What's new.
-                        if mentions > 0 {
-                            let said = if mentions == 1 { "1 mention".to_string() } else { format!("{mentions} mentions") };
-                            ui.label(egui::RichText::new(said).size(12.5).color(theme::MUTED()));
-                        }
-                        for (c, n) in unread.iter().take(3) {
+                        for (c, whose, n) in unread.iter().take(3) {
                             ui.horizontal(|ui| {
                                 let (r, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
-                                crate::trail::mark(ui.painter(), r.center(), 15.0);
+                                crate::trail::mark(ui.painter(), r.center(), 15.0, *whose);
                                 crate::emoji::label(ui, &c.name, theme::bold_font(12.5), theme::TEXT(), Some(170.0), &mut |_| None);
-                                ui.label(egui::RichText::new(crate::trail::words(*n)).size(12.0).color(theme::MUTED()));
+                                ui.label(egui::RichText::new(crate::trail::words(*whose, *n)).size(12.0).color(theme::MUTED()));
                             });
                         }
                         if unread.len() > 3 {

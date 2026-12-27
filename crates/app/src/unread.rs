@@ -10,13 +10,26 @@ pub fn plain(name: &str) -> &str {
     if rest.is_empty() { name } else { rest }
 }
 
+/// Whose something new is. (0.17.3; Blue, of the orange pill with a speech bubble on it and the plain red one under it: "why do we have two different symbols? shouldn't these be
+/// consolidated if they both indicate a message is waiting?", and "I like the orange one better as far as it's design, if you could make that one orange or red".) There's one sign for
+/// everything that waits to be read, in the window (`trail.rs`), on the taskbar's button and on the icon by the clock, and its color says whose it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum For {
+    /// Everybody's who's there: embers.
+    All,
+    /// Mine: I'm mentioned in it, or it's a direct message, or somebody's sent it to me: red.
+    Me,
+}
+
 /// Unread conversations, everywhere.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unread {
     /// Where: direct messages by who sent them (and groups by name), then channels, those that mention me first.
     pub places: Vec<String>,
-    /// Mentions and direct messages (what the red badges add up to).
+    /// Mentions and direct messages (what the red signs add up to).
     pub pings: u32,
+    /// How many other new messages there are (0: that isn't known, as after a long time away).
+    pub new: u32,
 }
 
 impl Unread {
@@ -25,6 +38,8 @@ impl Unread {
     pub fn of(st: &AppState) -> Unread {
         let several = st.servers.len() > 1;
         let (mut dms, mut channels, mut pings) = (Vec::new(), Vec::new(), 0u32);
+        // (Of the channels that don't mention me: how many in each, where it's known.)
+        let mut new = Vec::new();
         for s in &st.servers {
             let mut ids: Vec<_> = s.unread.iter().chain(s.mentions.keys()).copied().collect();
             ids.sort_unstable();
@@ -58,12 +73,21 @@ impl Unread {
                     let name = format!("{}{}", if c.kind == ChannelKind::Text { "#" } else { "" }, plain(&c.name));
                     channels.push((mentions == 0, if several { format!("{name} ({})", s.name) } else { name }));
                     pings += mentions;
+                    if mentions == 0 {
+                        new.push(s.new_in(id).unwrap_or(0));
+                    }
                 }
             }
         }
         channels.sort_by_key(|c| c.0);
         dms.extend(channels.into_iter().map(|c| c.1));
-        Unread { places: dms, pings }
+        Unread { places: dms, pings, new: together(new) }
+    }
+
+    /// What the sign outside the window says: whose what's waiting is, and how many (0: not known). None: there's nothing.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn sign(&self) -> Option<(For, u32)> {
+        if self.pings > 0 { Some((For::Me, self.pings)) } else { self.any().then_some((For::All, self.new)) }
     }
 
     pub fn any(&self) -> bool {
@@ -118,81 +142,54 @@ impl Unread {
     }
 }
 
-/// The badge colors: red for mentions and direct messages, just the red, as Discord's is (0.16.28; it had a dark ring too);
-/// light for other unread messages on the icon by the clock, with a dark ring, so it shows on a light taskbar. (On the taskbar's
-/// button that was an empty white circle over the icon: it's [`news_pixels`] now.)
-#[cfg_attr(not(windows), allow(dead_code))]
-pub const RED: [u8; 3] = [0xf2, 0x3f, 0x43];
-#[cfg_attr(not(windows), allow(dead_code))]
-pub const LIGHT: [u8; 3] = [0xee, 0xe6, 0xdf];
-#[cfg_attr(not(windows), allow(dead_code))]
-pub const RING: [u8; 3] = [0x15, 0x11, 0x0f];
+/// All of them together: 0, that isn't known, if it isn't of one of them.
+pub fn together(all: impl IntoIterator<Item = u32>) -> u32 {
+    let mut all = all.into_iter().peekable();
+    if all.peek().is_none() { 0 } else { all.try_fold(0u32, |sum, n| (n > 0).then(|| sum.saturating_add(n))).unwrap_or(0) }
+}
 
-/// Paint a round badge (with its ring, if it has one) into `w`×`h` BGRA pixels with straight alpha
-/// (what Windows icons use), centred at (`cx`, `cy`), smoothed at the edges.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn paint_dot(px: &mut [u8], w: usize, h: usize, (cx, cy): (f32, f32), r: f32, ring: f32, fill: [u8; 3]) {
-    for y in 0..h {
-        for x in 0..w {
-            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            // How much of the pixel the whole badge (ring included) covers, and the fill.
-            let outer = (r + ring + 0.5 - d).clamp(0.0, 1.0);
-            if outer <= 0.0 {
-                continue;
-            }
-            // (Of what it covers: a badge with no ring is all its own color out to the edge.)
-            let inner = (r + 0.5 - d).clamp(0.0, 1.0) / outer;
-            let col: [f32; 3] = std::array::from_fn(|i| RING[i] as f32 * (1.0 - inner) + fill[i] as f32 * inner);
-            let i = (y * w + x) * 4;
-            let (da, sa) = (px[i + 3] as f32 / 255.0, outer);
-            let a = sa + da * (1.0 - sa);
-            for (c, v) in col.iter().enumerate() {
-                // BGRA: blue first.
-                let j = i + 2 - c;
-                let dst = px[j] as f32;
-                px[j] = if a > 0.0 { ((v * sa + dst * da * (1.0 - sa)) / a).round() as u8 } else { 0 };
-            }
-            px[i + 3] = (a * 255.0).round() as u8;
+/// The sign's own colors: the disc's from its top down, and what's in the bubble (its dots, and a number, which is thinner and so darker).
+struct Inks {
+    top: [f32; 3],
+    foot: [f32; 3],
+    dots: [f32; 3],
+    number: [f32; 3],
+}
+
+impl For {
+    fn inks(self) -> Inks {
+        match self {
+            For::All => Inks { top: [255.0, 170.0, 64.0], foot: [238.0, 76.0, 26.0], dots: [226.0, 84.0, 28.0], number: [188.0, 58.0, 14.0] },
+            For::Me => Inks { top: [255.0, 100.0, 98.0], foot: [208.0, 18.0, 44.0], dots: [214.0, 28.0, 50.0], number: [182.0, 12.0, 36.0] },
         }
     }
 }
 
-/// The dot in the bottom right corner of the icon by the clock, on the icon's pixels (BGRA, straight alpha): the red one
-/// with no outline, right in the corner, as big as the light one is with its ring.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn corner_dot(px: &mut [u8], w: usize, h: usize, red: bool) {
-    let unit = w as f32 / 16.0;
-    let (r, ring) = (3.4 * unit, 1.0 * unit);
-    let (cx, cy) = (w as f32 - r - ring, h as f32 - r - ring);
-    if red { paint_dot(px, w, h, (cx, cy), r + ring, 0.0, RED) } else { paint_dot(px, w, h, (cx, cy), r, ring, LIGHT) }
-}
-
-/// The taskbar's mark for what's unread and isn't to me (0.17.2; Blue, Dec 26, of the white circle with a black rim there was: "this white icon looks lousy"): a disc
-/// the color of embers across the whole icon, as big as the red one and with no outline either, and a speech bubble on it. BGRA with straight alpha, top row first.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn news_pixels(w: usize, h: usize) -> Vec<u8> {
+/// The sign that something's waiting to be read, `w` x `h` pixels, BGRA with straight alpha, top row first: a disc across all of it with no outline (Blue, Dec 24: "discords doesn't have
+/// a black outline around the red circle"), and a speech bubble on it. In the bubble are three dots, or what it `says`, where there's no room beside it for a number: on the taskbar.
+pub fn mark_pixels(w: usize, h: usize, whose: For, says: &str) -> Vec<u8> {
     // (Each pixel by 8 x 8 places in it: at 16 pixels across there's no room for a rough edge.)
     const N: usize = 8;
-    const HI: [f32; 3] = [255.0, 170.0, 64.0];
-    const LO: [f32; 3] = [238.0, 76.0, 26.0];
-    const DOTS: [f32; 3] = [226.0, 84.0, 28.0];
-    // The bubble: how wide and high it is about its middle, and its tail's three corners.
-    const MID: (f32, f32) = (0.5, 0.465);
-    const HALF: (f32, f32) = (0.30, 0.215);
-    const TAIL: [(f32, f32); 3] = [(0.296, 0.551), (0.488, 0.637), (0.272, 0.809)];
-    let round = HALF.1 * 0.92;
+    let ink = whose.inks();
+    // The bubble: its middle, how wide and high it is about that, and its tail's three corners. (Bigger with a number in it, and bigger still where there are few pixels for one.)
+    let (mid, half, tail) = match (says.is_empty(), w < 20) {
+        (true, _) => ((0.5, 0.465), (0.30, 0.215), [(0.296, 0.551), (0.488, 0.637), (0.272, 0.809)]),
+        (false, false) => ((0.5, 0.47), (0.40, 0.315), [(0.24, 0.62), (0.50, 0.76), (0.235, 0.93)]),
+        (false, true) => ((0.5, 0.47), (0.425, 0.345), [(0.22, 0.62), (0.50, 0.76), (0.215, 0.95)]),
+    };
+    let round = half.1 * 0.92;
     let bubble = |x: f32, y: f32| {
-        let (dx, dy) = (((x - MID.0).abs() - HALF.0 + round).max(0.0), ((y - MID.1).abs() - HALF.1 + round).max(0.0));
+        let (dx, dy): (f32, f32) = (((x - mid.0).abs() - half.0 + round).max(0.0), ((y - mid.1).abs() - half.1 + round).max(0.0));
         let side = |i: usize| {
-            let (a, b) = (TAIL[i], TAIL[(i + 1) % 3]);
+            let (a, b): ((f32, f32), (f32, f32)) = (tail[i], tail[(i + 1) % 3]);
             (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0)
         };
         let s = [side(0), side(1), side(2)];
         dx * dx + dy * dy <= round * round || s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
     };
     // (Three dots in it, where there's room for them to be seen.)
-    let dots = w >= 20;
-    let dot = |x: f32, y: f32| dots && [-1.0f32, 0.0, 1.0].iter().any(|k| (x - MID.0 - k * 0.155).powi(2) + (y - MID.1).powi(2) <= 0.054f32.powi(2));
+    let dots = says.is_empty() && w >= 20;
+    let dot = |x: f32, y: f32| dots && [-1.0f32, 0.0, 1.0].iter().any(|k| (x - mid.0 - k * 0.155).powi(2) + (y - mid.1).powi(2) <= 0.054f32.powi(2));
     let mut px = vec![0u8; w * h * 4];
     for py in 0..h {
         for px_ in 0..w {
@@ -203,7 +200,7 @@ pub fn news_pixels(w: usize, h: usize) -> Vec<u8> {
                     continue;
                 }
                 on += 1;
-                let c = if dot(x, y) { DOTS } else if bubble(x, y) { [255.0; 3] } else { std::array::from_fn(|i| HI[i] + (LO[i] - HI[i]) * y) };
+                let c = if dot(x, y) { ink.dots } else if bubble(x, y) { [255.0; 3] } else { std::array::from_fn(|i| ink.top[i] + (ink.foot[i] - ink.top[i]) * y) };
                 (0..3).for_each(|i| sum[i] += c[i]);
             }
             if on > 0 {
@@ -213,78 +210,97 @@ pub fn news_pixels(w: usize, h: usize) -> Vec<u8> {
             }
         }
     }
+    if !says.is_empty() {
+        write(&mut px, w, h, says, h as f32 * mid.1, half.0 * 2.0 * 0.80 * w as f32, (h as f32 * if w < 20 { 0.50 } else { 0.46 }).round(), ink.number);
+    }
     px
 }
 
-/// What the taskbar's red badge says: the number up to nine, then 9+.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn badge_label(pings: u32) -> String {
-    if pings > 9 { "9+".into() } else { pings.to_string() }
-}
-
-/// The taskbar's red badge, like Discord's: a red disc across the whole icon, with no outline, and `label` on it in white,
-/// in Pyr's own font. BGRA with straight alpha, top row first.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn badge_pixels(w: usize, h: usize, label: &str) -> Vec<u8> {
-    use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
-    let mut px = vec![0u8; w * h * 4];
-    let r = w as f32 / 2.0;
-    paint_dot(&mut px, w, h, (r, h as f32 / 2.0), r, 0.0, RED);
-    let Ok(font) = FontRef::try_from_slice(include_bytes!("../assets/fonts/Inter-SemiBold.otf")) else { return px };
-    // The glyphs at `size`, from x = 0 on one baseline, and their bounds together.
-    let lay = |size: f32| {
-        let sf = font.as_scaled(PxScale::from(size));
-        let mut x = 0.0;
-        let mut glyphs = Vec::new();
-        for c in label.chars() {
+/// Writes `says` across the middle of BGRA pixels, about `mid`, in Pyr's own letters: `high` pixels high (a whole number of them, and it stands on a whole one, so it's sharp), or less
+/// where it'd be wider than `most`.
+fn write(px: &mut [u8], w: usize, h: usize, says: &str, mid: f32, most: f32, high: f32, ink: [f32; 3]) {
+    use ab_glyph::{Font, FontRef, Glyph, PxScale, ScaleFont, point};
+    let Ok(font) = FontRef::try_from_slice(include_bytes!("../assets/fonts/Inter-SemiBold.otf")) else { return };
+    // (A digit is six tenths as high as these letters are said to be.)
+    const DIGIT: f32 = 0.601;
+    // The glyphs on one line, and from where to where they really are.
+    let lay = |high: f32| -> (Vec<Glyph>, f32, f32) {
+        let sf = font.as_scaled(PxScale::from(high / DIGIT));
+        let (mut x, mut all, mut ends) = (0.0, Vec::new(), (f32::MAX, f32::MIN));
+        for c in says.chars() {
             let mut g = sf.scaled_glyph(c);
-            g.position = point(x, sf.ascent());
+            g.position = point(x, 0.0);
             x += sf.h_advance(g.id);
-            glyphs.push(g);
-        }
-        let mut b: Option<ab_glyph::Rect> = None;
-        for g in &glyphs {
-            if let Some(o) = font.outline_glyph(g.clone()) {
-                let r = o.px_bounds();
-                b = Some(match b {
-                    None => r,
-                    Some(a) => ab_glyph::Rect { min: point(a.min.x.min(r.min.x), a.min.y.min(r.min.y)), max: point(a.max.x.max(r.max.x), a.max.y.max(r.max.y)) },
-                });
+            // (To a sixteenth of a pixel.)
+            let mut big = g.clone();
+            big.scale = PxScale::from(high / DIGIT * 16.0);
+            big.position = point(g.position.x * 16.0, 0.0);
+            if let Some(o) = font.outline_glyph(big) {
+                let b = o.px_bounds();
+                ends = (ends.0.min(b.min.x / 16.0), ends.1.max(b.max.x / 16.0));
             }
+            all.push(g);
         }
-        (glyphs, b)
+        (all, ends.0, ends.1)
     };
-    // As tall as fits a digit nicely; smaller when wider than the disc allows (9+).
-    let mut size = h as f32 * 0.78;
-    let (mut glyphs, mut bounds) = lay(size);
-    for _ in 0..8 {
-        let Some(b) = bounds else { break };
-        if b.width() <= r * 1.65 {
-            break;
-        }
-        size *= 0.9;
-        (glyphs, bounds) = lay(size);
+    let mut high = high;
+    let (mut all, mut from, mut to) = lay(high);
+    while to - from > most && high > 4.0 {
+        high -= 0.5;
+        (all, from, to) = lay(high);
     }
-    let Some(b) = bounds else { return px };
-    let (dx, dy) = (w as f32 / 2.0 - (b.min.x + b.max.x) / 2.0, h as f32 / 2.0 - (b.min.y + b.max.y) / 2.0);
-    for mut g in glyphs {
-        g.position = point(g.position.x + dx, g.position.y + dy);
+    let foot = (mid + high / 2.0).round();
+    let along = w as f32 / 2.0 - (from + to) / 2.0;
+    for mut g in all {
+        g.position = point(g.position.x + along, foot);
         let Some(o) = font.outline_glyph(g) else { continue };
-        let ob = o.px_bounds();
+        let at = o.px_bounds();
         o.draw(|gx, gy, cov| {
-            let (x, y) = (ob.min.x as i32 + gx as i32, ob.min.y as i32 + gy as i32);
+            let (x, y) = (at.min.x as i32 + gx as i32, at.min.y as i32 + gy as i32);
             if x < 0 || y < 0 || x as usize >= w || y as usize >= h || cov <= 0.0 {
                 return;
             }
-            let i = (y as usize * w + x as usize) * 4;
-            let c = cov.min(1.0);
-            for j in 0..3 {
-                px[i + j] = (px[i + j] as f32 * (1.0 - c) + 255.0 * c).round() as u8;
-            }
-            px[i + 3] = px[i + 3].max((c * 255.0).round() as u8);
+            let (i, c) = ((y as usize * w + x as usize) * 4, cov.min(1.0));
+            (0..3).for_each(|j| px[i + 2 - j] = (px[i + 2 - j] as f32 * (1.0 - c) + ink[j] * c).round() as u8);
         });
     }
-    px
+}
+
+/// What the taskbar's says: the number up to nine, then 9+. (0, how many isn't known: nothing, and it has its dots.)
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn label(n: u32) -> String {
+    match n {
+        0 => String::new(),
+        1..=9 => n.to_string(),
+        _ => "9+".into(),
+    }
+}
+
+/// The sign in the bottom right corner of the icon by the clock, on the icon's own pixels (BGRA, straight alpha). A gap is cut out of the icon round it: the icon's a flame, and it's the
+/// color of that itself. (Till 0.17.2 there was a white dot with a dark rim for what isn't to me, and a red one for what is.)
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn corner_mark(px: &mut [u8], w: usize, h: usize, whose: For) {
+    let d = ((w as f32 * 0.625).round() as usize).clamp(4, w.min(h));
+    let (r, gap) = (d as f32 / 2.0, w as f32 / 16.0);
+    let (cx, cy) = (w as f32 - r, h as f32 - r);
+    for y in 0..h {
+        for x in 0..w {
+            let far = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let left = 1.0 - (r + gap + 0.5 - far).clamp(0.0, 1.0);
+            let a = &mut px[(y * w + x) * 4 + 3];
+            *a = (*a as f32 * left).round() as u8;
+        }
+    }
+    let mark = mark_pixels(d, d, whose, "");
+    for y in 0..d {
+        for x in 0..d {
+            let (from, to) = ((y * d + x) * 4, ((y + h - d) * w + x + w - d) * 4);
+            // (Under it there's nothing left of the icon.)
+            if mark[from + 3] > 0 {
+                px[to..to + 4].copy_from_slice(&mark[from..from + 4]);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -295,49 +311,118 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_badge_counts_to_nine_then_says_nine_plus() {
-        assert_eq!((badge_label(1), badge_label(9), badge_label(10), badge_label(250)), ("1".into(), "9".into(), "9+".into(), "9+".into()));
+    fn the_sign_counts_to_nine_then_says_nine_plus() {
+        assert_eq!([0, 1, 9, 10, 250].map(label), ["", "1", "9", "9+", "9+"]);
     }
 
-    /// The badge is a red disc with the number on it in white, in the middle.
+    /// What's to me is what the sign's of, if anything is; else how many there are, as far as that's known of all of them.
     #[test]
-    fn the_badge_is_red_with_a_white_number_in_the_middle() {
-        for (size, label) in [(16, "3"), (24, "9+"), (32, "7")] {
-            let px = badge_pixels(size, size, label);
-            let at = |x: usize, y: usize| {
-                let i = (y * size + x) * 4;
-                (px[i + 2], px[i + 1], px[i], px[i + 3])
-            };
-            if let Some(dir) = std::env::var_os("PYR_SAVE_BADGE") {
-                let rgba: Vec<u8> = px.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-                let img = image::RgbaImage::from_raw(size as u32, size as u32, rgba).unwrap();
-                let big = image::imageops::resize(&img, size as u32 * 8, size as u32 * 8, image::imageops::FilterType::Nearest);
-                big.save(std::path::Path::new(&dir).join(format!("badge-{size}-{}.png", label.replace('+', "plus")))).unwrap();
+    fn whose_it_is_and_how_many() {
+        let mut st = state();
+        assert_eq!(Unread::of(&st).sign(), None);
+        // (Two new in #general, and in #off-topic it's not known how many.)
+        let s = &mut st.servers[0];
+        for (c, id) in [(1, 11), (1, 12)] {
+            s.unread.insert(c);
+            s.fresh.entry(c).or_default().ids.insert(id);
+        }
+        assert_eq!(Unread::of(&st).sign(), Some((For::All, 2)));
+        st.servers[0].unread.insert(2);
+        assert_eq!(Unread::of(&st).sign(), Some((For::All, 0)));
+        st.servers[0].mentions.insert(2, 3);
+        assert_eq!(Unread::of(&st).sign(), Some((For::Me, 3)));
+        assert_eq!((together([]), together([4]), together([4, 5]), together([4, 0, 5])), (0, 4, 9, 0));
+    }
+
+    /// One of the sign's pictures, its pixels as red, green, blue and how much of each is there. (`PYR_SAVE_BADGE`: a folder to put it in.)
+    fn picture(size: usize, whose: For, says: &str) -> Vec<[u8; 4]> {
+        let px: Vec<[u8; 4]> = mark_pixels(size, size, whose, says).chunks(4).map(|p| [p[2], p[1], p[0], p[3]]).collect();
+        if let Some(dir) = std::env::var_os("PYR_SAVE_BADGE") {
+            let name = format!("{whose:?}-{size}-{}.png", if says.is_empty() { "dots".into() } else { says.replace('+', "plus") });
+            image::RgbaImage::from_raw(size as u32, size as u32, px.concat()).unwrap().save(std::path::Path::new(&dir).join(name)).unwrap();
+        }
+        px
+    }
+
+    const SIZES: [usize; 7] = [16, 20, 24, 28, 32, 40, 48];
+
+    /// (Blue: "why do we have two different symbols?") It's one sign, whosever it is: the same shape to the pixel, white in the same places, and only its color's another. The two are told
+    /// apart by how bright they are too, by whoever doesn't see red from green.
+    #[test]
+    fn its_one_sign_in_two_colors() {
+        let seen = |p: &[u8; 4]| p[0] as f32 * 0.30 + p[1] as f32 * 0.59 + p[2] as f32 * 0.11;
+        for size in SIZES {
+            for says in ["", "3", "9+"] {
+                let (all, me) = (picture(size, For::All, says), picture(size, For::Me, says));
+                assert!(all.iter().zip(&me).all(|(a, b)| a[3] == b[3]), "{says} at {size}: not the same shape");
+                let white = |p: &[u8; 4]| p[..3] == [255; 3];
+                assert!(all.iter().zip(&me).all(|(a, b)| white(a) == white(b)), "{says} at {size}: not the same bubble");
+                let of = |px: &[[u8; 4]]| {
+                    let disc: Vec<f32> = px.iter().filter(|p| p[3] == 255 && p[2] < 120).map(seen).collect();
+                    disc.iter().sum::<f32>() / disc.len() as f32
+                };
+                assert!(of(&all) > of(&me) + 25.0, "{says} at {size}: {} and {}", of(&all), of(&me));
             }
-            let white = (0..size * size).filter(|i| px[i * 4] > 200 && px[i * 4 + 1] > 200 && px[i * 4 + 2] > 200 && px[i * 4 + 3] > 200).count();
-            let red = (0..size * size).filter(|i| px[i * 4 + 2] > 200 && px[i * 4 + 1] < 110 && px[i * 4 + 3] > 200).count();
-            assert!(white > size * size / 30, "{label} at {size}: {white} white pixels");
-            // (Blue, Dec 24: "discords doesn't have a black outline around the red circle".) Nothing on it is dark, out to
-            // the smoothed edge, and the red goes right to the sides.
-            let dark = px.chunks(4).filter(|p| p[3] > 0 && p[2] < 230).count();
-            assert_eq!(dark, 0, "{label} at {size}: {dark} dark pixels");
-            for (x, y) in [(0, size / 2), (size - 1, size / 2), (size / 2, 0), (size / 2, size - 1)] {
-                assert!(at(x, y).3 > 200 && at(x, y).1 < 120, "{label} at {size}: red to the side at {x}, {y}: {:?}", at(x, y));
+        }
+        let (a, b) = (For::All.color(), For::Me.color());
+        assert!(a.g() > b.g() + 40 && a.r() > 230 && b.r() > 230, "{a:?} and {b:?}");
+    }
+
+    /// It's a speech bubble on a disc of its color, at every size Windows asks for: no rim round it and nothing dark at its edge, out to the sides, its corners see-through, and enough
+    /// white in the middle to be seen.
+    #[test]
+    fn its_a_bubble_on_a_disc() {
+        for size in SIZES {
+            for whose in [For::All, For::Me] {
+                let px = picture(size, whose, "");
+                let at = |x: usize, y: usize| px[y * size + x];
+                assert_eq!(px.iter().filter(|p| p[3] > 0 && p[0] < 200).count(), 0, "{whose:?} at {size}: something dark");
+                for (x, y) in [(0, size / 2), (size - 1, size / 2), (size / 2, 0), (size / 2, size - 1)] {
+                    let p = at(x, y);
+                    assert!(p[3] > 200 && p[0] >= 205 && p[1] < 180 && p[2] < 110, "{whose:?} at {size}: its color to the side at {x}, {y}: {p:?}");
+                }
+                assert_eq!((at(0, 0)[3], at(size - 1, 0)[3], at(0, size - 1)[3]), (0, 0, 0), "the corners are see-through");
+                let white = px.iter().filter(|p| p[..3].iter().all(|c| *c > 225) && p[3] == 255).count() as f32 / (size * size) as f32;
+                assert!((0.10..0.30).contains(&white), "{whose:?} at {size}: {white} of it white");
+                // (Three dots in the bubble, once they can be told apart.)
+                if size >= 24 {
+                    let row: Vec<bool> = (0..size).map(|x| at(x, (0.465 * size as f32) as usize)[2] > 200).collect();
+                    assert_eq!(row.windows(2).filter(|w| !w[0] && w[1]).count(), 4, "{whose:?} at {size}: {row:?}");
+                }
             }
-            assert!(red > size * size / 4, "{label} at {size}: {red} red pixels");
-            assert_eq!(at(0, 0).3, 0, "the corners are see-through");
-            // The number sits in the middle: it reaches as far left of centre as right (by its
-            // ends: "9+" has more of itself in its 9).
-            let xs: Vec<f32> = (0..size * size).filter(|i| px[i * 4] > 200 && px[i * 4 + 2] > 200 && px[i * 4 + 3] > 200).map(|i| (i % size) as f32).collect();
-            let (lo, hi) = (xs.iter().cloned().fold(f32::MAX, f32::min), xs.iter().cloned().fold(0.0, f32::max));
-            assert!(((lo + hi) / 2.0 - (size as f32 - 1.0) / 2.0).abs() <= 1.5, "{label} at {size}: from {lo} to {hi}");
+        }
+    }
+
+    /// On the taskbar the number's in the bubble: dark on its white, in the middle, whole inside it, and as high as a digit can be read from.
+    #[test]
+    fn the_number_is_in_the_bubble() {
+        for size in SIZES {
+            for whose in [For::All, For::Me] {
+                for says in ["1", "3", "7", "8", "9+"] {
+                    let px = picture(size, whose, says);
+                    // (What the number's darkened: where it'd be white without it.)
+                    let blank = picture(size, whose, " ");
+                    let ink: Vec<(usize, usize)> = (0..size * size).filter(|i| blank[*i][..3] == [255; 3] && px[*i][2] < 190).map(|i| (i % size, i / size)).collect();
+                    let (x0, x1) = (ink.iter().map(|p| p.0).min().unwrap(), ink.iter().map(|p| p.0).max().unwrap());
+                    let (y0, y1) = (ink.iter().map(|p| p.1).min().unwrap(), ink.iter().map(|p| p.1).max().unwrap());
+                    let high = (y1 + 1 - y0) as f32 / size as f32;
+                    assert!(says == "9+" && high >= 0.27 || (0.40..0.60).contains(&high), "{says} at {size}: {high} of it high");
+                    assert!(((x0 + x1) as f32 / 2.0 - (size as f32 - 1.0) / 2.0).abs() <= 1.0, "{says} at {size}: from {x0} to {x1}");
+                    // Nothing of it hangs out of the bubble: off the white nothing's changed.
+                    let out = (0..size * size).filter(|i| blank[*i][2] < 200 && px[*i] != blank[*i]).count();
+                    assert_eq!(out, 0, "{says} at {size}: {out} pixels of it off the bubble");
+                    // It can be read: well darker than the white it's on.
+                    let darkest = ink.iter().map(|p| px[p.1 * size + p.0]).map(|p| p[0] as f32 * 0.30 + p[1] as f32 * 0.59 + p[2] as f32 * 0.11).fold(255.0, f32::min);
+                    assert!(darkest < 130.0, "{says} at {size}: {darkest}");
+                }
+            }
         }
     }
 
     /// Pointed at on the taskbar, or in Alt+Tab, Pyr says where to go: as many places as there's room for, the ones that are to me first, and nobody's name while I'm streaming.
     #[test]
     fn the_title_says_where() {
-        let of = |places: &[&str], pings: u32| Unread { places: places.iter().map(|p| p.to_string()).collect(), pings };
+        let of = |places: &[&str], pings: u32| Unread { places: places.iter().map(|p| p.to_string()).collect(), pings, new: 0 };
         assert_eq!(of(&["The Tavern"], 0).title("Pyr", false), "New in The Tavern · Pyr");
         assert_eq!(of(&["#general", "The Tavern"], 0).title("Pyr", false), "New in general and The Tavern · Pyr");
         assert_eq!(of(&["#general", "#a", "#b"], 0).title("Pyr", false), "New in general and 2 more · Pyr");
@@ -444,73 +529,25 @@ mod tests {
         assert_eq!(Unread::of(&st).places, ["#off-topic"]);
     }
 
-    /// What's unread and isn't to me is a speech bubble on embers, at every size Windows asks for: no rim round it and nothing dark on it, out to the sides as the red one
-    /// is, white enough in the middle to be seen, and with nothing of the red one's color.
+    /// On the icon by the clock it's in the bottom right corner, with a gap cut out of the icon round it, and no outline; the rest of the icon's as it was.
     #[test]
-    fn whats_unread_is_a_bubble_on_embers() {
-        for size in [16usize, 20, 24, 28, 32, 40, 48] {
-            let px = news_pixels(size, size);
-            let at = |x: usize, y: usize| {
-                let i = (y * size + x) * 4;
-                (px[i + 2], px[i + 1], px[i], px[i + 3])
-            };
-            if let Some(dir) = std::env::var_os("PYR_SAVE_BADGE") {
-                let rgba: Vec<u8> = px.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-                image::RgbaImage::from_raw(size as u32, size as u32, rgba).unwrap().save(std::path::Path::new(&dir).join(format!("news-{size}.png"))).unwrap();
-            }
-            assert_eq!(px.chunks(4).filter(|p| p[3] > 0 && p[2] < 215).count(), 0, "{size}: something dark");
-            for (x, y) in [(0, size / 2), (size - 1, size / 2), (size / 2, 0), (size / 2, size - 1)] {
-                let p = at(x, y);
-                assert!(p.3 > 200 && p.0 > 230 && p.1 > 70 && p.1 < 180 && p.2 < 80, "{size}: embers to the side at {x}, {y}: {p:?}");
-            }
-            assert_eq!((at(0, 0).3, at(size - 1, 0).3, at(0, size - 1).3), (0, 0, 0), "the corners are see-through");
-            let white = px.chunks(4).filter(|p| p[0] > 225 && p[1] > 225 && p[2] > 225 && p[3] == 255).count() as f32 / (size * size) as f32;
-            assert!((0.10..0.30).contains(&white), "{size}: {white} of it white");
-            // (Three dots in the bubble, once they can be told apart.)
-            if size >= 24 {
-                let row: Vec<bool> = (0..size).map(|x| at(x, (0.465 * size as f32) as usize).2 > 200).collect();
-                let whites = row.windows(2).filter(|w| !w[0] && w[1]).count();
-                assert_eq!(whites, 4, "{size}: {row:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn badge_dots_cover_the_corner_and_leave_the_rest() {
-        let (w, h) = (16usize, 16usize);
-        let mut px = vec![0u8; w * h * 4];
-        // An opaque grey icon, then a red badge bottom right.
-        for p in px.chunks_mut(4) {
-            p.copy_from_slice(&[0x40, 0x40, 0x40, 0xff]);
-        }
-        paint_dot(&mut px, w, h, (12.0, 12.0), 3.0, 1.0, RED);
-        let at = |x: usize, y: usize| -> [u8; 4] { px[(y * w + x) * 4..(y * w + x) * 4 + 4].try_into().unwrap() };
-        assert_eq!(at(12, 12), [RED[2], RED[1], RED[0], 0xff], "the middle is the badge's color (BGRA)");
-        assert_eq!(at(2, 2), [0x40, 0x40, 0x40, 0xff], "far from it nothing changes");
-        let ring = at(12, 8); // 3.5 px from the centre: on the ring
-        assert!(ring[0] < 0x40 && ring[3] == 0xff, "the ring is dark: {ring:?}");
-
-        // On a see-through corner the badge brings its own opacity.
-        let mut clear = vec![0u8; w * h * 4];
-        paint_dot(&mut clear, w, h, (8.0, 8.0), 5.5, 1.0, LIGHT);
-        assert_eq!(clear[(8 * w + 8) * 4 + 3], 0xff);
-        assert_eq!(clear[3], 0, "corners stay see-through");
-    }
-
-    /// The red dot on the icon by the clock has no dark ring either.
-    #[test]
-    fn the_red_dot_by_the_clock_has_no_outline() {
+    fn the_sign_by_the_clock_is_cut_out_of_the_icon() {
         for size in [16usize, 20, 24, 32] {
-            let mut px = [0x20u8, 0x90, 0xff, 0xff].repeat(size * size);
-            corner_dot(&mut px, size, size, true);
-            assert!(px.chunks(4).all(|p| p[2] > 230 && p[3] == 0xff), "{size}: something dark");
-            let reds = px.chunks(4).filter(|p| p[1] < 0x50).count();
-            assert!(reds > size * size / 5, "{size}: {reds} red pixels");
-            assert_eq!(px[..4], [0x20, 0x90, 0xff, 0xff], "the icon's as it was away from it");
-            // The light one, for what's only unread, keeps its ring: it's as light as a light taskbar.
-            let mut px = [0x20u8, 0x90, 0xff, 0xff].repeat(size * size);
-            corner_dot(&mut px, size, size, false);
-            assert!(px.chunks(4).any(|p| p[3] == 0xff && p[2] < 0x40), "{size}: its ring");
+            for whose in [For::All, For::Me] {
+                let icon = [0x20u8, 0x90, 0xff, 0xff].repeat(size * size);
+                let mut px = icon.clone();
+                corner_mark(&mut px, size, size, whose);
+                let d = (size as f32 * 0.625).round() as usize;
+                let mark = mark_pixels(d, d, whose, "");
+                let at = |x: usize, y: usize| &px[(y * size + x) * 4..(y * size + x) * 4 + 4];
+                assert_eq!(at(size - d / 2 - 1, size - d / 2 - 1), &mark[((d - d / 2 - 1) * d + d - d / 2 - 1) * 4..][..4], "{size}: the sign, in the corner");
+                assert_eq!(px[..size * 4 * (size - d - size / 8 - 1)], icon[..size * 4 * (size - d - size / 8 - 1)], "{size}: the icon's as it was over it");
+                // From the icon's left edge to the sign, half way up that: the icon, nothing at all, the sign.
+                let row: Vec<u8> = (0..size).map(|x| at(x, size - d / 2 - 1)[3]).collect();
+                let gap = row.iter().position(|a| *a < 40).unwrap_or_else(|| panic!("{size}: no gap: {row:?}"));
+                assert!(row[..gap.saturating_sub(1)].iter().all(|a| *a == 255) && row[gap..].iter().skip_while(|a| **a < 240).all(|a| *a >= 240), "{size}: {row:?}");
+                assert!(px.chunks(4).all(|p| p[3] < 255 || p[2] > 200), "{size}: something dark");
+            }
         }
     }
 

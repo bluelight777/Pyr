@@ -22,6 +22,7 @@ use pyr_proto::media::track;
 
 use crate::app::{Act, Dialog, PyrApp, VoiceMark, avatar, icon_button, status_dot, voice_marks};
 use crate::meter::Style;
+use crate::trail::For;
 use crate::{icons, menu, theme};
 
 /// The full window as it opens, and the least it can be.
@@ -524,11 +525,9 @@ pub(crate) fn waiting_count(st: &AppState) -> u32 {
     waiting(st).iter().map(|w| w.3).sum::<u32>() + st.relations().iter().filter(|r| r.1 == RelationKind::Incoming).count() as u32
 }
 
-/// A red badge with how many, `at` its middle, in a ring of what's behind it.
-fn badge(p: &egui::Painter, at: Pos2, n: u32, bg: Color32) {
-    p.circle_filled(at, 9.0, bg);
-    p.circle_filled(at, 7.5, theme::LIVE());
-    p.text(at, Align2::CENTER_CENTER, n.min(99).to_string(), theme::bold_font(if n > 9 { 9.0 } else { 10.0 }), Color32::WHITE);
+/// What's new on another server than the one I'm at, to be told of: whose, and how many. (Of a muted one, only what's to me.)
+fn news_there(st: &AppState, s: &ServerView) -> Option<(For, u32)> {
+    crate::trail::whole(s).filter(|(whose, _)| *whose == For::Me || !st.muted_servers.contains(&s.key))
 }
 
 /// How the call's buttons are spread along `width`: the round ones' size, the red one's width, and the gap.
@@ -1327,11 +1326,11 @@ impl PyrApp {
                     self.ui.dialog = Some(Dialog::Settings { tab: 1 });
                     acts.push(Act::RefreshDevices);
                 }
-                let n = waiting_count(st);
-                let b = icon_button(ui, 32.0, "Direct messages", false, |p, r, c| icons::chat(p, r, c));
-                if n > 0 {
-                    badge(ui.painter(), b.rect.right_top() + vec2(-6.0, 7.0), n, theme::SIDE());
-                }
+                // (With something in them, the sign's the button.)
+                let b = match waiting_count(st) {
+                    0 => icon_button(ui, 32.0, "Direct messages", false, |p, r, c| icons::chat(p, r, c)),
+                    n => crate::trail::button(ui, 26.0, For::Me, n, false, "Direct messages"),
+                };
                 if b.clicked() {
                     self.ui.home = true;
                     self.ui.dm = None;
@@ -1366,11 +1365,10 @@ impl PyrApp {
         let named = crate::emoji::paint_text(ui.painter(), pos2(left, r.center().y), Align2::LEFT_CENTER, name, theme::bold_font(15.0), theme::TEXT(), Some((r.right() - left - 22.0).max(30.0)));
         let turn = ui.ctx().animate_bool_with_time(resp.id.with("turn"), open, 0.14);
         icons::chevron(ui.painter(), Rect::from_center_size(pos2(named.right() + 12.0, r.center().y), vec2(10.0, 10.0)), if resp.hovered() || open { theme::TEXT() } else { theme::MUTED() }, std::f32::consts::PI * turn);
-        // (Something new on another one: a dot by the arrow.)
-        let other = st.servers.iter().any(|o| s.is_none_or(|s| s.key != o.key) && !st.muted_servers.contains(&o.key) && o.unread.iter().any(|c| !o.is_private(*c)));
-        if other && !open {
-            ui.painter().circle_filled(icon.right_top() + vec2(-1.0, 2.0), 7.5, theme::SIDE());
-            crate::trail::mark(ui.painter(), icon.right_top() + vec2(-1.0, 2.0), 12.0);
+        // (Something new on another one: a little sign on its picture, red if any of it's to me.)
+        let others: Vec<For> = st.servers.iter().filter(|o| s.is_none_or(|s| s.key != o.key)).filter_map(|o| news_there(st, o)).map(|x| x.0).collect();
+        if !others.is_empty() && !open {
+            crate::trail::dot(ui.painter(), icon.right_top() + vec2(-1.0, 2.0), if others.contains(&For::Me) { For::Me } else { For::All }, theme::SIDE());
         }
         let w = popup_width(ui.ctx(), 290.0, 6.0);
         egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM_START).gap(6.0).width(w).show(|ui| {
@@ -1432,8 +1430,8 @@ impl PyrApp {
         }
         self.server_picture(ui, s, Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(30.0, 30.0)), resp.hovered(), bg);
         let x = r.left() + 48.0;
-        let mentions: u32 = s.mentions.iter().filter(|(c, _)| !s.is_private(**c)).map(|(_, n)| n).sum();
-        let room = r.right() - x - if mentions > 0 { 34.0 } else { 14.0 };
+        let sign = news_there(st, s).map(|(whose, n)| crate::trail::pill(ui.painter(), r.right_center() - vec2(8.0, 0.0), whose, n, resp.hovered()));
+        let room = sign.map_or(r.right() - 14.0, |r| r.left() - 8.0) - x;
         crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 8.0), Align2::LEFT_CENTER, &s.name, theme::bold_font(14.0), theme::TEXT(), Some(room));
         // Who's in voice there is the first thing to know of one (not who's AFK in it); else who's about.
         let talking = crate::sections::in_calls(s, |c| s.info.afk_channel != Some(c.id));
@@ -1445,11 +1443,6 @@ impl PyrApp {
             (_, n, _) => (format!("{n} in voice"), theme::ONLINE()),
         };
         ui.painter().text(pos2(x, r.center().y + 9.0), Align2::LEFT_CENTER, says, theme::font(12.0), ink);
-        if mentions > 0 {
-            badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), mentions, if resp.hovered() { theme::HOVER_SOLID() } else { bg });
-        } else if s.unread.iter().any(|c| !s.is_private(*c)) && !st.muted_servers.contains(&s.key) {
-            crate::trail::mark(ui.painter(), pos2(r.right() - 18.0, r.center().y), 18.0);
-        }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
@@ -1479,12 +1472,13 @@ impl PyrApp {
                 (None, None) => continue,
             };
             let x = r.left() + 46.0;
-            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 7.5), Align2::LEFT_CENTER, &name, theme::bold_font(13.5), theme::TEXT(), Some(r.right() - x - 36.0));
+            let sign = crate::trail::pill(ui.painter(), r.right_center() - vec2(8.0, 0.0), For::Me, unread, resp.hovered());
+            let room = sign.left() - 8.0 - x;
+            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 7.5), Align2::LEFT_CENTER, &name, theme::bold_font(13.5), theme::TEXT(), Some(room));
             // What they said, when it's here to show.
             let last = s.logs.get(&id).filter(|_| !self.streamer_mode()).and_then(|l| l.messages.last()).filter(|m| m.author != st.my_uid && !m.content.is_empty()).map(|m| m.content.replace('\n', " "));
             let says = last.unwrap_or_else(|| if unread == 1 { "A new message".into() } else { format!("{unread} new messages") });
-            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y + 8.5), Align2::LEFT_CENTER, &says, theme::font(12.0), theme::MUTED(), Some(r.right() - x - 36.0));
-            badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), unread, bg);
+            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y + 8.5), Align2::LEFT_CENTER, &says, theme::font(12.0), theme::MUTED(), Some(room));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.ui.home = true;
                 self.ui.dm = Some((s.key.clone(), id));
@@ -1564,22 +1558,21 @@ impl PyrApp {
         icons::flame(ui.painter(), Rect::from_center_size(fire, vec2(24.0, 24.0)));
 
         let mut right = r.right() - 4.0;
+        // Its chat (a direct message's is the conversation it's in): with something new in it, the sign's the button.
+        let news = crate::trail::of(s, call.channel_id).map(|(whose, n)| {
+            let (h, w) = (26.0, crate::trail::button_width(ui.painter(), 26.0, whose, n, false));
+            let at = Rect::from_min_max(pos2(right - w, r.center().y - h / 2.0), pos2(right, r.center().y + h / 2.0));
+            right -= w + 3.0;
+            let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt("call-chat-news"));
+            crate::trail::button(&mut over, h, whose, n, false, "Open its chat")
+        });
         let mut button = |ui: &mut egui::Ui, tip: &str, icon: &dyn Fn(&egui::Painter, Rect, Color32)| {
             let at = Rect::from_center_size(pos2(right - 15.0, r.center().y), vec2(30.0, 30.0));
             right -= 32.0;
             let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("call-head", tip.len())));
             icon_button(&mut over, 30.0, tip, false, |p, r, c| icon(p, r, c))
         };
-        // Its chat (a direct message's is the conversation it's in).
-        let unread = s.unread.contains(&call.channel_id);
-        let mentions = s.mentions.get(&call.channel_id).copied().unwrap_or(0);
-        let chat = button(ui, if unread { "Open its chat (new messages)" } else { "Open its chat" }, &|p, r, c| icons::chat(p, r, c));
-        if mentions > 0 {
-            badge(ui.painter(), chat.rect.right_top() + vec2(-6.0, 7.0), mentions, theme::ELEV());
-        } else if unread {
-            ui.painter().circle_filled(chat.rect.right_top() + vec2(-6.0, 7.0), 9.0, theme::ELEV());
-            crate::trail::mark(ui.painter(), chat.rect.right_top() + vec2(-6.0, 7.0), 14.0);
-        }
+        let chat = news.unwrap_or_else(|| button(ui, "Open its chat", &|p, r, c| icons::chat(p, r, c)));
         if chat.clicked() {
             self.compact_open_chat(s, call.channel_id);
         }
@@ -2066,7 +2059,7 @@ impl PyrApp {
                 let on = app.compact.friends == friends;
                 let b = ui.add(egui::Button::new(RichText::new(name).font(theme::bold_font(14.5)).color(if on { theme::TEXT() } else { theme::MUTED() })).fill(if on { theme::row(theme::ELEV2()) } else { Color32::TRANSPARENT }).corner_radius(theme::r(8)).min_size(vec2(0.0, 32.0)));
                 if friends && asking > 0 {
-                    badge(ui.painter(), b.rect.right_top() + vec2(-1.0, 5.0), asking, theme::SIDE());
+                    crate::trail::beside(ui, For::Me, asking);
                 }
                 if b.clicked() {
                     app.compact.friends = friends;
