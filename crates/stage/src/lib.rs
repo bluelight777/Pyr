@@ -174,6 +174,44 @@ mod tests {
         assert!(open(200).is_none() && film(200, "him").is_none() && heard(200, "win", 0).is_none());
     }
 
+    /// Wherever a piece of a film begins, and wherever whoever's in it can set out for home from, there's a picture that's whole by itself: or else the player has all of what's before it to run through, and
+    /// they stand still for that long. (Blue, Dec 26: "sometimes it looked like Zeus was skipping in the animation". A third of those were one picture late, and Zeus stood still for a fifth of a second as he
+    /// calmed down.)
+    #[test]
+    fn a_film_can_be_taken_up_wherever_its_pieces_begin() {
+        let all = [
+            (ZEUS, include_str!("../assets/zeus/him.json")),
+            (CANDY, include_str!("../assets/candy/him.json")),
+            (MOLE, include_str!("../assets/mole/him.json")),
+            (FISH, include_str!("../assets/fish/him.json")),
+            (RONIN, include_str!("../assets/ronin/him.json")),
+            (LIVES, include_str!("../assets/lives/him.json")),
+            (FROST, include_str!("../assets/frost/him.json")),
+            (LIGHT, include_str!("../assets/light/him.json")),
+        ];
+        assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
+        for (n, pieces) in all {
+            let f = film(n, "him").unwrap();
+            // (The file's own list of them, which counts from one.)
+            let list = f.windows(4).position(|w| w == b"stss").unwrap() + 8;
+            let word = |i: usize| u32::from_be_bytes(f[list + 4 * i..][..4].try_into().unwrap()) as u64;
+            let whole: Vec<u64> = (1..=word(0) as usize).map(|i| word(i) - 1).collect();
+            let v: serde_json::Value = serde_json::from_str(pieces).unwrap();
+            let num = |v: &serde_json::Value| v.as_u64().unwrap();
+            for (name, p) in v["pieces"].as_object().unwrap() {
+                assert!(whole.contains(&num(&p[0])), "{n}: {name} begins at {}, and that isn't whole", p[0]);
+            }
+            for (name, h) in v["homes"].as_object().unwrap() {
+                for way in [&h[2], &h[3]] {
+                    let (first, long) = (num(&way[0]), num(&way[1]));
+                    for i in (1..long).filter(|i| i % num(&h[1]) == 0) {
+                        assert!(whole.contains(&(first + long - 1 - i)), "{n}: {name}: {i} steps from home isn't whole");
+                    }
+                }
+            }
+        }
+    }
+
     /// Each sound that's asked for in a machine's code is one it has; and one that climbs is at most a tone and a half off what's kept.
     #[test]
     fn what_a_machine_plays_is_there() {

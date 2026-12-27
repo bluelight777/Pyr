@@ -82,6 +82,7 @@ impl H264 {
             self.dec = openh264::decoder::Decoder::new().unwrap();
             self.next = near;
         }
+        let (from, start) = (self.next, std::time::Instant::now());
         while self.next <= i {
             let last = self.next == i;
             let yuv = self.dec.decode(&self.units[self.next]).ok().flatten();
@@ -111,6 +112,9 @@ impl H264 {
                 image::RgbaImage::from_raw(w as u32, h2 as u32, out.clone()).unwrap().save(format!("dump-{n}.png")).unwrap();
             }
             self.made = Some((n, out));
+        }
+        if from > 0 && start.elapsed().as_millis() > 40 {
+            println!("   the film: from {from} to {i}, {} ms", start.elapsed().as_millis());
         }
     }
 }
