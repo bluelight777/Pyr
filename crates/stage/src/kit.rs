@@ -918,7 +918,7 @@ impl<S: Scene> Show<S> {
     }
 
     /// Goes on to `now`: the beats, and all that's moving.
-    fn steps(&mut self, now: f64, lay: &Lay, house: &mut dyn House) {
+    pub(crate) fn steps(&mut self, now: f64, lay: &Lay, house: &mut dyn House) {
         let dt = self.kit.ticks(now);
         if self.kit.alone && self.is() == Is::Asks {
             if let Some((way, _)) = self.scene.alone(&self.kit).filter(|(_, after)| self.kit.asked_for() >= *after) {
@@ -1074,7 +1074,8 @@ impl<S: Scene> Game for Show<S> {
     }
 
     fn button(&self) -> Option<(&'static str, usize)> {
-        self.scene.button(&self.kit)
+        // (Somebody who's pressing to hurry the reels along doesn't answer with it: there's time to see what's asked first.)
+        self.scene.button(&self.kit).filter(|_| self.kit.picked.is_none() && self.kit.asked_for() > 0.5)
     }
 
     fn sets(&mut self, bet: u64, kept: u64, play: u8, quick: bool) {

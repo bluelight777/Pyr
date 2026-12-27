@@ -333,6 +333,32 @@ fn double_own() -> Own {
     }
 }
 
+fn moon_own() -> Own {
+    use pyr_poker::casino::show::moon as l;
+    const NAMES: [&str; l::KINDS] = ["The goldfish", "The helmet", "The saucer", "The star", "The rover", "The ray gun", "The telescope", "The satellite"];
+    let aboard = |least: bool| l::RULES.aboard.iter().map(|x| x.0 as u64).reduce(|a, b| if least { a.min(b) } else { a.max(b) }).unwrap_or(0) / 100;
+    let comet = l::RULES.comet.iter().map(|x| x.0).max().unwrap_or(1);
+    Own {
+        tags: ["20 lines", "Land or fly on"],
+        how: vec![
+            "Five reels of three and twenty lines, from the left. The golden rocket goes for anything.".into(),
+            "A golden rocket in a win lifts off once the win's paid, with as much again aboard (never less than your bet). From there it's up to you, at every planet. Land, and it's yours. Fly to the next one and it doubles, one time in two. Or go straight on to the one after that, for five times as much, one time in five.".into(),
+            "Each way on is worth exactly what it's flown with: nothing's taken for flying. What the reels paid is safe, only what's aboard can be lost, and the goldfish always makes it home. There are eight stops, and at the last one, the Sun, it lands by itself.".into(),
+            format!("A golden rocket that wins nothing leaves its fuel to the red one on its pad. At {} the tank's full, and the red one goes up by itself with {} to {} times your bet aboard. The fuel stays where it is, from one spin to the next and from one day to the next. Each bet has a tank of its own, and so does each way to spin.", l::RULES.tank, aboard(true), aboard(false)),
+            format!("Three moons are zero gravity: everything lets go, and what floats in stays there with its price on it. You have {} spins, and whenever something floats in it's {} again. A row or a column that's full counts twice, and a full sky doubles all of it. At the end there's always a comet, and it makes one of them worth up to {comet} times as much. How far out you go is up to you: close to home plenty floats by, and at the far edge there's hardly anything, but it can be huge.", l::SPINS, l::SPINS),
+        ],
+        pays_head: "So many of a kind on a line, from the left, pay times the bet",
+        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i])).collect(),
+        counts: FIVES,
+        specials: vec![
+            (l::ROCKET as usize, "The golden rocket", "Goes for any of them, and lifts off if it wins. It's never on the first reel. In zero gravity it's worth all the rest together.".into()),
+            (l::MOON as usize, "The moon", format!("Three of them are zero gravity. Four pay {} the bet as well, and five {}.", super::times(l::RULES.four[0] as u64 * 100), super::times(l::RULES.four[1] as u64 * 100))),
+            (10, "The red rocket", "It goes up by itself when its tank's full, and never with little aboard.".into()),
+            (12, "The comet", "It comes at the end of every zero gravity, whatever happened before.".into()),
+        ],
+    }
+}
+
 /// One of the slots made anew (0.18).
 fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
     let key = pyr_poker::casino::reels_key(machine);
@@ -345,6 +371,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "frost" => frost_own(),
         "light" => light_own(),
         "double" => double_own(),
+        "moon" => moon_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };

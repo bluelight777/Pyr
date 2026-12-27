@@ -364,6 +364,7 @@ impl PyrApp {
         let mut said = None;
         if let Some(on) = u.on.as_mut() {
             on.sets(u.bet, kept, u.play, u.quick || u.rushing);
+            on.alone(u.auto.on());
             if on.show(ui, page, time, &mut u.here) {
                 said = on.said();
             } else {
@@ -465,7 +466,14 @@ impl PyrApp {
                     on.hurries();
                 }
             }
-            Is::Asks => {}
+            Is::Asks => {
+                // (Where the machine has an answer for it: a flight lands.)
+                if let Some(on) = u.on.as_mut()
+                    && let Some((_, way)) = on.button()
+                {
+                    on.picks(way, &mut u.here);
+                }
+            }
         }
     }
 
@@ -722,7 +730,9 @@ impl PyrApp {
         let down = holding || keyed;
         let r = rad * (1.0 + 0.03 * hot - if down { 0.05 } else { 0.0 });
         let auto = u.auto;
-        let can = is != Is::Asks;
+        // What it says while it's asked how it goes on, where the machine has something for it to say.
+        let answer = u.on.as_ref().filter(|_| is == Is::Asks).and_then(|g| g.button()).map(|b| b.0);
+        let can = is != Is::Asks || answer.is_some();
         // (It calls a little, when there's nothing on.)
         let rest = is == Is::Still && !auto.on() && u.buys.is_none();
         if rest {
@@ -745,13 +755,20 @@ impl PyrApp {
                 p.add(Shape::convex_polygon(vec![at + vec2(-r * 0.17, -r * 0.26), at + vec2(r * 0.25, 0.0), at + vec2(-r * 0.17, r * 0.26)], ink, Stroke::NONE));
             }
             arrows(&p, c, r * 0.66, u.turn.0, r * 0.075, ink.gamma_multiply(0.55));
+        } else if let Some(answer) = answer {
+            // (Down, and onto the ground.)
+            let (at, wide) = (c - vec2(0.0, r * 0.22), Stroke::new(r * 0.10, ink));
+            p.line_segment([at - vec2(0.0, r * 0.34), at + vec2(0.0, r * 0.06)], wide);
+            p.add(Shape::convex_polygon(vec![at + vec2(-r * 0.24, -r * 0.02), at + vec2(r * 0.24, -r * 0.02), at + vec2(0.0, r * 0.26)], ink, Stroke::NONE));
+            p.line_segment([at + vec2(-r * 0.34, r * 0.38), at + vec2(r * 0.34, r * 0.38)], Stroke::new(r * 0.075, ink));
+            words(&p, c + vec2(0.0, r * 0.46), answer, r * 0.34, r * 1.3, ink);
         } else {
             arrows(&p, c, r * 0.46, u.turn.0, r * 0.115, ink);
         }
         let tip = match (auto.on(), is) {
             (true, _) => "Stop",
             (_, Is::Going) => "Faster",
-            (_, Is::Asks) => "How it goes on is up to you",
+            (_, Is::Asks) => answer.unwrap_or("How it goes on is up to you"),
             _ => "Spin",
         };
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, can, tip));

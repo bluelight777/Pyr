@@ -2138,3 +2138,74 @@ impl Moon {
         k.fx.sparks(now, at, 18, size * 5.4, size * 0.17, mix(VIOLET, PALE, 0.5), 0.7, Layer::Board);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::Show;
+    use crate::{Film, Game, Is};
+
+    /// Nobody's there to hear or see it.
+    #[derive(Default)]
+    struct Quiet(Vec<&'static str>);
+    impl House for Quiet {
+        fn film(&mut self, _name: &'static str) -> Option<Box<dyn Film>> {
+            None
+        }
+        fn sound(&mut self, s: Sound) {
+            self.0.push(s.name);
+        }
+        fn music(&mut self, _name: Option<&'static str>) {}
+        fn font(&self, size: f32, _bold: bool) -> egui::FontId {
+            egui::FontId::proportional(size)
+        }
+    }
+
+    /// A flight that's asked where it goes, with the spins going by themselves or not: it, the clock, and who's listening.
+    fn asked(alone: bool) -> (Show<Moon>, Lay, f64, Quiet) {
+        let (mut g, lay, mut house) = (Show::<Moon>::new(), Lay::of(Rect::from_min_size(Pos2::ZERO, vec2(1288.0, 813.0)), &PLACE), Quiet::default());
+        g.alone(alone);
+        g.told([Beat::Lifts { at: 1 << 4, aboard: 100 }, Beat::Where { stop: 0, cargo: 100, legs: 2 }]);
+        let mut now = 0.0;
+        while g.is() != Is::Asks {
+            now += 1.0 / 60.0;
+            g.steps(now, &lay, &mut house);
+            assert!(now < 12.0, "nothing's asked");
+        }
+        (g, lay, now, house)
+    }
+
+    /// (Dec 27) The big button lands a flight. Not in its first half second (a press that was to hurry the reels isn't an answer), and only once.
+    #[test]
+    fn the_big_button_lands() {
+        let (mut g, lay, from, mut house) = asked(false);
+        assert_eq!(g.button(), None);
+        let mut now = from;
+        while now < from + 0.7 {
+            now += 1.0 / 60.0;
+            g.steps(now, &lay, &mut house);
+        }
+        assert_eq!((g.button(), g.is()), (Some(("Land", 0)), Is::Asks));
+        Game::picks(&mut g, 0, &mut house);
+        assert_eq!((g.said(), g.said(), g.button()), (Some(0), None, None));
+        assert!(g.is() == Is::Going && house.0.contains(&"pick"));
+    }
+
+    /// (Dec 27) With the spins going by themselves a flight nobody says anything about lands after a while, or they'd all wait for it; and else it waits as long as it takes.
+    #[test]
+    fn a_flight_lands_by_itself_among_auto_spins() {
+        for alone in [true, false] {
+            let (mut g, lay, from, mut house) = asked(alone);
+            let (mut now, mut said) = (from, None);
+            while now < from + 60.0 && said.is_none() {
+                now += 1.0 / 60.0;
+                g.steps(now, &lay, &mut house);
+                said = g.said();
+            }
+            assert_eq!(said, alone.then_some(0));
+            if alone {
+                assert!((ALONE - 0.1..ALONE + 0.3).contains(&((now - from) as f32)), "after {} s", now - from);
+            }
+        }
+    }
+}
