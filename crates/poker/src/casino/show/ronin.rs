@@ -382,13 +382,13 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
         None if b.play >= 2 => {
             let with = BOUGHT[(b.play as usize - 2).min(1)];
             tape.add(|| Beat::Dojo { stand: begins(with) });
-            super::Stand { paid: 0, asks: 3, with, kept: b.kept }
+            super::Stand { paid: 0, asks: 3, with, kept: b.kept, ..Default::default() }
         }
         None => {
             let a = play(r, b.kept as u32, b.play == 1, d, tape);
-            super::Stand { paid: a.paid, asks: if a.gates >= 3 { 3 } else { 0 }, with: a.gates, kept: (a.run as u64).min(super::KEPT_MOST) }
+            super::Stand { paid: a.paid, asks: if a.gates >= 3 { 3 } else { 0 }, with: a.gates, kept: (a.run as u64).min(super::KEPT_MOST), ..Default::default() }
         }
-        Some((s, way)) => super::Stand { paid: inside(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept },
+        Some((s, way)) => super::Stand { paid: inside(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept, ..Default::default() },
     }
 }
 

@@ -4,6 +4,7 @@
 //! What a round comes to is the house's, and my Pyr plays it again to be sure. Here it's asked for, told to the stage as it comes, and put on my chips once it's been seen. A round
 //! that waits for me to say how it goes on is kept by the house: it's taken up where it was left, today or next week.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -661,7 +662,7 @@ impl PyrApp {
             return;
         }
         let quip = u.on.as_ref().map_or("", |g| g.quip(time));
-        words(p, c, quip, 17.0 * k, r.width(), mix(col::MUTED, Color32::WHITE, 0.25));
+        remark(p, c, quip, 17.0 * k, r.width(), mix(col::MUTED, Color32::WHITE, 0.25));
     }
 
     /// Spins that go by themselves: how many are left, or how many there are to be.
@@ -882,6 +883,38 @@ fn words(p: &Painter, at: Pos2, text: &str, size: f32, room: f32, ink: Color32) 
     p.text(at, Align2::CENTER_CENTER, text, theme::bold_font(size * (room / wide.max(1.0)).min(1.0)), ink);
 }
 
+/// Words in the middle of there: on one line where they fit, or else on two about as long as each other. (Smaller only where that's not enough: they're to be read.)
+fn remark(p: &Painter, at: Pos2, text: &str, size: f32, room: f32, ink: Color32) {
+    let g = in_two(|size, room| {
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), theme::bold_font(size), ink, room);
+        job.halign = egui::Align::Center;
+        p.layout_job(job)
+    }, size, room);
+    p.galley(pos2(at.x, at.y - g.size().y / 2.0), g, ink);
+}
+
+fn in_two(lay: impl Fn(f32, f32) -> Arc<egui::Galley>, size: f32, room: f32) -> Arc<egui::Galley> {
+    let (mut size, mut g) = (size, lay(size, room));
+    while g.rows.len() > 2 && size > 7.0 {
+        size *= 0.93;
+        g = lay(size, room);
+    }
+    if g.rows.len() == 2 {
+        // (As narrow as two lines can be, so there's no word left on one by itself.)
+        let (mut less, mut enough) = (room / 2.0, room);
+        for _ in 0..6 {
+            let mid = (less + enough) / 2.0;
+            if lay(size, mid).rows.len() > 2 {
+                less = mid;
+            } else {
+                enough = mid;
+            }
+        }
+        g = lay(size, enough);
+    }
+    g
+}
+
 /// Two arrows after each other round a circle.
 fn arrows(p: &Painter, c: Pos2, r: f32, turn: f32, wide: f32, ink: Color32) {
     for half in 0..2 {
@@ -1023,6 +1056,34 @@ mod tests {
         assert!(!Fit::of(vec2(2_300.0, 108.0), true, true).badges && Fit::of(vec2(620.0, 80.0), true, true).badges);
     }
 
+    /// (Dec 27) What a machine has to say between spins is as big as it's meant to be, on two lines if one's not enough: it used to be made small enough for one, and nobody could read it.
+    #[test]
+    fn every_remark_can_be_read() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            // (The room there is on a page as wide as his window has it, with a second way to spin and one to buy.)
+            let (size, room) = (17.0, 226.0);
+            for m in 0..rules::MACHINES.len() as u8 {
+                let Some(game) = pyr_stage::open(m) else { continue };
+                let mut all: Vec<&str> = (0..40).map(|i| game.quip(i as f64 * 9.0 + 1.0)).collect();
+                all.sort();
+                all.dedup();
+                assert!(all.len() > 3, "{}", rules::MACHINES[m as usize].name);
+                for text in all {
+                    let lay = |size: f32, room: f32| {
+                        let job = egui::text::LayoutJob::simple(text.to_string(), theme::bold_font(size), Color32::WHITE, room);
+                        ctx.fonts_mut(|f| f.layout_job(job))
+                    };
+                    let g = in_two(lay, size, room);
+                    assert!(g.rows.len() <= 2 && g.job.sections[0].format.font_id.size >= 15.0, "{}: {text}: {} lines of {}", rules::MACHINES[m as usize].name, g.rows.len(), g.job.sections[0].format.font_id.size);
+                    let wide = |i: usize| g.rows[i].rect().width();
+                    assert!(g.rows.len() == 1 || wide(1) > wide(0) * 0.35, "{text}: a word by itself");
+                }
+            }
+        });
+    }
+
     fn bet() -> rules::Bet {
         rules::Bet { machine: rules::FIRST, bet: 100, play: 0, kept: 0 }
     }
@@ -1067,7 +1128,7 @@ mod tests {
     fn some_round() -> RoundView {
         serde_json::from_value(serde_json::json!({
             "nonce": 0, "commit": "00".repeat(32), "server_seed": "00".repeat(32), "client_seed": "00".repeat(32), "chips": 0, "jackpot": 0,
-            "outcome": Outcome::Show(rules::Outcome { bet: bet(), said: vec![], paid: 0, keeps: 0 }), "next_commit": "00".repeat(32), "next_nonce": 1
+            "outcome": Outcome::Show(rules::Outcome { bet: bet(), said: vec![], paid: 0, keeps: 0, tale: 0 }), "next_commit": "00".repeat(32), "next_nonce": 1
         }))
         .expect("a round")
     }

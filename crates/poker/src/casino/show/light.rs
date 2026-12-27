@@ -495,19 +495,19 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
         None if b.play >= 2 => {
             let hot = b.play == 3;
             tape.add(|| Beat::Bought { hot });
-            super::Stand { paid: 0, asks: 3, with: if hot { HOT } else { BOUGHT }, kept: b.kept }
+            super::Stand { paid: 0, asks: 3, with: if hot { HOT } else { BOUGHT }, kept: b.kept, ..Default::default() }
         }
         None => {
             let a = play(r, b.kept, b.play == 1, d, tape);
             // (With all of them lit what's kept is how they burn, till the night's had it.)
-            super::Stand { paid: a.paid, asks: if a.night { 3 } else { 0 }, with: if a.night && b.play == 1 { GLASS } else { LIT }, kept: pack(&a.lights) }
+            super::Stand { paid: a.paid, asks: if a.night { 3 } else { 0 }, with: if a.night && b.play == 1 { GLASS } else { LIT }, kept: pack(&a.lights), ..Default::default() }
         }
         Some((s, way)) => {
             let (lights, kept) = match s.with {
                 LIT | GLASS => (std::array::from_fn(|i| (s.kept >> (2 * i) & 3) as u8), 0),
                 how => (bought(r, how == HOT, d), s.kept),
             };
-            super::Stand { paid: inside(r, way as usize, &lights, s.with, s.paid, d, tape), asks: 0, with: 0, kept }
+            super::Stand { paid: inside(r, way as usize, &lights, s.with, s.paid, d, tape), asks: 0, with: 0, kept, ..Default::default() }
         }
     }
 }

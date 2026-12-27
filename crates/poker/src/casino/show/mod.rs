@@ -13,6 +13,7 @@ mod lab;
 pub mod light;
 pub mod lives;
 pub mod mole;
+pub mod moon;
 pub mod ronin;
 pub mod zeus;
 
@@ -59,6 +60,8 @@ pub struct Machine {
     pub bonus: &'static str,
     /// What it keeps is how its reels are (dug: [`mole::unpack`]; frozen: [`frost::unpack`]; lit: [`light::unpack`]; in the jars: [`double::unpack`]), and not a number that's counted.
     pub ground: bool,
+    /// What else a round is called there, by how it went ([`Stand::tale`], from 1).
+    pub tales: &'static [&'static str],
     /// The older machine that was made anew as this one (by its pictures' name), if any was: where this is, that isn't listed.
     pub was: Option<&'static str>,
 }
@@ -76,7 +79,7 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 9] = [
+pub const MACHINES: [Machine; 10] = [
     Machine {
         id: "zeus",
         name: "Don't Anger Zeus",
@@ -86,6 +89,7 @@ pub const MACHINES: [Machine; 9] = [
         plays: &zeus::PLAYS,
         bonus: "the goat in his seat",
         ground: false,
+        tales: &[],
         was: None,
     },
     Machine {
@@ -97,6 +101,7 @@ pub const MACHINES: [Machine; 9] = [
         plays: &candy::PLAYS,
         bonus: "a trip down the mine",
         ground: false,
+        tales: &[],
         was: Some("sugar"),
     },
     Machine {
@@ -108,6 +113,7 @@ pub const MACHINES: [Machine; 9] = [
         plays: &mole::PLAYS,
         bonus: "the lift to the deep",
         ground: true,
+        tales: &[],
         was: Some("goldrush"),
     },
     Machine {
@@ -119,6 +125,7 @@ pub const MACHINES: [Machine; 9] = [
         plays: &fish::PLAYS,
         bonus: "the low tide",
         ground: false,
+        tales: &[],
         was: Some("deepsea"),
     },
     Machine {
@@ -130,6 +137,7 @@ pub const MACHINES: [Machine; 9] = [
         plays: &ronin::PLAYS,
         bonus: "the dojo",
         ground: false,
+        tales: &[],
         was: Some("neon"),
     },
     Machine {
@@ -141,6 +149,7 @@ pub const MACHINES: [Machine; 9] = [
         plays: &lives::PLAYS,
         bonus: "the tomb",
         ground: false,
+        tales: &[],
         was: Some("tomb"),
     },
     Machine {
@@ -152,6 +161,7 @@ pub const MACHINES: [Machine; 9] = [
         plays: &frost::PLAYS,
         bonus: "the great winter",
         ground: true,
+        tales: &[],
         was: Some("frost"),
     },
     Machine {
@@ -163,6 +173,7 @@ pub const MACHINES: [Machine; 9] = [
         plays: &light::PLAYS,
         bonus: "the long night",
         ground: true,
+        tales: &[],
         was: None,
     },
     Machine {
@@ -174,7 +185,20 @@ pub const MACHINES: [Machine; 9] = [
         plays: &double::PLAYS,
         bonus: "midnight",
         ground: true,
+        tales: &[],
         was: Some("cauldron"),
+    },
+    Machine {
+        id: "moon",
+        name: "To the Moon",
+        pitch: "A golden rocket in a win lifts off with as much again. Land it, or fly on for twice that.",
+        most: moon::RULES.most / 100,
+        wild: 5,
+        plays: &moon::PLAYS,
+        bonus: "zero gravity",
+        ground: false,
+        tales: &moon::TALES,
+        was: Some("cosmic"),
     },
 ];
 
@@ -237,12 +261,16 @@ const KEPT_MOST: u64 = 100_000;
 pub struct Stand {
     /// What it's paid so far, in hundredths of the bet.
     pub paid: u64,
+    /// What's won besides and isn't paid yet: it's theirs if they leave it there, and may be lost if they go on with it (To the Moon's rocket has it aboard).
+    pub aboard: u64,
     /// So many ways to go on, and which is to be said (0: it's over).
     pub asks: u8,
     /// What the next part hangs on, besides what's said (Zeus: the thrones that brought the seat).
     pub with: u32,
     /// What the machine keeps after it.
     pub kept: u64,
+    /// What a round that's over is called, of its machine's own ([`Machine::tales`], from 1; 0: a spin, or its bonus if anything was said).
+    pub tale: u8,
 }
 
 /// All that's a machine's own: its number (from [`FIRST`]), its beats, and its part of a round.
@@ -279,7 +307,7 @@ macro_rules! machines {
         }
     };
 }
-machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double);
+machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {
@@ -316,6 +344,13 @@ pub struct Outcome {
     /// What the machine keeps for me after it.
     #[serde(default)]
     pub keeps: u64,
+    /// What it's called ([`Stand::tale`]).
+    #[serde(default, skip_serializing_if = "is_0")]
+    pub tale: u8,
+}
+
+fn is_0(n: &u8) -> bool {
+    *n == 0
 }
 
 impl Outcome {
@@ -325,12 +360,13 @@ impl Outcome {
         if s.asks > 0 {
             return Ok(Err(s));
         }
-        Ok(Ok(Outcome { bet: *b, said: said.to_vec(), paid: chips(b.bet, s.paid), keeps: s.kept }))
+        Ok(Ok(Outcome { bet: *b, said: said.to_vec(), paid: chips(b.bet, s.paid), keeps: s.kept, tale: s.tale }))
     }
 
     pub fn headline(&self) -> String {
-        let (name, bonus) = machine(self.bet.machine).map_or(("the slots", "the bonus"), |m| (m.name, m.bonus));
-        format!("{} on {name}", if self.said.is_empty() { "a spin" } else { bonus })
+        let (name, bonus, tales) = machine(self.bet.machine).map_or(("the slots", "the bonus", &[][..]), |m| (m.name, m.bonus, m.tales));
+        let own = (self.tale as usize).checked_sub(1).and_then(|n| tales.get(n)).copied();
+        format!("{} on {name}", own.unwrap_or(if self.said.is_empty() { "a spin" } else { bonus }))
     }
 }
 
@@ -412,7 +448,7 @@ mod tests {
         let mut asked = 0;
         for n in 0..3_000 * MACHINES.len() as u64 {
             let (which, n) = ((n % MACHINES.len() as u64) as u8, n / MACHINES.len() as u64);
-            let play = (n % 4) as u8 % MACHINES[which as usize].plays.len() as u8;
+            let play = (n % MACHINES[which as usize].plays.len() as u64) as u8;
             let b = Bet { machine: FIRST + which, bet: 100, play, kept: n % 290 };
             let (house, me) = (seed(n), seed(n + 1_000_000));
             let all = super::super::round_seed(&house, &me, super::super::Game::Reels, n);
@@ -451,8 +487,11 @@ mod tests {
             assert!(m.plays[0].spins && m.plays[0].price == 100, "{}", m.name);
             assert!(m.pitch.len() <= 100 && m.pitch.ends_with('.') && (1..=5).contains(&m.wild) && m.most >= 1_000, "{}", m.name);
             assert!(MACHINES.iter().filter(|x| x.id == m.id || x.name == m.name).count() == 1);
-            let won = Outcome { bet: b, said: vec![0], paid: 5, keeps: 0 }.headline();
-            assert_eq!(won, format!("{} on {}", m.bonus, m.name));
+            let won = |said: Vec<u8>, tale| Outcome { bet: b, said, paid: 5, keeps: 0, tale }.headline();
+            assert_eq!(won(vec![0], 0), format!("{} on {}", m.bonus, m.name));
+            assert_eq!(won(vec![], 0), format!("a spin on {}", m.name));
+            assert!(m.tales.iter().enumerate().all(|(i, t)| won(vec![0], i as u8 + 1) == format!("{t} on {}", m.name)));
+            assert_eq!(won(vec![0], 200), format!("{} on {}", m.bonus, m.name), "(from a newer house)");
         }
         assert_eq!(part(&Bet { machine: 200, bet: 100, play: 0, kept: 0 }, &seed(1), None), (Stand::default(), Beats::Nothing));
     }
@@ -476,9 +515,10 @@ mod tests {
         let j = serde_json::to_string(&b).unwrap();
         assert_eq!(j, r#"{"game":"show","machine":12,"bet":100,"play":1,"kept":7}"#);
         assert_eq!(serde_json::from_str::<super::super::Bet>(&j).unwrap(), b);
-        let o = super::super::Outcome::Show(Outcome { bet: Bet { machine: 12, bet: 100, play: 0, kept: 3 }, said: vec![2], paid: 1_250, keeps: 5 });
+        let o = super::super::Outcome::Show(Outcome { bet: Bet { machine: 12, bet: 100, play: 0, kept: 3 }, said: vec![2], paid: 1_250, keeps: 5, tale: 0 });
         let back: super::super::Outcome = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
         assert_eq!(back, o);
         assert_eq!((o.stats_key().as_str(), o.wagered(), o.paid()), ("reel_row:12", 100, 1_250));
+        assert!(!serde_json::to_string(&o).unwrap().contains("tale"), "said only where there is one");
     }
 }

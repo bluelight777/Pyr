@@ -424,13 +424,13 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
         None if b.play >= 2 => {
             let with = BOUGHT[(b.play as usize - 2).min(1)];
             tape.add(|| Beat::Lift { times: begins(with) });
-            super::Stand { paid: 0, asks: 3, with, kept: b.kept }
+            super::Stand { paid: 0, asks: 3, with, kept: b.kept, ..Default::default() }
         }
         None => {
             let a = play(r, b.kept, b.play == 1, d, tape);
-            super::Stand { paid: a.paid, asks: if a.lamps >= 3 { 3 } else { 0 }, with: a.lamps, kept: a.kept }
+            super::Stand { paid: a.paid, asks: if a.lamps >= 3 { 3 } else { 0 }, with: a.lamps, kept: a.kept, ..Default::default() }
         }
-        Some((s, way)) => super::Stand { paid: down(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept },
+        Some((s, way)) => super::Stand { paid: down(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept, ..Default::default() },
     }
 }
 

@@ -355,13 +355,13 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
         None if b.play >= 2 => {
             let with = BOUGHT[(b.play as usize - 2).min(1)];
             tape.add(|| Beat::Tide { times: TIDE[begins(with)] });
-            super::Stand { paid: 0, asks: 3, with, kept: b.kept }
+            super::Stand { paid: 0, asks: 3, with, kept: b.kept, ..Default::default() }
         }
         None => {
             let a = play(r, b.kept as u32, b.play == 1, d, tape);
-            super::Stand { paid: a.paid, asks: if a.parcels >= 3 { 3 } else { 0 }, with: a.parcels, kept: a.eaten as u64 }
+            super::Stand { paid: a.paid, asks: if a.parcels >= 3 { 3 } else { 0 }, with: a.parcels, kept: a.eaten as u64, ..Default::default() }
         }
-        Some((s, way)) => super::Stand { paid: out(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept },
+        Some((s, way)) => super::Stand { paid: out(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept, ..Default::default() },
     }
 }
 

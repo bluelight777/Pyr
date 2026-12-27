@@ -177,13 +177,13 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
         None if b.play >= 2 => {
             let with = if b.play == 2 { 4 } else { 6 };
             tape.add(|| Beat::Seat { piles: piles(r, with) });
-            super::Stand { paid: 0, asks: 3, with, kept: b.kept }
+            super::Stand { paid: 0, asks: 3, with, kept: b.kept, ..Default::default() }
         }
         None => {
             let a = play(r, b.kept as u32, b.play == 1, d, tape);
-            super::Stand { paid: a.paid, asks: if a.seat { 3 } else { 0 }, with: a.thrones, kept: a.grudge as u64 }
+            super::Stand { paid: a.paid, asks: if a.seat { 3 } else { 0 }, with: a.thrones, kept: a.grudge as u64, ..Default::default() }
         }
-        Some((s, way)) => super::Stand { paid: sit(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept },
+        Some((s, way)) => super::Stand { paid: sit(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept, ..Default::default() },
     }
 }
 

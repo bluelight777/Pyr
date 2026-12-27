@@ -448,13 +448,13 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
         None if b.play >= 2 => {
             let boiling = b.play == 3;
             tape.add(|| Beat::Midnight { boiling });
-            super::Stand { paid: 0, asks: 3, with: if boiling { BOILS } else { COMES }, kept: b.kept }
+            super::Stand { paid: 0, asks: 3, with: if boiling { BOILS } else { COMES }, kept: b.kept, ..Default::default() }
         }
         None => {
             let a = play(r, b.kept, b.play == 1, d, tape);
-            super::Stand { paid: a.paid, asks: if a.pots >= 3 { 3 } else { 0 }, with: COMES, kept: pack(&a.jars) }
+            super::Stand { paid: a.paid, asks: if a.pots >= 3 { 3 } else { 0 }, with: COMES, kept: pack(&a.jars), ..Default::default() }
         }
-        Some((s, way)) => super::Stand { paid: midnight(r, way as usize, s.with == BOILS, s.paid, d, tape), asks: 0, with: 0, kept: s.kept },
+        Some((s, way)) => super::Stand { paid: midnight(r, way as usize, s.with == BOILS, s.paid, d, tape), asks: 0, with: 0, kept: s.kept, ..Default::default() },
     }
 }
 
