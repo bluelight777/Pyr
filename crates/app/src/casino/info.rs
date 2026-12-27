@@ -408,8 +408,40 @@ fn grind_own() -> Own {
         specials: vec![
             (l::THERMOS as usize - 1, "The thermos", "It only comes where there's something to fill. The one thing it can't fill is a coffee truck: that takes another truck.".into()),
             (l::GOLDEN as usize - 1, "World's best son", format!("Two coffee trucks make the golden mug. It pays {}, and it goes straight home to his mother.", super::times(r.made[l::GOLDEN as usize - 2] as u64))),
-            (11, "Overtime", "Five paydays, or right away for its price. What time it is is what everything counts.".into()),
+            (11, "Overtime", "Five paydays, or right away for its price. The hour on the clock multiplies everything.".into()),
             (12, "All-nighter", "Friday night with bigger cups, and the clock runs twice as fast: every spin is a whole hour.".into()),
+        ],
+    }
+}
+
+fn sticky_own() -> Own {
+    use pyr_poker::casino::show::sticky as l;
+    const NAMES: [&str; l::KINDS] = ["The silver teapot", "The pocket watch", "The pearls", "The emerald", "The ruby", "The gold bars", "The diamond", "The crown"];
+    const MANY: [u32; 5] = [3, 5, 8, 12, l::BOXES as u32];
+    let r = &l::RULES;
+    let way = |i: usize, what: &str| format!("{what} are {} spins, with {} of them his from the start", r.ways[i].spins, r.ways[i].first[0]);
+    Own {
+        tags: ["Respins", "The sack stays"],
+        how: vec![
+            format!("A wall of {} deposit boxes. Every spin, some of their doors spring open. Three alike or more, wherever they are, and he grabs them. They stick, every other door shuts and opens again, and that goes on for as long as it brings him one more. Then he's paid for how many he has.", l::BOXES),
+            "The raccoon goes for anything, and each one he has makes the lot worth once more: twice with one, three times with two. And with a bowl of the old lady's soup in one of the boxes, he has another go when nothing new turns up.".into(),
+            format!("All he's grabbed goes in the sack, and it stays there, from one spin to the next and from one day to the next. (Each bet has a sack of its own, and so does each way to spin.) At {} it tears, in that same spin, and {} or {} of a kind pour out into the boxes. They're his to begin with.", r.sack, r.tear / 1_000, r.tear / 1_000 + 1),
+            format!(
+                "Three keys are the heist, and what he's after is yours to say. {}, {}, and {}. What he grabs stays stuck till morning, and every spin pays for all of it. A key is a spin more. When there's nothing left in the wall, everything behind the next one is worth twice as much, then three times, and so on. All three are worth the same over a long run: what's different is how wild they are.",
+                way(0, "The silver teapots"),
+                way(1, "the rubies"),
+                way(2, "the crowns")
+            ),
+        ],
+        pays_head: "For so many of them, wherever they are: times the bet",
+        pays: (0..l::KINDS).map(|i| (NAMES[i], MANY.iter().map(|n| l::worth(r, i as u8 + 1, *n) as u32).collect())).collect(),
+        counts: &["20", "12", "8", "5", "3"],
+        specials: vec![
+            (l::RACCOON as usize - 1, "The raccoon", "Goes for anything, and makes all of it worth once more. That raccoon is with him.".into()),
+            (l::SOUP as usize - 1, "The soup", "Another go, when nothing new has turned up. He'd like to say no, but she's watching.".into()),
+            (l::KEY as usize - 1, "The key", "Three of them are the heist, and each one beyond that makes the night a spin longer.".into()),
+            (15, "A full sack", format!("Right away for its price: {} or {} of a kind, there from the start.", r.tear / 1_000, r.tear / 1_000 + 1)),
+            (14, "The big heist", format!("More behind the doors, more of it his from the start, and {} raccoons with it.", r.gang)),
         ],
     }
 }
@@ -429,12 +461,13 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "moon" => moon_own(),
         "high" => high_own(),
         "grind" => grind_own(),
+        "sticky" => sticky_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };
     let mut paragraphs = own.how;
     paragraphs.push(format!("Other ways to play: {}. Each pays back what a spin does.", m.plays.iter().skip(1).map(|w| format!("{} ({})", w.name, super::times(w.price))).collect::<Vec<_>>().join(", ")));
-    paragraphs.push("It pays back 99% of what's bet over a long run, however it's played: worked out by playing it billions of times. What comes of a round is decided by the house's secret seed and yours before anything moves; nothing's steered as it goes.".into());
+    paragraphs.push("It pays back 99% of what's bet over a long run, however it's played: worked out by playing it hundreds of millions of times. What comes of a round is decided by the house's secret seed and yours before anything moves; nothing's steered as it goes.".into());
     About {
         name: m.name,
         cover: super::floor::poster(&format!("tile-{}", m.id)).into(),
@@ -1225,3 +1258,33 @@ fn features_line(kind: super::stake::SlotKind) -> String {
     format!("Play Feature, beside the spin button, plays it other ways, each priced to pay back the same: {}. Fairness shows your own seed for it (change it any time), the house's next seed's fingerprint, and any round played again from the two.", parts.join(", "))
 }
 
+#[cfg(test)]
+mod tests {
+    use pyr_poker::casino::show;
+
+    /// Its name, its tile, what's said of it and of its ways to spin, its page, and what's written on its reels. (Blue, Dec 27, 2026: "rename the Zeus slot, and don't say Don't anywhere on the slot"; then "Zeus on Tilt is perfect".)
+    #[test]
+    fn nobody_says_dont_on_the_zeus_slot() {
+        let m = show::machine(show::FIRST).unwrap();
+        assert_eq!((m.id, m.name), ("zeus", "Zeus on Tilt"));
+        let mut said: Vec<String> = [m.name, m.pitch, m.bonus].into_iter().chain(m.tales.iter().copied()).chain(m.plays.iter().flat_map(|p| [p.name, p.says, p.mark])).map(String::from).collect();
+        let (tile, _, studio) = super::super::floor::lettering("tile-zeus");
+        assert_eq!(tile.join(" "), "ZEUS ON TILT");
+        said.push(studio.into());
+        let own = super::zeus_own();
+        said.extend(own.tags.iter().chain(own.counts).map(|s| s.to_string()));
+        said.push(own.pays_head.into());
+        said.extend(own.how);
+        said.extend(own.pays.iter().map(|p| p.0.to_string()));
+        said.extend(own.specials.into_iter().flat_map(|(_, name, says)| [name.to_string(), says]));
+        // (And whatever its stage writes: its own code has it.)
+        let stage = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../stage/src");
+        for f in ["zeus.rs", "zeus/draw.rs"] {
+            said.push(std::fs::read_to_string(stage.join(f)).unwrap());
+        }
+        for s in said {
+            let low = s.to_lowercase().replace('\u{2019}', "'");
+            assert!(!low.contains("don't") && !low.contains("do not"), "{}", s.chars().take(200).collect::<String>());
+        }
+    }
+}

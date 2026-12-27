@@ -852,7 +852,7 @@ mod tests {
         hub.db.set_poker_record(uid, &rec, 0).unwrap();
     }
 
-    /// A round on Don't Anger Zeus from the bet to its end: the bonus waits for a word whatever happens meanwhile, the server stopping too; nothing of what's to come is told; it's
+    /// A round on Zeus on Tilt from the bet to its end: the bonus waits for a word whatever happens meanwhile, the server stopping too; nothing of what's to come is told; it's
     /// paid once; and what he remembers is kept by bet, and by how it's spun.
     #[test]
     fn a_round_that_waits_for_a_word() {

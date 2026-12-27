@@ -1,4 +1,4 @@
-//! Don't Anger Zeus, as it's seen: the reels in the front of a temple, Zeus beside them, and the weather that goes with his temper.
+//! Zeus on Tilt, as it's seen: the reels in the front of a temple, Zeus beside them, and the weather that goes with his temper.
 //!
 //! This half is what happens when: a round's beats one after another, each with its own time, and everything that moves for it. How it all looks is in `draw.rs`.
 

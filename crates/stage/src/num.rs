@@ -59,6 +59,87 @@ impl Glyphs {
     }
 }
 
+/// Lettering cut into metal: capitals, digits and the marks a plate needs, out of a picture of them (`art/letters.py` makes it).
+pub struct Letters {
+    size: Vec2,
+    /// How high a capital is there, and how far down its cell it begins.
+    cap: f32,
+    top: f32,
+    /// Where each is; how far left of its place its cell begins; how far on the next one stands.
+    all: HashMap<char, (Rect, f32, f32)>,
+    kern: HashMap<(char, char), f32>,
+}
+
+impl Letters {
+    pub fn read(json: &str) -> Letters {
+        let v: serde_json::Value = serde_json::from_str(json).expect("the letters' list");
+        let n = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0) as f32;
+        let all = v["glyphs"].as_object().expect("the letters").iter().map(|(k, r)| {
+            let cell = Rect::from_min_size(pos2(n(&r[0]), n(&r[1])), vec2(n(&r[2]), n(&r[3])));
+            (k.chars().next().unwrap(), (cell, n(&r[4]), n(&r[5])))
+        });
+        let kern = v["kern"].as_object().into_iter().flatten().filter_map(|(k, d)| {
+            let mut c = k.chars();
+            Some(((c.next()?, c.next()?), n(d)))
+        });
+        Letters { size: vec2(n(&v["size"][0]), n(&v["size"][1])), cap: n(&v["cap"]), top: n(&v["top"]), all: all.collect(), kern: kern.collect() }
+    }
+
+    /// Whether all of it can be written.
+    pub fn has(&self, text: &str) -> bool {
+        text.chars().all(|c| c == ' ' || self.all.contains_key(&c))
+    }
+
+    /// Where each of its letters begins, and how wide the whole is; its capitals `high`.
+    fn set(&self, text: &str, high: f32) -> (Vec<f32>, f32) {
+        let k = high / self.cap;
+        let (mut x, mut before, mut at) = (0.0, None, Vec::new());
+        for c in text.chars() {
+            x += before.and_then(|b| self.kern.get(&(b, c))).copied().unwrap_or(0.0) * k;
+            at.push(x);
+            x += self.all.get(&c).map_or(high * 0.42, |g| g.2 * k);
+            before = Some(c);
+        }
+        (at, x)
+    }
+
+    pub fn wide(&self, text: &str, high: f32) -> f32 {
+        self.set(text, high).1
+    }
+
+    /// How high its capitals can be: `high`, or less, so that it's no wider than `room`.
+    pub fn fits(&self, text: &str, high: f32, room: f32) -> f32 {
+        let w = self.wide(text, high);
+        if w > room { high * room / w } else { high }
+    }
+
+    /// Where each letter stands: its cell in the picture, the middle of where that's drawn, how big, and how far it leans. On a bow whose middle is so far under the line's (0: it's straight).
+    pub fn stands(&self, text: &str, mid: Pos2, high: f32, bow: f32) -> Vec<(Rect, Pos2, Vec2, f32)> {
+        let k = high / self.cap;
+        let (at, whole) = self.set(text, high);
+        let each = text.chars().zip(at).filter_map(|(c, x)| {
+            let (cell, left, _) = self.all.get(&c)?;
+            let size = cell.size() * k;
+            let off = vec2(x - whole / 2.0 + left * k + size.x / 2.0, (-self.top - self.cap / 2.0) * k + size.y / 2.0);
+            if bow <= 0.0 {
+                return Some((*cell, mid + off, size, 0.0));
+            }
+            let (t, r) = (off.x / bow, bow - off.y);
+            Some((*cell, pos2(mid.x + r * t.sin(), mid.y + bow - r * t.cos()), size, t))
+        });
+        each.collect()
+    }
+
+    pub fn draw(&self, p: &Painter, tex: &TextureHandle, text: &str, mid: Pos2, high: f32, bow: f32, c: Color32) {
+        let mut m = Mesh::with_texture(tex.id());
+        for (cell, at, size, turn) in self.stands(text, mid, high, bow) {
+            let uv = Rect::from_min_max((cell.min.to_vec2() / self.size).to_pos2(), (cell.max.to_vec2() / self.size).to_pos2());
+            quad(&mut m, uv, at, size, turn, c);
+        }
+        p.add(Shape::mesh(m));
+    }
+}
+
 /// A number as short as it can be said: 9,950, 12.5K, 340K, 1.2M.
 pub fn short(n: u64) -> String {
     let one = |unit: u64, letter: char| if n < 100 * unit && n % unit >= unit / 10 { format!("{}.{}{letter}", n / unit, n % unit / (unit / 10)) } else { format!("{}{letter}", n / unit) };

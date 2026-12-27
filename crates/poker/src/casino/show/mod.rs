@@ -59,7 +59,7 @@ pub struct Machine {
     pub wild: u8,
     /// How it's played: a spin first, always.
     pub plays: &'static [Play],
-    /// What a round with its bonus in it is called ("... on Don't Anger Zeus").
+    /// What a round with its bonus in it is called ("... on Zeus on Tilt").
     pub bonus: &'static str,
     /// What it keeps is how its reels are (dug: [`mole::unpack`]; frozen: [`frost::unpack`]; lit: [`light::unpack`]; in the jars: [`double::unpack`]; on the desk: [`grind::unpack`]), and not a number that's counted.
     pub ground: bool,
@@ -82,11 +82,11 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 12] = [
+pub const MACHINES: [Machine; 13] = [
     Machine {
         id: "zeus",
-        name: "Don't Anger Zeus",
-        pitch: "Every win makes Zeus angrier, and an angry Zeus throws multipliers.",
+        name: "Zeus on Tilt",
+        pitch: "Every win tilts Zeus a little more, and a tilted Zeus throws multipliers.",
         most: zeus::RULES.most / 100,
         wild: 4,
         plays: &zeus::PLAYS,
@@ -227,6 +227,18 @@ pub const MACHINES: [Machine; 12] = [
         tales: &[],
         was: Some("grind"),
     },
+    Machine {
+        id: "sticky",
+        name: "Sticky Fingers",
+        pitch: "What he grabs sticks. Every other door opens again till nothing new turns up.",
+        most: sticky::RULES.most / 100,
+        wild: 4,
+        plays: &sticky::PLAYS,
+        bonus: "the heist",
+        ground: false,
+        tales: &[],
+        was: Some("hoard"),
+    },
 ];
 
 pub fn machine(n: u8) -> Option<&'static Machine> {
@@ -334,7 +346,7 @@ macro_rules! machines {
         }
     };
 }
-machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon, 10 High high, 11 Grind grind);
+machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon, 10 High high, 11 Grind grind, 12 Sticky sticky);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {

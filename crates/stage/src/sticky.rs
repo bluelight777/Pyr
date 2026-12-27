@@ -12,10 +12,10 @@ use pyr_poker::casino::show::sticky::{BOXES, Beat, Boxes, COLS, CROWN, DIAMOND, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
-use crate::num::commas;
+use crate::num::{Letters, commas, short};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
@@ -26,6 +26,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "doors" => include_bytes!("../assets/sticky/doors.webp"),
         "sacks" => include_bytes!("../assets/sticky/sacks.webp"),
         "numbers" => include_bytes!("../assets/sticky/numbers.webp"),
+        "letters" => include_bytes!("../assets/sticky/letters.webp"),
         "titles" => include_bytes!("../assets/sticky/titles.webp"),
         "signs" => include_bytes!("../assets/sticky/signs.webp"),
         "frame" => include_bytes!("../assets/sticky/frame.webp"),
@@ -84,7 +85,6 @@ const FULL: usize = 15;
 /// The doors' sheet, by its places: a door by day and one by night, the back of one, and what a box is like inside: by day, by night, and with nothing in it.
 const SHUT_DAY: usize = 0;
 const SHUT_NIGHT: usize = 1;
-const BEHIND: usize = 2;
 const VELVET: usize = 3;
 const RED: usize = 4;
 const DARK: usize = 5;
@@ -113,8 +113,12 @@ pub(crate) const PLACE: Place = Place {
     tall: 0.70,
     left: false,
 };
-/// The brass plate over the doors, and where the sack hangs.
-const LABEL: Rect = Rect { min: Pos2 { x: 1132.0, y: 92.0 }, max: Pos2 { x: 1596.0, y: 194.0 } };
+/// The brass plate over the doors: the middle of its face, the bow it's bent on (how far under it that has its middle), and how much of the face is free, between its rims and its rivets.
+const PLATE: (Pos2, f32) = (Pos2 { x: 1361.0, y: 127.0 }, 1180.0);
+const FACE: Vec2 = Vec2 { x: 456.0, y: 92.0 };
+/// What's cut into it, in two lines: how far off its middle each stands, and how high its capitals are at the most. (One by itself is in the middle.)
+const LINES: [(f32, f32); 2] = [(-21.0, 39.0), (25.5, 27.0)];
+/// Where the sack hangs.
 const HANGS: Rect = Rect { min: Pos2 { x: 12.0, y: 296.0 }, max: Pos2 { x: 392.0, y: 804.0 } };
 
 /// How big a box is, and what lies in it, for the height of its row.
@@ -255,6 +259,8 @@ pub struct Sticky {
     next: f64,
     /// The game's been still, since then.
     still: Option<f64>,
+    /// What's cut into brass is written with these.
+    letters: Letters,
 }
 
 fn each(at: Places) -> impl Iterator<Item = usize> {
@@ -290,7 +296,8 @@ const SACKS: Vec2 = Vec2 { x: 1536.0, y: 1368.0 };
 
 /// A box, all of it.
 fn whole(lay: &Lay, i: usize) -> Rect {
-    Rect::from_center_size(lay.at(i), Vec2::splat(lay.side() * BOX))
+    // (A hair wider than they're high: side by side they leave nothing between them.)
+    Rect::from_center_size(lay.at(i), vec2((lay.cell.x * 1.012).min(lay.side() * BOX * 1.08), lay.side() * BOX))
 }
 
 /// A part of that, by where it is in its picture.
@@ -308,8 +315,8 @@ fn lies(lay: &Lay, i: usize, what: u8) -> (Pos2, f32) {
     }
 }
 
-/// A door that's so far open, hung on its right side: seen from straight before its box.
-fn leaf(m: &mut Mesh, b: Rect, open: f32, front: usize, c: Color32) {
+/// A door that's so far open, hung on its right side: seen from straight before its box. (Once it's right round there's only its edge to see: that's drawn in plain shapes, whose own edges are smooth.)
+fn leaf(m: &mut Mesh, edges: &mut Vec<Shape>, b: Rect, open: f32, front: usize, c: Color32) {
     const STRIPS: usize = 8;
     let (sin, cos) = (open * OPEN).sin_cos();
     let (l, mid) = (within(b, LEAF), b.center());
@@ -317,15 +324,31 @@ fn leaf(m: &mut Mesh, b: Rect, open: f32, front: usize, c: Color32) {
         let near = 1.0 / (1.0 - NEAR * u * sin);
         mid + vec2((l.right() - mid.x) - u * l.width() * cos, y - mid.y) * near
     };
-    // (Once it's round far enough it's its back that's seen.)
-    let behind = place(1.0, mid.y).x > l.right();
-    let cell = sixth(if behind { BEHIND } else { front }, DOORS);
-    let shade = if behind { 0.52 } else { 1.0 - 0.50 * sin * sin };
+    if place(1.0, mid.y).x > l.right() - l.width() * 0.04 {
+        let (back, rim, lit, bolt) = if front == SHUT_NIGHT {
+            (Color32::from_rgb(84, 56, 20), Color32::from_rgb(190, 142, 62), Color32::from_rgb(255, 226, 150), Color32::from_rgb(150, 158, 170))
+        } else {
+            (Color32::from_rgb(40, 47, 56), Color32::from_rgb(112, 126, 142), Color32::from_rgb(198, 212, 226), Color32::from_rgb(214, 168, 74))
+        };
+        let a = c.a() as f32 / 255.0;
+        // (Its back, from the hinges to its free edge; and that edge, which is as thick as the door is, and nearest of all.)
+        let (h0, h1, f0, f1) = (place(0.0, l.top()), place(0.0, l.bottom()), place(1.0, l.top()), place(1.0, l.bottom()));
+        let thick = vec2(b.width() * 0.036, 0.0);
+        edges.push(Shape::convex_polygon(vec![h0, f0, f1, h1], ink(back, a), Stroke::NONE));
+        edges.push(Shape::convex_polygon(vec![f0, f0 + thick, f1 + thick, f1], ink(rim, a), Stroke::NONE));
+        let line = (b.width() * 0.009).max(0.7);
+        edges.push(Shape::line_segment([f0 + vec2(line * 0.5, line), f1 + vec2(line * 0.5, -line)], Stroke::new(line, ink(lit, a * 0.85))));
+        let q = Rect::from_center_size(pos2(f0.x + thick.x * 0.55, mid.y), vec2(thick.x * 0.72, b.height() * 0.10));
+        edges.push(Shape::rect_filled(q, thick.x * 0.25, ink(bolt, a)));
+        return;
+    }
+    let cell = sixth(front, DOORS);
+    let shade = 1.0 - 0.50 * sin * sin;
     let c = Color32::from_rgba_premultiplied((c.r() as f32 * shade) as u8, (c.g() as f32 * shade) as u8, (c.b() as f32 * shade) as u8, c.a());
     let base = m.vertices.len() as u32;
     for i in 0..=STRIPS {
         let u = i as f32 / STRIPS as f32;
-        let x = if behind { 1.0 - LEAF.right() + u * LEAF.width() } else { LEAF.right() - u * LEAF.width() };
+        let x = LEAF.right() - u * LEAF.width();
         for (y, v) in [(l.top(), LEAF.top()), (l.bottom(), LEAF.bottom())] {
             m.vertices.push(egui::epaint::Vertex { pos: place(u, y), uv: cell.min + vec2(x, v) * cell.size(), color: c });
         }
@@ -429,7 +452,7 @@ impl Sticky {
         if what == RACCOON {
             self.times += self.night.map_or(1, |n| n.walls);
             house.sound(Sound { name: "chitter", loud: 0.9, pan: pan(i), cents: 0 });
-            k.flights.push(Flight { from: at, to: on(lay, LABEL.center()), since: k.clock + 0.10, long: 0.50, arch: 0.5, what: Flies::Times(self.times) });
+            k.flights.push(Flight { from: at, to: on(lay, PLATE.0), since: k.clock + 0.10, long: 0.50, arch: 0.5, what: Flies::Times(self.times) });
             k.fx.add(Bit { at, size: (side * 0.8, side * 2.2), born: now, life: 0.45, cell: bit::RING, c: ROSE, layer: Layer::Board, ..Default::default() });
         }
     }
@@ -508,19 +531,19 @@ impl Sticky {
         let clip = p.with_clip_rect(ground.intersect(p.clip_rect()));
         let (mut walls, mut under, mut things, mut whites, mut prints, mut shades, mut leaves) =
             (Mesh::with_texture(doors.id()), Mesh::with_texture(fx.id()), Mesh::with_texture(syms.id()), Mesh::with_texture(white.id()), Mesh::with_texture(syms.id()), Mesh::with_texture(fx.id()), Mesh::with_texture(doors.id()));
+        let mut edges = Vec::new();
         // (By night they're brass, and lined with red.)
         let looks = |day: usize, night: usize| [(day, if self.deep >= 1.0 { 0.0 } else { 1.0 }), (night, self.deep)].into_iter().filter(|(_, a)| *a > 0.0);
-        let lit = self.paid.map(|s| (clock - s) as f32);
+        let lit = self.paid.filter(|_| self.stuck() != 0).map(|s| (clock - s) as f32);
         for (i, d) in self.doors.iter().enumerate() {
             let mut b = whole(lay, i);
             let (mut open, mut what) = d.seen(clock);
             let since = (clock - d.rests) as f32;
-            if let Some((at, from)) = self.peep.filter(|q| q.0 == i && open <= 0.0) {
+            if let Some((_, from)) = self.peep.filter(|q| q.0 == i && open <= 0.0) {
                 // (Somebody has a look round, and is gone again.)
                 let t = (clock - from) as f32;
                 open = 0.60 * smooth(t, 0.0, 0.35) * (1.0 - smooth(t, PEEPS - 0.16, PEEPS));
                 what = RACCOON;
-                let _ = at;
             }
             if open <= 0.0 {
                 if d.what == 0 && (0.0..0.17).contains(&since) && d.shuts > 0.0 {
@@ -599,7 +622,6 @@ impl Sticky {
                     let to = at + vec2(hash(n, 42 + i as u64) - 0.5, hash(n, 43 + i as u64) - 0.62) * s * 0.55;
                     let a = (over(t, 0.0, 0.10) * (1.0 - over(t, 0.10, 0.28))).powi(2);
                     if a > 0.0 {
-                        quad(&mut prints, sixteenth(PAW), to, Vec2::ZERO, 0.0, Color32::TRANSPARENT);
                         quad(&mut shades, uv(bit::GLINT), to, Vec2::splat(s * 0.42 * (0.6 + 0.4 * a)), t, light(Color32::WHITE, a));
                     }
                 }
@@ -613,20 +635,21 @@ impl Sticky {
             let hinge = pos2(hole.right() - hole.width() * 0.05, hole.center().y);
             quad(&mut shades, uv(bit::SOFT), hinge, vec2(hole.width() * (0.42 + 0.9 * (1.0 - open.min(1.0))), hole.height() * 1.25), 0.0, ink(Color32::BLACK, 0.45));
             for (cell, a) in looks(SHUT_DAY, SHUT_NIGHT) {
-                leaf(&mut leaves, b, open, cell, ink(Color32::WHITE, a));
+                leaf(&mut leaves, &mut edges, b, open, cell, ink(Color32::WHITE, a));
             }
         }
         clip.add(Shape::mesh(walls));
         // A light goes over all of that metal now and then.
         let sweep = (now * 0.115).fract() as f32;
         let x = r.left() + r.width() * (-0.35 + 2.4 * sweep);
-        pic(&clip, fx.id(), uv(bit::BAND), pos2(x, r.center().y), vec2(r.height() * 0.34, r.height() * 1.7), 0.42, light(mix(STEEL, GOLD, self.deep), 0.20));
+        pic(&clip, fx.id(), uv(bit::SOFT), pos2(x, r.center().y), vec2(r.height() * 0.46, r.height() * 2.6), 0.42, light(mix(STEEL, GOLD, self.deep), 0.34));
         k.fx.draw(&clip, fx.id(), Layer::Under, now);
         for m in [under, things, whites, prints, shades, leaves] {
             if !m.is_empty() {
                 clip.add(Shape::mesh(m));
             }
         }
+        clip.extend(edges);
         // The frame's shade on them.
         let top = Rect::from_min_size(ground.min, vec2(ground.width(), r.height() * 0.05));
         pic4(&clip, fx.id(), dot, top, [ink(Color32::BLACK, 0.60), ink(Color32::BLACK, 0.60), Color32::TRANSPARENT, Color32::TRANSPARENT]);
@@ -708,39 +731,41 @@ impl Sticky {
         }
     }
 
-    /// What's written on the brass, in two lines.
-    fn label(&self, k: &Kit, p: &Painter, lay: &Lay, house: &dyn House) {
+    /// What's cut into the brass, in two lines.
+    fn says(&self, k: &Kit) -> [String; 2] {
         let keys = self.places(KEY).count_ones();
-        let more = |n: u32| (n < BOXES as u32).then(|| format!("one more pays {}", commas(k.chips(worth(&RULES, self.kind, n + 1) * self.times as u64))));
-        let (first, then) = match &self.night {
-            Some(n) if self.n == BOXES as u32 => ("Not one left".to_string(), format!("in wall {}", n.walls)),
-            Some(_) if self.n > 0 => (format!("{} {}{}", self.n, named(self.kind, self.n), if self.times > 1 { format!(" x{}", self.times) } else { String::new() }), more(self.n).unwrap_or_default()),
-            Some(n) if n.walls > 1 => (format!("Wall {}", n.walls), format!("everything's x{}", n.walls)),
-            Some(_) => ("Shh".to_string(), "she's asleep".to_string()),
-            None if keys >= KEYS && k.asking() => ("Three keys".to_string(), "are the heist".to_string()),
-            None if self.paid.is_some() => (format!("{} {}{}", self.n, named(self.kind, self.n), if self.times > 1 { format!(" x{}", self.times) } else { String::new() }), "into the sack".to_string()),
-            None if self.n > 0 => (format!("{} {}{}", self.n, named(self.kind, self.n), if self.times > 1 { format!(" x{}", self.times) } else { String::new() }), more(self.n).unwrap_or_default()),
-            None if keys + 1 == KEYS && !k.still => ("Two keys".to_string(), "a third is the heist".to_string()),
-            None if self.holds >= 85 && self.torn.is_none() => ("The sack's bulging".to_string(), format!("{} more and it tears", RULES.sack - self.holds.min(RULES.sack - 1))),
-            None => ("Three alike".to_string(), "and he grabs them".to_string()),
-        };
-        let r = part(lay, LABEL);
-        let c = Color32::from_rgb(60, 36, 8);
-        for (words, y, high) in [(first, 0.31, 0.47), (then, 0.745, 0.36)] {
-            if words.is_empty() {
-                continue;
-            }
-            let mut size = r.height() * high;
-            let mut g = p.layout_no_wrap(words.clone(), house.font(size, true), c);
-            let room = r.width() * 0.96;
-            if g.size().x > room {
-                size *= room / g.size().x;
-                g = p.layout_no_wrap(words, house.font(size, true), c);
-            }
-            let at = pos2(r.center().x, r.top() + r.height() * y) - g.size() / 2.0;
-            // (Cut into it: the light's on its lower edge.)
-            p.galley_with_override_text_color(at + vec2(0.0, (r.height() * 0.022).max(0.6)), g.clone(), Color32::from_rgba_unmultiplied(255, 238, 186, 150));
-            p.galley(at, g, c);
+        let his = || format!("{} {}{}", self.n, named(self.kind, self.n).to_uppercase(), if self.times > 1 { format!(" x{}", self.times) } else { String::new() });
+        // (Millions as short as they can be said: they'd be too small to be read.)
+        let sum = |n: u64| if n < 1_000_000 { commas(n) } else { short(n) };
+        let more = || if self.n < BOXES as u32 { format!("ONE MORE PAYS {}", sum(k.chips(worth(&RULES, self.kind, self.n + 1) * self.times as u64))) } else { String::new() };
+        let two = |a: &str, b: &str| [a.to_string(), b.to_string()];
+        match &self.night {
+            Some(n) if self.n == BOXES as u32 => ["NOT ONE LEFT".into(), format!("IN WALL {}", n.walls)],
+            Some(_) if self.n > 0 => [his(), more()],
+            Some(n) if n.walls > 1 => [format!("WALL {}", n.walls), format!("EVERYTHING PAYS x{}", n.walls)],
+            Some(_) => two("SHH", "SHE'S ASLEEP"),
+            None if keys >= KEYS && k.asking() => two("THREE KEYS", "ARE THE HEIST"),
+            None if self.paid.is_some() => [his(), "INTO THE SACK".into()],
+            None if self.n > 0 => [his(), more()],
+            None if keys + 1 == KEYS && !k.still => two("TWO KEYS", "A THIRD IS THE HEIST"),
+            None if self.holds >= 85 && self.torn.is_none() => ["THE SACK'S BULGING".into(), format!("{} MORE AND IT TEARS", RULES.sack - self.holds.min(RULES.sack - 1))],
+            None => two("THREE ALIKE", "AND HE GRABS THEM"),
+        }
+    }
+
+    /// Where a line of it is, in the frame's own dots: its middle, how high its capitals are, and its bow.
+    fn cut(&self, words: &str, line: usize, alone: bool) -> (Pos2, f32, f32) {
+        let (y, high) = if alone { (0.0, LINES[0].1) } else { LINES[line] };
+        (PLATE.0 + vec2(0.0, y), self.letters.fits(words, high, FACE.x), PLATE.1 - y)
+    }
+
+    fn label(&self, k: &Kit, p: &Painter, lay: &Lay) {
+        let Some(t) = k.art.here("letters", How::AsItIs) else { return };
+        let says = self.says(k);
+        let alone = says[1].is_empty();
+        for (i, words) in says.iter().enumerate().filter(|w| !w.1.is_empty()) {
+            let (mid, high, bow) = self.cut(words, i, alone);
+            self.letters.draw(p, &t, words, on(lay, mid), high * lay.k, bow * lay.k, Color32::WHITE);
         }
     }
 
@@ -805,7 +830,7 @@ impl Scene for Sticky {
         film: "him",
         pieces: include_str!("../assets/sticky/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
-        acts: &[Act(&[("cheers1", 40), ("cheers2", 40)]), Act(&[("soups1", 40), ("cheers2", 40)]), Act(&[("grabs1", 40), ("grabs2", 40)])],
+        acts: &[Act(&[("cheers1", 58), ("cheers2", 42)]), Act(&[("soups1", 99), ("cheers2", 42)]), Act(&[("grabs1", 42), ("grabs2", 38)])],
     };
 
     fn new() -> Sticky {
@@ -836,6 +861,7 @@ impl Scene for Sticky {
             peep: None,
             next: 7.0,
             still: None,
+            letters: Letters::read(include_str!("../assets/sticky/letters.json")),
         }
     }
 
@@ -857,6 +883,7 @@ impl Scene for Sticky {
             a.pic(ctx, "symbols", How::AsItIs, sheet),
             a.pic(ctx, "symbols", How::White, sheet / 2),
             a.pic(ctx, "doors", How::AsItIs, ((lay.side() * BOX * 3.0 * dots) as u32).clamp(256, 1536)),
+            a.pic(ctx, "letters", How::AsItIs, ((LINES[0].1 / 112.0 * 2048.0 * 1.4 * lay.k * dots) as u32).clamp(256, 2048)),
             a.pic(ctx, "sacks", How::AsItIs, ((HANGS.width() * lay.k * 3.0 * dots) as u32).clamp(192, 1536)),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
             a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.6 * dots) as u32).min(1300)),
@@ -897,7 +924,8 @@ impl Scene for Sticky {
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         let side = lay.side();
-        let long = |s: f32| (s / k.pace()) as f64;
+        let pace = k.pace();
+        let long = |s: f32| (s / pace) as f64;
         match beat {
             Beat::Opens { at, boxes } => {
                 let night = self.night.is_some();
@@ -944,7 +972,6 @@ impl Scene for Sticky {
             Beat::Grabs { kind, at, .. } => {
                 self.kind = *kind;
                 let n = at.count_ones();
-                let _ = next;
                 if (n >= 4 || self.n + n >= 7) && !k.actor.busy() {
                     k.actor.does(GRABS, now + long(0.45));
                 }
@@ -1310,7 +1337,7 @@ impl Scene for Sticky {
             }
         }
         self.hangs(k, p, lay, now, house);
-        self.label(k, p, lay, house);
+        self.label(k, p, lay);
         self.himself(k, p, lay, now);
     }
 
@@ -1446,6 +1473,75 @@ mod tests {
                 assert!((it.width() / hole.width()).max(it.height() / hole.height()) > 0.70, "{what} is too small to be seen at a glance");
             }
         }
+    }
+
+    /// Whatever's cut into the brass over the doors is on its face: whole, clear of its rims and its rivets, and big enough to be read.
+    #[test]
+    fn its_words_stay_on_the_plate() {
+        let frame = image::load_from_memory(file("frame").unwrap()).unwrap().into_rgb8();
+        // (The face is bright, and what's round it is a dark groove.)
+        let brass = |at: Pos2| *frame.get_pixel(at.x.round() as u32, at.y.round() as u32).0.iter().max().unwrap() > 100;
+        let mut k = Kit::new(const { &Sticky::LOOK }, const { &Sticky::CAST });
+        let mut s = Sticky::new();
+        let mut said = std::collections::BTreeSet::new();
+        let mut look = |s: &Sticky, k: &Kit| {
+            let says = s.says(k);
+            if !said.insert(says.clone()) {
+                return;
+            }
+            let alone = says[1].is_empty();
+            for (i, words) in says.iter().enumerate().filter(|w| !w.1.is_empty()) {
+                assert!(s.letters.has(words), "not all of {words:?} can be written");
+                let (mid, high, bow) = s.cut(words, i, alone);
+                assert!(high >= 20.0, "{words:?} is too small to be read: {high}");
+                let wide = s.letters.wide(words, high);
+                assert!(wide <= FACE.x + 0.5 && (mid.y - PLATE.0.y).abs() + high / 2.0 <= FACE.y / 2.0, "{words:?} doesn't fit on it");
+                // All round it, a hair further out than it is, there's nothing but brass.
+                for n in 0..=60 {
+                    for y in [-high / 2.0 - 4.0, 0.0, high / 2.0 + 4.0] {
+                        let (t, r) = ((n as f32 / 60.0 - 0.5) * (wide + 8.0) / bow, bow - y);
+                        let at = pos2(mid.x + r * t.sin(), mid.y + bow - r * t.cos());
+                        assert!(brass(at), "{words:?} touches the rim at {at:?}");
+                    }
+                }
+            }
+            if !alone {
+                let feet = |i: usize, way: f32| LINES[i].0 + way * s.cut(&says[i], i, false).1 / 2.0;
+                assert!(feet(1, -1.0) - feet(0, 1.0) >= 8.0, "{says:?} stand on one another");
+            }
+        };
+        // Before anything: how it's played, a sack that's nearly full, two keys, three of them.
+        for holds in [0, 85, 91, 99] {
+            s.holds = holds;
+            look(&s, &k);
+        }
+        s.holds = 0;
+        for keys in [2, 3] {
+            s.doors = [Door::stands(0); BOXES];
+            for d in &mut s.doors[..keys] {
+                *d = Door::stands(KEY);
+            }
+            k.still = false;
+            look(&s, &k);
+        }
+        k.asks();
+        look(&s, &k);
+        // What he has, by day and by night, at the least and the most there is to bet.
+        let nights = [None, Some(1), Some(2), Some(9)].map(|w| w.map(|walls| Heist { spins: 10, left: 5, walls, since: 0.0 }));
+        for bet in [10, 100, 1_000_000] {
+            k.bet = bet;
+            for night in nights.iter() {
+                s.night = *night;
+                for (kind, n, times) in (TEAPOT..=CROWN).flat_map(|kind| (0..=BOXES as u32).flat_map(move |n| [1, 2, 4, 12].map(|t| (kind, n, t)))) {
+                    (s.kind, s.n, s.times) = (kind, n, times);
+                    for paid in [None, Some(0.0)] {
+                        s.paid = paid;
+                        look(&s, &k);
+                    }
+                }
+            }
+        }
+        assert!(said.len() > 500, "only {} of them were looked at", said.len());
     }
 
     /// A dial never jumps, whenever it's known where it's to stop, and it stops upright.

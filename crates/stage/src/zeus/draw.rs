@@ -1,4 +1,4 @@
-//! How Don't Anger Zeus looks at a given moment: back to front, the sky and its weather, the reels in the temple's front, Zeus, and what's won.
+//! How Zeus on Tilt looks at a given moment: back to front, the sky and its weather, the reels in the temple's front, Zeus, and what's won.
 
 use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
 use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, ORB, RULES, ROWS, THRONE, level};
@@ -359,7 +359,7 @@ impl Zeus {
         // Its name, over him.
         if let Some(him) = lay.him {
             let room = Rect::from_min_max(pos2(lay.frame.right() + 6.0, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, him.top() + him.height() * (HIM_TOP / HIM.y) + 6.0));
-            let size = art_fit(vec2(1400.0, 809.0), room.size());
+            let size = art_fit(vec2(1400.0, 819.0), room.size());
             if size.x > 90.0 {
                 let at = pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin());
                 pic(p, pics.logo.id(), WHOLE, at, size, 0.0, Color32::WHITE);

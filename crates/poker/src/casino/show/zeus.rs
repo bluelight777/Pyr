@@ -1,4 +1,4 @@
-//! Don't Anger Zeus (0.18; Blue, Dec 26: "I want you to make a Zeus type slot as well", "make it super fun and addictive").
+//! Zeus on Tilt (0.18; Blue, Dec 26: "I want you to make a Zeus type slot as well", "make it super fun and addictive").
 //!
 //! Six columns of five. Eight or more of a kind pay wherever they are; they burst, what's over them falls, and more comes in, as long as that wins again. Every
 //! burst makes Zeus angrier, and the angrier he is, the more lightning he throws, and the bigger: what a bolt hits becomes a multiplier, and all of them together

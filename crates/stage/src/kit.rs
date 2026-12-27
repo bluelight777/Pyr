@@ -1,7 +1,7 @@
 //! What the machines on the stage have in common (0.18): a clock that can be hurried, beats that are shown one after another, a grid that falls and bursts, somebody who stands beside it, a sum that
 //! counts up, words that come and go, a celebration, and the cards that ask how it goes on. What's a machine's own is its [`Scene`]; [`Show`] is the two put together, and that's a [`Game`].
 //!
-//! (Don't Anger Zeus was here first, and has all of this by itself.)
+//! (Zeus on Tilt was here first, and has all of this by itself.)
 
 use std::collections::VecDeque;
 
@@ -452,7 +452,7 @@ pub struct Kit {
 }
 
 impl Kit {
-    fn new(look: &'static Look, cast: &'static Cast) -> Kit {
+    pub(crate) fn new(look: &'static Look, cast: &'static Cast) -> Kit {
         Kit {
             look,
             art: Art::new(look.file),

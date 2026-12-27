@@ -13,11 +13,12 @@
 //!        on Last Light  lit (one more) | out (the little flame) | under:<n> (a win, more than so many times over) | wildfire | all (all lit);
 //!        on Double Trouble  red | green | blue | purple (she pours that one) | pours:<n> | tease (two cauldrons) | pots:<n>
 //!        on The Daily Grind  make:<size> | chain:<n> | triple | pours:<n> | calls | payday | friday | golden | party:<n> (desk:<sixteen digits, row by row>[:<days>] lays the desk)
+//!        on Sticky Fingers  grabs:<n> (so many times) | has:<n> | raccoon[:<n>] | soup | dry (soup, with nothing found yet) | tease (two keys) | tears (kept:97) | heist | party:<n>
 //!        on High Note  chain:<n> | glass:<n> (so many break) | mood | tease (two roses) | gala | encore (kept:9) | house | highc
 //!        on To the Moon  lines:<n> | fuel:<n> | lifts:<n> | red (kept:19) | both (kept:19) | tease (two moons) | moons:<n> | moonlift (a flight, and three moons)
 //!   buy[:<which>]    the bonus, paid for
 //!   way:<0-2>[:less | :more | :dawn]   how it goes on, once it's asked (and that it comes to less than was paid, or more; on Last Light, that day breaks on its last spin;
-//!        on To the Moon  there | lost  for a flight, and  line | full | gold | times5 | nothing  for what floats)
+//!        on Sticky Fingers  wall (he cleans one out);  on To the Moon  there | lost  for a flight, and  line | full | gold | times5 | nothing  for what floats)
 //!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
 //!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>
 //!   candles:<n> (Last Light: so many are lit already)   jars:<a>,<b>,<c>,<d> (Double Trouble: so much in each)
@@ -31,7 +32,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, double, fish, frost, grind, high, light, lives, mole, moon, ronin, zeus, Stand};
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, double, fish, frost, grind, high, light, lives, mole, moon, ronin, sticky, zeus, Stand};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -226,6 +227,7 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool) -> Round {
             "moon" => of_moon(kind, n, kept, glass, &mut d),
             "high" => of_high(kind, n, kept, glass, &mut d),
             "grind" => of_grind(kind, n, kept, glass, &mut d),
+            "sticky" => of_sticky(kind, n, kept, glass, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
         if let Some(r) = r {
@@ -531,6 +533,40 @@ fn of_grind(kind: &str, n: u32, kept: u64, twice: bool, d: &mut Quick) -> Option
     ok.then(|| Round { beats: Beats::Grind(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
 }
 
+fn of_sticky(kind: &str, n: u32, kept: u64, soup: bool, d: &mut Quick) -> Option<Round> {
+    use sticky::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let s = sticky::starts(&sticky::RULES, usize::from(soup), kept, d, &mut tape);
+    let first = tape.iter().find_map(|b| if let Beat::Opens { boxes, .. } = b { Some(*boxes) } else { None })?;
+    let (mut grabs, mut soups, mut has, mut times, mut tears, mut dry, mut keys) = (0u32, 0u32, 0u32, 1u32, false, false, 0usize);
+    for b in &tape {
+        match b {
+            Beat::Grabs { .. } => grabs += 1,
+            Beat::Soup { .. } => (soups, dry) = (soups + 1, dry || grabs == 0),
+            Beat::Pays { n, times: t, .. } => (has, times) = (has.max(*n), times.max(*t)),
+            Beat::Tears { .. } => tears = true,
+            Beat::Opens { boxes, .. } => keys = boxes.iter().filter(|x| **x == sticky::KEY).count(),
+            _ => {}
+        }
+    }
+    let plain = !tears && s.asks == 0;
+    let ok = match kind {
+        "none" => s.paid == 0 && soups == 0 && keys < 2,
+        "win" => grabs == 1 && soups == 0 && times == 1 && keys < 2 && plain,
+        "grabs" => grabs >= n && soups == 0 && plain,
+        "has" => has >= n && plain,
+        "raccoon" => times > n.max(1) && grabs > 1 && plain,
+        "soup" => soups > 0 && !dry && grabs > 1 && plain,
+        "dry" => dry && grabs > 0 && plain,
+        "tease" => keys == 2 && plain && grabs == 0 && first[..3 * sticky::ROWS].iter().filter(|x| **x == sticky::KEY).count() == 2,
+        "tears" => tears && s.asks == 0 && has >= n,
+        "heist" => s.asks > 0 && !tears,
+        "party" => pyr_stage::kit::party_level(s.paid) as u32 == n && plain,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Sticky(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
+}
+
 /// What's meant by a word for how a flight goes on, or for what floats.
 fn moon_goes(what: &str, tape: &[moon::Beat]) -> bool {
     use moon::Beat;
@@ -586,6 +622,11 @@ fn goes_on(on: &str, way: usize, with: u32, kept: u64, paid: u64, d: &mut Quick)
         let mut tape = Vec::new();
         let s = high::goes_on(&high::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
         return (Beats::High(tape), s.paid);
+    }
+    if on == "sticky" {
+        let mut tape = Vec::new();
+        let s = sticky::goes_on(&sticky::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
+        return (Beats::Sticky(tape), s.paid);
     }
     if on == "grind" {
         let mut tape = Vec::new();
@@ -772,6 +813,18 @@ fn main() {
                         game.comes(Beats::High(tape));
                         after = None;
                     }
+                    "buy" if free && on == "sticky" => {
+                        // (A full sack's all of it; the heists ask.)
+                        let which = 2 + rest.parse().unwrap_or(0usize).min(2);
+                        let mut tape = Vec::new();
+                        let s = sticky::starts(&sticky::RULES, which, kept, &mut Quick(seed), &mut tape);
+                        (seed, price, with) = (seed + 1_000_003, sticky::PLAYS[which].price, s.with);
+                        numbers = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                        game.sets(bet, kept, u8::from(glass), quick);
+                        game.buys(price, &mut lab);
+                        game.comes(Beats::Sticky(tape));
+                        after = None;
+                    }
                     "buy" if free => {
                         let (beats, w, p) = bought(&on, rest.parse().unwrap_or(0));
                         (with, price) = (w, p);
@@ -809,7 +862,8 @@ fn main() {
                             let mut d = Quick(numbers.wrapping_add(n.wrapping_mul(0x9e37_79b9_7f4a_7c15)));
                             (beats, paid) = goes_on(&on, way, with, kept, game.paid(), &mut d);
                             let dawns = || matches!(&beats, Beats::Light(b) if b.iter().any(|b| matches!(b, light::Beat::Dawn { .. })));
-                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, "dawn" => paid > price && dawns(), _ => true } {
+                            let cleans = || matches!(&beats, Beats::Sticky(b) if b.iter().any(|b| matches!(b, sticky::Beat::Cleaned { .. })));
+                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, "dawn" => paid > price && dawns(), "wall" => cleans(), _ => true } {
                                 break;
                             }
                         }

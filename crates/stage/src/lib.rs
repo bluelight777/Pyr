@@ -24,6 +24,7 @@ pub mod moon;
 pub mod num;
 pub mod reels;
 pub mod ronin;
+pub mod sticky;
 pub mod zeus;
 
 /// A film that can be seen through, one picture after another, round and round.
@@ -128,6 +129,7 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
         MOON => Some(Box::new(kit::Show::<moon::Moon>::new())),
         HIGH => Some(Box::new(kit::Show::<high::High>::new())),
         GRIND => Some(Box::new(kit::Show::<grind::Grind>::new())),
+        STICKY => Some(Box::new(kit::Show::<sticky::Sticky>::new())),
         _ => None,
     }
 }
@@ -147,6 +149,7 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
         MOON => moon::film(name),
         HIGH => high::film(name),
         GRIND => grind::film(name),
+        STICKY => sticky::film(name),
         _ => None,
     }
 }
@@ -166,6 +169,7 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         MOON => moon::SOUNDS,
         HIGH => high::SOUNDS,
         GRIND => grind::SOUNDS,
+        STICKY => sticky::SOUNDS,
         _ => return None,
     };
     all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
@@ -183,6 +187,7 @@ const DOUBLE: u8 = ZEUS + 8;
 const MOON: u8 = ZEUS + 9;
 const HIGH: u8 = ZEUS + 10;
 const GRIND: u8 = ZEUS + 11;
+const STICKY: u8 = ZEUS + 12;
 
 #[cfg(test)]
 mod tests {
@@ -218,6 +223,7 @@ mod tests {
             (MOON, include_str!("../assets/moon/him.json")),
             (HIGH, include_str!("../assets/high/him.json")),
             (GRIND, include_str!("../assets/grind/him.json")),
+            (STICKY, include_str!("../assets/sticky/him.json")),
         ];
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
         for (n, pieces) in all {
@@ -259,6 +265,7 @@ mod tests {
             ("moon", include_str!("../assets/moon/him.json")),
             ("high", include_str!("../assets/high/him.json")),
             ("grind", include_str!("../assets/grind/him.json")),
+            ("sticky", include_str!("../assets/sticky/him.json")),
         ];
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
         let mut left = Vec::new();
@@ -320,6 +327,7 @@ mod tests {
             ("moon", &moon::PLACE),
             ("high", &high::PLACE),
             ("grind", &grind::PLACE),
+            ("sticky", &sticky::PLACE),
         ];
         assert_eq!(all.len() + 1, pyr_poker::casino::show::MACHINES.len(), "a machine isn't looked at here");
         for (name, s) in all {
@@ -340,7 +348,7 @@ mod tests {
     #[test]
     fn what_a_machine_plays_is_there() {
         let kit = include_str!("kit.rs");
-        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit), (MOON, include_str!("moon.rs"), kit), (HIGH, include_str!("high.rs"), kit), (GRIND, include_str!("grind.rs"), kit)] {
+        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit), (MOON, include_str!("moon.rs"), kit), (HIGH, include_str!("high.rs"), kit), (GRIND, include_str!("grind.rs"), kit), (STICKY, include_str!("sticky.rs"), kit)] {
             let mut seen = 0;
             for name in code.split("Sound { name: \"").skip(1).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {
                 assert!(heard(n, name, 0).is_some(), "{name}");
