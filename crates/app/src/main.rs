@@ -132,6 +132,7 @@ mod update_chip;
 mod watchdog;
 mod webview;
 mod youtube;
+mod whiteboard;
 mod zoom;
 
 use std::sync::Arc;

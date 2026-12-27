@@ -199,6 +199,8 @@ pub enum Act {
     DrawWhole { on: pyr_proto::control::SessionId, nib: pyr_engine::ink::Nib, points: Vec<(f32, f32)>, text: Option<String>, done: bool },
     DrawDrop,
     DrawUndo { on: pyr_proto::control::SessionId, all: bool },
+    /// Things done to someone's whiteboard (0.17.3; see `whiteboard`).
+    Board(pyr_proto::control::SessionId, Vec<pyr_engine::whiteboard::Do>),
     /// Ask someone to let me draw on their screen share.
     AskDraw(pyr_proto::control::SessionId),
     /// Let someone draw on mine, or not (or no longer).
@@ -599,6 +601,8 @@ pub struct UiState {
     pub asked_draw: Option<(VideoKey, Instant)>,
     pub ink_paths: crate::draw::PathCache,
     pub(crate) hand: crate::draw::Hand,
+    /// The whiteboard that's open, and what I'm doing on it (0.17.3).
+    pub(crate) board: crate::whiteboard::BoardUi,
     /// How far in I've gone on each screen share I'm watching (0.16.24; see `zoom`).
     pub(crate) zooms: HashMap<VideoKey, crate::zoom::Zoom>,
     /// Streamer mode, as the settings have it (read each frame), and a change asked for, to
@@ -1134,6 +1138,7 @@ impl PyrApp {
             Act::DrawWhole { on, nib, points, text, done } => e.draw_whole(on, nib, points, text, done),
             Act::DrawDrop => e.draw_drop(),
             Act::DrawUndo { on, all } => e.draw_undo(on, all),
+            Act::Board(on, all) => e.board_do(on, all),
             Act::AskDraw(on) => e.ask_draw(on),
             Act::AnswerDraw { to, allow } => e.answer_draw(to, allow),
             Act::ForgetDrawAsk { key, from } => e.forget_draw_ask(&key, from),
@@ -1200,6 +1205,7 @@ impl PyrApp {
                 e.leave_voice();
                 self.ui.call_view = false;
                 self.ui.focus = None;
+                self.ui.board = Default::default();
             }
             Act::Mute(m) => e.set_mute(m),
             Act::Deafen(d) => e.set_deafen(d),
@@ -2168,6 +2174,7 @@ impl eframe::App for PyrApp {
                         acts.push(Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&name), bytes });
                     }
                 }
+                PickFor::Whiteboard(on) => files.into_iter().for_each(|(_, bytes)| crate::whiteboard::bring(ctx, on, None, bytes)),
                 PickFor::StudioPicture => {
                     if let (Some(s), Some((name, bytes))) = (&self.studio.stage, files.into_iter().next()) {
                         crate::studio::skins::add_picture(s, crate::studio::desk::its_name(&name), move || Ok(bytes), false);
@@ -3550,6 +3557,10 @@ impl PyrApp {
 
     /// Images dragged onto the window go to the open channel's composer.
     pub(crate) fn drop_files(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        // (A whiteboard that's open takes them.)
+        if self.ui.board.takes_drops(ctx) {
+            return;
+        }
         let key = if self.ui.home { self.ui.dm.as_ref().map(|d| d.0.clone()) } else { self.ui.server.clone() };
         let Some(server) = key.and_then(|k| st.server(&k).cloned()) else { return };
         if !server.has(pyr_proto::control::FILES_FEATURE) {

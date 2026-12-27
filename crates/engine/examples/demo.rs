@@ -29,6 +29,7 @@
 //! pictures), icon.png (the server's icon), campfire.png (an emoji) and lake.jpg (a photo).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -284,6 +285,10 @@ fn live() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+    if std::env::args().any(|a| a == "--boards") {
+        let of = |n: &str| people.iter().find(|p| p.0 == n).map(|p| &p.1).unwrap();
+        plan_on_a_board(of("Mara"), of("Rae"), arg("--picture").and_then(|p| std::fs::read(p).ok()))?;
+    }
     println!("demo: live for {secs} s");
     // (Whoever asks to draw on their screen may.)
     let until = std::time::Instant::now() + Duration::from_secs(secs);
@@ -292,9 +297,62 @@ fn live() -> Result<()> {
             let asks: Vec<_> = e.state().servers.iter().flat_map(|s| s.draw_asks.iter().map(|a| a.0)).collect();
             asks.into_iter().for_each(|who| e.answer_draw(who, true));
         }
+        if std::env::args().any(|a| a == "--boards") {
+            scribble(&people[2].1, until);
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
     Ok(())
+}
+
+/// Something on Mara's whiteboard: a plan for the weekend, `picture` on it.
+fn plan_on_a_board(mara: &Engine, rae: &Engine, picture: Option<Vec<u8>>) -> Result<()> {
+    use pyr_engine::ink::Shape;
+    use pyr_engine::whiteboard::Do;
+    use pyr_proto::whiteboard::{ASPECT, Body};
+    let me = |e: &Engine| e.state().call.as_ref().map(|c| c.session).unwrap();
+    let on = me(mara);
+    let put = |e: &Engine, at, body| e.board_do(on, vec![Do::Step, Do::Put { id: e.board_id(me(e)), at, k: 1.0, body }]);
+    let (ink, red, green, blue) = ([0x1c, 0x19, 0x21], [0xf0, 0x2d, 0x4b], [0x17, 0xb3, 0x5a], [0x2f, 0x7b, 0xff]);
+    let shape = |e: &Engine, s: Shape, a, b, rgb| put(e, (0.0, 0.0), Body::Line { rgb, size: 70, points: s.points(a, b, ASPECT, pyr_engine::ink::thick(70), false) });
+    let words = |e: &Engine, at, rgb, size, text: &str| put(e, at, Body::Words { rgb, size, text: text.into() });
+    std::thread::sleep(Duration::from_secs(1));
+    words(mara, (0.05, 0.06), ink, 125, "Boat day!");
+    for (x, c, t) in [(0.05, blue, "Garage\n9:00"), (0.31, green, "Lake\n10:30"), (0.57, red, "Soup\n13:00")] {
+        shape(mara, Shape::Box, (x, 0.3), (x + 0.17, 0.52), c);
+        words(mara, (x + 0.022, 0.335), c, 75, t);
+    }
+    shape(mara, Shape::Arrow, (0.23, 0.41), (0.3, 0.41), ink);
+    shape(mara, Shape::Arrow, (0.49, 0.41), (0.56, 0.41), ink);
+    shape(rae, Shape::Ring, (0.29, 0.25), (0.5, 0.57), red);
+    words(rae, (0.33, 0.64), red, 75, "who brings\nthe paddles??");
+    if let Some(bytes) = picture {
+        mara.board_do(on, vec![Do::Step, Do::Picture { id: mara.board_id(on), bytes: Arc::new(bytes), at: (0.66, 0.62), wide: 0.28, aspect: 16.0 / 9.0 }]);
+    }
+    Ok(())
+}
+
+/// `e` draws a wave on the board of whoever came last, over and over.
+fn scribble(e: &Engine, until: std::time::Instant) {
+    use pyr_engine::whiteboard::Do;
+    use pyr_proto::whiteboard::Body;
+    let (me, to) = {
+        let st = e.state();
+        let Some(me) = st.call.as_ref().map(|c| c.session) else { return };
+        let Some(to) = st.servers.iter().flat_map(|s| s.voice.iter().map(|v| *v.0)).max().filter(|s| *s > me) else { return };
+        (me, to)
+    };
+    let left = until.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
+    let id = e.board_id(me);
+    let y = 0.78 + (left * 0.37).fract() * 0.12;
+    let point = |i: u32| (0.55 + i as f32 * 0.004, y + (i as f32 * 0.35).sin() * 0.03);
+    e.board_do(to, vec![Do::Step, Do::Put { id, at: (0.0, 0.0), k: 1.0, body: Body::Line { rgb: [0xa2, 0x4b, 0xff], size: 90, points: vec![point(0)] } }]);
+    for i in 1..90 {
+        e.board_do(to, vec![Do::More { id, points: vec![point(i)] }]);
+        std::thread::sleep(Duration::from_millis(33));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    e.board_do(to, vec![Do::Undo]);
 }
 
 /// One of the friends calls someone (a direct message, or a group with `--with`).

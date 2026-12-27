@@ -21,15 +21,15 @@ fn stats_room(width: f32, n: f32) -> f32 {
 
 #[derive(Clone)]
 pub(crate) struct Tile {
-    key: VideoKey,
+    pub key: VideoKey,
     user_id: String,
-    name: String,
+    pub name: String,
     speaking: bool,
     muted: bool,
     /// In the AFK channel, where nobody's heard (0.16.23): muted, and nobody's doing.
     quiet: bool,
     deaf: bool,
-    is_me: bool,
+    pub is_me: bool,
     screen: bool,
     /// Screen share we are (or could be) watching.
     watching: bool,
@@ -65,7 +65,7 @@ pub(crate) struct Tile {
     draw: crate::draw::MayDraw,
     draw_feature: bool,
     /// They walked away (their AFK key, 0.16.22).
-    afk: bool,
+    pub afk: bool,
 }
 
 /// A soundboard sound someone played, shown over their tile.
@@ -94,7 +94,7 @@ pub(crate) fn stream_volume_slider(ui: &mut egui::Ui, uid: &str, has_sound: bool
 
 /// Where a tile is on the page, `whose`'s own (see `menu::own`): the big spot goes to whoever talks, and a menu that's open on somebody stays
 /// theirs when it does. (It takes its room as `allocate_rect` does.)
-fn on_the_page(ui: &mut egui::Ui, whose: VideoKey, rect: Rect, sense: Sense) -> egui::Response {
+pub(crate) fn on_the_page(ui: &mut egui::Ui, whose: VideoKey, rect: Rect, sense: Sense) -> egui::Response {
     ui.advance_cursor_after_rect(rect);
     ui.interact(rect, ui.id().with(("tile", whose.session, whose.track)), sense)
 }
@@ -154,7 +154,7 @@ fn focus_layout(tiles: &[Tile], focus: VideoKey, area: Rect, gap: f32) -> Vec<(u
 }
 
 /// Fit (contain) or fill (cover) an image of `size` into `rect`; returns (draw rect, uv rect).
-fn fit(rect: Rect, size: egui::Vec2, cover: bool) -> (Rect, Rect) {
+pub(crate) fn fit(rect: Rect, size: egui::Vec2, cover: bool) -> (Rect, Rect) {
     let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     if size.x <= 0.0 || size.y <= 0.0 {
         return (rect, full_uv);
@@ -347,6 +347,9 @@ impl PyrApp {
                 if p.tracks.iter().any(|t| t.id == track::SCREEN) {
                     tiles.push(self.call_tile(ctx, st, s, call, p, true));
                 }
+                if self.ui.board.shows(call.session) == Some(p.session) {
+                    tiles.push(Tile { key: crate::whiteboard::key(p.session), speaking: false, ..self.call_tile(ctx, st, s, call, p, false) });
+                }
             }
             if self.ui.focus.map(|f| !tiles.iter().any(|t| t.key == f)).unwrap_or(false) {
                 self.ui.focus = None;
@@ -381,6 +384,10 @@ impl PyrApp {
                 match tiles.get(i).cloned() {
                     Some(t) => {
                         let is_big = big == Some(t.key);
+                        if t.key.track == crate::whiteboard::TRACK {
+                            self.board_tile(ui, ctx, st, &t, rect, acts);
+                            continue;
+                        }
                         self.tile(ui, ctx, st, &t, rect, is_big, crate::meter::Style::now(&st.settings), acts)
                     }
                     None => {
@@ -747,6 +754,11 @@ impl PyrApp {
             icons::fullscreen(&p, b.shrink(9.0), theme::TEXT(), false);
             go_full |= br.on_hover_text("Full screen (double-click)").clicked();
         }
+        // Their whiteboard, at the top right: with the pointer on them, or while there's something on it.
+        let boards = !t.screen && self.boards_here(st, &t.user_id);
+        if boards {
+            self.board_button(ui, st, t, rect);
+        }
         // A click on it (once it's surely not the start of a double-click).
         let mut clicked = false;
         if can_full && resp.double_clicked() && !pen {
@@ -881,6 +893,10 @@ impl PyrApp {
             }
             if screen && watching && !is_me && crate::menu::item(ui, crate::icons::stop, "Stop watching").clicked() {
                 acts.push(Act::Watch { session: key.session, track: track::SCREEN, on: false });
+                ui.close();
+            }
+            if boards && crate::menu::item(ui, crate::icons::whiteboard, "Whiteboard").clicked() {
+                self.open_board(key.session);
                 ui.close();
             }
             if can_full && crate::menu::item(ui, |p, r, c| crate::icons::fullscreen(p, r, c, false), "Full screen").clicked() {
@@ -1307,6 +1323,9 @@ impl PyrApp {
             }
             return false;
         };
+        if key.track == crate::whiteboard::TRACK {
+            return self.board_full(ctx, st, key.session, acts);
+        }
         let texture = st.call.as_ref().and_then(|_| self.texture(key));
         // (With the pen in hand, Esc puts it down first: `share_ink` takes it.)
         let exit_key = self.ui.pen != Some(key) && ctx.input(|i| i.key_pressed(egui::Key::Escape));

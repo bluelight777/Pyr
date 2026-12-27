@@ -29,8 +29,11 @@ pub struct Shots {
     does: std::collections::VecDeque<Vec<egui::Event>>,
 }
 
+/// What a dropped file's path goes after, among what's done.
+const DROP: &str = "drop:";
+
 /// `do`: one after another, `["drag", x, y, x, y, ...]` (pressed at the first place, let go at the last; "hold":
-/// not let go), `["type", words]`, `["key", name]` ("ctrl+" before it), `["wait", frames]`.
+/// not let go), `["type", words]`, `["paste", words]`, `["drop", file]` (where the mouse is), `["key", name]` ("ctrl+" before it), `["wait", frames]`.
 fn doing(v: &Value) -> std::collections::VecDeque<Vec<egui::Event>> {
     use egui::{Event, PointerButton, pos2};
     let mut out = std::collections::VecDeque::new();
@@ -51,6 +54,8 @@ fn doing(v: &Value) -> std::collections::VecDeque<Vec<egui::Event>> {
                 }
             }
             "type" => out.extend(words.chars().map(|c| vec![Event::Text(c.into())])),
+            "paste" => out.push_back(vec![Event::Paste(words.into())]),
+            "drop" => out.push_back(vec![Event::Paste(format!("{DROP}{words}"))]),
             "key" => {
                 let (ctrl, name) = words.strip_prefix("ctrl+").map_or((false, words), |n| (true, n));
                 let modifiers = if ctrl { egui::Modifiers::CTRL | egui::Modifiers::COMMAND } else { Default::default() };
@@ -73,7 +78,12 @@ impl Shots {
                 if let Some(m) = e.iter().find_map(|e| if let egui::Event::Key { modifiers, .. } = e { Some(*modifiers) } else { None }) {
                     raw.modifiers = m;
                 }
-                raw.events.extend(e);
+                for e in e {
+                    match e {
+                        egui::Event::Paste(t) if t.starts_with(DROP) => raw.dropped_files.push(egui::DroppedFile { path: Some(t[DROP.len()..].into()), ..Default::default() }),
+                        e => raw.events.push(e),
+                    }
+                }
             }
             return;
         };
@@ -181,6 +191,8 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     // `full` (it fills the window).
     let call = text("call").and_then(|n| s.channels.iter().find(|c| c.name == n)).map(|c| c.id);
     let watch = text("watch").and_then(|n| s.voice.iter().find(|(_, p)| s.member_name(&p.user_id) == n)).map(|(who, _)| *who);
+    // `board`: whose whiteboard's open in the call.
+    let board = text("board").and_then(|n| s.voice.iter().find(|(_, p)| s.member_name(&p.user_id) == n)).map(|(who, _)| *who);
     app.ui.profile_card_at = None;
     app.ui.profile_card = text("profile").and_then(|n| s.members.values().find(|m| m.name == n)).map(|m| {
         let w = ctx.content_rect().width();
@@ -190,6 +202,10 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     drop(st);
     if let Some(c) = call {
         engine.join_voice(&key, c);
+    }
+    if let Some(session) = board {
+        app.open_board(session);
+        app.ui.fullscreen = v["full"].as_bool().and_then(|on| on.then_some(crate::whiteboard::key(session)));
     }
     if let Some(session) = watch {
         let share = pyr_engine::state::VideoKey { session, track: pyr_proto::media::track::SCREEN };

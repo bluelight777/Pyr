@@ -240,6 +240,11 @@ pub struct Settings {
     pub pen_rgb: [u8; 3],
     pub pen_size: u8,
     pub pen_tool: u8,
+    /// The same for whiteboards (0.17.3; the app's `whiteboard`).
+    pub board_color: u8,
+    pub board_rgb: [u8; 3],
+    pub board_size: u8,
+    pub board_tool: u8,
     /// Open Pyr when Windows starts (like Discord), and then only in the tray.
     pub start_with_windows: bool,
     pub start_hidden: bool,
@@ -517,6 +522,10 @@ impl Default for Settings {
             pen_rgb: [0xff, 0x7a, 0x1a],
             pen_size: 128,
             pen_tool: 0,
+            board_color: 0,
+            board_rgb: [0x34, 0x62, 0xff],
+            board_size: 85,
+            board_tool: 0,
             start_with_windows: true,
             start_hidden: true,
             close_to_tray: true,

@@ -214,6 +214,7 @@ pub const NAMES: &[&str] = &[
     "copy", "paste", "cut", "select", "more", "block", "pop-out", "compact", "expand", "pin", "keyboard", "book", "globe", "remove-person", "image", "waveform",
     "trophy", "gift", "glass", "chest", "moon", "dice", "calendar",
     "tool-line", "tool-arrow", "tool-box", "tool-ring", "tool-text", "undo",
+    "tool-hand", "tool-rubber", "whiteboard", "redo", "unlock",
 ];
 
 /// `name`'s shapes, in white. `w`: how thick its line is, for the few that are asked for one.
@@ -330,6 +331,28 @@ pub fn draw(a: &mut Art, name: &str, w: f32) {
         "undo" => {
             a.line("M8.6 4.4 L4 9 L8.6 13.6", 2.4);
             a.line("M4.4 9 H14.2 C17.6 9 20.2 11.3 20.2 14.4 C20.2 17.5 17.6 19.8 14.2 19.8 H9.4", 2.4);
+        }
+        // (Undo's, the other way round.)
+        "redo" => {
+            a.line("M15.4 4.4 L20 9 L15.4 13.6", 2.4);
+            a.line("M19.6 9 H9.8 C6.4 9 3.8 11.3 3.8 14.4 C3.8 17.5 6.4 19.8 9.8 19.8 H14.6", 2.4);
+        }
+        "tool-hand" => a.soft("M5.2 3.6 L18.6 11 L12.6 12.7 L9.6 18.6 Z", 2.2),
+        "tool-rubber" => {
+            a.soft("M9.2 18.6 L3.9 13.3 L13.6 3.9 L20.1 10.3 L11.8 18.6 Z", 1.8);
+            a.gap("M8.4 8.9 L15.2 15.6", 1.8);
+            a.line("M9.2 20.2 H20.4", 2.2);
+        }
+        "whiteboard" => {
+            a.line("R 2.6 3.4 18.8 12.6 2", 2.1);
+            a.line("M6.8 12 C8.2 7.4 10 7.2 11 9.6 C12 12 13.8 11.8 17.2 7.4", 2.1);
+            a.line("M8.6 16.6 L6.6 21.2 M15.4 16.6 L17.4 21.2", 2.1);
+        }
+        "unlock" => {
+            a.line("M7.6 11.5 V7.2 C7.6 4.6 9.4 2.8 11.8 2.8 C13.8 2.8 15.3 3.9 15.9 5.6", 2.3);
+            a.fill("R 4.2 10.2 15.6 11.6 3");
+            a.cut("O 12 15 1.6");
+            a.gap("M12 15.4 V17.8", 1.5);
         }
         "scribble" => a.line("M2.8 21 C5 18.8 6.8 18.8 8.4 20.4 C10 22 11.8 22 13.4 20.4 C14.8 19 16.4 19 17.8 20.2", 2.0),
         "chevron" => a.line("M3.6 7.6 L12 16 L20.4 7.6", 3.6),

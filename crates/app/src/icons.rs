@@ -271,6 +271,30 @@ pub fn tool_text(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "tool-text", c);
 }
 
+/// On a whiteboard: an arrow that takes hold of things, and a rubber.
+pub fn tool_hand(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "tool-hand", c);
+}
+
+pub fn tool_rubber(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "tool-rubber", c);
+}
+
+/// A board on its stand, something drawn on it.
+pub fn whiteboard(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "whiteboard", c);
+}
+
+/// An arrow turning on (redo).
+pub fn redo(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "redo", c);
+}
+
+/// A padlock that's open.
+pub fn unlock(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "unlock", c);
+}
+
 /// An arrow turning back (undo).
 pub fn undo(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "undo", c);

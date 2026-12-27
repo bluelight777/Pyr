@@ -614,6 +614,29 @@ and which spot of the picture is in the middle, so it's the same place in it wha
 or is shown at, in its tile or full screen. What's drawn on it goes by where the whole picture would be
 (`ShareInk::img`, past the tile's edges), so it lands on the same spot of the sharer's screen.
 
+## Whiteboards (0.17.3)
+
+Everyone in a call has a page the others can look at and draw on (`pyr_engine::whiteboard`; what's said:
+`pyr_proto::whiteboard`; in the app, `whiteboard.rs`, with the pen's toolbar from `draw.rs`).
+
+- **On the way.** What's done to a board goes as something an app says when playing together
+  (`Request::Play`, `Word::Said`, under the name `pyr/whiteboard`): sealed with the call's key, to everyone in
+  the call. A server that has `PLAY_FEATURE` passes it on as it does a game's, so none needs updating, and an
+  older Pyr knows no app of that name and leaves it. The engine keeps under the server's limit for those
+  (a line being drawn first, then the rest, pictures' parts last).
+- **What's on it.** Things (`Item`): lines (shapes too), words and pictures, each with a place, a size and a
+  stamp (a counter, and who). Of two changes to a thing the later stamp stands, so everyone ends up with the
+  same whatever order they came in. Places are parts of the page, which is 16:9 everywhere.
+- **Whose counts.** The owner's. They say every few seconds, and to whoever comes, what's on it in short
+  (`Op::State`); a Pyr that has something else asks for all of it, and for pictures it's missing. What the owner
+  says about the paper and who may draw is taken from them alone, and while it's locked they take nobody else's
+  changes. Nobody's shown anything from someone they've blocked.
+- **Pictures** are made small before they go (1280 across and 256 KB at most: `images::small_still`), named by
+  their hash, checked against it when they've come, and read off the window's thread.
+- **How long.** Leaving the call clears mine, and someone gone takes theirs. A lost connection that comes back
+  to the same call keeps it.
+- **Back and forth** is each person's own: steps (`Do::Step` begins one) of how things were before.
+
 ## Drawing on a screen share (0.16.22)
 
 People watching a screen share draw on it (`pyr_engine::ink`; in the app, `draw.rs`). A line is

@@ -25,18 +25,18 @@ use crate::app::{Act, PyrApp};
 use crate::{icons, theme};
 
 /// The toolbar: how wide each thing on it is, what's between two groups of them, and at its ends.
-const TOOL: f32 = 30.0;
-const SWATCH: f32 = 26.0;
-const MIX: f32 = 30.0;
-const SIZES: f32 = 100.0;
-const BUTTON: f32 = 28.0;
-const GAP: f32 = 17.0;
-const ENDS: f32 = 12.0;
-const ROW: f32 = 44.0;
+pub(crate) const TOOL: f32 = 30.0;
+pub(crate) const SWATCH: f32 = 26.0;
+pub(crate) const MIX: f32 = 30.0;
+pub(crate) const SIZES: f32 = 100.0;
+pub(crate) const BUTTON: f32 = 28.0;
+pub(crate) const GAP: f32 = 17.0;
+pub(crate) const ENDS: f32 = 12.0;
+pub(crate) const ROW: f32 = 44.0;
 /// Which colour's picked when it's my own, past Pyr's.
 const OWN: u8 = ink::COLORS.len() as u8;
 /// Colours to start one's own from.
-const QUICK: [[u8; 3]; 8] = [[255, 255, 255], [16, 16, 20], [255, 122, 26], [255, 120, 200], [20, 184, 166], [52, 98, 255], [150, 90, 50], [150, 150, 160]];
+pub(crate) const QUICK: [[u8; 3]; 8] = [[255, 255, 255], [16, 16, 20], [255, 122, 26], [255, 120, 200], [20, 184, 166], [52, 98, 255], [150, 90, 50], [150, 150, 160]];
 /// How long a drawer's name stays by what they drew, after the pen's up.
 const NAME_STAYS: f32 = 1.2;
 /// How long I'm shown waiting for an answer, after asking to draw (their card lasts as long).
@@ -46,7 +46,7 @@ pub(crate) fn pen_color(i: u8) -> Color32 {
     color(ink::COLORS[(i as usize).min(ink::COLORS.len() - 1)].0)
 }
 
-fn color([r, g, b]: [u8; 3]) -> Color32 {
+pub(crate) fn color([r, g, b]: [u8; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
@@ -64,13 +64,18 @@ pub(crate) enum Tool {
     Box,
     Ring,
     Text,
+    /// On a whiteboard: take hold of things, and rub them out.
+    Hand,
+    Rubber,
 }
 
 impl Tool {
     const ALL: [Tool; 6] = [Tool::Pen, Tool::Line, Tool::Arrow, Tool::Box, Tool::Ring, Tool::Text];
+    /// On a whiteboard.
+    pub(crate) const BOARD: [Tool; 8] = [Tool::Pen, Tool::Line, Tool::Arrow, Tool::Box, Tool::Ring, Tool::Text, Tool::Hand, Tool::Rubber];
 
-    fn of(i: u8) -> Tool {
-        Self::ALL.get(i as usize).copied().unwrap_or(Tool::Pen)
+    pub(crate) fn of(i: u8, all: &[Tool]) -> Tool {
+        all.get(i as usize).copied().unwrap_or(Tool::Pen)
     }
 
     fn name(self) -> &'static str {
@@ -81,6 +86,8 @@ impl Tool {
             Tool::Box => "Box (4)\nShift makes it square",
             Tool::Ring => "Circle (5)\nShift makes it round",
             Tool::Text => "Text (6)\nClick on the picture and type",
+            Tool::Hand => "Move (7)\nDrag a corner to make it bigger, Delete to take it off",
+            Tool::Rubber => "Eraser (8)",
         }
     }
 
@@ -92,16 +99,18 @@ impl Tool {
             Tool::Box => icons::tool_box,
             Tool::Ring => icons::tool_ring,
             Tool::Text => icons::tool_text,
+            Tool::Hand => icons::tool_hand,
+            Tool::Rubber => icons::tool_rubber,
         }
     }
 
-    fn shape(self) -> Option<ink::Shape> {
+    pub(crate) fn shape(self) -> Option<ink::Shape> {
         match self {
             Tool::Line => Some(ink::Shape::Line),
             Tool::Arrow => Some(ink::Shape::Arrow),
             Tool::Box => Some(ink::Shape::Box),
             Tool::Ring => Some(ink::Shape::Ring),
-            Tool::Pen | Tool::Text => None,
+            Tool::Pen | Tool::Text | Tool::Hand | Tool::Rubber => None,
         }
     }
 }
@@ -129,10 +138,10 @@ struct Writing {
 
 /// Something in hand's sent again this often though nothing's changed: a line nobody hears of is taken for
 /// left.
-const STILL_HERE: f32 = 2.0;
+pub(crate) const STILL_HERE: f32 = 2.0;
 
 /// A colour from its hue, saturation and brightness (each 0 to 1), and back.
-fn from_hsv([h, s, v]: [f32; 3]) -> [u8; 3] {
+pub(crate) fn from_hsv([h, s, v]: [f32; 3]) -> [u8; 3] {
     let h = h.rem_euclid(1.0) * 6.0;
     [5.0f32, 3.0, 1.0].map(|n| {
         let k = (n + h) % 6.0;
@@ -140,7 +149,7 @@ fn from_hsv([h, s, v]: [f32; 3]) -> [u8; 3] {
     })
 }
 
-fn to_hsv(c: [u8; 3]) -> [f32; 3] {
+pub(crate) fn to_hsv(c: [u8; 3]) -> [f32; 3] {
     let [r, g, b] = c.map(|c| c as f32 / 255.0);
     let (v, low) = (r.max(g).max(b), r.min(g).min(b));
     let d = v - low;
@@ -183,14 +192,14 @@ fn waiting(on: VideoKey, asked: Option<(VideoKey, Instant)>, no: Option<(Session
 }
 
 /// Where a point on the picture is, `img` being where the picture is shown.
-fn spot(img: Rect, at: Pos2) -> (f32, f32) {
+pub(crate) fn spot(img: Rect, at: Pos2) -> (f32, f32) {
     let v = at - img.min;
     ((v.x / img.width().max(1.0)).clamp(0.0, 1.0), (v.y / img.height().max(1.0)).clamp(0.0, 1.0))
 }
 
 /// Where a line needs a dot to be round: its ends, and where it turns sharply (a line's corners
 /// are cut flat otherwise).
-fn round_at(p: &[Pos2]) -> Vec<Pos2> {
+pub(crate) fn round_at(p: &[Pos2]) -> Vec<Pos2> {
     let mut out = Vec::new();
     out.extend(p.first().copied());
     for w in p.windows(3) {
@@ -232,7 +241,7 @@ impl PathCache {
 
 /// A line cut where it turns back on itself (egui draws a spike there otherwise): each piece on to where the
 /// next starts.
-fn pieces(p: &[Pos2]) -> Vec<&[Pos2]> {
+pub(crate) fn pieces(p: &[Pos2]) -> Vec<&[Pos2]> {
     let (mut out, mut from) = (Vec::new(), 0);
     for i in 1..p.len().saturating_sub(1) {
         if (p[i] - p[i - 1]).normalized().dot((p[i + 1] - p[i]).normalized()) < 0.3 {
@@ -262,7 +271,7 @@ fn paint_lines(p: &Painter, lines: &[(Vec<Pos2>, f32, f32)], rgb: [u8; 3]) {
 }
 
 /// The letters words on a share are in (the same as on the sharer's own screen: `ink_text`).
-fn letters(px: f32) -> egui::FontId {
+pub(crate) fn letters(px: f32) -> egui::FontId {
     theme::display_font("archivo-black", px)
 }
 
@@ -277,16 +286,29 @@ fn paint_words(p: &Painter, text: &str, at: Pos2, px: f32, rgb: [u8; 3], k: f32)
     p.galley_with_override_text_color(at, g, color(rgb).gamma_multiply(k));
 }
 
+/// Somebody's name by what they're drawing at `at`, inside `shows`.
+pub(crate) fn name_by(p: &Painter, shows: Rect, at: Pos2, name: String, c: Color32) {
+    let g = p.layout_no_wrap(name, theme::bold_font(12.0), Color32::WHITE);
+    let r = Rect::from_min_size(at + vec2(12.0, -30.0), g.size() + vec2(14.0, 6.0));
+    let r = r.translate(vec2((shows.right() - 6.0 - r.right()).min(0.0), (shows.top() + 6.0 - r.top()).max(0.0)));
+    p.rect_filled(r, crate::theme::r(6), Color32::from_black_alpha(170));
+    p.rect_stroke(r, crate::theme::r(6), Stroke::new(1.5f32, c), StrokeKind::Inside);
+    p.galley(r.min + vec2(7.0, 3.0), g, Color32::WHITE);
+}
+
 /// Something on the toolbar.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Item {
+pub(crate) enum Item {
     Tool(Tool),
     /// The tool in hand, on a tile too small for all of them: a click takes the next.
     Next,
     Color(u8),
     Mix,
     Size,
+    /// A picture put on it (a whiteboard's).
+    Picture,
     Undo,
+    Redo,
     Clear,
     Stop,
 }
@@ -309,7 +331,7 @@ fn rows(area: Rect) -> Vec<Vec<Vec<(Item, f32)>>> {
     }
 }
 
-fn wide(row: &[Vec<(Item, f32)>]) -> f32 {
+pub(crate) fn wide(row: &[Vec<(Item, f32)>]) -> f32 {
     ENDS * 2.0 + GAP * row.len().saturating_sub(1) as f32 + row.iter().flatten().map(|i| i.1).sum::<f32>()
 }
 
@@ -332,8 +354,7 @@ fn too_small(area: Rect) -> bool {
 }
 
 /// Where everything on the toolbar at `r` is, and the lines between its groups.
-fn laid_out(area: Rect, r: Rect) -> (Vec<(Item, Rect)>, Vec<Pos2>) {
-    let rows = rows(area);
+pub(crate) fn laid_out(rows: &[Vec<Vec<(Item, f32)>>], r: Rect) -> (Vec<(Item, Rect)>, Vec<Pos2>) {
     let high = (r.height() - if rows.len() > 1 { 8.0 } else { 0.0 }) / rows.len() as f32;
     let (mut items, mut lines) = (Vec::new(), Vec::new());
     for (n, row) in rows.iter().enumerate() {
@@ -357,30 +378,45 @@ fn laid_out(area: Rect, r: Rect) -> (Vec<(Item, Rect)>, Vec<Pos2>) {
 
 /// What was picked on the toolbar.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Pick {
+pub(crate) enum Pick {
     Tool(Tool),
     Color(u8),
     /// My own colour, and whether it's settled on (not while it's still being pulled about).
     Mix([f32; 3], bool),
     Size(u8, bool),
+    Picture,
     Undo,
+    Redo,
     Clear,
     /// The pen put down.
     Stop,
 }
 
-/// The toolbar: what the pen makes, its colour and size, taking back, and an end to it. `own`: my own
-/// colour; `high`: how high the picture is. What was picked.
-#[allow(clippy::too_many_arguments)]
-fn toolbar(ui: &mut egui::Ui, area: Rect, full: bool, tool: Tool, picked_color: u8, nib: Nib, own: [f32; 3], high: f32, id: egui::Id) -> Option<Pick> {
-    let r = bar_rect(area, full);
+/// How a toolbar's things are now.
+pub(crate) struct Bar<'a> {
+    pub tool: Tool,
+    /// The colours on it, and what each is called; which one's picked (past them: my own).
+    pub colors: &'a [([u8; 3], &'a str)],
+    pub picked: u8,
+    pub nib: Nib,
+    /// My own colour.
+    pub own: [f32; 3],
+    /// How high the picture is.
+    pub high: f32,
+}
+
+/// The toolbar at `r`, its things in `rows`: what the pen makes, its colour and size, taking back, and an end to
+/// it. What was picked.
+pub(crate) fn toolbar(ui: &mut egui::Ui, r: Rect, rows: &[Vec<Vec<(Item, f32)>>], bar: Bar, id: egui::Id) -> Option<Pick> {
+    let Bar { tool, colors, picked: picked_color, nib, own, high } = bar;
+    let past = colors.len() as u8;
     let p = ui.painter().clone();
     let round = crate::theme::r(22);
     p.rect_filled(r, round, Color32::from_black_alpha(215));
     p.rect_stroke(r, round, Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
     // (The box takes the pointer: no drawing under the toolbar.)
     ui.interact(r, id.with("bar"), Sense::click_and_drag());
-    let (items, lines) = laid_out(area, r);
+    let (items, lines) = laid_out(rows, r);
     for at in lines {
         p.line_segment([at - vec2(0.0, 11.0), at + vec2(0.0, 11.0)], Stroke::new(1.0f32, Color32::from_white_alpha(40)));
     }
@@ -405,6 +441,10 @@ fn toolbar(ui: &mut egui::Ui, area: Rect, full: bool, tool: Tool, picked_color: 
                 p.circle_stroke(c, 11.0, Stroke::new(1.0f32, Color32::from_white_alpha(130)));
             }
             p.circle_filled(c, if on { 9.0 } else { 8.0 }, fill);
+            if fill.r().max(fill.g()).max(fill.b()) < 70 {
+                // (Black: the toolbar's as dark.)
+                p.circle_stroke(c, if on { 8.5 } else { 7.5 }, Stroke::new(1.0f32, Color32::from_white_alpha(150)));
+            }
         };
         let clicked = resp.clicked();
         match item {
@@ -420,13 +460,13 @@ fn toolbar(ui: &mut egui::Ui, area: Rect, full: bool, tool: Tool, picked_color: 
                 resp.on_hover_text(format!("{}\nClick for the next", tool.name()));
             }
             Item::Color(i) => {
-                swatch(i == picked_color, pen_color(i));
+                swatch(i == picked_color, color(colors[i as usize].0));
                 picked = clicked.then_some(Pick::Color(i)).or(picked);
-                resp.on_hover_text(ink::COLORS[i as usize].1);
+                resp.on_hover_text(colors[i as usize].1);
             }
             Item::Mix => {
                 // (Every hue round my own colour.)
-                let on = picked_color >= OWN;
+                let on = picked_color >= past;
                 if on {
                     p.circle_stroke(c, 13.0, Stroke::new(2.0f32, Color32::WHITE));
                 }
@@ -446,7 +486,7 @@ fn toolbar(ui: &mut egui::Ui, area: Rect, full: bool, tool: Tool, picked_color: 
                 p.add(Shape::mesh(ring));
                 p.circle_filled(c, 5.5, color(from_hsv(own)));
                 if clicked && !on {
-                    picked = Some(Pick::Color(OWN));
+                    picked = Some(Pick::Color(past));
                 }
                 let resp = resp.on_hover_text("Any color");
                 let popup = egui::Popup::from_toggle_button_response(&resp)
@@ -460,7 +500,8 @@ fn toolbar(ui: &mut egui::Ui, area: Rect, full: bool, tool: Tool, picked_color: 
             }
             Item::Size => {
                 // (A line that thickens, in the colour it draws in; the knob where it's as thick as mine.)
-                let (l, r) = (b.left() + 6.0, b.right() - 9.0);
+                let (top, l, r) = (r.top(), b.left() + 6.0, b.right() - 9.0);
+                let ink_now = if nib.rgb.iter().all(|c| *c < 70) { Color32::from_rgb(0x8c, 0x86, 0x94) } else { ink_now };
                 p.circle_filled(pos2(l, c.y), 1.5, ink_now);
                 p.circle_filled(pos2(r, c.y), 7.0, ink_now);
                 p.add(Shape::convex_polygon(vec![pos2(l, c.y - 1.5), pos2(r, c.y - 7.0), pos2(r, c.y + 7.0), pos2(l, c.y + 1.5)], ink_now, Stroke::NONE));
@@ -476,7 +517,7 @@ fn toolbar(ui: &mut egui::Ui, area: Rect, full: bool, tool: Tool, picked_color: 
                 if held {
                     // (As thick as it'll be on the picture, over the knob.)
                     let half = (ink::thick(size) * high / 2.0).max(0.9);
-                    let at = pos2(k.x, area.bottom().min(bar_rect(area, full).top()) - half - 12.0);
+                    let at = pos2(k.x, top - half - 12.0);
                     p.circle_filled(at, half + 2.0, color(ink::edge_color(nib.rgb)));
                     p.circle_filled(at, half, ink_now);
                 }
@@ -486,6 +527,16 @@ fn toolbar(ui: &mut egui::Ui, area: Rect, full: bool, tool: Tool, picked_color: 
                 icon(icons::undo, false, 16.0);
                 picked = clicked.then_some(Pick::Undo).or(picked);
                 resp.on_hover_text("Undo (Ctrl+Z)");
+            }
+            Item::Redo => {
+                icon(icons::redo, false, 16.0);
+                picked = clicked.then_some(Pick::Redo).or(picked);
+                resp.on_hover_text("Redo (Ctrl+Y)");
+            }
+            Item::Picture => {
+                icon(icons::image, false, 17.0);
+                picked = clicked.then_some(Pick::Picture).or(picked);
+                resp.on_hover_text("Add a picture (9)\nOr paste one, or drop it on the board");
             }
             Item::Clear => {
                 icon(icons::trash, false, 15.0);
@@ -574,6 +625,39 @@ fn mixer(ui: &mut egui::Ui, [h, s, v]: [f32; 3]) -> Option<([f32; 3], bool)> {
         }
     }
     out
+}
+
+/// Words being typed at `at`, `px` pixels an em: a box with nothing to see of it but where I am in it (the words are
+/// painted as everyone sees them). `begun`: it had the keys before. True once they go to something else.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn type_at(ui: &mut egui::Ui, ctx: &egui::Context, text: &mut String, at: Pos2, px: f32, rgb: [u8; 3], clip: Rect, id: egui::Id, begun: bool) -> bool {
+    let (wide, high) = ink_text::size(text, px);
+    let room = Rect::from_min_size(at, vec2(wide + px, high));
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room));
+    inside.set_clip_rect(clip.intersect(ui.clip_rect()));
+    inside.visuals_mut().text_cursor.stroke = Stroke::new((px * 0.06).clamp(2.0, 4.0), color(rgb));
+    let mut unseen = |ui: &egui::Ui, t: &dyn egui::TextBuffer, _: f32| ui.fonts_mut(|f| f.layout_no_wrap(t.as_str().to_string(), letters(px), Color32::TRANSPARENT));
+    let resp = inside.add(
+        egui::TextEdit::multiline(text)
+            .id(id)
+            .frame(false)
+            .margin(egui::Margin::ZERO)
+            .desired_width(wide + px)
+            .desired_rows(1)
+            .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
+            .layouter(&mut unseen),
+    );
+    if resp.changed() {
+        *text = pyr_proto::draw::words(&ink_text::writable(text));
+    }
+    if text.is_empty() {
+        ui.painter().text(at + vec2(px * 0.12, 0.0), egui::Align2::LEFT_TOP, "Type", letters(px), color(rgb).gamma_multiply(0.35));
+    }
+    let elsewhere = begun && ctx.memory(|m| m.focused()).is_some_and(|f| f != id);
+    if !elsewhere {
+        resp.request_focus();
+    }
+    elsewhere
 }
 
 /// How a button on the picture looks: the pen in hand, not mine to draw with yet, waiting for an
@@ -730,7 +814,7 @@ impl PyrApp {
             nib.rgb = from_hsv(own);
         }
         nib.size = self.ui.hand.size.unwrap_or(nib.size);
-        let tool = Tool::of(set.pen_tool);
+        let tool = Tool::of(set.pen_tool, &Tool::ALL);
         let on = i.key.session;
         // The picture takes the pointer: pressed on it, it draws. (With the colours open, a press only closes
         // those.)
@@ -802,7 +886,7 @@ impl PyrApp {
         if self.ui.pen_down == Some(i.key) {
             return true;
         }
-        let mut pick = toolbar(ui, i.area, i.full, tool, set.pen_color, nib, own, i.img.height(), id);
+        let mut pick = toolbar(ui, bar_rect(i.area, i.full), &rows(i.area), Bar { tool, colors: &ink::COLORS, picked: set.pen_color, nib, own, high: i.img.height() }, id);
         // (By the keyboard too, unless something's being typed.)
         if pick.is_none() && !ctx.wants_keyboard_input() {
             const NUMBERS: [Key; 6] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
@@ -847,7 +931,7 @@ impl PyrApp {
                 acts.push(Act::DrawUndo { on, all: true });
             }
             Some(Pick::Stop) => self.ui.pen = None,
-            None => {}
+            Some(Pick::Picture | Pick::Redo) | None => {}
         }
         if let Some(s) = new {
             acts.push(Act::Settings(s));
@@ -862,36 +946,9 @@ impl PyrApp {
         let enter = ctx.input_mut(|x| !x.modifiers.shift && x.consume_key(Modifiers::NONE, Key::Enter));
         let px = ink::letters(ink::thick(nib.size)) * i.img.height();
         let at = i.img.min + vec2(w.at.0, w.at.1) * i.img.size();
-        let (wide, high) = ink_text::size(&w.text, px);
-        let room = Rect::from_min_size(at, vec2(wide + px, high));
-        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room));
-        inside.set_clip_rect(i.img.intersect(i.area).intersect(ui.clip_rect()));
-        inside.visuals_mut().text_cursor.stroke = Stroke::new((px * 0.06).clamp(2.0, 4.0), color(nib.rgb));
-        let mut unseen = |ui: &egui::Ui, t: &dyn egui::TextBuffer, _: f32| {
-            ui.fonts_mut(|f| f.layout_no_wrap(t.as_str().to_string(), letters(px), Color32::TRANSPARENT))
-        };
-        let box_id = id.with("words");
-        let resp = inside.add(
-            egui::TextEdit::multiline(&mut w.text)
-                .id(box_id)
-                .frame(false)
-                .margin(egui::Margin::ZERO)
-                .desired_width(wide + px)
-                .desired_rows(1)
-                .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
-                .layouter(&mut unseen),
-        );
-        if resp.changed() {
-            w.text = pyr_proto::draw::words(&ink_text::writable(&w.text));
-        }
-        if w.text.is_empty() {
-            ui.painter().text(at + vec2(px * 0.12, 0.0), egui::Align2::LEFT_TOP, "Type", letters(px), Color32::from_white_alpha(90));
-        }
+        let clip = i.img.intersect(i.area);
         // (Typed somewhere else, the chat say: done here. Clicked on the toolbar: still typing.)
-        let elsewhere = w.sent.is_some() && ctx.memory(|m| m.focused()).is_some_and(|f| f != box_id);
-        if !elsewhere {
-            resp.request_focus();
-        }
+        let elsewhere = type_at(ui, ctx, &mut w.text, at, px, nib.rgb, clip, id.with("words"), w.sent.is_some());
         let same = w.sent.as_ref().is_some_and(|(t, n, at)| (t, *n) == (&w.text, nib) && at.elapsed().as_secs_f32() < STILL_HERE);
         if !same {
             let had = w.sent.as_ref().is_some_and(|s| !s.0.is_empty());
@@ -962,12 +1019,7 @@ impl PyrApp {
                 continue;
             }
             let Some(name) = server.and_then(|s| s.voice.get(&from).map(|v| s.member_name(&v.user_id))) else { continue };
-            let g = p.layout_no_wrap(name, theme::bold_font(12.0), Color32::WHITE);
-            let r = Rect::from_min_size(at + vec2(12.0, -30.0), g.size() + vec2(14.0, 6.0));
-            let r = r.translate(vec2((shows.right() - 6.0 - r.right()).min(0.0), (shows.top() + 6.0 - r.top()).max(0.0)));
-            p.rect_filled(r, crate::theme::r(6), Color32::from_black_alpha(170));
-            p.rect_stroke(r, crate::theme::r(6), Stroke::new(1.5f32, c), StrokeKind::Inside);
-            p.galley(r.min + vec2(7.0, 3.0), g, Color32::WHITE);
+            name_by(&p, shows, at, name, c);
         }
         if thinning {
             ctx.request_repaint();
@@ -1014,7 +1066,7 @@ mod tests {
             let buttons = Rect::from_min_max(area.right_bottom() + vec2(-84.0, -44.0), area.right_bottom() + vec2(-10.0, -10.0));
             assert!(!bar.intersects(name) && !bar.intersects(buttons), "{w}x{h}: {bar:?} on {name:?} or {buttons:?}");
             // (Everything on it fits: the boxes laid out from the left.)
-            let (items, _) = laid_out(area, bar);
+            let (items, _) = laid_out(&rows(area), bar);
             for (n, (item, r)) in items.iter().enumerate() {
                 assert!(bar.contains_rect(*r), "{w}x{h}: {item:?} at {r:?} on {bar:?}");
                 assert!(items[..n].iter().all(|(_, o)| !o.shrink(0.1).intersects(*r)), "{w}x{h}: {item:?} on another");
