@@ -2932,18 +2932,41 @@ pub(crate) fn draw_passed_on(st: &AppState, call: &pyr_engine::state::CallView) 
     st.server(&call.server_key).is_some_and(|s| s.has(pyr_proto::control::SCREEN_DRAW_FEATURE))
 }
 
-/// The share button's menu while I'm sharing (right-click it): my stream's sound, and who may
-/// draw on my screen (0.16.22).
+/// The share button's menu while I'm sharing (right-click it): my stream's sound, who may draw on
+/// my screen (0.16.22), and the end of it (0.17.3).
 pub(crate) fn share_menu(share: &egui::Response, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
-    if !call.screen_on || !(call.stream_audio_on || draw_passed_on(st, call)) {
-        return;
+    if call.screen_on {
+        share.context_menu(|ui| share_menu_items(ui, st, call, acts));
     }
-    share.context_menu(|ui| share_menu_items(ui, st, call, acts));
 }
 
-/// What's in it (my own share's picture has it too).
+/// "Stop sharing": in every menu that's about me, while I share my screen (0.17.3; Blue, of gorpnostic: "when he right clicks on himself, he cannot unshare his screen"). True when it was
+/// chosen.
+pub(crate) fn stop_sharing(ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) -> bool {
+    let chosen = sharing(st) && crate::menu::item(ui, crate::icons::stop, "Stop sharing").clicked();
+    if chosen {
+        acts.push(Act::StopScreen);
+        ui.close();
+    }
+    chosen
+}
+
+/// Whether my screen's shared from here.
+pub(crate) fn sharing(st: &AppState) -> bool {
+    st.call.as_ref().is_some_and(|c| c.screen_on)
+}
+
+/// What's in the share button's menu (my own share's picture has it too): what goes for the share, and last its end.
 pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
     crate::menu::style(ui);
+    share_options(ui, st, call, acts);
+    if call.stream_audio_on || draw_passed_on(st, call) {
+        ui.separator();
+    }
+    stop_sharing(ui, st, acts);
+}
+
+fn share_options(ui: &mut egui::Ui, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
     if call.stream_audio_on && crate::menu::check_item(ui, crate::icons::speaker_off, call.stream_muted, "Mute my stream's sound", false).clicked() {
         acts.push(Act::StreamMuted(!call.stream_muted));
         ui.close();
@@ -3480,6 +3503,10 @@ impl PyrApp {
         let me = uid == st.my_uid;
         let name = s.member_name(uid);
         let mut chose = false;
+        if me && sharing(st) {
+            chose |= stop_sharing(ui, st, acts);
+            ui.separator();
+        }
         let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(uid);
         if can_dm && crate::menu::item(ui, crate::icons::chat, "Message").clicked() {
             acts.push(Act::OpenDm { key: s.key.clone(), uid: uid.to_string() });
@@ -4814,6 +4841,10 @@ impl PyrApp {
                     // (Open till it's clicked outside of, as the voice channels' is: there's a volume in it to drag.)
                     egui::Popup::context_menu(&resp.on_hover_text(hover)).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         crate::menu::style(ui);
+                        if me && sharing(st) {
+                            stop_sharing(ui, st, acts);
+                            ui.separator();
+                        }
                         if can_dm && crate::menu::item(ui, crate::icons::chat, "Message").clicked() {
                             acts.push(Act::OpenDm { key: key.clone(), uid: uid.clone() });
                             ui.close();
@@ -5323,6 +5354,78 @@ mod tests {
                 Some(y) => assert!((live || name + 6.0 + marks > row_w - 88.0) && ((r.name_y + y) / 2.0 - r.h / 2.0).abs() <= 1.0 && y - r.name_y >= 17.0, "{r:?}"),
             }
         }
+    }
+
+    /// (Dec 27) Blue, of gorpnostic, who was sharing: "when he right clicks on himself, he cannot unshare his screen. when he right clicks on his name in the Tavern, same thing". It's there
+    /// while I share, a click on it ends the share and nothing else, and it isn't there otherwise.
+    #[test]
+    fn stop_sharing_is_there_while_i_share() {
+        use super::{Act, AppState, stop_sharing, theme};
+        use eframe::egui::{self, Event, PointerButton, Rect, pos2, vec2};
+        let call = |screen_on| pyr_engine::state::CallView {
+            server_key: "k".into(),
+            channel_id: 1,
+            session: 1,
+            muted: false,
+            deafened: false,
+            camera_on: true,
+            screen_on,
+            stream_audio_on: false,
+            stream_muted: false,
+            transmitting: false,
+            speaking: Default::default(),
+            watching: Default::default(),
+            call_code: String::new(),
+            e2ee_ready: true,
+            stats: Default::default(),
+            audio_error: None,
+            video_error: None,
+            joined_at: std::time::Instant::now(),
+            sounds: Vec::new(),
+        };
+        for (call, there) in [(None, false), (Some(call(false)), false), (Some(call(true)), true)] {
+            let st = AppState { call, ..Default::default() };
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut acts = Vec::new();
+            let mut frame = |events: Vec<Event>| {
+                let mut row = Rect::NOTHING;
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))), events, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        crate::menu::style(ui);
+                        row = ui.scope(|ui| stop_sharing(ui, &st, &mut acts)).response.rect;
+                    });
+                });
+                row
+            };
+            let row = frame(vec![]);
+            assert_eq!(row.height() > 20.0, there, "{row:?}");
+            let button = |pressed| Event::PointerButton { pos: row.center(), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+            for e in [Event::PointerMoved(row.center()), button(true), button(false)] {
+                frame(vec![e]);
+            }
+            assert_eq!(acts.len(), there as usize);
+            assert!(acts.iter().all(|a| matches!(a, Act::StopScreen)));
+        }
+    }
+
+    /// And every menu that's about me has it: my name in a voice channel and over what I wrote (`person_options` is both), my name in the member list, my tile and my share's in the call, and the
+    /// share button's.
+    #[test]
+    fn every_menu_of_mine_can_end_my_share() {
+        let (app, stage) = (include_str!("app.rs"), include_str!("stage.rs"));
+        for (file, from, to) in [
+            (app, "pub(crate) fn person_options(", "if !me {"),
+            (app, "pub(crate) fn share_menu_items(", "\n}\n"),
+            (app, "(Open till it's clicked outside of, as the voice channels' is", "make_sure_menu"),
+            (stage, "(Ticking your own Mute or Deafen leaves the menu open, like Discord.)", "Act::StreamVolume"),
+        ] {
+            let menu = &file[file.find(from).unwrap_or_else(|| panic!("no more {from}"))..];
+            let menu = &menu[..menu.find(to).unwrap_or_else(|| panic!("no more {to}"))];
+            assert!(menu.contains("stop_sharing(ui, st, acts)"), "{from}");
+        }
+        let mine = &app[app.find("pub(crate) fn voice_person_menu(").unwrap()..];
+        assert!(mine[..mine.find("\n    }\n").unwrap()].contains("self.person_options("), "my name in a voice channel");
     }
 
     #[test]

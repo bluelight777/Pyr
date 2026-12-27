@@ -804,6 +804,11 @@ impl PyrApp {
                 }
                 ui.separator();
             }
+            // (0.17.3: on my own tile and on my share's.)
+            if is_me && crate::app::sharing(st) {
+                crate::app::stop_sharing(ui, st, acts);
+                ui.separator();
+            }
             if !is_me {
                 // Mute this person (or just their stream's sound) on this PC, like Discord.
                 let (now, label) = if screen { (svol, "Mute stream") } else { (vol, "Mute") };
