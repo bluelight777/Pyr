@@ -168,8 +168,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - **Draw on someone's screen** (0.16.22): watching a share, click the pencil by its full
   screen button to ask its sharer. Once they allow it, draw on the picture: your line lands
   on the same spot of their screen (on Linux since 0.16.23) and everyone watching sees it.
-  Draw freely, or pull a line, an arrow, a box or a circle, or click and type (0.17.3): in any
-  color and size, with undo. It all fades by itself a few
+  Draw freely, or pull a line, an arrow, a box or a circle, or click and type (0.17.3), with undo:
+  its color's a pan in the paint box (the last one is any color), and how thick it draws a drop
+  of ink beside it: click one, or drag along them for anything between. It all fades by itself a few
   seconds after everyone stops. A yes is for that person and that call; the sharer can take
   it back any time (the pencil on their share's picture, or right-click the share button).
   End-to-end encrypted like the call.
@@ -178,8 +179,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   lines, arrows, boxes and circles, type, and put pictures on it: drop them, paste them or pick
   them. Move (7) takes hold of anything: drag it, pull a corner to make it bigger, change its
   color, or Delete it; the eraser (8) rubs things out; Ctrl+Z and Ctrl+Y go back and forth.
-  Everyone sees it as it's drawn. On your own you choose the paper, can clear it, and can lock it
-  so only you draw. Copy it as a picture to keep it: leaving the call clears your board.
+  Everyone sees it as it's drawn. On your own you choose the board (a whiteboard or a blackboard
+  with chalk, dotted or plain), can clear it, and can lock it so only you draw. The pen and the
+  eraser are on its ledge too. Copy it as a picture to keep it: leaving the call clears your board.
   End-to-end encrypted, and no server needs updating for it.
 
 ![Go Live: pick a screen or a window and check the preview](docs/screenshots/go-live.png)

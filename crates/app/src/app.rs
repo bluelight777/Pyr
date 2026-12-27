@@ -1849,6 +1849,7 @@ impl eframe::App for PyrApp {
             a.again();
         }
         self.ui.preview_tex = None;
+        self.ui.board.forget_pictures();
         self.poker.cloth = None;
         self.split.forget_pictures();
         crate::emoji::forget(ctx);

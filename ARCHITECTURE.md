@@ -636,6 +636,16 @@ Everyone in a call has a page the others can look at and draw on (`pyr_engine::w
 - **How long.** Leaving the call clears mine, and someone gone takes theirs. A lost connection that comes back
   to the same call keeps it.
 - **Back and forth** is each person's own: steps (`Do::Step` begins one) of how things were before.
+- **What it's made of** (`board_art.rs`; its pictures by `tools/make-board-art.py`). The page is the opening of a
+  board on the wall: white in a black frame (papers 0 and 1), or a blackboard in a wooden one (2 and 3), the same
+  four papers as before on the wire. `page_in` leaves room for the wider of the two frames, so another board isn't
+  another page. The pictures are made at the size they're shown, off the window's thread (`casino::sharp`), and it's
+  flat paper till they're there; a thumbnail stays flat. On the blackboard a line's chalk: the same line as ever with
+  a grain in it that goes by the place on the board, so what's drawn costs what it did.
+- **The toolbar** is the pen's on shares too. A colour is a square pan in a tin box and a thickness a round drop of ink
+  on a dish, so neither's taken for the other; the dish has the paper's colour, where any ink shows as it will on the
+  board. Each drop's line is twice as thick as the last's (`board_art::STOPS`); pulled along them it's any size there
+  is, and the line itself is shown over it.
 
 ## Drawing on a screen share (0.16.22)
 

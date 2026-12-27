@@ -18,6 +18,7 @@ use pyr_proto::control::{PLAY_FEATURE, SessionId};
 use pyr_proto::whiteboard::{ASPECT, Body, Id, Item, LEAST, MAX_PIC, MOST, PicId};
 
 use crate::app::{Act, PyrApp};
+use crate::board_art::{self, Lies};
 use crate::draw::{self, Bar, Item as Thing, Pick, Tool};
 use crate::stage::Tile;
 use crate::{icons, theme};
@@ -48,8 +49,9 @@ fn dark(paper: u8) -> bool {
     paper % PAPERS >= 2
 }
 
+/// (As the boards are in their pictures: `board_art`.)
 fn paper_color(paper: u8) -> Color32 {
-    if dark(paper) { Color32::from_rgb(0x1b, 0x1d, 0x23) } else { Color32::from_rgb(0xfc, 0xfb, 0xf9) }
+    if dark(paper) { Color32::from_rgb(0x29, 0x2c, 0x30) } else { Color32::from_rgb(0xfb, 0xfa, 0xf9) }
 }
 
 /// A colour as it is on this paper: black on black is white, and white on white black.
@@ -105,6 +107,8 @@ pub(crate) struct BoardUi {
     /// Lines smoothed, kept while they don't change (their points from the page's corner, before they're moved).
     paths: HashMap<(SessionId, Id), (usize, [u32; 2], Vec<Pos2>)>,
     pics: HashMap<PicId, Option<egui::TextureHandle>>,
+    /// The blackboard's grain, in what's drawn on it with chalk.
+    chalk: Option<egui::TextureHandle>,
     /// The frame a big one was last shown in (files dropped then are for it).
     shown: u64,
     v_seen: bool,
@@ -115,6 +119,12 @@ impl BoardUi {
     /// Whose board is open, `me` being who I am in the call.
     pub(crate) fn shows(&self, me: SessionId) -> Option<SessionId> {
         self.open.filter(|o| o.0 == me).map(|o| o.1)
+    }
+
+    /// The graphics card has none of its pictures any more: they're made again.
+    pub(crate) fn forget_pictures(&mut self) {
+        self.pics.clear();
+        self.chalk = None;
     }
 
     pub(crate) fn takes_drops(&self, ctx: &egui::Context) -> bool {
@@ -249,14 +259,14 @@ fn rows(w: f32) -> Vec<Vec<Vec<(Thing, f32)>>> {
     if w >= draw::wide(&one) + 24.0 { vec![one] } else { vec![vec![draws, holds, back], vec![colors, size]] }
 }
 
-/// Where a board's parts are in `area`: its page, and its toolbar.
+/// Where a board's parts are in `area`: its page (with room for its frame round it), and its toolbar.
 fn laid(area: Rect) -> (Rect, Rect, Vec<Vec<Vec<(Thing, f32)>>>) {
     let rows = rows(area.width());
     let w = rows.iter().map(|r| draw::wide(r)).fold(0.0, f32::max);
     let h = if rows.len() > 1 { draw::ROW * 2.0 - 10.0 } else { draw::ROW };
     let bar = Rect::from_center_size(pos2(area.center().x, area.bottom() - 8.0 - h / 2.0), vec2(w, h));
     let space = Rect::from_min_max(area.min + vec2(12.0, 44.0), pos2(area.right() - 12.0, bar.top() - 8.0));
-    (crate::stage::fit(space, vec2(ASPECT, 1.0), false).0, bar, rows)
+    (board_art::page_in(space), bar, rows)
 }
 
 /// Whether there's no room to do anything on it: it's only to look at.
@@ -274,9 +284,11 @@ fn paint_line(p: &Painter, pts: &[Pos2], half: f32, c: Color32) {
     }
 }
 
-/// The paper, and its dots.
-fn paint_paper(p: &Painter, page: Rect, paper: u8) {
-    p.rect_filled(page, 0, paper_color(paper));
+/// The paper, and its dots. (`hung`: on a board on the wall, which is there already.)
+fn paint_paper(p: &Painter, page: Rect, paper: u8, hung: bool) {
+    if !hung {
+        p.rect_filled(page, 0, paper_color(paper));
+    }
     if paper % 2 == 0 && page.width() > 300.0 {
         let c = if dark(paper) { Color32::from_white_alpha(34) } else { Color32::from_black_alpha(52) };
         let (step, r) = (page.width() / 40.0, (page.width() / 1400.0).clamp(0.6, 1.6));
@@ -506,11 +518,11 @@ impl PyrApp {
         None
     }
 
-    /// What's on a board, on its page at `page`; and (`names`) who's drawing on it now.
+    /// What's on a board, on its page at `page`; and (`big`: it's open, on its board on the wall) who's drawing on it now.
     #[allow(clippy::too_many_arguments)]
-    fn paint_board(&mut self, ui: &egui::Ui, ctx: &egui::Context, st: &AppState, whose: SessionId, page: Rect, paper: u8, names: bool) {
+    fn paint_board(&mut self, ui: &egui::Ui, ctx: &egui::Context, st: &AppState, whose: SessionId, page: Rect, paper: u8, big: bool) {
         let p = ui.painter().with_clip_rect(page.intersect(ui.clip_rect()));
-        paint_paper(&p, page, paper);
+        paint_paper(&p, page, paper, big);
         // (The pictures first: reading one asks the engine, which has the boards then.)
         let pics: Vec<PicId> = self.engine.board(whose, |b| b.items().iter().filter_map(|k| if let Body::Picture { pic, .. } = &k.item.body { Some(*pic) } else { None }).collect()).unwrap_or_default();
         let texs: HashMap<PicId, Result<egui::TextureId, f32>> = pics
@@ -519,7 +531,9 @@ impl PyrApp {
             .collect();
         let me = st.call.as_ref().map(|c| c.session);
         let mut by: Vec<(SessionId, Pos2, Color32)> = Vec::new();
-        let paths = &mut self.ui.board.paths;
+        let BoardUi { paths, chalk, .. } = &mut self.ui.board;
+        // (On the blackboard it's chalk; on a small one there'd be nothing to see of its grain.)
+        let grain = (big && dark(paper)).then(|| board_art::grain_in(ctx, chalk));
         self.engine.board(whose, |b| {
             paths.retain(|(o, id), _| *o != whose || b.get(*id).is_some());
             for k in b.items() {
@@ -543,7 +557,10 @@ impl PyrApp {
                         }
                         let off = at_on(page, i.at).to_vec2();
                         let pts: Vec<Pos2> = paths[&(whose, i.id)].2.iter().map(|q| *q + off).collect();
-                        paint_line(&p, &pts, half(*size, i.k, page), tint);
+                        match grain {
+                            Some(g) => board_art::chalk(&p, g, page, &pts, half(*size, i.k, page), tint),
+                            None => paint_line(&p, &pts, half(*size, i.k, page), tint),
+                        }
                     }
                     Body::Words { rgb: c, size, text } => {
                         tint = rgb(on_paper(*c, paper));
@@ -565,7 +582,7 @@ impl PyrApp {
                         }
                     },
                 }
-                if names && Some(i.stamp.by) != me && k.touched.elapsed() < NAME_STAYS {
+                if big && Some(i.stamp.by) != me && k.touched.elapsed() < NAME_STAYS {
                     let at = match &i.body {
                         Body::Line { points, .. } => points.last().map_or(r.right_top(), |q| at_on(page, (i.at.0 + q.0 * i.k, i.at.1 + q.1 * i.k))),
                         _ => r.right_top(),
@@ -625,7 +642,7 @@ impl PyrApp {
             self.copy_board(whose, paper);
         }
         if mine {
-            if top(ui, 4, &icons::palette_mono, false, "Change the paper") {
+            if top(ui, 4, &icons::palette_mono, false, "Change the board") {
                 acts.push(Act::Board(whose, vec![Do::Paper((paper + 1) % PAPERS)]));
             }
             let tip = if open { "Everyone in the call can draw here. Click to keep it to yourself." } else { "Only you can draw here. Click to let everyone." };
@@ -636,24 +653,50 @@ impl PyrApp {
         let p = ui.painter().with_clip_rect(Rect::from_min_max(line.min, pos2(x, line.bottom())).intersect(ui.clip_rect()));
         p.text(line.left_center() + vec2(26.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::bold_font(14.0), theme::TEXT());
 
-        // ---- the page
+        // ---- the board on its wall, and the page on it
+        let wall = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+        board_art::hang(&wall, page, dark(paper), paper_color(paper));
         self.paint_board(ui, ctx, st, whose, page, paper, true);
-        ui.painter().rect_stroke(page, 0, Stroke::new(1.0f32, theme::LINE()), StrokeKind::Outside);
+        // (On an empty one, a word of welcome in the hand it'll be written on with: gone as soon as something's on it.)
+        let empty = ctx.animate_bool_with_time(id.with("empty"), !some && self.ui.board.words.is_none(), 0.25);
+        if empty > 0.0 {
+            let mut p = wall.clone();
+            p.multiply_opacity(empty);
+            let (c, small) = if dark(paper) { (Color32::from_rgb(0xe9, 0xe7, 0xe2), Color32::from_white_alpha(150)) } else { (Color32::from_rgb(0x3b, 0x38, 0x44), Color32::from_black_alpha(140)) };
+            let foot = board_art::written(&p, page, mine, c).unwrap_or(page.center().y);
+            let line = format!("Draw, type, or drop a picture. It's gone when {} the call.", if mine { "you leave".into() } else { format!("{name} leaves") });
+            p.text(pos2(page.center().x, foot + page.height() * 0.035), egui::Align2::CENTER_TOP, line, theme::font((page.width() * 0.016).clamp(12.0, 18.0)), small);
+        }
         if !can {
             (self.ui.board.doing, self.ui.board.words) = Default::default();
             self.ui.board.picked.clear();
+            self.ledge(ui, page, paper, rgb(on_paper(COLORS[0].0, paper)), None, id);
             ui.painter().text(bar.center(), egui::Align2::CENTER_CENTER, format!("Only {name} can draw on this one"), theme::font(13.0), theme::MUTED());
             return asked;
-        }
-        if !some && self.ui.board.words.is_none() {
-            let c = if dark(paper) { Color32::from_white_alpha(110) } else { Color32::from_black_alpha(110) };
-            let p = ui.painter();
-            p.text(page.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, if mine { "This is your whiteboard" } else { "Nothing here yet" }, theme::bold_font(18.0), c);
-            p.text(page.center() + vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, format!("Draw, type, or drop a picture. It's gone when {} the call.", if mine { "you leave".into() } else { format!("{name} leaves") }), theme::font(13.0), c);
         }
         self.board_pictures(ui, ctx, st, whose, page, acts);
         self.board_hand(ui, ctx, st, me, whose, page, paper, id, &rows, bar, acts);
         asked
+    }
+
+    /// What lies on the board's ledge: a pen in the colour I draw in, and an eraser. Picked up with a click (`in_hand`: which
+    /// I have already; none where I can't draw).
+    fn ledge(&self, ui: &egui::Ui, page: Rect, paper: u8, ink: Color32, in_hand: Option<Tool>, id: egui::Id) -> Option<Tool> {
+        let mut taken = None;
+        for (what, tool) in [(Lies::Pen, Tool::Pen), (Lies::Eraser, Tool::Rubber)] {
+            let r = board_art::lies_at(page, dark(paper), what);
+            let mut up = 0.0;
+            if let Some(now) = in_hand {
+                let id = id.with(("ledge", tool as u8));
+                let resp = ui.interact(r.expand2(vec2(4.0, 5.0)), id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                up = ui.ctx().animate_bool_with_time(id, resp.hovered() || now == tool, 0.12) * (r.height() * 0.22).clamp(1.5, 6.0);
+                if resp.on_hover_text(tool.name()).clicked() {
+                    taken = Some(tool);
+                }
+            }
+            board_art::lie(ui.painter(), page, dark(paper), what, ink, up);
+        }
+        taken
     }
 
     /// Pictures dropped or pasted on it, and those made ready since.
@@ -975,8 +1018,10 @@ impl PyrApp {
         }
 
         // ---- the toolbar, and the keys
-        let looks = Bar { tool, colors: &COLORS.map(|(c, n)| (on_paper(c, paper), n)), picked: set.board_color, nib: Nib { rgb: on_paper(nib.rgb, paper), ..nib }, own, high: page.height() };
-        let mut pick = draw::toolbar(ui, bar, rows, looks, id);
+        let ink = on_paper(nib.rgb, paper);
+        let looks = Bar { tool, colors: &COLORS.map(|(c, n)| (on_paper(c, paper), n)), picked: set.board_color, nib: Nib { rgb: ink, ..nib }, own, high: page.height(), paper: Some(paper_color(paper)) };
+        let taken = self.ledge(ui, page, paper, rgb(ink), Some(tool), id);
+        let mut pick = draw::toolbar(ui, bar, rows, looks, id).or(taken.map(Pick::Tool));
         if free && self.ui.board.words.is_none() && pick.is_none() {
             const NUMBERS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
             let (key, delete, all, esc) = ctx.input_mut(|x| {
@@ -1127,6 +1172,12 @@ mod tests {
             assert!(!too_small(area));
             let (page, bar, rows) = laid(area);
             assert!(area.contains_rect(page) && area.contains_rect(bar) && page.top() >= area.top() + 44.0 && page.bottom() < bar.top(), "{w}x{h}: {page:?} {bar:?}");
+            // (Its frame too, whichever board it is, clear of the buttons over it and the toolbar under it.)
+            for dark in [false, true] {
+                let all = board_art::frame(page, dark);
+                assert!(area.contains_rect(all) && all.top() >= area.top() + 43.9 && all.bottom() <= bar.top() - 7.9, "{w}x{h}: {all:?} {bar:?}");
+            }
+            draw::the_paints_fit(&rows, bar);
             assert!((page.aspect_ratio() - ASPECT).abs() < 0.01 && page.height() > 100.0, "{w}x{h}: {page:?}");
             let (items, _) = draw::laid_out(&rows, bar);
             for (n, (i, r)) in items.iter().enumerate() {

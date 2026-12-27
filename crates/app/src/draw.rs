@@ -23,13 +23,15 @@ use pyr_proto::control::{SCREEN_DRAW_FEATURE, SessionId};
 use pyr_proto::media::track;
 
 use crate::app::{Act, PyrApp};
+use crate::board_art::{self, Is};
 use crate::{icons, theme};
 
 /// The toolbar: how wide each thing on it is, what's between two groups of them, and at its ends.
 pub(crate) const TOOL: f32 = 30.0;
 pub(crate) const SWATCH: f32 = 26.0;
-pub(crate) const MIX: f32 = 30.0;
-pub(crate) const SIZES: f32 = 100.0;
+pub(crate) const MIX: f32 = SWATCH;
+/// (The drops of ink, and a little at their dish's ends.)
+pub(crate) const SIZES: f32 = board_art::DROPS_WIDE + 12.0;
 pub(crate) const BUTTON: f32 = 28.0;
 pub(crate) const GAP: f32 = 17.0;
 pub(crate) const ENDS: f32 = 12.0;
@@ -79,7 +81,7 @@ impl Tool {
         all.get(i as usize).copied().unwrap_or(Tool::Pen)
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Tool::Pen => "Pen (1)",
             Tool::Line => "Line (2)\nShift keeps it straight",
@@ -314,6 +316,17 @@ pub(crate) enum Item {
     Stop,
 }
 
+impl Item {
+    fn is_paint(self) -> bool {
+        matches!(self, Item::Color(_) | Item::Mix)
+    }
+}
+
+/// How big the paint box and the drops of ink are, on a toolbar of so many rows.
+fn paints_k(rows: usize) -> f32 {
+    if rows > 1 { 0.92 } else { 1.0 }
+}
+
 /// The toolbar's rows on `area`: one where there's room, two on a narrow tile, and on a small one only the
 /// tool in hand and the colours.
 fn rows(area: Rect) -> Vec<Vec<Vec<(Item, f32)>>> {
@@ -323,10 +336,11 @@ fn rows(area: Rect) -> Vec<Vec<Vec<(Item, f32)>>> {
     let size = vec![(Item::Size, SIZES)];
     let ends = vec![(Item::Undo, BUTTON), (Item::Clear, BUTTON), (Item::Stop, BUTTON)];
     let one = vec![tools.clone(), colors.clone(), size.clone(), ends.clone()];
+    let two = vec![vec![tools, ends], vec![colors.clone(), size]];
     if area.width() >= wide(&one) + 40.0 {
         vec![one]
-    } else if area.height() >= 260.0 && area.width() >= 330.0 {
-        vec![vec![tools, ends], vec![colors, size]]
+    } else if area.height() >= 260.0 && area.width() >= two.iter().map(|r| wide(r)).fold(0.0, f32::max) + 16.0 {
+        two
     } else {
         vec![vec![vec![(Item::Next, TOOL)], colors, vec![(Item::Stop, BUTTON)]]]
     }
@@ -354,10 +368,12 @@ fn too_small(area: Rect) -> bool {
     area.width() < 300.0 || area.height() < 170.0
 }
 
-/// Where everything on the toolbar at `r` is, and the lines between its groups.
+/// Where everything on the toolbar at `r` is, and the lines between its groups (none by the paint box and the dish of
+/// ink: they've edges of their own).
 pub(crate) fn laid_out(rows: &[Vec<Vec<(Item, f32)>>], r: Rect) -> (Vec<(Item, Rect)>, Vec<Pos2>) {
     let high = (r.height() - if rows.len() > 1 { 8.0 } else { 0.0 }) / rows.len() as f32;
     let (mut items, mut lines) = (Vec::new(), Vec::new());
+    let edged = |g: &[(Item, f32)]| g.iter().any(|(i, _)| i.is_paint() || *i == Item::Size);
     for (n, row) in rows.iter().enumerate() {
         let mid = r.center().y + (n as f32 - (rows.len() - 1) as f32 / 2.0) * high;
         // (Two rows: what's between their two groups widens, so both are as wide.)
@@ -365,7 +381,9 @@ pub(crate) fn laid_out(rows: &[Vec<Vec<(Item, f32)>>], r: Rect) -> (Vec<(Item, R
         let mut x = r.left() + ENDS;
         for (g, group) in row.iter().enumerate() {
             if g > 0 {
-                lines.push(pos2(x + gap / 2.0, mid));
+                if !edged(group) && !edged(&row[g - 1]) {
+                    lines.push(pos2(x + gap / 2.0, mid));
+                }
                 x += gap;
             }
             for &(item, w) in group {
@@ -404,12 +422,14 @@ pub(crate) struct Bar<'a> {
     pub own: [f32; 3],
     /// How high the picture is.
     pub high: f32,
+    /// The paper it's drawn on; none on somebody's screen.
+    pub paper: Option<Color32>,
 }
 
 /// The toolbar at `r`, its things in `rows`: what the pen makes, its colour and size, taking back, and an end to
 /// it. What was picked.
 pub(crate) fn toolbar(ui: &mut egui::Ui, r: Rect, rows: &[Vec<Vec<(Item, f32)>>], bar: Bar, id: egui::Id) -> Option<Pick> {
-    let Bar { tool, colors, picked: picked_color, nib, own, high } = bar;
+    let Bar { tool, colors, picked: picked_color, nib, own, high, paper } = bar;
     let past = colors.len() as u8;
     let p = ui.painter().clone();
     let round = crate::theme::r(22);
@@ -422,7 +442,10 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, r: Rect, rows: &[Vec<Vec<(Item, f32)>>]
         p.line_segment([at - vec2(0.0, 11.0), at + vec2(0.0, 11.0)], Stroke::new(1.0f32, Color32::from_white_alpha(40)));
     }
     let mut picked = None;
-    let ink_now = color(nib.rgb);
+    let k = paints_k(rows.len());
+    if let Some(all) = items.iter().filter(|x| x.0.is_paint()).map(|x| x.1).reduce(|a, b| a.union(b)) {
+        board_art::paint_box(&p, all, k);
+    }
     for (n, (item, b)) in items.into_iter().enumerate() {
         let sense = if item == Item::Size { Sense::click_and_drag() } else { Sense::click() };
         let resp = ui.interact(b, id.with(("item", n)), sense).on_hover_cursor(CursorIcon::PointingHand);
@@ -435,18 +458,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, r: Rect, rows: &[Vec<Vec<(Item, f32)>>]
             }
             draw(&p, Rect::from_center_size(c, Vec2::splat(size)), if on || resp.hovered() { Color32::WHITE } else { theme::TEXT().gamma_multiply(0.85) });
         };
-        let swatch = |on: bool, fill: Color32| {
-            if on {
-                p.circle_stroke(c, 12.0, Stroke::new(2.0f32, Color32::WHITE));
-            } else if resp.hovered() {
-                p.circle_stroke(c, 11.0, Stroke::new(1.0f32, Color32::from_white_alpha(130)));
-            }
-            p.circle_filled(c, if on { 9.0 } else { 8.0 }, fill);
-            if fill.r().max(fill.g()).max(fill.b()) < 70 {
-                // (Black: the toolbar's as dark.)
-                p.circle_stroke(c, if on { 8.5 } else { 7.5 }, Stroke::new(1.0f32, Color32::from_white_alpha(150)));
-            }
-        };
+        let is = |on: bool| if on { Is::Picked } else if resp.hovered() { Is::Under } else { Is::There };
         let clicked = resp.clicked();
         match item {
             Item::Tool(t) => {
@@ -461,31 +473,14 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, r: Rect, rows: &[Vec<Vec<(Item, f32)>>]
                 resp.on_hover_text(format!("{}\nClick for the next", tool.name()));
             }
             Item::Color(i) => {
-                swatch(i == picked_color, color(colors[i as usize].0));
+                board_art::pan(&p, c, i as usize, Some(color(colors[i as usize].0)), None, k, is(i == picked_color));
                 picked = clicked.then_some(Pick::Color(i)).or(picked);
                 resp.on_hover_text(colors[i as usize].1);
             }
             Item::Mix => {
-                // (Every hue round my own colour.)
+                // (Every colour in one pan, and mine in the middle of it.)
                 let on = picked_color >= past;
-                if on {
-                    p.circle_stroke(c, 13.0, Stroke::new(2.0f32, Color32::WHITE));
-                }
-                let mut ring = egui::Mesh::default();
-                for i in 0..=36u32 {
-                    let t = i as f32 / 36.0;
-                    let hue = color(from_hsv([t, 0.85, 1.0]));
-                    let to = Vec2::angled(t * std::f32::consts::TAU);
-                    ring.colored_vertex(c + to * 6.5, hue);
-                    ring.colored_vertex(c + to * 10.0, hue);
-                    if i > 0 {
-                        let v = i * 2;
-                        ring.add_triangle(v - 2, v - 1, v);
-                        ring.add_triangle(v - 1, v + 1, v);
-                    }
-                }
-                p.add(Shape::mesh(ring));
-                p.circle_filled(c, 5.5, color(from_hsv(own)));
+                board_art::pan(&p, c, 0, None, on.then(|| color(from_hsv(own))), k, is(on));
                 if clicked && !on {
                     picked = Some(Pick::Color(past));
                 }
@@ -499,31 +494,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, r: Rect, rows: &[Vec<Vec<(Item, f32)>>]
                     picked = Some(Pick::Mix(hsv, settled));
                 }
             }
-            Item::Size => {
-                // (A line that thickens, in the colour it draws in; the knob where it's as thick as mine.)
-                let (top, l, r) = (r.top(), b.left() + 6.0, b.right() - 9.0);
-                let ink_now = if nib.rgb.iter().all(|c| *c < 70) { Color32::from_rgb(0x8c, 0x86, 0x94) } else { ink_now };
-                p.circle_filled(pos2(l, c.y), 1.5, ink_now);
-                p.circle_filled(pos2(r, c.y), 7.0, ink_now);
-                p.add(Shape::convex_polygon(vec![pos2(l, c.y - 1.5), pos2(r, c.y - 7.0), pos2(r, c.y + 7.0), pos2(l, c.y + 1.5)], ink_now, Stroke::NONE));
-                let held = resp.is_pointer_button_down_on();
-                let mut size = nib.size;
-                if let Some(at) = resp.interact_pointer_pos().filter(|_| held || resp.drag_stopped() || clicked) {
-                    size = (((at.x - l) / (r - l)).clamp(0.0, 1.0) * 255.0).round() as u8;
-                    picked = Some(Pick::Size(size, !held));
-                }
-                let k = pos2(egui::lerp(l..=r, size as f32 / 255.0), c.y);
-                p.circle_filled(k, 9.0, Color32::from_black_alpha(120));
-                p.circle_filled(k, 7.5, Color32::WHITE);
-                if held {
-                    // (As thick as it'll be on the picture, over the knob.)
-                    let half = (ink::thick(size) * high / 2.0).max(0.9);
-                    let at = pos2(k.x, top - half - 12.0);
-                    p.circle_filled(at, half + 2.0, color(ink::edge_color(nib.rgb)));
-                    p.circle_filled(at, half, ink_now);
-                }
-                resp.on_hover_text("Size ( [ and ] )");
-            }
+            Item::Size => picked = drops(ui, &p, b, &resp, nib, high, paper, k, id.with("drops")).or(picked),
             Item::Undo => {
                 icon(icons::undo, false, 16.0);
                 picked = clicked.then_some(Pick::Undo).or(picked);
@@ -550,6 +521,67 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, r: Rect, rows: &[Vec<Vec<(Item, f32)>>]
                 resp.on_hover_text("Stop drawing (Esc)");
             }
         }
+    }
+    picked
+}
+
+/// How thick the pen draws: drops of its ink on a dish of the paper's colour, each one's line twice as thick as the last's.
+/// A click on one takes it; pulled along them, it's anything between. Over the one pointed at, the line it draws.
+#[allow(clippy::too_many_arguments)]
+fn drops(ui: &egui::Ui, p: &Painter, b: Rect, resp: &egui::Response, nib: Nib, high: f32, paper: Option<Color32>, k: f32, id: egui::Id) -> Option<Pick> {
+    let ctx = ui.ctx();
+    // (One colour goes over into the next.)
+    let fades = |n: u8, c: Color32| {
+        let to = |i: u8, v: u8| ctx.animate_value_with_time(id.with((n, i)), v as f32, 0.15).round() as u8;
+        Color32::from_rgb(to(0, c.r()), to(1, c.g()), to(2, c.b()))
+    };
+    let ink_now = fades(0, color(nib.rgb));
+    let on = fades(1, paper.unwrap_or_else(|| board_art::dish_for(color(nib.rgb))));
+    let dish = board_art::dish(p, b, k, on);
+    let at = board_art::drops(b, k);
+    let held = resp.is_pointer_button_down_on();
+    let (mut size, mut picked, mut tip) = (nib.size, None, None);
+    let pointer = resp.interact_pointer_pos().filter(|_| held || resp.drag_stopped() || resp.clicked());
+    if let Some(x) = pointer.map(|q| q.x) {
+        // (Pulled, or only pressed: once it's let go of, where it was pressed isn't known any more.)
+        let mut pulled = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        if held {
+            let (now, from) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.press_origin()));
+            pulled = !now && (pulled || from.is_some_and(|f| (f.x - x).abs() > 4.0));
+            ctx.data_mut(|d| d.insert_temp(id, pulled));
+        }
+        size = if pulled { board_art::size_at(&at, b, x) } else { board_art::STOPS[board_art::drop_at(&at, x)] };
+        picked = Some(Pick::Size(size, !held));
+        tip = Some((if pulled { x.clamp(at[0].0, at[4].0) } else { at[board_art::nearest(size)].0 }, size));
+    }
+    let mine = board_art::nearest(size);
+    let under = resp.hover_pos().filter(|_| pointer.is_none()).map(|q| board_art::drop_at(&at, q.x));
+    for (n, (x, wide)) in at.into_iter().enumerate() {
+        // (Mine's as big as it's set to, between two of them too.)
+        let (is, wide) = if n == mine { (Is::Picked, board_art::wide_for(size) * k) } else { (if under == Some(n) { Is::Under } else { Is::There }, wide) };
+        board_art::drop_of(p, pos2(x, b.center().y), n, wide, ink_now, on, k, is);
+    }
+    // The line it draws, over the drop: pointed at, held, or changed by its keys.
+    let now = ui.input(|i| i.time);
+    let (was, since) = ctx.data(|d| d.get_temp::<(u8, f64)>(id.with("was"))).unwrap_or((nib.size, f64::MIN));
+    let since = if was == nib.size { since } else { now };
+    ctx.data_mut(|d| d.insert_temp(id.with("was"), (nib.size, since)));
+    let changed = now - since < 0.9;
+    if changed {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    tip = tip.or_else(|| under.map(|n| (at[n].0, if n == mine { size } else { board_art::STOPS[n] }))).or_else(|| changed.then(|| (at[mine].0, size)));
+    let shown = ctx.animate_bool_with_time(id.with("shown"), tip.is_some(), 0.1);
+    match tip {
+        Some(t) => ctx.data_mut(|d| d.insert_temp(id.with("tip"), t)),
+        None => tip = ctx.data(|d| d.get_temp(id.with("tip"))),
+    }
+    if let Some((x, size)) = tip.filter(|_| shown > 0.0) {
+        let mut p = p.clone();
+        p.multiply_opacity(shown);
+        let half = (ink::thick(size) * high / 2.0).max(0.6);
+        let edge = paper.is_none().then(|| color(ink::edge_color(nib.rgb)));
+        board_art::line_card(&p, pos2(x, dish.top() - 3.0 + (1.0 - shown) * 4.0), ui.clip_rect(), ink_now, half, on, edge, board_art::NAMES[board_art::nearest(size)]);
     }
     picked
 }
@@ -619,8 +651,7 @@ fn mixer(ui: &mut egui::Ui, [h, s, v]: [f32; 3]) -> Option<([f32; 3], bool)> {
     for (i, c) in QUICK.into_iter().enumerate() {
         let b = Rect::from_center_size(pos2(row.left() + step * (i as f32 + 0.5), row.center().y), Vec2::splat(20.0));
         let resp = ui.interact(b, ui.id().with(("quick", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        p.circle_filled(b.center(), if resp.hovered() { 10.0 } else { 9.0 }, color(c));
-        p.circle_stroke(b.center(), if resp.hovered() { 10.0 } else { 9.0 }, Stroke::new(1.0f32, Color32::from_white_alpha(70)));
+        board_art::pan(&p, b.center(), i % 6, Some(color(c)), None, 0.86, if resp.hovered() { Is::Under } else { Is::There });
         if resp.clicked() {
             out = Some((to_hsv(c), true));
         }
@@ -907,7 +938,7 @@ pub(crate) fn share_ink(pens: &mut Pens, engine: &Engine, ui: &mut egui::Ui, ctx
     if pens.down == Some(i.key) {
         return true;
     }
-    let mut pick = toolbar(ui, bar_rect(i.area, i.full), &rows(i.area), Bar { tool, colors: &ink::COLORS, picked: set.pen_color, nib, own, high: i.img.height() }, id);
+    let mut pick = toolbar(ui, bar_rect(i.area, i.full), &rows(i.area), Bar { tool, colors: &ink::COLORS, picked: set.pen_color, nib, own, high: i.img.height(), paper: None }, id);
     // (By the keyboard too, unless something's being typed.)
     if pick.is_none() && !ctx.wants_keyboard_input() {
         const NUMBERS: [Key; 6] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
@@ -1050,6 +1081,24 @@ fn paint_drawings(cache: &mut PathCache, engine: &Engine, ui: &egui::Ui, ctx: &e
     }
 }
 
+/// (The whiteboards' toolbar too.)
+#[cfg(test)]
+pub(crate) fn the_paints_fit(rows: &[Vec<Vec<(Item, f32)>>], bar: Rect) {
+    let (items, k) = (laid_out(rows, bar).0, paints_k(rows.len()));
+    let paint = items.iter().filter(|x| x.0.is_paint()).map(|x| x.1).reduce(|a, b| a.union(b)).unwrap();
+    let drops = items.iter().find(|x| x.0 == Item::Size).map(|x| x.1);
+    let held: Vec<Rect> = [Some(paint), drops].into_iter().flatten().map(|r| board_art::round_it(r, k)).collect();
+    for (n, r) in held.iter().enumerate() {
+        assert!(bar.shrink(1.0).contains_rect(*r), "{r:?} past the ends of {bar:?}");
+        assert!(held[..n].iter().all(|o| o.right() + 5.0 <= r.left()), "{held:?} run together");
+        // (The other things, as big as they're drawn: their ground when they're pointed at.)
+        for (i, b) in items.iter().filter(|x| !x.0.is_paint() && x.0 != Item::Size) {
+            let b = Rect::from_center_size(b.center(), Vec2::splat(b.width().min(b.height()) - 2.0));
+            assert!(!r.intersects(b), "{i:?} at {b:?} on {r:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1095,6 +1144,17 @@ mod tests {
                 assert!(items.iter().any(|(i, _)| *i == needed), "{w}x{h}: no {needed:?}");
             }
             assert!(h < 260.0 || Tool::ALL.into_iter().all(|t| items.iter().any(|(i, _)| *i == Item::Tool(t))), "{w}x{h}: not every tool");
+        }
+    }
+
+    /// The paint box and the dish of ink have room on every toolbar: off its ends, off each other and off the other row's
+    /// things, the one that's picked with its ring round it.
+    #[test]
+    fn the_paint_box_and_the_dish_have_room() {
+        for (w, h) in [(300.0, 170.0), (340.0, 262.0), (480.0, 270.0), (640.0, 360.0), (900.0, 500.0), (2560.0, 1440.0)] {
+            let area = Rect::from_min_size(pos2(20.0, 20.0), vec2(w, h));
+            let (all, bar) = (rows(area), bar_rect(area, false));
+            the_paints_fit(&all, bar);
         }
     }
 
