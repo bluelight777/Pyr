@@ -8,7 +8,7 @@
 //! What happens, one after another, each once the one before it is over:
 //!   spin:any | none | win | chain:<n> | tease | party:<level> [:<seed to look from>]
 //!        and on Zeus  bolt | mult:<n> | fit | storm | seat;  on Candy Quake  quake:<n> | times:<n> | strike | mine;  on Mole Money  chest:<kind> | blast | drill | sings | lift;
-//!        on Fish & Chips  eats:<n> | ways:<reels> | koi | tide
+//!        on Fish & Chips  eats:<n> | ways:<reels> | koi | tide;  on Neon Ronin  duel:<n> | loses | ko | dojo;  on Nine Lives  wakes (kept:8) | tomb
 //!   buy[:<which>]    the bonus, paid for
 //!   way:<0-2>[:less | :more]      how it goes on, once it's asked (and that it comes to less than was paid, or more)
 //!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, fish, mole, zeus};
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, fish, lives, mole, ronin, zeus};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -137,6 +137,8 @@ impl Film for H264 {
 
 struct Lab {
     films: String,
+    /// Which machine's on: what it plays has to be there.
+    on: u8,
     heard: Vec<(f64, String)>,
     now: f64,
 }
@@ -146,6 +148,7 @@ impl House for Lab {
         H264::open(&format!("{}/{name}.h264", self.films)).map(|f| Box::new(f) as Box<dyn Film>)
     }
     fn sound(&mut self, s: Sound) {
+        assert!(pyr_stage::heard(self.on, s.name, s.cents).is_some(), "there's no {}", s.name);
         self.heard.push((self.now, format!("{} {} {} {}", s.name, s.loud, s.pan, s.cents)));
     }
     fn music(&mut self, name: Option<&'static str>) {
@@ -200,6 +203,8 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64) -> Round {
             "candy" => of_candy(kind, n, kept as u32, &mut d),
             "mole" => of_mole(kind, n, kept, &mut d),
             "fish" => of_fish(kind, n, kept as u32, &mut d),
+            "ronin" => of_ronin(kind, n, kept as u32, &mut d),
+            "lives" => of_lives(kind, n, kept as u32, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
         if let Some(r) = r {
@@ -306,11 +311,55 @@ fn of_fish(kind: &str, n: u32, kept: u32, d: &mut Quick) -> Option<Round> {
     ok.then(|| Round { beats: Beats::Fish(tape), numbers: d.0, with: r.parcels, kept: r.eaten as u64, paid: r.paid })
 }
 
+fn of_ronin(kind: &str, n: u32, kept: u32, d: &mut Quick) -> Option<Round> {
+    use ronin::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let r = ronin::play(&ronin::RULES, kept, false, d, &mut tape);
+    let duels: Vec<(bool, u32)> = tape.iter().filter_map(|b| if let Beat::Duel { wins, now, .. } = b { Some((*wins, *now)) } else { None }).collect();
+    let shut = r.gates < 3;
+    let ok = match kind {
+        "none" => r.paid == 0 && r.gates < 2,
+        "win" => r.paid > 0 && duels.is_empty() && shut,
+        "duel" => duels.len() as u32 == n.max(1) && duels.iter().all(|d| d.0) && shut,
+        "loses" => duels.len() == 1 && !duels[0].0 && shut,
+        "ko" => duels.iter().any(|d| d.0 && d.1 >= 25) && shut,
+        "tease" => r.gates == 2 && r.paid == 0,
+        "dojo" => !shut,
+        "party" => pyr_stage::kit::party_level(r.paid) as u32 == n && shut,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Ronin(tape), numbers: d.0, with: r.gates, kept: r.run as u64, paid: r.paid })
+}
+
+fn of_lives(kind: &str, n: u32, kept: u32, d: &mut Quick) -> Option<Round> {
+    use lives::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let r = lives::play(&lives::RULES, kept, false, d, &mut tape);
+    let wakes = tape.iter().any(|b| matches!(b, Beat::Wakes { .. }));
+    let shut = r.books < 3;
+    let ok = match kind {
+        "none" => r.paid == 0 && r.books < 2,
+        "win" => r.paid > 0 && !wakes && shut,
+        "wakes" => wakes && shut,
+        "tease" => r.books == 2 && r.paid == 0,
+        "tomb" => !shut,
+        "party" => pyr_stage::kit::party_level(r.paid) as u32 == n && shut,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Lives(tape), numbers: d.0, with: r.books, kept: r.gone as u64, paid: r.paid })
+}
+
 /// The bonus, paid for: as it asks.
 fn bought(on: &str, which: usize) -> (Beats, u32, u64) {
     let with = [3, 99][which.min(1)];
     if on == "mole" {
         return (Beats::Mole(vec![mole::Beat::Lift { times: mole::begins(with) }]), with, mole::PLAYS[2 + which.min(1)].price);
+    }
+    if on == "ronin" {
+        return (Beats::Ronin(vec![ronin::Beat::Dojo { stand: ronin::begins(with) }]), with, ronin::PLAYS[2 + which.min(1)].price);
+    }
+    if on == "lives" {
+        return (Beats::Lives(vec![lives::Beat::Tomb { chosen: lives::begins(with) }]), with, lives::PLAYS[2 + which.min(1)].price);
     }
     if on == "fish" {
         return (Beats::Fish(vec![fish::Beat::Tide { times: fish::TIDE[fish::begins(with)] }]), with, fish::PLAYS[2 + which.min(1)].price);
@@ -327,6 +376,16 @@ fn goes_on(on: &str, way: usize, with: u32, paid: u64, d: &mut Quick) -> (Beats,
         let mut tape = Vec::new();
         let paid = mole::down(&mole::RULES, way, with, paid, d, &mut tape);
         return (Beats::Mole(tape), paid);
+    }
+    if on == "ronin" {
+        let mut tape = Vec::new();
+        let paid = ronin::inside(&ronin::RULES, way, with, paid, d, &mut tape);
+        return (Beats::Ronin(tape), paid);
+    }
+    if on == "lives" {
+        let mut tape = Vec::new();
+        let paid = lives::inside(&lives::RULES, way, with, paid, d, &mut tape);
+        return (Beats::Lives(tape), paid);
     }
     if on == "fish" {
         let mut tape = Vec::new();
@@ -373,9 +432,9 @@ fn main() {
     let ctx = egui::Context::default();
     ctx.set_pixels_per_point(dots);
     fonts(&ctx);
-    let mut lab = Lab { films, heard: Vec::new(), now: 0.0 };
     let on = std::env::var("LAB_ON").unwrap_or_else(|_| "zeus".into());
     let which = MACHINES.iter().position(|m| m.id == on).expect("such a machine") as u8;
+    let mut lab = Lab { films, on: FIRST + which, heard: Vec::new(), now: 0.0 };
     let mut game = pyr_stage::open(FIRST + which).expect("its stage");
     let (mut bet, mut kept, mut quick) = (100u64, 0u64, false);
     let mut pipe = (mode == "film").then(|| {

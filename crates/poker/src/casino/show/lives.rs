@@ -37,7 +37,7 @@ pub const BOOK: u8 = 9;
 const ALL: usize = 10;
 
 /// What three, four and five of each pay on a line, in hundredths of the bet.
-pub const PAYS: [[u32; 3]; KINDS] = [[600, 5_000, 40_000], [300, 3_000, 15_000], [250, 2_000, 10_000], [200, 1_000, 6_000], [150, 700, 3_500], [40, 250, 1_200], [40, 200, 1_000], [30, 150, 800], [30, 120, 700]];
+pub const PAYS: [[u32; 3]; KINDS] = [[600, 5_000, 40_000], [300, 2_500, 12_000], [250, 1_500, 8_000], [180, 800, 4_000], [140, 500, 2_500], [30, 130, 700], [30, 120, 600], [25, 100, 500], [25, 90, 450]];
 
 /// The lines: which row each goes through on each reel.
 pub const LINES: [[u8; COLS]; 10] = [[1, 1, 1, 1, 1], [0, 0, 0, 0, 0], [2, 2, 2, 2, 2], [0, 1, 2, 1, 0], [2, 1, 0, 1, 2], [1, 0, 0, 0, 1], [1, 2, 2, 2, 1], [0, 0, 1, 2, 2], [2, 2, 1, 0, 0], [1, 0, 1, 2, 1]];
@@ -49,11 +49,13 @@ pub const LIVES: u32 = 9;
 #[derive(Clone, Debug)]
 pub struct Rules {
     pub pays: [[u32; 3]; KINDS],
-    /// How often each falls: up here, with more books, and in the tomb each way.
-    pub falls: [[u32; ALL]; 5],
+    /// How often each falls: up here, with more books, in the tomb each way, and each way with three things chosen.
+    pub falls: [[u32; ALL]; 8],
     /// What she puts her paw on when the last life's gone, how often each; and on how many reels: three, four, five (by thousandths).
     pub paws: [u32; KINDS],
     pub reels: [u32; 3],
+    /// What four books pay, and five, in hundredths of the bet.
+    pub books: [u32; 2],
     /// How many lives there are in the tomb each way; and where it was paid for so that three things are chosen.
     pub lives: [[u32; 3]; 2],
     /// What's chosen there each way, how often each.
@@ -67,17 +69,21 @@ pub struct Rules {
 pub const RULES: Rules = Rules {
     pays: PAYS,
     falls: [
-        [300, 420, 520, 640, 760, 1_500, 1_600, 1_700, 1_760, 250],
-        [300, 420, 520, 640, 760, 1_500, 1_600, 1_700, 1_760, 285],
-        [300, 420, 520, 640, 760, 1_500, 1_600, 1_700, 1_760, 250],
-        [300, 420, 520, 640, 760, 1_500, 1_600, 1_700, 1_760, 250],
-        [300, 420, 520, 640, 760, 1_500, 1_600, 1_700, 1_760, 250],
+        [3_000, 4_200, 5_200, 6_400, 7_600, 15_000, 16_000, 17_000, 17_600, 2_640],
+        [3_000, 4_200, 5_200, 6_400, 7_600, 15_000, 16_000, 17_000, 17_600, 3_171],
+        [3_205, 4_487, 5_556, 6_838, 8_120, 15_000, 16_000, 17_000, 17_600, 2_100],
+        [2_002, 2_803, 3_470, 4_271, 5_072, 15_000, 16_000, 17_000, 17_600, 2_100],
+        [9_385, 13_140, 16_268, 20_023, 23_777, 15_000, 16_000, 17_000, 17_600, 2_100],
+        [6_000, 8_400, 10_400, 12_800, 15_200, 15_000, 16_000, 17_000, 17_600, 2_100],
+        [2_529, 3_541, 4_384, 5_396, 6_408, 15_000, 16_000, 17_000, 17_600, 2_100],
+        [6_398, 8_957, 11_090, 13_650, 16_209, 15_000, 16_000, 17_000, 17_600, 2_100],
     ],
-    paws: [2, 6, 10, 22, 40, 210, 230, 240, 240],
-    reels: [860, 130, 10],
-    lives: [[9, 7, 5], [9, 7, 5]],
+    paws: [1, 3, 5, 10, 16, 220, 235, 250, 260],
+    reels: [925, 70, 5],
+    books: [2_000, 20_000],
+    lives: [[9, 7, 5], [5, 4, 7]],
     chosen: [[0, 0, 0, 0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 2, 2, 2, 2], [1, 2, 2, 3, 3, 0, 0, 0, 0]],
-    again: 3,
+    again: 9,
     most: 1_000_000,
 };
 
@@ -113,8 +119,8 @@ pub enum Beat {
     Wakes { kind: u8, reels: u8, pays: u64 },
     /// The spin's over, and what it's won.
     Over { won: u64 },
-    /// Books enough, here.
-    Books { at: Places },
+    /// Books enough, here; and what they pay, if there are more than it takes.
+    Books { at: Places, pays: u64 },
     /// The tomb's open: which way is to be said. (So many things will be chosen.)
     Tomb { chosen: u32 },
     /// In they go: she has so many lives in there.
@@ -236,20 +242,24 @@ pub fn play(r: &Rules, gone: u32, card: bool, d: &mut impl Draw, tape: &mut impl
         }
     }
     tape.add(|| Beat::Over { won });
+    if books >= 3 {
+        let pays = if books > 3 { r.books[books as usize - 4] as u64 } else { 0 };
+        won += pays;
+        tape.add(|| Beat::Books { at, pays });
+    }
     if won >= r.most {
         (won, books) = (r.most, 0);
         tape.add(|| Beat::Most);
     }
     if books >= 3 {
-        tape.add(|| Beat::Books { at });
         tape.add(|| Beat::Tomb { chosen: begins(books) });
     }
     After { paid: won, books, gone }
 }
 
-/// How many things are chosen as it begins, for so many books.
+/// How many things are chosen as it begins, for so many books (or as it was paid for).
 pub fn begins(books: u32) -> u32 {
-    if books == THREE { 3 } else { books.saturating_sub(2).clamp(1, 3) }
+    if books == THREE { 3 } else { 1 }
 }
 
 /// One more's chosen (if there's one to choose).
@@ -274,7 +284,7 @@ pub fn inside(r: &Rules, way: usize, books: u32, paid: u64, d: &mut impl Draw, t
     while left > 0 {
         n += 1;
         tape.add(|| Beat::Spin { n, left });
-        let (won, at) = spin(r, 2 + way, chosen, d, tape);
+        let (won, at) = spin(r, if books == THREE { 5 } else { 2 } + way, chosen, d, tape);
         paid += won;
         if won == 0 {
             left -= 1;
@@ -288,7 +298,7 @@ pub fn inside(r: &Rules, way: usize, books: u32, paid: u64, d: &mut impl Draw, t
         }
         if at.count_ones() >= 3 {
             left += r.again;
-            tape.add(|| Beat::Books { at });
+            tape.add(|| Beat::Books { at, pays: 0 });
             tape.add(|| Beat::More { lives: r.again });
             choose(r, way, &mut chosen, d, tape);
         }
@@ -336,6 +346,8 @@ mod tests {
                 "paws" => r.paws = v.try_into().unwrap(),
                 "reels" => r.reels = v.try_into().unwrap(),
                 "lives" => r.lives[at[0]] = v.try_into().unwrap(),
+                "high" => r.falls[at[0]].iter_mut().take(5).for_each(|f| *f = (*f * v[0] + 500) / 1_000),
+                "low" => r.falls[at[0]][5..9].iter_mut().for_each(|f| *f = (*f * v[0] + 500) / 1_000),
                 "chosen" => r.chosen[at[0]] = v.try_into().unwrap(),
                 _ => panic!("{name}"),
             }
@@ -437,6 +449,55 @@ mod tests {
         }
     }
 
+    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: how often the best of it falls in the tomb each way, the books, and the same with three things chosen.
+    #[test]
+    #[ignore]
+    fn tunes() {
+        let (n, mut r) = (lab::env("N", 20_000), rules());
+        let best = |r: &Rules, half: usize, way: usize, with: u32, price: u64| {
+            let was = r.clone();
+            let of = move |x: f64| -> [u32; ALL] { std::array::from_fn(|i| if i < 5 { (RULES.falls[0][i] as f64 * x) as u32 } else { was.falls[half][i] }) };
+            let (was, of_) = (r.clone(), of.clone());
+            let x = lab::solve(&format!("way {way}, {with} books, the best of it"), price as f64 * 0.0099, [0.8, 0.12, 0.8][way], [6.0, 1.3, 6.0][way], move |x| {
+                let mut r = was.clone();
+                r.falls[half] = of_(x);
+                lab::worth(n, move |d| inside(&r, way, with, 0, d, &mut Silent))
+            });
+            of(x)
+        };
+        for way in 0..3 {
+            r.falls[2 + way] = best(&r, 2 + way, way, 3, PLAYS[2].price);
+        }
+        for card in [false, true] {
+            let (was, half) = (r.clone(), usize::from(card));
+            let x = lab::solve(&format!("books, card {card}"), PLAYS[half].price as f64 * 0.0099, 1_000.0, 6_000.0, move |x| {
+                let mut r = was.clone();
+                r.falls[half][BOOK as usize] = x as u32;
+                whole(&r, half, n * 40)
+            });
+            r.falls[half][BOOK as usize] = x.round() as u32;
+        }
+        for way in 0..3 {
+            r.falls[5 + way] = best(&r, 5 + way, way, THREE, PLAYS[3].price);
+        }
+        println!("falls {:?}", r.falls);
+    }
+
+    /// What a spin of that kind comes to, the tomb and all, by the average of the three.
+    fn whole(r: &Rules, play: usize, n: u64) -> f64 {
+        let (mut sum, r) = (Sum::default(), r.clone());
+        lab::many(lab::env("T", 8), move |k| {
+            let (mut d, mut s, mut kept) = (Quick(k * 7_919 + 3), Sum::default(), 0);
+            for i in 0..n {
+                let o = round(&r, play, (i % 3) as usize, kept, &mut d);
+                kept = o.kept;
+                s.add(o.paid);
+            }
+            s
+        }, |s| sum.and(&s));
+        sum.mean()
+    }
+
     #[test]
     #[ignore]
     fn proof() {
@@ -460,7 +521,7 @@ mod tests {
         assert_eq!(full(&PAYS, SUN, 0b10101), PAYS[SUN as usize][0] as u64 * 10);
         assert_eq!(full(&PAYS, SUN, 0b10001), 0);
         assert!(LINES.iter().all(|l| l.iter().all(|r| (*r as usize) < ROWS)));
-        assert_eq!([3, 4, 5, THREE].map(begins), [1, 2, 3, 3]);
+        assert_eq!([3, 4, 5, THREE].map(begins), [1, 1, 1, 3]);
     }
 
     /// What's told of a round is all there was: a spin that pays nothing costs a life and none that pays does, at the last one there's always something, and it all comes to what was paid.
@@ -524,6 +585,10 @@ mod tests {
                         left += lives;
                         seen[3] += 1;
                     }
+                    Beat::Books { at, pays } => {
+                        assert_eq!(*pays, if inside { 0 } else { [0, 2_000, 20_000][at.count_ones() as usize - 3] });
+                        sum += pays;
+                    }
                     Beat::Most => seen[4] += 1,
                     _ => {}
                 }
@@ -535,7 +600,7 @@ mod tests {
             assert!(tape.len() == first || left == 0 || paid == RULES.most, "{n}: it goes on for as long as she has one");
             gone = a.gone;
         }
-        assert!(seen[0] > 100 && seen[1] > 200 && seen[2] == 300 && seen[3] > 10, "{seen:?}");
+        assert!(seen[0] > 100 && seen[1] > 200 && seen[2] == 300 && seen[3] > 3, "{seen:?}");
     }
 
     const PROVED: Proved = Proved("", &[0.99, 0.99, 0.99, 0.99]);

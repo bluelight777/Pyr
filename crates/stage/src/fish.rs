@@ -11,7 +11,7 @@ use pyr_poker::casino::show::fish::{Beat, CELLS, COLS, FISH, GARY, PARCEL, Place
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, cover, ink, light, mix, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::{commas, short};
@@ -449,7 +449,13 @@ impl Scene for Fish {
                     0.30
                 }
             }
-            Beat::Parcels { at } => 0.55 + at.count_ones() as f32 * 0.24,
+            Beat::Parcels { at, pays } => {
+                if *pays > 0 {
+                    k.say(&commas(k.chips(*pays)), lay.reels.center(), 1.0, GOLD);
+                    k.banks(*pays, 0.5);
+                }
+                0.55 + at.count_ones() as f32 * 0.24
+            }
             Beat::Tide { times } => {
                 self.begins = *times;
                 house.sound(Sound { name: "tide", loud: 1.0, pan: 0.0, cents: 0 });
@@ -550,7 +556,7 @@ impl Scene for Fish {
                 }
                 t >= 1.05
             }
-            Beat::Parcels { at } => {
+            Beat::Parcels { at, .. } => {
                 let n = (t / 0.24) as u32;
                 while d.step <= n && d.step < at.count_ones() {
                     if let Some(i) = each(*at).nth(d.step as usize) {

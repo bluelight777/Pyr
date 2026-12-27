@@ -4,8 +4,8 @@
 //! whole reel goes wild with the winner's number on it, and what a line pays is paid that many times over (the numbers of all the reels it goes through, added up). They don't draw for nothing: there's only a
 //! duel where it makes a line pay. And the Ronin's number is worth once more for every duel he's won in a row, from one spin to the next and from one day to the next (each bet has its own), till he loses one.
 //!
-//! Three gates open the dojo. In there the winner stays on his reel till the last round, and now and then somebody dares him: whoever wins that, what's on his blade goes on top. Which of the three halls
-//! it is, is theirs to say, and every hall is worth the same.
+//! Three gates open the dojo. In there the winner holds his reel for three rounds, and now and then somebody dares him: whoever wins that, what's on his blade goes on top, and it's his for three rounds again.
+//! Which of the three halls it is, is theirs to say, and every hall is worth the same.
 //!
 //! Nothing here has randomness of its own ([`Draw`]), and what happens is told to a [`Tape`] beat by beat.
 
@@ -43,7 +43,7 @@ pub const GATE: u8 = 11;
 const ALL: usize = 12;
 
 /// What three, four and five of each pay on a line, in hundredths of the bet.
-pub const PAYS: [[u32; 3]; KINDS] = [[100, 500, 2_000], [75, 350, 1_400], [60, 250, 1_000], [50, 180, 700], [40, 140, 500], [20, 70, 240], [20, 60, 200], [15, 50, 160], [15, 45, 130]];
+pub const PAYS: [[u32; 3]; KINDS] = [[60, 250, 1_000], [40, 150, 600], [30, 110, 400], [22, 75, 260], [18, 60, 200], [14, 35, 110], [14, 32, 95], [12, 28, 80], [12, 25, 70]];
 
 /// The lines: which row each goes through on each reel.
 pub const LINES: [[u8; COLS]; 19] = [
@@ -76,18 +76,23 @@ pub fn sharp(run: u32) -> u32 {
     (run + 1).min(STREAK)
 }
 
+/// How many rounds a reel's held in the dojo by whoever wins it.
+pub const HOLDS: u32 = 3;
+
 /// Everything the game's numbers hang on, in one place.
 #[derive(Clone, Debug)]
 pub struct Rules {
     pub pays: [[u32; 3]; KINDS],
-    /// How often each falls: up here, with an eye for gates, and in each of the halls.
-    pub falls: [[u32; ALL]; 5],
+    /// How often each falls: up here, with an eye for gates, in each of the halls, and in each with two reels won already.
+    pub falls: [[u32; ALL]; 8],
     /// The numbers on their blades, and how often (by thousandths): up here, and in each of the halls.
     pub blades: [&'static [(u32, u32)]; 4],
     /// How many rounds each hall has.
     pub rounds: [u32; 3],
-    /// How often somebody who has a reel in there is dared, each round (by thousandths), in each of the halls; and where it was paid for so that two of them stand there from the start.
-    pub dares: [[u32; 3]; 2],
+    /// How often somebody who has a reel in there is dared, each round (by thousandths), in each of the halls.
+    pub dares: [u32; 3],
+    /// What four gates pay, and five, in hundredths of the bet.
+    pub gates: [u32; 2],
     /// Rounds more, for two gates in there.
     pub again: u32,
     /// The most a round pays, in hundredths of the bet.
@@ -97,20 +102,24 @@ pub struct Rules {
 pub const RULES: Rules = Rules {
     pays: PAYS,
     falls: [
-        [480, 560, 640, 760, 860, 1_100, 1_180, 1_260, 1_320, 150, 120, 200],
-        [480, 560, 640, 760, 860, 1_100, 1_180, 1_260, 1_320, 150, 120, 240],
-        [480, 560, 640, 760, 860, 1_100, 1_180, 1_260, 1_320, 110, 170, 110],
-        [480, 560, 640, 760, 860, 1_100, 1_180, 1_260, 1_320, 110, 150, 110],
-        [480, 560, 640, 760, 860, 1_100, 1_180, 1_260, 1_320, 110, 130, 110],
+        [3_000, 3_800, 4_600, 6_000, 7_600, 15_000, 16_000, 17_000, 18_000, 1_300, 605, 1_665],
+        [3_000, 3_800, 4_600, 6_000, 7_600, 15_000, 16_000, 17_000, 18_000, 1_300, 605, 2_027],
+        [3_000, 3_800, 4_600, 6_000, 7_600, 15_000, 16_000, 17_000, 18_000, 1_100, 1_066, 1_500],
+        [3_000, 3_800, 4_600, 6_000, 7_600, 15_000, 16_000, 17_000, 18_000, 1_100, 1_125, 1_500],
+        [3_000, 3_800, 4_600, 6_000, 7_600, 15_000, 16_000, 17_000, 18_000, 1_100, 1_004, 1_500],
+        [3_000, 3_800, 4_600, 6_000, 7_600, 15_000, 16_000, 17_000, 18_000, 1_100, 1_171, 1_500],
+        [3_000, 3_800, 4_600, 6_000, 7_600, 15_000, 16_000, 17_000, 18_000, 1_100, 1_070, 1_500],
+        [3_000, 3_800, 4_600, 6_000, 7_600, 15_000, 16_000, 17_000, 18_000, 1_100, 669, 1_500],
     ],
     blades: [
-        &[(2, 380), (3, 240), (5, 170), (8, 90), (10, 60), (15, 32), (25, 18), (50, 8), (100, 2)],
-        &[(1, 520), (2, 300), (3, 130), (5, 50)],
-        &[(1, 380), (2, 280), (3, 190), (5, 110), (10, 40)],
-        &[(2, 420), (3, 270), (5, 180), (10, 90), (25, 40)],
+        &[(2, 600), (3, 225), (5, 110), (8, 30), (10, 18), (15, 8), (25, 5), (50, 3), (100, 1)],
+        &[(1, 640), (2, 260), (3, 80), (5, 20)],
+        &[(1, 480), (2, 290), (3, 150), (5, 65), (10, 15)],
+        &[(2, 500), (3, 270), (5, 150), (10, 60), (25, 20)],
     ],
-    rounds: [10, 8, 6],
-    dares: [[180, 180, 180], [180, 180, 180]],
+    rounds: [12, 9, 7],
+    dares: [150, 150, 150],
+    gates: [1_000, 10_000],
     again: 2,
     most: 1_000_000,
 };
@@ -136,8 +145,8 @@ pub struct Win {
 /// What happens, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Beat {
-    /// The reels stop, and that's what's there (those that somebody has don't spin).
-    Stops { grid: Grid, stands: Stands },
+    /// The reels stop, and that's what's there (those that somebody has don't spin; and for how many rounds he has it yet, with this one).
+    Stops { grid: Grid, stands: Stands, holds: Stands },
     /// There's something to fight for, on these reels (a bit for each).
     Faces { reels: u8 },
     /// They fight on that one. The Ronin's number and how many times over it's worth, the stranger's, who's left, what's on the reel from now on, and how many he's won in a row now.
@@ -146,10 +155,12 @@ pub enum Beat {
     Wins { wins: Vec<Win> },
     /// The spin's over, and what it's won.
     Over { won: u64 },
-    /// Gates enough, here.
-    Gates { at: Places },
+    /// Gates enough, here; and what they pay, if there are more than it takes.
+    Gates { at: Places, pays: u64 },
     /// The dojo's open: which hall is to be said. (So many reels are won already as it begins.)
     Dojo { stand: u32 },
+    /// Their three rounds are over: these reels are nobody's again.
+    Bows { reels: u8 },
     /// In they go: so many rounds, and who stands where.
     In { hall: u8, rounds: u32, stands: Stands },
     /// One of its rounds begins: which, of how many.
@@ -219,12 +230,13 @@ struct Spun {
     gates: Places,
 }
 
-/// One spin. `stands`: the reels that somebody has; in the dojo (`stays`) whoever wins one stays there, and there's always something to fight for.
+/// One spin. `stands`: the reels that somebody has, and for how many rounds yet; in the dojo (`stays`) whoever wins one holds it, and there's always something to fight for.
 #[allow(clippy::too_many_arguments)]
-fn spin(r: &Rules, half: usize, stands: &mut Stands, stays: Option<u32>, run: &mut u32, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> Spun {
+fn spin(r: &Rules, half: usize, stands: &mut Stands, holds: &mut Stands, stays: Option<u32>, run: &mut u32, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> Spun {
     let weights = &r.falls[half];
     let all: u32 = weights.iter().sum();
-    let blades = r.blades[half.saturating_sub(1)];
+    // (Each hall has its own blades, whoever stands there.)
+    let blades = r.blades[if half < 2 { 0 } else { 1 + (half - 2) % 3 }];
     let mut grid = [LANTERN; CELLS];
     for c in 0..COLS {
         if stands[c] > 0 {
@@ -242,7 +254,7 @@ fn spin(r: &Rules, half: usize, stands: &mut Stands, stays: Option<u32>, run: &m
             grid[i] = s;
         }
     }
-    tape.add(|| Beat::Stops { grid, stands: *stands });
+    tape.add(|| Beat::Stops { grid, stands: *stands, holds: *holds });
     let here = |c: usize| grid[c * ROWS..c * ROWS + ROWS].contains(&FISTS);
     let mut now = *stands;
     // Where there's something to fight for: with all of those reels won, a line goes through that one and pays.
@@ -263,6 +275,7 @@ fn spin(r: &Rules, half: usize, stands: &mut Stands, stays: Option<u32>, run: &m
         for c in (0..COLS).filter(|c| (fights | dared) & 1 << c != 0) {
             let (his, over, theirs, wins, got) = duel(blades, run, d);
             now[c] += got;
+            holds[c] = HOLDS;
             let (n, k) = (now[c], *run);
             tape.add(|| Beat::Duel { reel: c as u8, his, sharp: over, theirs, wins, now: n, run: k });
         }
@@ -272,11 +285,24 @@ fn spin(r: &Rules, half: usize, stands: &mut Stands, stays: Option<u32>, run: &m
     if !w.is_empty() {
         tape.add(|| Beat::Wins { wins: w });
     }
+    let gates = (0..CELLS).filter(|i| grid[*i] == GATE && now[*i / ROWS] == 0).fold(0u32, |m, i| m | 1 << i);
+    tape.add(|| Beat::Over { won });
     if stays.is_some() {
         *stands = now;
+        // (A round less for everybody who stands.)
+        let mut over = 0u8;
+        for c in (0..COLS).filter(|c| now[*c] > 0) {
+            holds[c] -= 1;
+            if holds[c] == 0 {
+                stands[c] = 0;
+                over |= 1 << c;
+            }
+        }
+        if over != 0 {
+            tape.add(|| Beat::Bows { reels: over });
+        }
     }
-    tape.add(|| Beat::Over { won });
-    Spun { won, gates: (0..CELLS).filter(|i| grid[*i] == GATE && stands[*i / ROWS] == 0).fold(0u32, |m, i| m | 1 << i) }
+    Spun { won, gates }
 }
 
 /// How a spin of the ordinary game has left things.
@@ -292,38 +318,43 @@ pub struct After {
 
 pub fn play(r: &Rules, run: u32, night: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> After {
     let mut run = run;
-    let s = spin(r, usize::from(night), &mut [0; COLS], None, &mut run, d, tape);
+    let s = spin(r, usize::from(night), &mut [0; COLS], &mut [0; COLS], None, &mut run, d, tape);
     let (mut paid, mut gates) = (s.won, s.gates.count_ones());
+    if gates >= 3 {
+        let pays = if gates > 3 { r.gates[gates as usize - 4] as u64 } else { 0 };
+        paid += pays;
+        tape.add(|| Beat::Gates { at: s.gates, pays });
+    }
     if paid >= r.most {
         (paid, gates) = (r.most, 0);
         tape.add(|| Beat::Most);
     }
     if gates >= 3 {
-        tape.add(|| Beat::Gates { at: s.gates });
         tape.add(|| Beat::Dojo { stand: begins(gates) });
     }
     After { paid, gates, run }
 }
 
-/// How many reels are won already as it begins, for so many gates.
+/// How many reels are won already as it begins, for so many gates (or as it was paid for).
 pub fn begins(gates: u32) -> u32 {
-    if gates == STANDING { 2 } else { gates.saturating_sub(3).min(2) }
+    if gates == STANDING { 2 } else { 0 }
 }
 
 /// In the dojo, in this hall (`way`) of the three; `paid` is what the round's won before it.
 pub fn inside(r: &Rules, way: usize, gates: u32, paid: u64, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> u64 {
     let (mut of, mut paid, mut n, mut run) = (r.rounds[way], paid, 0, 0);
-    let mut stands = [0; COLS];
+    let (mut stands, mut holds) = ([0; COLS], [0; COLS]);
     for _ in 0..begins(gates) {
         let free: Vec<usize> = (0..COLS).filter(|c| stands[*c] == 0).collect();
-        stands[free[d.below(free.len() as u32) as usize]] = number(r.blades[1 + way], d);
+        let c = free[d.below(free.len() as u32) as usize];
+        (stands[c], holds[c]) = (number(r.blades[1 + way], d), HOLDS);
     }
-    let dares = r.dares[usize::from(gates == STANDING)][way];
+    let half = if gates == STANDING { 5 } else { 2 } + way;
     tape.add(|| Beat::In { hall: way as u8, rounds: of, stands });
     while n < of {
         n += 1;
         tape.add(|| Beat::Round { n, of });
-        let s = spin(r, 2 + way, &mut stands, Some(dares), &mut run, d, tape);
+        let s = spin(r, half, &mut stands, &mut holds, Some(r.dares[way]), &mut run, d, tape);
         paid += s.won;
         if paid >= r.most {
             paid = r.most;
@@ -332,7 +363,7 @@ pub fn inside(r: &Rules, way: usize, gates: u32, paid: u64, d: &mut impl Draw, t
         }
         if s.gates.count_ones() >= 2 {
             of += r.again;
-            tape.add(|| Beat::Gates { at: s.gates });
+            tape.add(|| Beat::Gates { at: s.gates, pays: 0 });
             tape.add(|| Beat::More { rounds: r.again });
         }
     }
@@ -376,7 +407,9 @@ mod tests {
                 "fall" => r.falls[at[0]][at[1]] = v[0],
                 "scale" => r.pays.iter_mut().flatten().for_each(|p| *p = (*p * v[0] + 500) / 1_000),
                 "rounds" => r.rounds = v.try_into().unwrap(),
-                "dares" => r.dares[at[0]] = v.try_into().unwrap(),
+                "dares" => r.dares = v.try_into().unwrap(),
+                "blades" => r.blades[at[0]] = lab::pairs(&v),
+                "fists" => r.falls[at[0]][FISTS as usize] = v[0],
                 _ => panic!("{name}"),
             }
         }
@@ -474,6 +507,75 @@ mod tests {
         }
     }
 
+    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: the fists in each of the halls, the gates, and the fists where two stand already.
+    #[test]
+    #[ignore]
+    fn tunes() {
+        let (n, mut r) = (lab::env("N", 20_000), rules());
+        let fists = |r: &Rules, half: usize, way: usize, with: u32, price: u64| {
+            let was = r.clone();
+            lab::solve(&format!("hall {way}, {with} gates, fists"), price as f64 * 0.0099, 20.0, 1_200.0, move |x| {
+                let mut r = was.clone();
+                r.falls[half][FISTS as usize] = x as u32;
+                lab::worth(n, move |d| inside(&r, way, with, 0, d, &mut Silent))
+            }).round() as u32
+        };
+        // (What there is without the dojo: 62 of every 100.)
+        let was = r.clone();
+        let x = lab::solve("fists", 0.62, 200.0, 1_500.0, move |x| {
+            let mut r = was.clone();
+            r.falls[0][FISTS as usize] = x as u32;
+            alone(&r, n * 40)
+        });
+        (r.falls[0][FISTS as usize], r.falls[1][FISTS as usize]) = (x.round() as u32, x.round() as u32);
+        for way in 0..3 {
+            r.falls[2 + way][FISTS as usize] = fists(&r, 2 + way, way, 3, PLAYS[2].price);
+        }
+        for night in [false, true] {
+            let (was, half) = (r.clone(), usize::from(night));
+            let x = lab::solve(&format!("gates, night {night}"), PLAYS[half].price as f64 * 0.0099, 500.0, 6_000.0, move |x| {
+                let mut r = was.clone();
+                r.falls[half][GATE as usize] = x as u32;
+                whole(&r, half, n * 40)
+            });
+            r.falls[half][GATE as usize] = x.round() as u32;
+        }
+        for way in 0..3 {
+            r.falls[5 + way][FISTS as usize] = fists(&r, 5 + way, way, STANDING, PLAYS[3].price);
+        }
+        println!("falls {:?}", r.falls);
+    }
+
+    /// What a spin comes to by itself.
+    fn alone(r: &Rules, n: u64) -> f64 {
+        let (mut sum, r) = (Sum::default(), r.clone());
+        lab::many(lab::env("T", 8), move |k| {
+            let (mut d, mut s, mut run) = (Quick(k * 7_919 + 3), Sum::default(), 0);
+            for _ in 0..n {
+                let a = super::play(&r, run, false, &mut d, &mut Silent);
+                run = a.run;
+                s.add(a.paid);
+            }
+            s
+        }, |s| sum.and(&s));
+        sum.mean()
+    }
+
+    /// What a spin of that kind comes to, the dojo and all, by the average of the three.
+    fn whole(r: &Rules, play: usize, n: u64) -> f64 {
+        let (mut sum, r) = (Sum::default(), r.clone());
+        lab::many(lab::env("T", 8), move |k| {
+            let (mut d, mut s, mut kept) = (Quick(k * 7_919 + 3), Sum::default(), 0);
+            for i in 0..n {
+                let o = round(&r, play, (i % 3) as usize, kept, &mut d);
+                kept = o.kept;
+                s.add(o.paid);
+            }
+            s
+        }, |s| sum.and(&s));
+        sum.mean()
+    }
+
     #[test]
     #[ignore]
     fn proof() {
@@ -523,12 +625,12 @@ mod tests {
                 paid = inside(&RULES, (n / 20 % 3) as usize, [3, 4, 5, STANDING][(n / 20 % 4) as usize], a.paid, &mut d, &mut tape);
             }
             let (mut won, mut sum, mut grid, mut now, mut row, mut due) = (0u64, 0u64, Grid::default(), [0; COLS], was, 0u8);
-            let mut stands = [0; COLS];
+            let (mut stands, mut holds) = ([0; COLS], [0; COLS]);
             for (i, b) in tape.iter().enumerate() {
                 let inside = i >= first;
                 match b {
-                    Beat::Stops { grid: g, stands: s } => {
-                        assert_eq!(*s, if inside { stands } else { [0; COLS] }, "{n}: who had a reel has it");
+                    Beat::Stops { grid: g, stands: s, holds: h } => {
+                        assert_eq!((*s, *h), if inside { (stands, holds) } else { ([0; COLS], [0; COLS]) }, "{n}: who had a reel has it");
                         assert!((0..COLS).all(|c| [FISTS, GATE].iter().all(|k| g[c * ROWS..c * ROWS + ROWS].iter().filter(|s| *s == k).count() < 2)));
                         (grid, now) = (*g, *s);
                     }
@@ -544,6 +646,7 @@ mod tests {
                         assert_eq!(*run, row);
                         now[*reel as usize] += if *wins { his * over } else { *theirs };
                         assert_eq!(*on, now[*reel as usize]);
+                        holds[*reel as usize] = HOLDS;
                         seen[usize::from(*wins)] += 1;
                     }
                     Beat::Wins { wins: w } => {
@@ -559,14 +662,25 @@ mod tests {
                         won = 0;
                         if inside {
                             stands = now;
+                            (0..COLS).filter(|c| now[*c] > 0).for_each(|c| holds[c] -= 1);
+                        } else {
+                            holds = [0; COLS];
                         }
+                    }
+                    Beat::Bows { reels } => {
+                        assert!(inside && (0..COLS).all(|c| (reels & 1 << c != 0) == (stands[c] > 0 && holds[c] == 0)), "{n}");
+                        (0..COLS).filter(|c| reels & 1 << c != 0).for_each(|c| stands[c] = 0);
                     }
                     Beat::In { stands: s, rounds, hall } => {
                         assert_eq!((*rounds, s.iter().filter(|x| **x > 0).count() as u32), (RULES.rounds[*hall as usize], begins([3, 4, 5, STANDING][(n / 20 % 4) as usize])));
-                        (stands, row) = (*s, 0);
+                        (stands, holds, row) = (*s, s.map(|x| if x > 0 { HOLDS } else { 0 }), 0);
                         seen[2] += 1;
                     }
                     Beat::More { .. } => seen[3] += 1,
+                    Beat::Gates { at, pays } => {
+                        assert_eq!(*pays, if inside { 0 } else { [0, 1_000, 10_000][at.count_ones() as usize - 3] });
+                        sum += pays;
+                    }
                     Beat::Most => seen[4] += 1,
                     _ => {}
                 }
@@ -585,6 +699,6 @@ mod tests {
     #[ignore = "its numbers are still being turned"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
-        lab::pays_back(&PLAYS, 3, format!("{RULES:?} {LINES:?} {STREAK:?} {BOUGHT:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));
+        lab::pays_back(&PLAYS, 3, format!("{RULES:?} {LINES:?} {STREAK:?} {HOLDS:?} {BOUGHT:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));
     }
 }

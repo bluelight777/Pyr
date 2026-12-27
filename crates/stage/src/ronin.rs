@@ -1,13 +1,13 @@
 //! Neon Ronin, as it's seen: a street at night with the rain coming down, and an old man with a sword and a cup of tea beside the reels.
 //!
 //! What it has in common with the other machines is in `kit.rs`, and its reels in `reels.rs`. Its own are the duels: where fists land the whole reel turns into two blades, one over the other, each with its
-//! number on it; one cut, and the winner's banner hangs down all of the reel. In the dojo the banners stay.
+//! number on it; one cut, and the winner's banner hangs down all of the reel. In the dojo it stays for three rounds: that's how many lanterns there are on it.
 
 use std::collections::VecDeque;
 
 use egui::{Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
-use pyr_poker::casino::show::ronin::{BLOSSOM, Beat, CELLS, COLS, FISTS, GATE, KATANA, LINES, ONI, Places, ROWS, RULES, STREAK, sharp};
+use pyr_poker::casino::show::ronin::{BLOSSOM, Beat, CELLS, COLS, FISTS, GATE, HOLDS, KATANA, LANTERN, LINES, ONI, Places, ROWS, RULES, STREAK, sharp};
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
@@ -58,7 +58,7 @@ const PLACE: Place = Place {
     window: Rect { min: Pos2 { x: 292.0, y: 262.0 }, max: Pos2 { x: 1601.0, y: 1600.0 } },
     cols: COLS,
     rows: ROWS,
-    sum: Pos2 { x: 945.0, y: 1676.0 },
+    sum: Pos2 { x: 945.0, y: 1652.0 },
     meter: Rect { min: Pos2 { x: 200.0, y: 1622.0 }, max: Pos2 { x: 570.0, y: 1732.0 } },
     him: Vec2 { x: 720.0, y: 1094.0 },
     top: 127.0,
@@ -102,6 +102,9 @@ struct Won {
     /// It's the Ronin's own.
     his: bool,
     since: f64,
+    /// For so many rounds yet, with this one (0: it's only for the spin); and since when it's one less.
+    holds: u32,
+    less: f64,
 }
 
 /// Two of them at it.
@@ -125,6 +128,8 @@ pub struct Ronin {
     /// Reels that somebody wants to fight for, since then; and the one that's fought for now.
     faces: (u8, f64),
     duel: Option<Duel>,
+    /// Banners coming down, as their time's up: which reel, whose, since when.
+    falls: Vec<(usize, bool, f64)>,
     /// Lines that pay: which, how far along it, since when, what colour.
     lines: Vec<(usize, usize, f64, Color32)>,
     /// Which round it is in there, of how many; and how far in it is, as it's seen.
@@ -227,6 +232,7 @@ impl Ronin {
                 self.banner(k, &clip, lay, c, now);
             }
         }
+        self.falls(k, &clip, lay, now);
         if let Some(d) = &self.duel {
             // (Everything else can wait.)
             let t = (k.clock - d.since) as f32;
@@ -261,6 +267,34 @@ impl Ronin {
         let jump = 1.0 + 0.45 * (1.0 - back(over(t, 0.0, 0.40)));
         let lines = self.lines.iter().any(|(_, reels, since, _)| *reels > c && (0.0..0.4).contains(&((k.clock - since) as f32)));
         self.worth(k, p, r.center(), r.width() * 0.90, n, jump * if lines { 1.0 + 0.05 * (now as f32 * 24.0).sin() } else { 1.0 }, now);
+        // A lantern for each round he has it yet.
+        if w.holds > 0
+            && let (Some(fx), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs))
+        {
+            let big = lay.side() * 0.42;
+            for i in 0..HOLDS {
+                let at = pos2(r.center().x + (i as f32 - (HOLDS as f32 - 1.0) / 2.0) * big * 0.86, r.center().y + lay.side() * 0.60);
+                let on = i < w.holds;
+                let last = w.holds == 1 && on;
+                let u = if i == w.holds { over((k.clock - w.less) as f32, 0.0, 0.35) } else { 1.0 };
+                if on {
+                    pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(big * 2.1), 0.0, light(Color32::from_rgb(255, 120, 60), if last { 0.45 + 0.35 * (now as f32 * 8.0).sin() } else { 0.55 }));
+                }
+                let c = if on { Color32::WHITE } else { mix(Color32::WHITE, Color32::from_rgb(58, 44, 62), u) };
+                pic(p, syms.id(), sixteenth(LANTERN as usize), at, Vec2::splat(big), 0.06 * (now as f32 * 2.0 + i as f32).sin(), c);
+            }
+        }
+    }
+
+    /// One whose time's up comes down.
+    fn falls(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
+        for (c, his, since) in &self.falls {
+            let t = (k.clock - since) as f32;
+            let r = Self::whole(lay, *c).shrink2(vec2(3.0, 2.0) * lay.k);
+            let down = r.height() * 1.1 * over(t, 0.05, 0.55).powi(2);
+            let q = p.with_clip_rect(r.intersect(p.clip_rect()));
+            self.cloth(k, &q, lay, r.translate(vec2(0.0, down)), *his, 1.0 - over(t, 0.35, 0.6), now, *c as u64);
+        }
     }
 
     /// The cloth of it: whose it is, and that it's wild.
@@ -419,15 +453,15 @@ impl Scene for Ronin {
         night: NIGHT,
         lights: [PINK, GOLD, CYAN, Color32::from_rgb(190, 110, 255), Color32::from_rgb(255, 226, 120)],
         sign: 2,
-        asks: "Whoever wins a reel in there keeps it. Which hall? Each is worth the same.",
+        asks: "Whoever wins a reel in there holds it for three rounds. Which hall? Each is worth the same.",
         home: "You kept your honor",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cuts", 56)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cuts", 45)])] };
 
     fn new() -> Ronin {
         // (Something to look at before the first spin.)
         const FIRST: [u8; CELLS] = [8, 5, 0, 7, 3, 6, 2, 9, 4, 8, 1, 7, 10, 5, 0, 3, 9, 6, 11, 7, 5, 8, 2, 4, 6];
-        Ronin { reels: Reels::new(COLS, ROWS, strip, |i| (FIRST[i], 0)), run: 0, times: (1, -10.0), won: [Won::default(); COLS], faces: (0, 0.0), duel: None, lines: Vec::new(), dojo: None, inside: 0.0, begins: 0 }
+        Ronin { reels: Reels::new(COLS, ROWS, strip, |i| (FIRST[i], 0)), run: 0, times: (1, -10.0), won: [Won::default(); COLS], faces: (0, 0.0), duel: None, falls: Vec::new(), lines: Vec::new(), dojo: None, inside: 0.0, begins: 0 }
     }
 
     fn beats(b: Beats) -> Vec<Beat> {
@@ -456,6 +490,7 @@ impl Scene for Ronin {
 
     fn leaves(&mut self, k: &mut Kit, spun: bool, house: &mut dyn House) {
         self.lines.clear();
+        self.falls.clear();
         (self.won, self.faces, self.duel) = ([Won::default(); COLS], (0, 0.0), None);
         if self.dojo.take().is_some() {
             house.music(Some("street"));
@@ -474,9 +509,10 @@ impl Scene for Ronin {
     fn begins(&mut self, k: &mut Kit, beat: &Beat, _next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         match beat {
-            Beat::Stops { grid, stands } => {
+            Beat::Stops { grid, stands, holds } => {
                 k.fresh();
                 self.lines.clear();
+                (0..COLS).filter(|c| stands[*c] > 0).for_each(|c| self.won[c].holds = holds[c]);
                 // (One gate short of enough: what's left to come takes its time.)
                 let enough = if self.dojo.is_some() { 1 } else { 2 };
                 let gates = |c: usize| (0..c).filter(|c| stands[*c] == 0 && grid[c * ROWS..c * ROWS + ROWS].contains(&GATE)).count();
@@ -521,6 +557,11 @@ impl Scene for Ronin {
                 self.reels.cells.iter_mut().for_each(|c| c.lit = None);
                 (self.duel, self.faces) = (None, (0, 0.0));
                 self.lines.clear();
+                if self.dojo.is_some() {
+                    for w in self.won.iter_mut().filter(|w| w.n > 0 && w.holds > 0) {
+                        (w.holds, w.less) = (w.holds - 1, since);
+                    }
+                }
                 if *won == 0 {
                     0.10
                 } else {
@@ -528,7 +569,21 @@ impl Scene for Ronin {
                     0.32
                 }
             }
-            Beat::Gates { at } => 0.55 + at.count_ones() as f32 * 0.24,
+            Beat::Bows { reels } => {
+                for c in (0..COLS).filter(|c| reels & 1 << c != 0) {
+                    self.falls.push((c, self.won[c].his, since));
+                    self.won[c] = Won::default();
+                }
+                house.sound(Sound { name: "bows", loud: 0.7, pan: 0.0, cents: 0 });
+                0.30
+            }
+            Beat::Gates { at, pays } => {
+                if *pays > 0 {
+                    k.say(&commas(k.chips(*pays)), lay.reels.center(), 1.0, GOLD);
+                    k.banks(*pays, 0.5);
+                }
+                0.55 + at.count_ones() as f32 * 0.24
+            }
             Beat::Dojo { stand } => {
                 self.begins = *stand;
                 house.sound(Sound { name: "dojo", loud: 1.0, pan: 0.0, cents: 0 });
@@ -537,7 +592,7 @@ impl Scene for Ronin {
             Beat::In { rounds, stands, .. } => {
                 k.cards_down();
                 self.dojo = Some((0, *rounds));
-                self.won = std::array::from_fn(|c| Won { n: stands[c], was: 0, his: true, since: since + 0.5 });
+                self.won = std::array::from_fn(|c| Won { n: stands[c], was: 0, his: true, since: since + 0.5, holds: HOLDS, less: since });
                 self.runs(k, 0);
                 k.fx.flash(now, RED, 0.5, 0.7);
                 house.sound(Sound { name: "in", loud: 1.0, pan: 0.0, cents: 0 });
@@ -621,7 +676,7 @@ impl Scene for Ronin {
                 }
                 if d.step == 3 && t >= long {
                     let was = self.won[c].n;
-                    self.won[c] = Won { n: *on, was: if was > 0 { was } else { *on }, his: *wins, since: k.clock };
+                    self.won[c] = Won { n: *on, was: if was > 0 { was } else { *on }, his: *wins, since: k.clock, holds: if self.dojo.is_some() { HOLDS } else { 0 }, less: 0.0 };
                     self.faces.0 &= !(1 << c);
                     if was > 0 {
                         house.sound(Sound { name: "sharp", loud: 0.9, pan, cents: 700 });
@@ -666,7 +721,7 @@ impl Scene for Ronin {
                 }
                 t >= d.long
             }
-            Beat::Gates { at } => {
+            Beat::Gates { at, .. } => {
                 let n = (t / 0.24) as u32;
                 while d.step <= n && d.step < at.count_ones() {
                     if let Some(i) = each(*at).nth(d.step as usize) {
@@ -696,6 +751,8 @@ impl Scene for Ronin {
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
         let want = if self.dojo.is_some() { 1.0 } else { 0.0 };
         self.inside += (want - self.inside) * (1.0 - (-2.2 * dt).exp());
+        let clock = k.clock;
+        self.falls.retain(|f| clock - f.2 < 0.6);
         let side = lay.side();
         for c in self.reels.lands(k.clock) {
             let pan = c as f32 / 4.0 * 0.8 - 0.4;
@@ -779,7 +836,7 @@ impl Scene for Ronin {
         let most = RULES.blades[1 + way].iter().map(|b| b.0).max().unwrap_or(1);
         line(p, r, 0.858, &format!("Blades of up to x{most}"), 19.0 * z, false, ink(soft, a), house);
         if self.begins > 0 {
-            line(p, r, 0.901, &if self.begins == 1 { "One reel is yours already".to_string() } else { format!("{} reels are yours already", self.begins) }, 19.0 * z, true, ink(GOLD, a), house);
+            line(p, r, 0.901, "Two reels are yours already", 19.0 * z, true, ink(GOLD, a), house);
         }
     }
 
@@ -815,7 +872,7 @@ impl Scene for Ronin {
             "Win duels in a row, and his blade counts for more. It keeps till tomorrow.",
             "They only fight when there's something to fight for.",
             "Three gates, and he takes off his sandals.",
-            "In the dojo, whoever wins a reel keeps it.",
+            "In the dojo, whoever wins a reel holds it for three rounds.",
             "He has never spilled the tea.",
         ]
     }

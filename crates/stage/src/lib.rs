@@ -13,9 +13,11 @@ pub mod candy;
 pub mod fish;
 pub mod fx;
 pub mod kit;
+pub mod lives;
 pub mod mole;
 pub mod num;
 pub mod reels;
+pub mod ronin;
 pub mod zeus;
 
 /// A film that can be seen through, one picture after another, round and round.
@@ -106,6 +108,8 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
         CANDY => Some(Box::new(kit::Show::<candy::Candy>::new())),
         MOLE => Some(Box::new(kit::Show::<mole::Mole>::new())),
         FISH => Some(Box::new(kit::Show::<fish::Fish>::new())),
+        RONIN => Some(Box::new(kit::Show::<ronin::Ronin>::new())),
+        LIVES => Some(Box::new(kit::Show::<lives::Lives>::new())),
         _ => None,
     }
 }
@@ -117,6 +121,8 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
         CANDY => candy::film(name),
         MOLE => mole::film(name),
         FISH => fish::film(name),
+        RONIN => ronin::film(name),
+        LIVES => lives::film(name),
         _ => None,
     }
 }
@@ -128,6 +134,8 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         CANDY => candy::SOUNDS,
         MOLE => mole::SOUNDS,
         FISH => fish::SOUNDS,
+        RONIN => ronin::SOUNDS,
+        LIVES => lives::SOUNDS,
         _ => return None,
     };
     all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
@@ -137,6 +145,8 @@ const ZEUS: u8 = pyr_poker::casino::show::FIRST;
 const CANDY: u8 = ZEUS + 1;
 const MOLE: u8 = ZEUS + 2;
 const FISH: u8 = ZEUS + 3;
+const RONIN: u8 = ZEUS + 4;
+const LIVES: u8 = ZEUS + 5;
 
 #[cfg(test)]
 mod tests {
@@ -158,7 +168,7 @@ mod tests {
     #[test]
     fn what_a_machine_plays_is_there() {
         let kit = include_str!("kit.rs");
-        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit)] {
+        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit)] {
             let mut seen = 0;
             for name in code.split("Sound { name: \"").skip(1).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {
                 assert!(heard(n, name, 0).is_some(), "{name}");

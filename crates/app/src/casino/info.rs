@@ -212,9 +212,51 @@ fn fish_own() -> Own {
         counts: FIVES,
         specials: vec![
             (f::GARY as usize, "Gary", "He goes for anything that pays, and eats every fish there is.".into()),
-            (f::PARCEL as usize, "The parcel", format!("Three, four or five put the tide out, and he's bigger from the start the more there were. Three out there are {} spins more.", f::RULES.again)),
+            (f::PARCEL as usize, "The parcel", format!("Three put the tide out. Four pay {} the bet as well, and five {}. Three out there are {} spins more.", super::times(f::RULES.parcels[0] as u64), super::times(f::RULES.parcels[1] as u64), f::RULES.again)),
             (15, "The golden koi", format!("The rarest of them, with up to {} times the bet on its side.", chips_text(f::RULES.prices.iter().flat_map(|p| p.iter()).map(|p| p.0).max().unwrap_or(0) as u64 / 100))),
         ],
+    }
+}
+
+fn ronin_own() -> Own {
+    use pyr_poker::casino::show::ronin as r;
+    const NAMES: [&str; r::KINDS] = ["The katanas", "The dragon", "The oni", "The throwing star", "The coin", "The fan", "The sake", "The ramen", "The lantern"];
+    let most = |hall: usize| r::RULES.blades[hall].iter().map(|b| b.0).max().unwrap_or(1);
+    let hall = |w: usize, name: &str| format!("{name}: {} rounds, blades of up to {}×", r::RULES.rounds[w], most(1 + w));
+    Own {
+        tags: ["19 lines", "Duels"],
+        how: vec![
+            "Five reels of five and nineteen lines, from the left. The blossom goes for anything.".into(),
+            format!("Where fists land there's a duel: the Ronin and a stranger, each with a number on his blade, up to {}×. It's fifty-fifty who's left standing. The whole reel goes wild with the winner's number on it, and every line through it pays that many times over. Go through two of them, and their numbers are added up. They only fight when there's something to fight for: where a line pays by it.", most(0)),
+            format!("The Ronin gets sharper with every duel he wins in a row: his number is worth twice as much after one, three times as much after two, and so on up to {}×. It's kept from one spin to the next and from one day to the next, till he loses one. Each bet has a Ronin of its own.", r::STREAK),
+            format!("Three gates open the dojo. In there whoever wins a reel holds it for {} rounds, and now and then somebody dares him: whoever wins that, his number goes on top, and the reel is his for as long again. Which hall you go into is up to you. {}. {}. {}. Each is worth the same.", r::HOLDS, hall(0, "The bamboo hall"), hall(1, "The lantern hall"), hall(2, "The thunder hall")),
+        ],
+        pays_head: "So many of a kind on a line, from the left, pay times the bet",
+        pays: (0..r::KINDS).map(|i| (NAMES[i], r::PAYS[i])).collect(),
+        counts: FIVES,
+        specials: vec![
+            (r::FISTS as usize, "The fists", "A duel for the whole reel.".into()),
+            (r::BLOSSOM as usize, "The blossom", "It goes for anything but fists and gates.".into()),
+            (r::GATE as usize, "The gate", format!("Three open the dojo. Four pay {} the bet as well, and five {}. Two in there are {} rounds more.", super::times(r::RULES.gates[0] as u64), super::times(r::RULES.gates[1] as u64), r::RULES.again)),
+        ],
+    }
+}
+
+fn lives_own() -> Own {
+    use pyr_poker::casino::show::lives as l;
+    const NAMES: [&str; l::KINDS] = ["The golden cat", "The mask", "The black cat", "The winged sun", "The harp", "The scarab", "The jar", "The lotus", "The ankh"];
+    let [milk, nap, bowl] = l::RULES.lives[0];
+    Own {
+        tags: ["10 lines", "Nine lives"],
+        how: vec![
+            "Five reels of three and ten lines, from the left. The book goes for anything.".into(),
+            format!("The cat has {} lives, and a spin that pays nothing costs her one. When the last of them is gone she's had enough: she picks something out, puts her paw on three reels or more, and they're full of it, on every line at once. Then she has all nine again. What she has left is kept from one spin to the next and from one day to the next, and each bet has a cat of its own.", l::LIVES),
+            format!("Three books open the tomb. Something is chosen in there, and wherever it lands on three reels or more it fills them from top to bottom and pays on all ten lines, side by side or not. Nobody counts the spins: she has so many lives, and a spin that pays costs none. How it goes is up to you: {milk} lives and something small, {nap} lives and it could be anything, or {bowl} lives and one of the best. Each is worth the same."),
+        ],
+        pays_head: "So many of a kind on a line, from the left, pay times the bet",
+        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i])).collect(),
+        counts: FIVES,
+        specials: vec![(l::BOOK as usize, "The book", format!("It goes for anything, and three open the tomb. Four pay {} the bet as well, and five {}. Three more in there are {} lives more, and something else is chosen too.", super::times(l::RULES.books[0] as u64), super::times(l::RULES.books[1] as u64), l::RULES.again))],
     }
 }
 
@@ -225,6 +267,8 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "candy" => candy_own(),
         "mole" => mole_own(),
         "fish" => fish_own(),
+        "ronin" => ronin_own(),
+        "lives" => lives_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };

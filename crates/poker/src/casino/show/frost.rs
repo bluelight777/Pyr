@@ -1,0 +1,609 @@
+//! Frostbeard (0.18): what freezes stays.
+//!
+//! Five reels of four, and what lies side by side from the left pays, whichever way it goes. The rune crystal goes for anything, and where one lands it freezes: it stays on its reel for three spins, whatever goes
+//! by. Every win it's part of makes it bigger, till it counts for three, and freezes it for three more. What's frozen is kept from one spin to the next and from one day to the next (each bet has its own).
+//!
+//! With one frozen on every reel there's a bridge of ice from one side to the other, and Frostbeard walks over it into the long night. Nothing thaws there. How long it is, and how big they are as they freeze,
+//! is theirs to say, and every night is worth the same. A bridge in the night holds: it's longer then, and all of them grow.
+//!
+//! Nothing here has randomness of its own ([`Draw`]), and what happens is told to a [`Tape`] beat by beat.
+
+use super::super::remaster::Draw;
+use super::Tape;
+
+pub const COLS: usize = 5;
+pub const ROWS: usize = 4;
+pub const CELLS: usize = COLS * ROWS;
+
+/// What lies where: column by column, each from its top.
+pub type Grid = [u8; CELLS];
+/// Some of its places.
+pub type Places = u32;
+
+pub const SHIP: u8 = 0;
+pub const AXE: u8 = 1;
+pub const RAVEN: u8 = 2;
+pub const WOLF: u8 = 3;
+pub const HELMET: u8 = 4;
+pub const SHIELD: u8 = 5;
+pub const HORN: u8 = 6;
+pub const MITTENS: u8 = 7;
+pub const MEAD: u8 = 8;
+/// How many of them pay side by side.
+pub const KINDS: usize = 9;
+/// It goes for any of those, and it freezes.
+pub const RUNE: u8 = 9;
+const ALL: usize = 10;
+
+/// What three, four and five of each pay for each way they lie, in hundredths of the bet.
+pub const PAYS: [[u32; 3]; KINDS] = [[40, 150, 600], [28, 90, 340], [20, 60, 220], [15, 45, 150], [12, 32, 100], [8, 20, 60], [7, 17, 50], [6, 14, 40], [5, 12, 34]];
+
+/// For how many spins more one's frozen.
+pub const HOLDS: u8 = 3;
+/// How big they get: up here, and in the long night.
+pub const BIGGEST: [u8; 2] = [3, 5];
+
+/// What's frozen on a reel: in which row, how big (it counts for so many of anything; 0: nothing is), and for how many spins yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ice {
+    pub row: u8,
+    pub size: u8,
+    pub left: u8,
+}
+pub type Frozen = [Ice; COLS];
+
+/// All of it as one number, for keeping (0: there's none).
+pub fn pack(f: &Frozen) -> u64 {
+    f.iter().rev().fold(0, |n, i| n << 6 | if i.size > 0 { (i.row as u64) << 4 | (i.left as u64) << 2 | i.size as u64 } else { 0 })
+}
+
+/// And back; none, if it never was any.
+pub fn unpack(n: u64) -> Option<Frozen> {
+    if n >> (6 * COLS) != 0 {
+        return None;
+    }
+    let f: Frozen = std::array::from_fn(|c| {
+        let b = (n >> (6 * c) & 63) as u8;
+        Ice { row: b >> 4, left: b >> 2 & 3, size: b & 3 }
+    });
+    f.iter().all(|i| if i.size == 0 { *i == Ice::default() } else { i.left > 0 }).then_some(f)
+}
+
+/// Everything the game's numbers hang on, in one place.
+#[derive(Clone, Debug)]
+pub struct Rules {
+    pub pays: [[u32; 3]; KINDS],
+    /// How often each falls: up here, in a cold snap, in each of the nights, and in each with two frozen already.
+    pub falls: [[u32; ALL]; 8],
+    /// How many spins each night has, and how big they are there as they freeze.
+    pub spins: [u32; 3],
+    pub sizes: [u8; 3],
+    /// Spins more, once there's a bridge in the night.
+    pub again: u32,
+    /// The most a round pays, in hundredths of the bet.
+    pub most: u64,
+}
+
+const LIES: [u32; 9] = [4_200, 5_200, 6_400, 7_600, 9_000, 10_800, 11_600, 12_200, 12_800];
+const fn falls(rune: u32) -> [u32; ALL] {
+    let l = LIES;
+    [l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], l[8], rune]
+}
+
+pub const RULES: Rules = Rules {
+    pays: PAYS,
+    falls: [falls(3_000), falls(3_300), falls(1_500), falls(1_500), falls(1_500), falls(1_200), falls(1_200), falls(1_200)],
+    spins: [12, 9, 6],
+    sizes: [1, 2, 3],
+    again: 3,
+    most: 1_000_000,
+};
+
+/// How it's played, and what each costs.
+pub const PLAYS: [super::Play; 4] = [
+    super::Play { name: "Spin", mark: "", says: "A spin.", price: 100, spins: true },
+    super::Play { name: "Cold snap", mark: "", says: "Runes freeze more often: he's over the bridge nearly twice as often.", price: 125, spins: true },
+    super::Play { name: "The long night", mark: "", says: "The bonus, right away.", price: 6_000, spins: false },
+    super::Play { name: "The long night, two frozen", mark: "x2", says: "The bonus, with two runes frozen as it begins.", price: 15_000, spins: false },
+];
+
+/// Something that lies side by side from the left, on so many reels, in so many ways.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Win {
+    pub kind: u8,
+    pub at: Places,
+    pub reels: u32,
+    pub ways: u32,
+    /// For all of its ways, in hundredths of the bet.
+    pub pays: u32,
+}
+
+/// What happens, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Beat {
+    /// The reels stop, and that's what's there; and what was frozen already.
+    Stops { grid: Grid, ice: Frozen },
+    /// Runes landed on these reels (a bit for each), and freeze: that's all that's frozen now.
+    Freezes { reels: u8, ice: Frozen },
+    /// What lies side by side.
+    Wins { wins: Vec<Win> },
+    /// Those that were part of it grow, and freeze anew.
+    Grows { reels: u8, ice: Frozen },
+    /// The spin's over, and what it's won; and how things stand with what's frozen: those that are gone from these reels, and what there still is.
+    Over { won: u64, melts: u8, ice: Frozen },
+    /// One on every reel: a bridge.
+    Bridge,
+    /// He's over it: which night is to be said. (So many are frozen as it begins.)
+    Night { frozen: u32 },
+    /// It begins: so many spins, and what's frozen.
+    In { way: u8, spins: u32, ice: Frozen },
+    /// One of its spins begins: which, of how many.
+    Spin { n: u32, of: u32 },
+    /// The bridge holds: so many spins more, and all of them that much bigger.
+    More { spins: u32, ice: Frozen },
+    /// It pays the most there is.
+    Most,
+}
+
+fn pick(weights: &[u32], all: u32, d: &mut impl Draw) -> usize {
+    let mut n = d.below(all);
+    for (i, w) in weights.iter().enumerate() {
+        if n < *w {
+            return i;
+        }
+        n -= w;
+    }
+    weights.len() - 1
+}
+
+/// What lies side by side from the left: each kind on three reels or more, times every way there is through it. (What's frozen counts for as many of anything as it's big.)
+pub fn wins(pays: &[[u32; 3]; KINDS], grid: &Grid, ice: &Frozen) -> Vec<Win> {
+    let mut out = Vec::new();
+    for kind in 0..KINDS as u8 {
+        let (mut at, mut ways, mut reels, mut real) = (0, 1u32, 0, false);
+        for c in 0..COLS {
+            let mut n = 0;
+            for r in 0..ROWS {
+                let i = c * ROWS + r;
+                if ice[c].size > 0 && ice[c].row as usize == r {
+                    n += ice[c].size as u32;
+                    at |= 1 << i;
+                } else if grid[i] == kind {
+                    n += 1;
+                    at |= 1 << i;
+                    real = true;
+                }
+            }
+            if n == 0 {
+                break;
+            }
+            ways *= n;
+            reels += 1;
+        }
+        // (Runes by themselves are no kind of anything: there's one of it at least.)
+        if reels >= 3 && real {
+            out.push(Win { kind, at: at & ((1 << (reels * ROWS as u32)) - 1), reels, ways, pays: pays[kind as usize][reels as usize - 3] * ways });
+        }
+    }
+    // (One that's only there on a reel the way doesn't get to is none.)
+    out.retain(|w| (0..CELLS).any(|i| w.at & 1 << i != 0 && grid[i] == w.kind && !(ice[i / ROWS].size > 0 && ice[i / ROWS].row as usize == i % ROWS)));
+    out
+}
+
+/// One spin. `night`: nothing thaws, and they're that big as they freeze. What it's won, and whether there's a bridge.
+fn spin(r: &Rules, half: usize, ice: &mut Frozen, night: Option<u8>, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> (u64, bool) {
+    let weights = &r.falls[half];
+    let (all, none) = (weights.iter().sum::<u32>(), weights[..KINDS].iter().sum::<u32>());
+    let (was, mut new) = (*ice, 0u8);
+    let mut grid = [MEAD; CELLS];
+    for c in 0..COLS {
+        // (One rune a reel.)
+        let mut has = ice[c].size > 0;
+        for row in 0..ROWS {
+            let i = c * ROWS + row;
+            if was[c].size > 0 && was[c].row as usize == row {
+                grid[i] = RUNE;
+                continue;
+            }
+            let s = pick(&weights[..if has { KINDS } else { ALL }], if has { none } else { all }, d) as u8;
+            grid[i] = s;
+            if s == RUNE {
+                has = true;
+                ice[c] = Ice { row: row as u8, size: night.unwrap_or(1), left: HOLDS };
+                new |= 1 << c;
+            }
+        }
+    }
+    tape.add(|| Beat::Stops { grid, ice: was });
+    if new != 0 {
+        let f = *ice;
+        tape.add(|| Beat::Freezes { reels: new, ice: f });
+    }
+    let w = wins(&r.pays, &grid, ice);
+    let won = w.iter().map(|w| w.pays as u64).sum();
+    // As far as the longest of them goes, what's frozen was part of it.
+    let far = w.iter().map(|w| w.reels as usize).max().unwrap_or(0);
+    if !w.is_empty() {
+        tape.add(|| Beat::Wins { wins: w });
+    }
+    let most = BIGGEST[usize::from(night.is_some())];
+    let mut grown = 0u8;
+    for (c, i) in ice.iter_mut().enumerate().take(far).filter(|(_, i)| i.size > 0) {
+        i.left = HOLDS;
+        if i.size < most {
+            i.size += 1;
+            grown |= 1 << c;
+        }
+    }
+    if grown != 0 {
+        let f = *ice;
+        tape.add(|| Beat::Grows { reels: grown, ice: f });
+    }
+    let bridge = ice.iter().all(|i| i.size > 0);
+    let mut melts = 0u8;
+    if night.is_none() {
+        for (c, i) in ice.iter_mut().enumerate().skip(far).filter(|(c, i)| i.size > 0 && new & 1 << c == 0) {
+            i.left -= 1;
+            if i.left == 0 && !bridge {
+                *i = Ice::default();
+                melts |= 1 << c;
+            }
+        }
+    }
+    let f = *ice;
+    tape.add(|| Beat::Over { won, melts, ice: f });
+    (won, bridge)
+}
+
+/// How a spin of the ordinary game has left things.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct After {
+    /// Hundredths of the bet so far.
+    pub paid: u64,
+    /// There's a bridge.
+    pub bridge: bool,
+    /// What's frozen, as it's kept.
+    pub kept: u64,
+}
+
+pub fn play(r: &Rules, kept: u64, snap: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> After {
+    let mut ice = unpack(kept).unwrap_or_default();
+    let (mut paid, mut bridge) = spin(r, usize::from(snap), &mut ice, None, d, tape);
+    if paid >= r.most {
+        (paid, bridge) = (r.most, false);
+        tape.add(|| Beat::Most);
+    }
+    // (He's walked over it: none of it's left. And a round that pays the most there is leaves nothing either.)
+    if bridge || ice.iter().all(|i| i.size > 0) {
+        ice = Default::default();
+    }
+    if bridge {
+        tape.add(|| Beat::Bridge);
+        tape.add(|| Beat::Night { frozen: 0 });
+    }
+    After { paid, bridge, kept: pack(&ice) }
+}
+
+/// How many are frozen already as the night begins, by how it came about.
+pub fn begins(with: u32) -> u32 {
+    if with == TWO { 2 } else { 0 }
+}
+
+/// Through the night, this one (`way`) of the three; `paid` is what the round's won before it.
+pub fn inside(r: &Rules, way: usize, with: u32, paid: u64, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> u64 {
+    let (mut of, mut paid, mut n, mut held, size) = (r.spins[way], paid, 0, false, r.sizes[way]);
+    let mut ice = Frozen::default();
+    for _ in 0..begins(with) {
+        let free: Vec<usize> = (0..COLS).filter(|c| ice[*c].size == 0).collect();
+        ice[free[d.below(free.len() as u32) as usize]] = Ice { row: d.below(ROWS as u32) as u8, size, left: HOLDS };
+    }
+    tape.add(|| Beat::In { way: way as u8, spins: of, ice });
+    let half = if with == TWO { 5 } else { 2 } + way;
+    while n < of {
+        n += 1;
+        tape.add(|| Beat::Spin { n, of });
+        let (won, bridge) = spin(r, half, &mut ice, Some(size), d, tape);
+        paid += won;
+        if paid >= r.most {
+            paid = r.most;
+            tape.add(|| Beat::Most);
+            break;
+        }
+        // (Once: from then on it's there.)
+        if bridge && !held {
+            held = true;
+            of += r.again;
+            ice.iter_mut().for_each(|i| i.size = (i.size + 1).min(BIGGEST[1]));
+            let f = ice;
+            tape.add(|| Beat::Bridge);
+            tape.add(|| Beat::More { spins: r.again, ice: f });
+        }
+    }
+    paid
+}
+
+/// How the night's been paid for.
+const BOUGHT: [u32; 2] = [1, TWO];
+/// With two of them frozen.
+const TWO: u32 = 99;
+
+/// A part of a round: the spin (or none, where the night's been paid for); then the night that was said.
+pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> super::Stand {
+    let r = &RULES;
+    match next {
+        None if b.play >= 2 => {
+            let with = BOUGHT[(b.play as usize - 2).min(1)];
+            tape.add(|| Beat::Night { frozen: begins(with) });
+            super::Stand { paid: 0, asks: 3, with, kept: b.kept }
+        }
+        None => {
+            let a = play(r, b.kept, b.play == 1, d, tape);
+            super::Stand { paid: a.paid, asks: if a.bridge { 3 } else { 0 }, with: 1, kept: a.kept }
+        }
+        Some((s, way)) => super::Stand { paid: inside(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Silent;
+    use super::super::lab::{self, Over, Proved, Quick, Sum};
+    use super::*;
+
+    /// The rules, with what `SET` changes of them.
+    fn rules() -> Rules {
+        let mut r = RULES;
+        for (name, at, v) in lab::set() {
+            match name.as_str() {
+                "rune" => r.falls[at[0]][RUNE as usize] = v[0],
+                "scale" => r.pays.iter_mut().flatten().for_each(|p| *p = (*p * v[0] + 500) / 1_000),
+                "spins" => r.spins = v.try_into().unwrap(),
+                "sizes" => r.sizes = [v[0] as u8, v[1] as u8, v[2] as u8],
+                "again" => r.again = v[0],
+                _ => panic!("{name}"),
+            }
+        }
+        r
+    }
+
+    fn round(r: &Rules, play: usize, way: usize, kept: u64, d: &mut Quick) -> Over {
+        if play >= 2 {
+            return Over { paid: inside(r, way, BOUGHT[play - 2], 0, d, &mut Silent), kept, bonus: true };
+        }
+        let a = super::play(r, kept, play == 1, d, &mut Silent);
+        Over { paid: if a.bridge { inside(r, way, 1, a.paid, d, &mut Silent) } else { a.paid }, kept: a.kept, bonus: a.bridge }
+    }
+
+    /// What each part of it is worth (`N` spins on each of `T` threads).
+    #[test]
+    #[ignore]
+    fn how_it_pays() {
+        let (n, t) = (lab::env("N", 2_000_000), lab::env("T", 8));
+        for snap in [false, true] {
+            #[derive(Default)]
+            struct Got {
+                all: Sum,
+                frozen: [u64; 6],
+                bridges: u64,
+            }
+            let mut g = Got::default();
+            lab::many(
+                t,
+                move |k| {
+                    let (r, mut d, mut g, mut kept) = (rules(), Quick(k * 7_919 + 17), Got::default(), 0);
+                    for _ in 0..n {
+                        g.frozen[unpack(kept).unwrap().iter().filter(|i| i.size > 0).count()] += 1;
+                        let a = super::play(&r, kept, snap, &mut d, &mut Silent);
+                        kept = a.kept;
+                        g.all.add(a.paid);
+                        g.bridges += u64::from(a.bridge);
+                    }
+                    g
+                },
+                |a| {
+                    g.all.and(&a.all);
+                    g.bridges += a.bridges;
+                    for (x, y) in g.frozen.iter_mut().zip(a.frozen) {
+                        *x += y;
+                    }
+                },
+            );
+            let all = g.all.n as f64;
+            g.all.says(if snap { "cold snap" } else { "the ordinary game" });
+            println!("  frozen as it begins {}; the bridge 1 in {:.1}", g.frozen.map(|s| format!("{:.1}%", s as f64 / all * 100.0)).join(" "), all / g.bridges.max(1) as f64);
+            for way in 0..3 {
+                let mut worth = g.all.mean();
+                for (i, with) in BOUGHT.into_iter().enumerate() {
+                    let mut s = Sum::default();
+                    let m = n / if i == 0 { 20 } else { 100 };
+                    lab::many(t, move |k| {
+                        let (r, mut d, mut s) = (rules(), Quick(k * 104_729 + 5 + way as u64 + i as u64 * 77), Sum::default());
+                        (0..m).for_each(|_| s.add(inside(&r, way, with, 0, &mut d, &mut Silent)));
+                        s
+                    }, |a| s.and(&a));
+                    if i == 0 {
+                        worth += g.bridges as f64 / all * s.mean();
+                        s.says(&format!("way {way}"));
+                        println!("    under {}", s.low());
+                    } else {
+                        println!("    two frozen: {:.2} ±{:.2}", s.mean(), s.err());
+                    }
+                }
+                println!("    all of it: {worth:.4}{}", if snap { format!(" for 1.25: {:.4}", worth / 1.25) } else { String::new() });
+            }
+        }
+    }
+
+    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: the runes in each of the nights, how often he's over the bridge, and the runes where two are frozen already.
+    #[test]
+    #[ignore]
+    fn tunes() {
+        let (n, mut r) = (lab::env("N", 20_000), rules());
+        let runes = |r: &Rules, half: usize, way: usize, with: u32, price: u64| {
+            let was = r.clone();
+            lab::solve(&format!("night {way}, {}, runes", if with == TWO { "two frozen" } else { "none" }), price as f64 * 0.0099, 60.0, 12_000.0, move |x| {
+                let mut r = was.clone();
+                r.falls[half][RUNE as usize] = x as u32;
+                lab::worth(n, move |d| inside(&r, way, with, 0, d, &mut Silent))
+            }).round() as u32
+        };
+        for way in 0..3 {
+            r.falls[2 + way][RUNE as usize] = runes(&r, 2 + way, way, 1, PLAYS[2].price);
+        }
+        for snap in [false, true] {
+            let (was, half) = (r.clone(), usize::from(snap));
+            let x = lab::solve(&format!("runes, snap {snap}"), PLAYS[half].price as f64 * 0.0099, 500.0, 9_000.0, move |x| {
+                let mut r = was.clone();
+                r.falls[half][RUNE as usize] = x as u32;
+                whole(&r, half, n * 40)
+            });
+            r.falls[half][RUNE as usize] = x.round() as u32;
+        }
+        for way in 0..3 {
+            r.falls[5 + way][RUNE as usize] = runes(&r, 5 + way, way, TWO, PLAYS[3].price);
+        }
+        println!("runes {:?}", r.falls.map(|f| f[RUNE as usize]));
+    }
+
+    /// What a spin of that kind comes to, the night and all, by the average of the three.
+    fn whole(r: &Rules, play: usize, n: u64) -> f64 {
+        let (mut sum, r) = (Sum::default(), r.clone());
+        lab::many(lab::env("T", 8), move |k| {
+            let (mut d, mut s, mut kept) = (Quick(k * 7_919 + 3), Sum::default(), 0);
+            for i in 0..n {
+                let o = round(&r, play, (i % 3) as usize, kept, &mut d);
+                kept = o.kept;
+                s.add(o.paid);
+            }
+            s
+        }, |s| sum.and(&s));
+        sum.mean()
+    }
+
+    #[test]
+    #[ignore]
+    fn proof() {
+        let r = rules();
+        lab::proof(&PLAYS, 3, move |play, way, kept, d| round(&r, play, way, kept, d));
+    }
+
+    /// What's frozen is kept and comes back as it was, whatever it is; and what never was any isn't taken for some.
+    #[test]
+    fn whats_frozen_is_kept() {
+        let mut d = Quick(3);
+        for _ in 0..2_000 {
+            let f: Frozen = std::array::from_fn(|_| if d.below(2) == 0 { Ice::default() } else { Ice { row: d.below(4) as u8, size: 1 + d.below(3) as u8, left: 1 + d.below(3) as u8 } });
+            assert_eq!(unpack(pack(&f)), Some(f));
+        }
+        assert_eq!((pack(&Frozen::default()), unpack(0)), (0, Some(Frozen::default())));
+        assert!(unpack(1 << 30).is_none() && unpack(u64::MAX).is_none() && unpack(0b01_00_01).is_none() && unpack(0b01_01_00).is_none());
+    }
+
+    /// What lies side by side pays for every way through it, and a rune counts for as many as it's big; but runes by themselves are nothing.
+    #[test]
+    fn side_by_side() {
+        let bare: Grid = std::array::from_fn(|i| if i / ROWS % 2 == 0 { [MEAD, HORN, MEAD, HORN][i % ROWS] } else { [SHIELD, MITTENS, SHIELD, MITTENS][i % ROWS] });
+        let none = Frozen::default();
+        assert!(wins(&PAYS, &bare, &none).is_empty());
+        let mut g = bare;
+        for i in [0, 1, ROWS + 2, 2 * ROWS] {
+            g[i] = AXE;
+        }
+        assert_eq!(wins(&PAYS, &g, &none), [Win { kind: AXE, at: 0b11 | 1 << (ROWS + 2) | 1 << (2 * ROWS), reels: 3, ways: 2, pays: 2 * PAYS[AXE as usize][0] }]);
+        let mut ice = none;
+        ice[3] = Ice { row: 1, size: 3, left: 2 };
+        g[3 * ROWS + 1] = RUNE;
+        let w = wins(&PAYS, &g, &ice);
+        assert!(w.iter().any(|w| w.kind == AXE && w.reels == 4 && w.ways == 6 && w.pays == 6 * PAYS[AXE as usize][1]), "{w:?}");
+        // A bridge of them, and one of anything: that pays on all five.
+        let ice: Frozen = [Ice { row: 0, size: 2, left: 1 }; COLS];
+        let mut g = bare;
+        (0..COLS).for_each(|c| g[c * ROWS] = RUNE);
+        g[2 * ROWS + 1] = SHIP;
+        let w = wins(&PAYS, &g, &ice);
+        assert!(w.iter().any(|w| w.kind == SHIP && w.reels == 5 && w.ways == 2 * 2 * 3 * 2 * 2) && !w.iter().any(|w| w.kind == WOLF), "{w:?}");
+    }
+
+    /// What's told of a round is all there was: what's frozen stays where it is till it thaws, what was part of a win grows and stays, five of them are a bridge, and what lay side by side is what was paid.
+    #[test]
+    fn whats_told_is_what_was_paid() {
+        let (mut kept, mut seen) = (0u64, [0; 6]);
+        for n in 0..9_000u64 {
+            let mut d = Quick(n);
+            let mut tape = Vec::new();
+            let was = unpack(kept).unwrap();
+            let a = super::play(&RULES, kept, n % 2 == 1, &mut d, &mut tape);
+            let mut paid = a.paid;
+            let first = tape.len();
+            if n % 30 == 0 {
+                paid = inside(&RULES, (n / 30 % 3) as usize, BOUGHT[(n / 30 % 2) as usize], a.paid, &mut d, &mut tape);
+            }
+            let (mut won, mut sum, mut grid, mut ice) = (0u64, 0u64, Grid::default(), was);
+            for (i, b) in tape.iter().enumerate() {
+                let night = i >= first;
+                match b {
+                    Beat::Stops { grid: g, ice: f } => {
+                        assert_eq!(*f, ice, "{n}: what's frozen is there");
+                        assert!((0..COLS).all(|c| g[c * ROWS..c * ROWS + ROWS].iter().filter(|s| **s == RUNE).count() < 2 && (f[c].size == 0 || g[c * ROWS + f[c].row as usize] == RUNE)));
+                        grid = *g;
+                    }
+                    Beat::Freezes { reels, ice: f } => {
+                        for c in 0..COLS {
+                            if reels & 1 << c != 0 {
+                                assert!(ice[c].size == 0 && grid[c * ROWS + f[c].row as usize] == RUNE && f[c].left == HOLDS);
+                            } else {
+                                assert_eq!(ice[c], f[c]);
+                            }
+                        }
+                        ice = *f;
+                        seen[0] += 1;
+                    }
+                    Beat::Wins { wins: w } => {
+                        assert_eq!(*w, wins(&PAYS, &grid, &ice));
+                        won += w.iter().map(|w| w.pays as u64).sum::<u64>();
+                    }
+                    Beat::Grows { reels, ice: f } => {
+                        assert!(won > 0 && (0..COLS).all(|c| f[c].size == ice[c].size + u8::from(reels & 1 << c != 0) && f[c].size <= BIGGEST[usize::from(night)]));
+                        ice = *f;
+                        seen[1] += 1;
+                    }
+                    Beat::Over { won: w, melts, ice: f } => {
+                        assert_eq!(*w, won, "{n}");
+                        assert!(!night || *melts == 0);
+                        assert!((0..COLS).all(|c| (melts & 1 << c != 0) == (ice[c].size > 0 && f[c].size == 0)));
+                        sum += won;
+                        (won, ice) = (0, *f);
+                        seen[2] += melts.count_ones() as usize;
+                    }
+                    Beat::Bridge => {
+                        assert!(ice.iter().all(|i| i.size > 0));
+                        seen[3 + usize::from(night)] += 1;
+                    }
+                    Beat::In { ice: f, spins, way } => {
+                        assert_eq!((*spins, f.iter().filter(|i| i.size > 0).count() as u32), (RULES.spins[*way as usize], begins(BOUGHT[(n / 30 % 2) as usize])));
+                        ice = *f;
+                    }
+                    Beat::More { ice: f, .. } => ice = *f,
+                    Beat::Most => seen[5] += 1,
+                    _ => {}
+                }
+                if i + 1 == first && !a.bridge {
+                    assert_eq!(pack(&ice), a.kept, "{n}: what's left is what's kept");
+                }
+            }
+            assert_eq!(sum.min(RULES.most), paid, "{n}");
+            assert!(!a.bridge || a.kept == 0);
+            kept = a.kept;
+        }
+        assert!(seen[0] > 2_000 && seen[1] > 500 && seen[2] > 500 && seen[3] > 5 && seen[4] > 5, "{seen:?}");
+    }
+
+    const PROVED: Proved = Proved("", &[0.99, 0.99, 0.99, 0.99]);
+
+    #[test]
+    #[ignore = "its numbers are still being turned"]
+    fn it_pays_back_what_it_says() {
+        let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
+        lab::pays_back(&PLAYS, 3, format!("{RULES:?} {HOLDS:?} {BIGGEST:?} {BOUGHT:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));
+    }
+}

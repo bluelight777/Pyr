@@ -617,7 +617,11 @@ impl Kit {
                 continue;
             }
             if let Some(i) = sign {
-                self.sign(p, i, s.at, vec2(lay.reels.width() * 0.80, lay.reels.height() * 0.30), big * s.big.min(1.2), a);
+                // (All of it over the reels, wherever it's said.)
+                let (room, most) = (vec2(lay.reels.width() * 0.80, lay.reels.height() * 0.30), s.big.min(1.2));
+                let half = fits(self.signs.0[i].size() * self.signs.1, room) * most * 0.52;
+                let on = Rect::from_center_size(lay.reels.center(), (lay.reels.size() - half * 2.0).max(Vec2::ZERO));
+                self.sign(p, i, on.clamp(s.at), room, big * most, a);
                 continue;
             }
             let at = s.at - vec2(0.0, lay.side() * (0.25 * out(over(t, 0.0, 0.3)) + 0.5 * over(t, 0.45, long)));

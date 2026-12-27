@@ -119,14 +119,14 @@ pub fn unpack(n: u64) -> Option<Ground> {
 /// Everything the game's numbers hang on, in one place.
 #[derive(Clone, Debug)]
 pub struct Rules {
-    /// How often each tool falls, by ten-thousandths of a place: up here, with an hour of overtime, and down in the deep.
-    pub falls: [[u32; TOOLS]; 3],
+    /// How often each tool falls, by hundred-thousandths of a place: up here, with an hour of overtime, down in each of the galleries, and in each with the lift loaded.
+    pub falls: [[u32; TOOLS]; 8],
     /// How often each kind of chest comes, by thousandths: up here, and in each of the galleries.
     pub chests: [[u32; KINDS]; 4],
     /// What's in each: what it pays, and how often (by thousandths).
     pub prizes: [&'static [(u32, u32)]; KINDS],
-    /// Down there: so many hundredths of that in each gallery.
-    pub worth: [u32; 3],
+    /// Down there all of it's worth so many times as much, in each gallery.
+    pub rich: [u32; 3],
     /// How many spins there are till a chest has to have been opened.
     pub lives: u32,
     /// The most there ever are.
@@ -136,15 +136,24 @@ pub struct Rules {
 }
 
 pub const RULES: Rules = Rules {
-    falls: [[0, 1_000, 640, 270, 70, 24, 211], [0, 1_500, 960, 405, 105, 36, 246], [0, 400, 400, 250, 60, 25, 0]],
+    falls: [
+        [0, 10_000, 6_400, 2_700, 700, 240, 2_084],
+        [0, 15_000, 9_600, 4_050, 1_050, 360, 2_411],
+        [0, 3_655, 3_655, 2_284, 548, 228, 0],
+        [0, 3_663, 3_663, 2_290, 549, 229, 0],
+        [0, 3_641, 3_641, 2_276, 546, 228, 0],
+        [0, 3_504, 3_504, 2_190, 526, 219, 0],
+        [0, 3_438, 3_438, 2_149, 516, 215, 0],
+        [0, 3_215, 3_215, 2_010, 482, 201, 0],
+    ],
     chests: [[640, 270, 75, 15], [780, 200, 20, 0], [520, 360, 105, 15], [300, 400, 230, 70]],
     prizes: [
-        &[(20, 400), (30, 290), (50, 190), (80, 90), (150, 27), (400, 3)],
-        &[(60, 340), (90, 270), (140, 210), (240, 120), (500, 48), (1_200, 12)],
-        &[(200, 340), (350, 290), (550, 200), (1_000, 120), (2_200, 42), (6_000, 8)],
-        &[(1_000, 380), (1_800, 290), (3_000, 200), (6_000, 100), (15_000, 26), (50_000, 4)],
+        &[(15, 400), (25, 290), (40, 190), (70, 90), (120, 27), (300, 3)],
+        &[(50, 340), (75, 270), (110, 210), (200, 120), (400, 48), (1_000, 12)],
+        &[(150, 340), (300, 290), (450, 200), (800, 120), (1_800, 42), (5_000, 8)],
+        &[(800, 380), (1_500, 290), (2_400, 200), (5_000, 100), (12_000, 26), (40_000, 4)],
     ],
-    worth: [100, 100, 100],
+    rich: [12, 8, 5],
     lives: 3,
     longest: 40,
     most: 500_000,
@@ -237,6 +246,9 @@ fn digs(r: &Rules, of: usize, s: &mut Shaft, by: u8, blows: u32, out: &mut Vec<S
         if had + 1 < takes {
             continue;
         }
+        // (Down there it's all worth more.)
+        let rich = if of == 0 { 1 } else { r.rich[of - 1] };
+        let pays = pays * rich;
         *won += pays as u64;
         out.push(Step::Breaks { block: i as u8, pays });
         if i + 1 < BLOCKS {
@@ -244,7 +256,7 @@ fn digs(r: &Rules, of: usize, s: &mut Shaft, by: u8, blows: u32, out: &mut Vec<S
         }
         let list = r.prizes[s.chest as usize];
         let which = pick_prize(list, d);
-        let prize = if of == 0 { list[which].0 } else { list[which].0 * r.worth[of - 1] / 100 };
+        let prize = list[which].0 * rich;
         *won += prize as u64;
         *opened += 1;
         out.push(Step::Opens { kind: s.chest, prize });
@@ -278,7 +290,7 @@ fn spin(r: &Rules, falls: usize, of: usize, ground: &mut Ground, sure: bool, tim
     let some: u32 = weights.iter().sum();
     let mut yard: Yard = [NONE; CELLS];
     for y in &mut yard {
-        let n = d.below(10_000);
+        let n = d.below(100_000);
         if n < some {
             let mut n = n;
             for (i, w) in weights.iter().enumerate() {
@@ -382,7 +394,7 @@ pub fn down(r: &Rules, way: usize, lamps: u32, paid: u64, d: &mut impl Draw, tap
     while left > 0 && n < r.longest {
         n += 1;
         tape.add(|| Beat::Spin { n, left });
-        let s = spin(r, 2, way + 1, &mut ground, left == 1 && !any, times, d, tape);
+        let s = spin(r, if lamps == LOADED { 5 } else { 2 } + way, way + 1, &mut ground, left == 1 && !any, times, d, tape);
         paid += s.won;
         left -= 1;
         if paid >= r.most {
@@ -438,7 +450,7 @@ mod tests {
                 "lamp" => r.falls[at[0]][LAMP as usize] = v[0],
                 "blows" => r.falls[at[0]].iter_mut().take(6).for_each(|f| *f = (*f * v[0] + 500) / 1_000),
                 "chests" => r.chests[at[0]] = v.try_into().unwrap(),
-                "worth" => r.worth = v.try_into().unwrap(),
+                "rich" => r.rich = v.try_into().unwrap(),
                 "lives" => r.lives = v[0],
                 _ => panic!("{name}"),
             }
@@ -540,6 +552,53 @@ mod tests {
         }
     }
 
+    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: how much falls in each of the galleries, the lamps, and how much with the lift loaded.
+    #[test]
+    #[ignore]
+    fn tunes() {
+        let (n, mut r) = (lab::env("N", 20_000), rules());
+        let many = |r: &Rules, half: usize, way: usize, with: u32, price: u64| {
+            let (was, had) = (r.clone(), r.falls[half]);
+            let x = lab::solve(&format!("gallery {way}, {with} lamps, the tools"), price as f64 * 0.0099, 0.2, 4.0, move |x| {
+                let mut r = was.clone();
+                r.falls[half] = had.map(|f| (f as f64 * x).round() as u32);
+                lab::worth(n, move |d| down(&r, way, with, 0, d, &mut Silent))
+            });
+            had.map(|f| (f as f64 * x).round() as u32)
+        };
+        for way in 0..3 {
+            r.falls[2 + way] = many(&r, 2 + way, way, 3, PLAYS[2].price);
+        }
+        for over in [false, true] {
+            let (was, half) = (r.clone(), usize::from(over));
+            let x = lab::solve(&format!("lamps, overtime {over}"), PLAYS[half].price as f64 * 0.0099, 1_000.0, 4_500.0, move |x| {
+                let mut r = was.clone();
+                r.falls[half][LAMP as usize] = x as u32;
+                whole(&r, half, n * 40)
+            });
+            r.falls[half][LAMP as usize] = x.round() as u32;
+        }
+        for way in 0..3 {
+            r.falls[5 + way] = many(&r, 5 + way, way, LOADED, PLAYS[3].price);
+        }
+        println!("falls {:?}", r.falls);
+    }
+
+    /// What a spin of that kind comes to, the lift and all, by the average of the three.
+    fn whole(r: &Rules, play: usize, n: u64) -> f64 {
+        let (mut sum, r) = (Sum::default(), r.clone());
+        lab::many(lab::env("T", 8), move |k| {
+            let (mut d, mut s, mut kept) = (Quick(k * 7_919 + 3), Sum::default(), 0);
+            for i in 0..n {
+                let o = round(&r, play, (i % 3) as usize, kept, &mut d);
+                kept = o.kept;
+                s.add(o.paid);
+            }
+            s
+        }, |s| sum.and(&s));
+        sum.mean()
+    }
+
     #[test]
     #[ignore]
     fn proof() {
@@ -576,12 +635,15 @@ mod tests {
             let mut tape = Vec::new();
             let a = super::play(&RULES, kept, n % 3 == 1, &mut d, &mut tape);
             let mut paid = a.paid;
-            let (mut ground, mut won, mut sum) = ([Shaft::default(); COLS], 0u64, 0u64);
+            let (mut ground, mut won, mut sum, mut rich) = ([Shaft::default(); COLS], 0u64, 0u64, 1);
             if n % 40 == 0 {
                 paid = down(&RULES, (n / 40 % 3) as usize, [3, 4, 5, LOADED][(n / 40 % 4) as usize], a.paid, &mut d, &mut tape);
             }
             let first = tape.iter().position(|b| matches!(b, Beat::Down { .. })).unwrap_or(tape.len());
             for (at, b) in tape.iter().enumerate() {
+                if let Beat::Down { way, .. } = b {
+                    rich = RULES.rich[*way as usize];
+                }
                 let mut goes = |c: usize, steps: &[Step], ground: &mut Ground| {
                     for s in steps {
                         match *s {
@@ -592,7 +654,7 @@ mod tests {
                             Step::Breaks { block, pays } => {
                                 let b = ground[c].blocks();
                                 let over: u32 = b[..=block as usize].iter().map(|b| BLOCK[*b as usize].0).sum();
-                                assert_eq!((ground[c].blows, BLOCK[b[block as usize] as usize].1), (over, pays));
+                                assert_eq!((ground[c].blows, BLOCK[b[block as usize] as usize].1 * rich), (over, pays));
                                 won += pays as u64;
                             }
                             Step::Opens { kind, prize } => {

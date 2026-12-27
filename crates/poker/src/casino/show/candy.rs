@@ -57,7 +57,7 @@ pub const PAYS: [[u32; 11]; KINDS] = [
 #[derive(Clone, Debug)]
 pub struct Rules {
     pub pays: [[u32; 11]; KINDS],
-    /// How often each kind falls (and a machine, last), by thousandths: in the ordinary game, and down in the mine.
+    /// How often each kind falls (and a machine, last): in the ordinary game, and down in the mine.
     pub falls: [[u32; KINDS + 1]; 2],
     /// How much more often a machine falls for a sweet tooth, in thousandths.
     pub tooth: u32,
@@ -79,13 +79,13 @@ pub struct Rules {
 
 pub const RULES: Rules = Rules {
     pays: PAYS,
-    falls: [[960, 1_120, 1_280, 1_420, 1_560, 1_700, 1_860, 75], [960, 1_120, 1_280, 1_420, 1_560, 1_700, 1_860, 60]],
-    tooth: 1_200,
+    falls: [[9_600, 11_200, 12_800, 14_200, 15_600, 17_000, 18_600, 751], [9_600, 11_200, 12_800, 14_200, 15_600, 17_000, 18_600, 600]],
+    tooth: 1_207,
     same: [7, 2],
     strike: [38, 9],
     jar: (150, 8, 2),
-    ways: [(12, 2_350, 1), (8, 11_470, 2), (5, 11_670, 3)],
-    more: [[3_000, 7_000, 10_500, 26_600], [1_500, 3_000, 4_500, 12_100], [1_000, 2_000, 3_000, 7_600]],
+    ways: [(12, 2_370, 1), (8, 11_467, 2), (5, 11_647, 3)],
+    more: [[3_000, 7_000, 10_500, 26_164], [1_500, 3_000, 4_500, 12_309], [1_000, 2_000, 3_000, 7_754]],
     again: 5,
     most: 1_000_000,
 };
@@ -589,6 +589,57 @@ mod tests {
             total += worth / 3.0;
         }
         println!("altogether {total:.4}");
+    }
+
+    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: the hot ground each way down begins with, the machines, a sweet tooth's, and the ground where it was bought hot.
+    #[test]
+    #[ignore]
+    fn tunes() {
+        let (n, mut r) = (lab::env("N", 20_000), rules());
+        for way in 0..3 {
+            let was = r.clone();
+            let x = lab::solve(&format!("way {way}, hot tiles"), PLAYS[2].price as f64 * 0.0099, 500.0, 20_000.0, move |x| {
+                let mut r = was.clone();
+                r.ways[way].1 = x as u32;
+                lab::worth(n, move |d| down(&r, way, 3, 0, d, &mut Silent))
+            });
+            r.ways[way].1 = x.round() as u32;
+        }
+        for sweet in [false, true] {
+            let (was, play) = (r.clone(), usize::from(sweet));
+            let (name, lo, hi) = if sweet { ("tooth", 1_000.0, 2_500.0) } else { ("machines", 500.0, 1_200.0) };
+            let x = lab::solve(name, PLAYS[play].price as f64 * 0.0099, lo, hi, move |x| {
+                let mut r = was.clone();
+                if sweet { r.tooth = x as u32 } else { r.falls[0][KINDS] = x as u32 }
+                whole(&r, play, n * 40)
+            });
+            if sweet { r.tooth = x.round() as u32 } else { r.falls[0][KINDS] = x.round() as u32 }
+        }
+        for way in 0..3 {
+            let was = r.clone();
+            let x = lab::solve(&format!("way {way}, bought hot"), PLAYS[3].price as f64 * 0.0099, 1_000.0, 49_000.0, move |x| {
+                let mut r = was.clone();
+                r.more[way][3] = x as u32;
+                lab::worth(n, move |d| down(&r, way, HOT, 0, d, &mut Silent))
+            });
+            r.more[way][3] = x.round() as u32;
+        }
+        println!("ways {:?}\nmachines {} tooth {}\nmore {:?}", r.ways, r.falls[0][KINDS], r.tooth, r.more);
+    }
+
+    /// What a spin of that kind comes to, the mine and all, by the average of the three.
+    fn whole(r: &Rules, play: usize, n: u64) -> f64 {
+        let (mut sum, r) = (Sum::default(), r.clone());
+        lab::many(lab::env("T", 8), move |k| {
+            let (mut d, mut s, mut kept) = (Quick(k * 7_919 + 3), Sum::default(), 0);
+            for i in 0..n {
+                let o = round(&r, play, (i % 3) as usize, kept, &mut d);
+                kept = o.kept;
+                s.add(o.paid);
+            }
+            s
+        }, |s| sum.and(&s));
+        sum.mean()
     }
 
     #[test]

@@ -95,6 +95,44 @@ pub fn env(name: &str, or: u64) -> u64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
 }
 
+/// What `f` pays on the average, in times the bet: `n` rounds on each of `T` threads, the same ones each time it's asked.
+pub fn worth(n: u64, f: impl Fn(&mut Quick) -> u64 + Send + Sync + Clone + 'static) -> f64 {
+    let mut all = Sum::default();
+    many(env("T", 8), move |k| {
+        let (mut d, mut s) = (Quick(k * 15_485_863 + 77), Sum::default());
+        (0..n).for_each(|_| s.add(f(&mut d)));
+        s
+    }, |s| all.and(&s));
+    all.mean()
+}
+
+/// The number between those two at which it's worth `want`: along the line between the last two on either side of it, again and again.
+pub fn solve(name: &str, want: f64, lo: f64, hi: f64, worth: impl Fn(f64) -> f64) -> f64 {
+    let (mut a, mut b) = ((lo, worth(lo)), (hi, worth(hi)));
+    let up = b.1 > a.1;
+    if (a.1 - want) * (b.1 - want) > 0.0 {
+        println!("{name}: no way to {want:.3} from {lo} ({:.3}) to {hi} ({:.3})", a.1, b.1);
+        return if (a.1 - want).abs() < (b.1 - want).abs() { lo } else { hi };
+    }
+    for _ in 0..12 {
+        let x = a.0 + (b.0 - a.0) * ((want - a.1) / (b.1 - a.1)).clamp(0.08, 0.92);
+        let w = worth(x);
+        if (w < want) == up { a = (x, w) } else { b = (x, w) }
+        if (w - want).abs() < want * 0.0008 {
+            println!("{name}: {x:.2} ({w:.3})");
+            return x;
+        }
+    }
+    let x = a.0 + (b.0 - a.0) * (want - a.1) / (b.1 - a.1);
+    println!("{name}: {x:.2} (from {:.3} to {:.3})", a.1, b.1);
+    x
+}
+
+/// Numbers two by two, as a list that's kept (a value, and how often).
+pub fn pairs(v: &[u32]) -> &'static [(u32, u32)] {
+    Box::leak(v.chunks(2).map(|c| (c[0], c[1])).collect::<Vec<_>>().into_boxed_slice())
+}
+
 /// What `SET` changes of a machine's numbers: `name.1.2=3,4;other=5` as (name, places, numbers).
 pub fn set() -> Vec<(String, Vec<usize>, Vec<u32>)> {
     let all = std::env::var("SET").unwrap_or_default();

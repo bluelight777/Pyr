@@ -42,12 +42,12 @@ pub const PARCEL: u8 = 10;
 const ALL: usize = 11;
 
 /// What three, four and five of each pay for each way they lie, in hundredths of the bet.
-pub const PAYS: [[u32; 3]; KINDS] = [[60, 200, 800], [45, 140, 500], [35, 100, 320], [28, 75, 220], [18, 45, 130], [15, 38, 105], [12, 30, 85], [10, 25, 70]];
+pub const PAYS: [[u32; 3]; KINDS] = [[50, 180, 700], [35, 110, 400], [25, 75, 250], [18, 50, 150], [12, 30, 90], [10, 25, 70], [8, 20, 55], [7, 17, 45]];
 
 /// The fish, from the smallest: a sardine, a snapper, a tuna, the golden koi. What each may be worth (hundredths of the bet), and how often (by thousandths of all fish): up here, and at each of the tides.
 pub const FISHES: usize = 4;
 /// From so much on it's the next bigger one.
-const FROM: [u32; FISHES] = [0, 100, 500, 2_500];
+const FROM: [u32; FISHES] = [0, 50, 200, 1_000];
 
 /// Which fish has that price on it.
 pub fn which(worth: u32) -> usize {
@@ -76,6 +76,8 @@ pub struct Rules {
     pub spins: [u32; 3],
     /// Down there everything on a fish is worth so many hundredths of it, at each tide; and where it was paid for so that he begins big.
     pub worth: [[u32; 3]; 2],
+    /// What four parcels pay, and five, in hundredths of the bet.
+    pub parcels: [u32; 2],
     /// Spins more, for three parcels down there.
     pub again: u32,
     /// The most a round pays, in hundredths of the bet.
@@ -85,20 +87,21 @@ pub struct Rules {
 pub const RULES: Rules = Rules {
     pays: PAYS,
     falls: [
-        [420, 520, 640, 760, 980, 1_050, 1_120, 1_180, 610, 96, 205],
-        [420, 520, 640, 760, 980, 1_050, 1_120, 1_180, 610, 96, 245],
-        [420, 520, 640, 760, 980, 1_050, 1_120, 1_180, 640, 150, 215],
-        [420, 520, 640, 760, 980, 1_050, 1_120, 1_180, 640, 120, 235],
-        [420, 520, 640, 760, 980, 1_050, 1_120, 1_180, 560, 100, 270],
+        [4_200, 5_200, 6_400, 7_600, 9_800, 10_500, 11_200, 11_800, 9_000, 800, 1_702],
+        [4_200, 5_200, 6_400, 7_600, 9_800, 10_500, 11_200, 11_800, 9_000, 800, 2_177],
+        [4_200, 5_200, 6_400, 7_600, 9_800, 10_500, 11_200, 11_800, 9_000, 1_516, 2_150],
+        [4_200, 5_200, 6_400, 7_600, 9_800, 10_500, 11_200, 11_800, 9_000, 778, 2_350],
+        [4_200, 5_200, 6_400, 7_600, 9_800, 10_500, 11_200, 11_800, 9_000, 222, 2_700],
     ],
     prices: [
-        &[(20, 300), (30, 250), (50, 190), (100, 130), (200, 80), (500, 36), (1_000, 11), (2_500, 2), (10_000, 1)],
-        &[(20, 360), (30, 300), (50, 220), (100, 90), (200, 30)],
-        &[(20, 240), (50, 270), (100, 230), (200, 170), (500, 70), (1_000, 18), (2_500, 2)],
-        &[(100, 420), (200, 300), (500, 190), (1_000, 70), (2_500, 17), (10_000, 3)],
+        &[(10, 430), (20, 290), (30, 130), (50, 80), (100, 42), (200, 18), (500, 7), (1_000, 2), (2_500, 1)],
+        &[(20, 360), (50, 330), (100, 190), (200, 90), (500, 30)],
+        &[(50, 340), (100, 310), (200, 210), (500, 110), (1_000, 26), (2_500, 4)],
+        &[(100, 330), (200, 320), (500, 230), (1_000, 95), (2_500, 22), (10_000, 3)],
     ],
     spins: [12, 9, 6],
-    worth: [[100, 100, 100], [100, 100, 100]],
+    worth: [[100, 100, 100], [102, 78, 65]],
+    parcels: [500, 5_000],
     again: 3,
     most: 1_000_000,
 };
@@ -107,8 +110,8 @@ pub const RULES: Rules = Rules {
 pub const PLAYS: [super::Play; 4] = [
     super::Play { name: "Spin", mark: "", says: "A spin.", price: 100, spins: true },
     super::Play { name: "Extra batter", mark: "", says: "Parcels come more often: the tide goes out nearly twice as often.", price: 125, spins: true },
-    super::Play { name: "Low tide", mark: "", says: "The bonus, right away.", price: 6_000, spins: false },
-    super::Play { name: "Low tide, hungry", mark: "x4", says: "The bonus, with Gary paying four times over from the start.", price: 16_000, spins: false },
+    super::Play { name: "Low tide", mark: "", says: "The bonus, right away.", price: 5_000, spins: false },
+    super::Play { name: "Low tide, hungry", mark: "x4", says: "The bonus, with Gary paying four times over from the start.", price: 12_000, spins: false },
 ];
 
 /// Something that lies side by side from the left, on so many reels, in so many ways.
@@ -135,8 +138,8 @@ pub enum Beat {
     Fed { eaten: u32, grew: bool, sleeps: bool },
     /// The spin's over, and what it's won.
     Over { won: u64 },
-    /// Parcels enough, here.
-    Parcels { at: Places },
+    /// Parcels enough, here; and what they pay, if there are more than it takes.
+    Parcels { at: Places, pays: u64 },
     /// The tide goes out: which one is to be said. (How many times over he pays as it begins.)
     Tide { times: u32 },
     /// It's out: so many spins, and how often he's eaten already.
@@ -290,23 +293,24 @@ pub fn play(r: &Rules, eaten: u32, batter: bool, d: &mut impl Draw, tape: &mut i
         tape.add(|| Beat::Fed { eaten: now, grew: !sleeps && size(now) > was, sleeps });
     }
     let mut parcels = s.parcels.count_ones();
+    if parcels >= 3 {
+        let pays = if parcels > 3 { r.parcels[parcels as usize - 4] as u64 } else { 0 };
+        paid += pays;
+        tape.add(|| Beat::Parcels { at: s.parcels, pays });
+    }
     if paid >= r.most {
         (paid, parcels) = (r.most, 0);
         tape.add(|| Beat::Most);
     }
     if parcels >= 3 {
-        tape.add(|| Beat::Parcels { at: s.parcels });
         tape.add(|| Beat::Tide { times: TIDE[begins(parcels)] });
     }
     After { paid, parcels, eaten }
 }
 
-/// How often he's eaten already as the tide goes out, for so many parcels.
+/// How often he's eaten already as the tide goes out, for so many parcels (or as it was paid for).
 pub fn begins(parcels: u32) -> usize {
-    match parcels {
-        HUNGRY => 3,
-        n => (n.max(3) - 3).min(2) as usize,
-    }
+    if parcels == HUNGRY { 3 } else { 0 }
 }
 
 /// At low tide, this one (`way`) of the three; `paid` is what the round's won before it.
@@ -327,7 +331,7 @@ pub fn out(r: &Rules, way: usize, parcels: u32, paid: u64, d: &mut impl Draw, ta
         }
         if s.parcels.count_ones() >= 3 {
             of += r.again;
-            tape.add(|| Beat::Parcels { at: s.parcels });
+            tape.add(|| Beat::Parcels { at: s.parcels, pays: 0 });
             tape.add(|| Beat::More { spins: r.again });
         }
         if paid >= r.most {
@@ -377,6 +381,7 @@ mod tests {
                 "fish" => r.falls.iter_mut().skip(at.first().copied().unwrap_or(0)).take(if at.is_empty() { 5 } else { 1 }).for_each(|f| f[FISH as usize] = v[0]),
                 "scale" => r.pays.iter_mut().flatten().for_each(|p| *p = (*p * v[0] + 500) / 1_000),
                 "spins" => r.spins = v.try_into().unwrap(),
+                "prices" => r.prices[at[0]] = lab::pairs(&v),
                 "worth" => r.worth[at[0]] = v.try_into().unwrap(),
                 _ => panic!("{name}"),
             }
@@ -469,6 +474,58 @@ mod tests {
         }
     }
 
+    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: Gary at each of the tides, the parcels, and what a fish is worth when he's hungry.
+    #[test]
+    #[ignore]
+    fn tunes() {
+        let (n, mut r) = (lab::env("N", 20_000), rules());
+        for way in 0..3 {
+            let was = r.clone();
+            let x = lab::solve(&format!("tide {way}, Gary"), PLAYS[2].price as f64 * 0.0099, 200.0, 6_000.0, move |x| {
+                let mut r = was.clone();
+                r.falls[2 + way][GARY as usize] = x as u32;
+                lab::worth(n, move |d| out(&r, way, 3, 0, d, &mut Silent))
+            });
+            r.falls[2 + way][GARY as usize] = x.round() as u32;
+        }
+        for batter in [false, true] {
+            let (was, half) = (r.clone(), usize::from(batter));
+            let x = lab::solve(&format!("parcels, batter {batter}"), PLAYS[half].price as f64 * 0.0099, 500.0, 6_000.0, move |x| {
+                let mut r = was.clone();
+                r.falls[half][PARCEL as usize] = x as u32;
+                whole(&r, half, n * 40)
+            });
+            r.falls[half][PARCEL as usize] = x.round() as u32;
+        }
+        for way in 0..3 {
+            let was = r.clone();
+            let x = lab::solve(&format!("tide {way}, hungry"), PLAYS[3].price as f64 * 0.0099, 20.0, 400.0, move |x| {
+                let mut r = was.clone();
+                r.worth[1][way] = x as u32;
+                lab::worth(n, move |d| out(&r, way, HUNGRY, 0, d, &mut Silent))
+            });
+            r.worth[1][way] = x.round() as u32;
+        }
+        println!("falls {:?}\nworth {:?}", r.falls, r.worth);
+    }
+
+    /// What a spin of that kind comes to, the tide and all, by the average of the three.
+    fn whole(r: &Rules, play: usize, n: u64) -> f64 {
+        let (mut all, r) = (0.0, r.clone());
+        let mut sum = Sum::default();
+        lab::many(lab::env("T", 8), move |k| {
+            let (mut d, mut s, mut kept) = (Quick(k * 7_919 + 3), Sum::default(), 0);
+            for i in 0..n {
+                let o = round(&r, play, (i % 3) as usize, kept, &mut d);
+                kept = o.kept;
+                s.add(o.paid);
+            }
+            s
+        }, |s| sum.and(&s));
+        all += sum.mean();
+        all
+    }
+
     #[test]
     #[ignore]
     fn proof() {
@@ -495,7 +552,7 @@ mod tests {
         g[ROWS + 1] = GARY;
         let w = wins(&PAYS, &g);
         assert!(w.iter().any(|w| w.kind == LOBSTER && w.ways == 12) && w.iter().any(|w| w.kind == PEAS && w.reels == 5), "{w:?}");
-        assert_eq!([0, 99, 100, 499, 500, 2_500, 10_000].map(which), [0, 0, 1, 1, 2, 3, 3]);
+        assert_eq!([0, 49, 50, 199, 200, 1_000, 10_000].map(which), [0, 0, 1, 1, 2, 3, 3]);
         assert_eq!([0, 13, 14, 33, 34, 59, 60, 900].map(size), [0, 0, 1, 1, 2, 2, 3, 3]);
     }
 
@@ -551,6 +608,10 @@ mod tests {
                     Beat::Spin { n: k, of } => over = k == of,
                     Beat::Out { .. } => seen[2] += 1,
                     Beat::More { .. } => seen[3] += 1,
+                    Beat::Parcels { at, pays } => {
+                        assert_eq!(*pays, if i >= first { 0 } else { [0, 500, 5_000][at.count_ones() as usize - 3] });
+                        sum += pays;
+                    }
                     _ => {}
                 }
             }

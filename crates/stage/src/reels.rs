@@ -181,6 +181,11 @@ impl Reels {
         if r.stands && u < 0.6 { 0.24 * (-12.0 * u).exp() * (22.0 * u).sin() } else { 0.0 }
     }
 
+    /// The `p`-th of what runs by on a reel, where it's neither what lay there nor what's to.
+    fn runs_by(&self, r: &Run, c: usize, p: i64) -> (u8, u32) {
+        (self.strip)((hash(r.seed * 4_096 + p as u64, c as u64 + 11) * 1e6) as u64)
+    }
+
     /// All that's to be seen, from the left, each column from its top.
     pub fn each(&self, lay: &Lay, clock: f64, mut f: impl FnMut(Seen)) {
         for c in 0..self.cols {
@@ -191,7 +196,7 @@ impl Reels {
                 let off = self.springs(c, clock);
                 // (What's over it looks in as it runs on.)
                 if off > 0.01 {
-                    let (sym, worth) = (self.strip)((hash(r.seed * 64 + c as u64, 7) * 1e6) as u64);
+                    let (sym, worth) = self.runs_by(r, c, r.far.unwrap_or(0) + 1);
                     f(Seen { i: None, cell: None, col: c, sym, worth, at: at(off - 1.0), fast: 0.0 });
                 }
                 for row in 0..self.rows {
@@ -213,7 +218,7 @@ impl Reels {
                         let s = &self.cells[c * self.rows + (far - p) as usize];
                         (s.sym, s.worth)
                     }
-                    _ => (self.strip)((hash(r.seed * 4_096 + p as u64, c as u64 + 11) * 1e6) as u64),
+                    _ => self.runs_by(r, c, p),
                 };
                 f(Seen { i: None, cell: None, col: c, sym, worth, at: at(y), fast });
             }
@@ -344,7 +349,8 @@ mod tests {
                     // (Wherever a symbol is now, it was that far up a moment ago, or out of sight.)
                     let most = (RUNS * dt * 100.0 + 30.0) as f32;
                     for (y, s) in &was[c] {
-                        if *y + most < 400.0 {
+                        // (What's over the top of them by all but a hair goes as they stand.)
+                        if *y + most < 400.0 && *y > -45.0 {
                             assert!(is[c].iter().any(|(z, q)| q == s && *z >= *y - 30.0 && *z <= *y + most), "{round}: {s} at {y} in reel {c}: {:?} and then {:?}", was[c], is[c]);
                         }
                     }
