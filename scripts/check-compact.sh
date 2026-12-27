@@ -50,8 +50,8 @@ click() { local w r t; read -r w r t <<< "$(where)"; xdotool mousemove $((r - $1
 start --join "$LINK"
 xdotool windowmove "$W" 200 100; sleep 1
 is "as it comes" "1280x800 1480 100"
-# Join, on the invitation.
-xdotool mousemove 690 560 click 1; sleep 2.5
+# Join, on the invitation (0.17.1's welcome: its button's middle).
+xdotool mousemove 840 584 click 1; sleep 2.5
 click 22 12; is "folded" "340x660 1480 100"
 # (More than a bare panel's on it: the server, its channels, my name.)
 n=$(import -window "$W" - | convert - -format %k info:); [ "${n:-0}" -gt 300 ] && echo "ok   something's on it: $n colors" || { echo "BAD  nothing's on it: $n colors"; BAD=1; }
