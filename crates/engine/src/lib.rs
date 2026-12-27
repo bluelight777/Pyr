@@ -26,6 +26,7 @@ mod desktop_note;
 pub mod desk_window;
 pub mod idle;
 pub mod ink;
+pub mod ink_text;
 pub mod judge;
 pub mod qos;
 pub mod rest;
@@ -4354,10 +4355,25 @@ impl Engine {
     }
 
     /// The pen down on `on`'s screen share, which I'm watching and whose sharer lets people draw
-    /// (0.16.22): in one of [`ink::COLORS`] and [`ink::WIDTHS`], at `at` on the picture (0 to 1
-    /// across it, and down it).
-    pub fn draw_start(&self, on: SessionId, color: u8, width: u8, at: (f32, f32)) {
-        ink::start(&self.shared, on, color, width, at);
+    /// (0.16.22), at `at` on the picture (0 to 1 across it, and down it).
+    pub fn draw_start(&self, on: SessionId, nib: ink::Nib, at: (f32, f32)) {
+        ink::start(&self.shared, on, nib, at);
+    }
+
+    /// A shape ([`ink::Shape::points`]) or words (their top left corner the one point) as they are now,
+    /// until they're `done` (0.17.3).
+    pub fn draw_whole(&self, on: SessionId, nib: ink::Nib, points: Vec<(f32, f32)>, text: Option<String>, done: bool) {
+        ink::pull(&self.shared, on, nib, points, text, done);
+    }
+
+    /// What's in hand let go of, as if it had never been.
+    pub fn draw_drop(&self) {
+        ink::drop_it(&self.shared);
+    }
+
+    /// The last thing I drew there taken back for everyone, or all of it.
+    pub fn draw_undo(&self, on: SessionId, all: bool) {
+        if all { ink::clear_mine(&self.shared, on) } else { ink::undo(&self.shared, on) }
     }
 
     pub fn draw_to(&self, at: (f32, f32)) {

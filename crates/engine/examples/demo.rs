@@ -285,7 +285,15 @@ fn live() -> Result<()> {
         std::thread::sleep(Duration::from_millis(500));
     }
     println!("demo: live for {secs} s");
-    std::thread::sleep(Duration::from_secs(secs));
+    // (Whoever asks to draw on their screen may.)
+    let until = std::time::Instant::now() + Duration::from_secs(secs);
+    while std::time::Instant::now() < until {
+        for (_, e, _) in &people {
+            let asks: Vec<_> = e.state().servers.iter().flat_map(|s| s.draw_asks.iter().map(|a| a.0)).collect();
+            asks.into_iter().for_each(|who| e.answer_draw(who, true));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
     Ok(())
 }
 

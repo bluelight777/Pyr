@@ -213,6 +213,7 @@ pub const NAMES: &[&str] = &[
     "stop", "soundboard", "mixer", "clock", "gif", "eye", "monitor", "window", "play", "shield", "shield-tick", "shield-line", "shield-warn", "page", "page-line",
     "copy", "paste", "cut", "select", "more", "block", "pop-out", "compact", "expand", "pin", "keyboard", "book", "globe", "remove-person", "image", "waveform",
     "trophy", "gift", "glass", "chest", "moon", "dice", "calendar",
+    "tool-line", "tool-arrow", "tool-box", "tool-ring", "tool-text", "undo",
 ];
 
 /// `name`'s shapes, in white. `w`: how thick its line is, for the few that are asked for one.
@@ -320,6 +321,15 @@ pub fn draw(a: &mut Art, name: &str, w: f32) {
         "pen" => {
             a.soft("M6.3 16.2 L7.1 12.8 L14.4 5.5 L17.1 8.2 L9.8 15.5 Z", 1.4);
             a.soft("M16.6 3.4 L17.4 2.6 C17.9 2.1 18.6 2.1 19.1 2.6 L20 3.5 C20.5 4 20.5 4.7 20 5.2 L19.2 6 Z", 1.4);
+        }
+        "tool-line" => a.line("M4.6 19.4 L19.4 4.6", 2.6),
+        "tool-arrow" => a.line("M4.4 19.6 L19 5 M9.6 4.6 H19.4 V14.4", 2.6),
+        "tool-box" => a.line("R 3.4 4.6 17.2 14.8 1.6", 2.5),
+        "tool-ring" => a.line("O 12 12 8.7", 2.5),
+        "tool-text" => a.line("M4.8 7.4 V4.6 H19.2 V7.4 M12 4.6 V19.6 M9 19.6 H15", 2.6),
+        "undo" => {
+            a.line("M8.6 4.4 L4 9 L8.6 13.6", 2.4);
+            a.line("M4.4 9 H14.2 C17.6 9 20.2 11.3 20.2 14.4 C20.2 17.5 17.6 19.8 14.2 19.8 H9.4", 2.4);
         }
         "scribble" => a.line("M2.8 21 C5 18.8 6.8 18.8 8.4 20.4 C10 22 11.8 22 13.4 20.4 C14.8 19 16.4 19 17.8 20.2", 2.0),
         "chevron" => a.line("M3.6 7.6 L12 16 L20.4 7.6", 3.6),

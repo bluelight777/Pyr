@@ -25,12 +25,58 @@ pub struct Shots {
     /// Of the first: moved to, pressed, let go. (Moved and pressed at once, it's a drag.)
     part: u8,
     next: Option<Instant>,
+    /// What's done with the mouse and the keys after the clicks, a frame's worth at a time.
+    does: std::collections::VecDeque<Vec<egui::Event>>,
+}
+
+/// `do`: one after another, `["drag", x, y, x, y, ...]` (pressed at the first place, let go at the last; "hold":
+/// not let go), `["type", words]`, `["key", name]` ("ctrl+" before it), `["wait", frames]`.
+fn doing(v: &Value) -> std::collections::VecDeque<Vec<egui::Event>> {
+    use egui::{Event, PointerButton, pos2};
+    let mut out = std::collections::VecDeque::new();
+    for d in v.as_array().into_iter().flatten() {
+        let (what, words) = (d[0].as_str().unwrap_or_default(), d[1].as_str().unwrap_or_default());
+        match what {
+            "drag" | "hold" => {
+                let n: Vec<f32> = d.as_array().into_iter().flatten().skip(1).filter_map(|x| Some(x.as_f64()? as f32)).collect();
+                let at: Vec<egui::Pos2> = n.chunks_exact(2).map(|c| pos2(c[0], c[1])).collect();
+                let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+                let (Some(&first), Some(&last)) = (at.first(), at.last()) else { continue };
+                out.extend([vec![Event::PointerMoved(first)], vec![button(first, true)]]);
+                for w in at.windows(2) {
+                    out.extend((1..=8).map(|i| vec![Event::PointerMoved(w[0].lerp(w[1], i as f32 / 8.0))]));
+                }
+                if what == "drag" {
+                    out.push_back(vec![button(last, false)]);
+                }
+            }
+            "type" => out.extend(words.chars().map(|c| vec![Event::Text(c.into())])),
+            "key" => {
+                let (ctrl, name) = words.strip_prefix("ctrl+").map_or((false, words), |n| (true, n));
+                let modifiers = if ctrl { egui::Modifiers::CTRL | egui::Modifiers::COMMAND } else { Default::default() };
+                if let Some(key) = egui::Key::from_name(name) {
+                    out.extend([true, false].map(|pressed| vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]));
+                }
+            }
+            _ => out.extend((0..d[1].as_u64().unwrap_or(10)).map(|_| Vec::new())),
+        }
+        out.push_back(Vec::new());
+    }
+    out
 }
 
 impl Shots {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn click(&mut self, raw: &mut egui::RawInput) {
-        let Some(&(at, button)) = self.clicks.first() else { return };
+        let Some(&(at, button)) = self.clicks.first() else {
+            if let Some(e) = self.does.pop_front().filter(|_| self.set.is_some()) {
+                if let Some(m) = e.iter().find_map(|e| if let egui::Event::Key { modifiers, .. } = e { Some(*modifiers) } else { None }) {
+                    raw.modifiers = m;
+                }
+                raw.events.extend(e);
+            }
+            return;
+        };
         if self.next.is_some_and(|t| Instant::now() < t) {
             return;
         }
@@ -79,6 +125,7 @@ fn run(app: &mut PyrApp, s: &mut Shots, ctx: &egui::Context, file: &PathBuf) {
             _ => Some(egui::PointerButton::Primary),
         };
         s.clicks = now["click"].as_array().into_iter().flatten().filter_map(|p| Some((egui::pos2(p[0].as_f64()? as f32, p[1].as_f64()? as f32), button(p[2].as_str())))).collect();
+        s.does = doing(&now["do"]);
         s.next = Some(Instant::now() + Duration::from_millis(600));
         s.set = Some(Instant::now());
         s.asked = false;
@@ -95,7 +142,7 @@ fn run(app: &mut PyrApp, s: &mut Shots, ctx: &egui::Context, file: &PathBuf) {
         s.set = None;
         return;
     }
-    if !s.asked && since.elapsed().as_secs_f64() > now["wait"].as_f64().unwrap_or(0.7) {
+    if !s.asked && s.does.is_empty() && s.clicks.is_empty() && since.elapsed().as_secs_f64() > now["wait"].as_f64().unwrap_or(0.7) {
         s.asked = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
     }
@@ -130,6 +177,10 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     if let Some(c) = text("channel").and_then(|n| s.channels.iter().find(|c| c.name.contains(&n))) {
         app.ui.channel.insert(key.clone(), c.id);
     }
+    // `call` (the voice channel, with PYR_DEV_VOICE: no microphone), `watch` (whose share, and asked to draw on it),
+    // `full` (it fills the window).
+    let call = text("call").and_then(|n| s.channels.iter().find(|c| c.name == n)).map(|c| c.id);
+    let watch = text("watch").and_then(|n| s.voice.iter().find(|(_, p)| s.member_name(&p.user_id) == n)).map(|(who, _)| *who);
     app.ui.profile_card_at = None;
     app.ui.profile_card = text("profile").and_then(|n| s.members.values().find(|m| m.name == n)).map(|m| {
         let w = ctx.content_rect().width();
@@ -137,6 +188,16 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     });
     let to = app.ui.channel.get(&key).copied();
     drop(st);
+    if let Some(c) = call {
+        engine.join_voice(&key, c);
+    }
+    if let Some(session) = watch {
+        let share = pyr_engine::state::VideoKey { session, track: pyr_proto::media::track::SCREEN };
+        engine.watch(share.session, share.track, true);
+        engine.ask_draw(share.session);
+        app.ui.asked_draw = Some((share, Instant::now()));
+        app.ui.fullscreen = v["full"].as_bool().and_then(|on| on.then_some(share));
+    }
     // `dm` (someone's conversation), `files` (sent there), and `play`: a song there, by the end of its name.
     if let Some(who) = text("dm") {
         let (uid, dm) = {

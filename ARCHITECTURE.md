@@ -617,9 +617,22 @@ or is shown at, in its tile or full screen. What's drawn on it goes by where the
 ## Drawing on a screen share (0.16.22)
 
 People watching a screen share draw on it (`pyr_engine::ink`; in the app, `draw.rs`). A line is
-its points on the picture (0 to 1 across it and down it), one of five colours and one of three
-thicknesses (a part of the picture's height), so it lands on the same spot, as thick in
-proportion, however big each Pyr shows the share.
+its points on the picture (0 to 1 across it and down it), a colour and a thickness (a part of
+the picture's height), so it lands on the same spot, as thick in proportion, however big each
+Pyr shows the share.
+
+- **More than lines (0.17.3).** Any colour and size (`ink::Nib`), shapes, words, taking back. What a
+  message says of those comes after its points, where a Pyr before 0.17.3 doesn't look: that one draws
+  the line in the nearest of its five colours and three thicknesses. A shape (`ink::Shape`) is the
+  points of a line, its corners there twice so `ink::smooth` leaves them sharp, so every Pyr that has
+  drawing shows it. While it's still being pulled, and for words, all of it is sent each time as
+  version 2 of the message, in place of what came before; an older Pyr leaves those, and gets the
+  shape when it's let go. Words don't show there.
+- **Words** are in the same letters everywhere (`ink_text`: Archivo Black, then Inter), whatever a
+  skin's font is: the app writes them with egui, the sharer's own screen is painted by the engine,
+  and a test holds the two to the same size.
+- **One edge.** Lines of one colour drawn one after another have one dark edge round all of them
+  (`ink::joins`), not one each across the others; round a dark colour it's light.
 
 - **On the way.** The drawer sends a part of the line about every 25 ms
   (`proto::draw::DrawPart`), sealed with their call key under a track of its own

@@ -250,6 +250,32 @@ pub fn pen(p: &Painter, r: Rect, c: Color32, line: Color32) {
     put(p, mid(r), "scribble", line);
 }
 
+/// What the pen on a share can make (0.17.3): a straight line, an arrow, a box, a circle, words.
+pub fn tool_line(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "tool-line", c);
+}
+
+pub fn tool_arrow(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "tool-arrow", c);
+}
+
+pub fn tool_box(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "tool-box", c);
+}
+
+pub fn tool_ring(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "tool-ring", c);
+}
+
+pub fn tool_text(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "tool-text", c);
+}
+
+/// An arrow turning back (undo).
+pub fn undo(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "undo", c);
+}
+
 /// A small angle pointing down, turned by `turn` (radians, clockwise): what opens or closes.
 pub fn chevron(p: &Painter, r: Rect, c: Color32, turn: f32) {
     put_as(p, mid(r), "chevron", c, 0.0, turn);

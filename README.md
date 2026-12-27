@@ -168,7 +168,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - **Draw on someone's screen** (0.16.22): watching a share, click the pencil by its full
   screen button to ask its sharer. Once they allow it, draw on the picture: your line lands
   on the same spot of their screen (on Linux since 0.16.23) and everyone watching sees it.
-  Five colors, three thicknesses, and it all fades by itself a few
+  Draw freely, or pull a line, an arrow, a box or a circle, or click and type (0.17.3): in any
+  color and size, with undo. It all fades by itself a few
   seconds after everyone stops. A yes is for that person and that call; the sharer can take
   it back any time (the pencil on their share's picture, or right-click the share button).
   End-to-end encrypted like the call.

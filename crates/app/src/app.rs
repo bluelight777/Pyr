@@ -192,9 +192,13 @@ pub enum Act {
     StreamMuted(bool),
     /// Drawing on a screen share (0.16.22; see `draw` and `pyr_engine::ink`): the pen down on
     /// `on`'s, where it goes, and up. Points are 0 to 1 across the picture and down it.
-    DrawStart { on: pyr_proto::control::SessionId, color: u8, width: u8, at: (f32, f32) },
+    DrawStart { on: pyr_proto::control::SessionId, nib: pyr_engine::ink::Nib, at: (f32, f32) },
     DrawTo(Vec<(f32, f32)>),
     DrawEnd,
+    /// A shape or words there, as they are now (0.17.3); let go of; and taken back, the last of mine or all.
+    DrawWhole { on: pyr_proto::control::SessionId, nib: pyr_engine::ink::Nib, points: Vec<(f32, f32)>, text: Option<String>, done: bool },
+    DrawDrop,
+    DrawUndo { on: pyr_proto::control::SessionId, all: bool },
     /// Ask someone to let me draw on their screen share.
     AskDraw(pyr_proto::control::SessionId),
     /// Let someone draw on mine, or not (or no longer).
@@ -594,6 +598,7 @@ pub struct UiState {
     /// Whose share I asked to draw on, and when, until they answer.
     pub asked_draw: Option<(VideoKey, Instant)>,
     pub ink_paths: crate::draw::PathCache,
+    pub(crate) hand: crate::draw::Hand,
     /// How far in I've gone on each screen share I'm watching (0.16.24; see `zoom`).
     pub(crate) zooms: HashMap<VideoKey, crate::zoom::Zoom>,
     /// Streamer mode, as the settings have it (read each frame), and a change asked for, to
@@ -1123,9 +1128,12 @@ impl PyrApp {
             }
             Act::SetAfk { key, channel, minutes, does } => e.set_afk(&key, channel, minutes, does),
             Act::StreamMuted(m) => e.set_stream_muted(m),
-            Act::DrawStart { on, color, width, at } => e.draw_start(on, color, width, at),
+            Act::DrawStart { on, nib, at } => e.draw_start(on, nib, at),
             Act::DrawTo(points) => points.into_iter().for_each(|at| e.draw_to(at)),
             Act::DrawEnd => e.draw_end(),
+            Act::DrawWhole { on, nib, points, text, done } => e.draw_whole(on, nib, points, text, done),
+            Act::DrawDrop => e.draw_drop(),
+            Act::DrawUndo { on, all } => e.draw_undo(on, all),
             Act::AskDraw(on) => e.ask_draw(on),
             Act::AnswerDraw { to, allow } => e.answer_draw(to, allow),
             Act::ForgetDrawAsk { key, from } => e.forget_draw_ask(&key, from),
