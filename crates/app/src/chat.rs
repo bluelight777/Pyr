@@ -706,8 +706,12 @@ impl PyrApp {
         if chat_diag().0 && let Ok(mut t) = TIMED.lock() {
             t.3 += 1;
         }
-        self.message(ui, st, s, log, m, grouped, names, acts);
-        let h = ui.cursor().top() - y;
+        // (What's in a message is its own, see `menu::own`, while others come in and go by: the menu on a name, a film's slider that's in hand, the
+        // box it's being changed in. It takes the room it would have taken here.)
+        let mut its = ui.new_child(egui::UiBuilder::new().id(ui.id().with(("message", m.id))));
+        self.message(&mut its, st, s, log, m, grouped, names, acts);
+        let h = its.cursor().top() - y;
+        ui.add_space(h);
         self.ui.msg_heights.entry(chat.clone()).or_default().insert(m.id, MsgHeight { h, w, grouped, sig, fonts });
     }
 

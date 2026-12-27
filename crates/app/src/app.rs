@@ -3652,7 +3652,7 @@ impl PyrApp {
             // picture with how many, wherever you are. Click to read.
             for (s, id, with, n) in crate::compact::waiting(st).into_iter().take(5) {
                 ui.add_space(8.0);
-                let (r, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+                let (r, resp) = crate::menu::own(ui, ("waiting", &s.key, id), |ui| ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click()));
                 let name = match (&with, s.group(id)) {
                     (Some(w), _) => {
                         let name = s.member_name(w);
@@ -3687,7 +3687,7 @@ impl PyrApp {
             ui.add_space(6.0);
             for s in &st.servers {
                 let selected = !self.ui.home && !self.ui.plugins_open && self.ui.server.as_deref() == Some(s.key.as_str());
-                let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+                let (rect, resp) = crate::menu::own(ui, ("server", &s.key), |ui| ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click()));
                 let hovered = resp.hovered();
                 let radius = if selected || hovered { 16 } else { 24 };
                 let fill = if selected {
@@ -3932,7 +3932,8 @@ impl PyrApp {
                     || (kind == ChannelKind::Voice && ((in_this_call && self.ui.call_view) || (is_current && !self.ui.call_view)));
                 let unread = s.unread.contains(&c.id);
                 let mentions = s.mentions.get(&c.id).copied().unwrap_or(0);
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 32.0), if can_drag { Sense::click_and_drag() } else { Sense::click() });
+                let sense = if can_drag { Sense::click_and_drag() } else { Sense::click() };
+                let (rect, resp) = crate::menu::own(ui, ("channel", c.id), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 32.0), sense));
                 let rect = rect.translate(vec2(8.0, 0.0)).with_max_x(rect.right());
                 rows.push((c.id, rect));
                 if can_drag && resp.drag_started() {
@@ -4716,7 +4717,7 @@ impl PyrApp {
                     crate::emoji::label_line(ui, &words, theme::bold_font(11.5), theme::DIM(), room, &mut |_| None);
                 });
                 for m in people {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 42.0), Sense::click());
+                    let (r, resp) = crate::menu::own(ui, ("member", &m.user_id), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 42.0), Sense::click()));
                     let r = r.translate(vec2(8.0, 0.0)).with_max_x(r.right());
                     if resp.hovered() {
                         ui.painter().rect_filled(r, crate::theme::r(6), theme::HOVER());

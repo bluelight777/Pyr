@@ -221,7 +221,7 @@ impl PyrApp {
         let open: Vec<(String, String, bool)> = self.plugins.programs.open.iter().map(|p| (p.id.clone(), p.name.clone(), p.popped)).collect();
         for (id, name, popped) in open {
             ui.add_space(8.0);
-            let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+            let (rect, resp) = crate::menu::own(ui, ("program", &id), |ui| ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click()));
             let on = self.ui.plugins_open && self.plugins.program_page.as_deref() == Some(id.as_str());
             let hot = on || resp.hovered();
             ui.painter().rect_filled(rect, CornerRadius::same(if hot { 16 } else { 24 }), if hot { theme::ELEV2() } else { theme::ELEV() });

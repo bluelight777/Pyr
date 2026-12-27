@@ -166,6 +166,16 @@ fn checked(ui: &mut egui::Ui, icon: Option<Icon>, on: bool, text: String, red: b
     resp
 }
 
+/// What `add` puts on the page is `whose`'s own, wherever on the page it comes: a menu that's open on it stays open on it.
+///
+/// (Blue, 0.17.3: "when Prog tries to adjust Chimbita's volume it's not working". egui names a thing by the order it's drawn in, so a menu
+/// opened on someone was the menu of their *place*. Somebody else talked and took the big spot in the call, or came in above them in a
+/// list, and from then on the open menu was another person's: its volume, its Mute, its Kick.)
+pub fn own<R>(ui: &mut egui::Ui, whose: impl std::hash::Hash, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.id().with(("own", egui::Id::new(whose)));
+    ui.scope_builder(egui::UiBuilder::new().id(id), add).inner
+}
+
 /// How loud someone is for me, as a slider like Settings' (`v`: 1 is as they are, up to 2). Returns what it's
 /// moved to.
 pub fn volume(ui: &mut egui::Ui, id: impl std::hash::Hash, v: f32) -> Option<f32> {
@@ -191,6 +201,139 @@ pub fn header(ui: &mut egui::Ui, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (Dec 27) A row's menu stays its own when the list changes under it (somebody writes, and their conversation is the first one now).
+    #[test]
+    fn a_rows_menu_stays_its_own() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 600.0));
+        let button = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+        // (Whose menu is open once the list has turned from `first` into `then`; it was opened on `whose`.)
+        let after = |named: bool, first: &[&str], then: &[&str], whose: &str| {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let frame = |rows: &[&str], events: Vec<egui::Event>| {
+                let (mut open, mut places) = (None, Vec::new());
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        for row in rows {
+                            let of = |ui: &mut egui::Ui| ui.allocate_exact_size(vec2(200.0, 40.0), Sense::click());
+                            let (r, resp) = if named { own(ui, ("row", row), of) } else { of(ui) };
+                            places.push((row.to_string(), r));
+                            resp.context_menu(|ui| {
+                                open = Some(row.to_string());
+                                ui.label("Theirs");
+                            });
+                        }
+                    });
+                });
+                (open, places)
+            };
+            let was = frame(first, vec![]).1;
+            let at = was.iter().find(|p| p.0 == whose).unwrap().1.center();
+            for e in [egui::Event::PointerMoved(at), button(at, true), button(at, false)] {
+                frame(first, vec![e]);
+            }
+            assert_eq!(frame(first, vec![]).0.as_deref(), Some(whose), "it opens on the row that was clicked");
+            frame(then, vec![]);
+            let (open, is) = frame(then, vec![]);
+            // (A name changes nothing in where the rows are.)
+            assert_eq!(was.iter().map(|p| p.1).collect::<Vec<_>>()[..2], is.iter().map(|p| p.1).collect::<Vec<_>>()[..2]);
+            assert_eq!(was[1].1.top() - was[0].1.bottom(), ctx.style().spacing.item_spacing.y);
+            open
+        };
+        assert_eq!(after(true, &["Mara", "Theo", "Juno"], &["Juno", "Mara", "Theo"], "Theo").as_deref(), Some("Theo"));
+        assert_eq!(after(true, &["Mara", "Theo", "Juno"], &["Wren", "Mara", "Theo", "Juno"], "Mara").as_deref(), Some("Mara"));
+        // Gone from the list, their menu goes too, and is nobody else's.
+        assert_eq!(after(true, &["Mara", "Theo", "Juno"], &["Mara", "Juno"], "Theo"), None);
+        // (As it was: named by the order they're drawn in.)
+        assert_eq!(after(false, &["Mara", "Theo", "Juno"], &["Juno", "Mara", "Theo"], "Theo").as_deref(), Some("Mara"));
+        assert_eq!(after(false, &["Mara", "Theo", "Juno"], &["Mara", "Juno"], "Theo").as_deref(), Some("Juno"));
+    }
+
+    /// (Dec 27) What a menu opens on is named by what it is ([`own`], or `ui.interact` with a name), never by the order it's drawn in: that's how a volume that
+    /// was turned down was somebody else's. A new menu that isn't comes up here: give what it opens on a name; or, when there's only ever one of it, put it in
+    /// the list.
+    #[test]
+    fn what_opens_a_menu_has_a_name() {
+        // (The file, what the menu opens on, and why that will do.)
+        const FINE: &[(&str, &str, &str)] = &[
+            ("app.rs", "share", "the call's share button: one"),
+            ("app.rs", "resp", "voice_person_menu: the rows it's given have names; and the voice panel's visualizer: one"),
+            ("board_volume.rs", "resp", "the soundboard's button: one"),
+            ("casino/auto.rs", "resp", "a machine's auto-spin: one"),
+            ("casino/emotes.rs", "resp", "my emotes at a table: one"),
+            ("casino/invite.rs", "resp", "a table's Invite: one"),
+            ("casino/menus.rs", "resp", "what it's given"),
+            ("casino/mod.rs", "resp", "the games' sound: one"),
+            ("chat.rs", "b", "whether it's them, over a private chat: one"),
+            ("chat.rs", "pic", "in the message's own ui"),
+            ("chat.rs", "named", "in the message's own ui"),
+            ("chat.rs", "more", "the menu itself has the message's name"),
+            ("chat.rs", "resp", "the box a message is written in: one"),
+            ("compact.rs", "resp", "the server's name at the top, and my own row: one of each"),
+            ("draw.rs", "resp", "the menu itself has the share's name"),
+            ("home.rs", "menu_button", "in the friend's buttons' own ui"),
+            ("menu.rs", "menu_button", "a menu in a menu"),
+            ("pieces.rs", "menu_button", "a piece's Swap: its rows are always the same"),
+            ("poker/table.rs", "log", "a button at the table's top: one"),
+            ("poker/table.rs", "menu", "a button at the table's top: one"),
+            ("props.rs", "menu_button", "in the message's own ui"),
+            ("quick_voice.rs", "resp", "the menu itself has a name"),
+            ("quick_voice.rs", "button", "the microphone's and the headphones' buttons: one of each"),
+            ("ringtone.rs", "menu_button", "a menu in a menu, and a setting: one"),
+            ("soundboard.rs", "resp", "each sound's drawn in a ui of its own"),
+            ("studio/desk.rs", "resp", "what's said there only grows at its end"),
+            ("textbox.rs", "resp", "what it's given"),
+        ];
+        fn sources(dir: &std::path::Path, all: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, all);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    all.push(p);
+                }
+            }
+        }
+        let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let mut all = Vec::new();
+        sources(src, &mut all);
+        let name = |c: char| c.is_alphanumeric() || c == '_';
+        let (mut unnamed, mut met) = (Vec::new(), std::collections::BTreeSet::new());
+        for path in &all {
+            let file = path.strip_prefix(src).unwrap().to_string_lossy().replace('\\', "/");
+            let code = std::fs::read_to_string(path).unwrap();
+            let lines: Vec<&str> = code.lines().take_while(|l| *l != "#[cfg(test)]").map(|l| l.split("//").next().unwrap_or_default()).collect();
+            for (n, line) in lines.iter().enumerate() {
+                // What it opens on: `Popup::menu(&what)`, `what.context_menu(`, `menu_button(`.
+                let given = ["Popup::context_menu(", "Popup::menu(", "menus::under(", "menus::right_click("].iter().find_map(|w| line.split_once(w)).map(|(_, rest)| rest.trim_start_matches('&'));
+                let on = match given {
+                    Some(rest) => rest.split(|c| !name(c)).next().unwrap_or_default(),
+                    None if line.contains(".menu_button(") => "menu_button",
+                    None => match line.split_once(".context_menu(") {
+                        Some((before, _)) if before.contains("interact(") => continue,
+                        Some((before, _)) => before.split(['=', ' ', '.', '(']).find(|w| !w.is_empty() && w.chars().all(name) && !["let", "open", "menu"].contains(w)).unwrap_or_default(),
+                        None => continue,
+                    },
+                };
+                // Where that came from, by way of its hover text and its like (`let resp = resp.on_hover_text(…)`).
+                let made = lines[..n].iter().rev().take_while(|l| !l.starts_with("    fn ") && !l.starts_with("    pub") && !l.starts_with("fn ") && !l.starts_with("pub")).find(|l| {
+                    let Some((is, from)) = l.trim_start().strip_prefix("let ").and_then(|l| l.split_once(" = ")) else { return false };
+                    is.split(|c| !name(c)).any(|w| w == on) && !from.starts_with(&format!("{on}."))
+                });
+                if made.is_some_and(|l| ["own(", "interact(", "on_the_page("].iter().any(|w| l.contains(w))) {
+                    continue;
+                }
+                match FINE.iter().find(|f| f.0 == file && f.1 == on) {
+                    Some(f) => _ = met.insert((f.0, f.1)),
+                    None => unnamed.push(format!("{file}:{}: {}", n + 1, line.trim())),
+                }
+            }
+        }
+        // (On a PC where the program was brought and not its source there's nothing to look through.)
+        assert!(unnamed.is_empty(), "opened on something that's named by the order it's drawn in:\n{}", unnamed.join("\n"));
+        assert!(all.is_empty() || met.len() == FINE.len(), "no longer there: {:?}", FINE.iter().filter(|f| !met.contains(&(f.0, f.1))).collect::<Vec<_>>());
+    }
 
     /// Every kind of row can be read as it stands: its words stand out from the menu behind them (4.5 to 1, as
     /// small text should). The corrections of a misspelled word didn't, till 0.16.26.

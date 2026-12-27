@@ -92,6 +92,13 @@ pub(crate) fn stream_volume_slider(ui: &mut egui::Ui, uid: &str, has_sound: bool
     }
 }
 
+/// Where a tile is on the page, `whose`'s own (see `menu::own`): the big spot goes to whoever talks, and a menu that's open on somebody stays
+/// theirs when it does. (It takes its room as `allocate_rect` does.)
+fn on_the_page(ui: &mut egui::Ui, whose: VideoKey, rect: Rect, sense: Sense) -> egui::Response {
+    ui.advance_cursor_after_rect(rect);
+    ui.interact(rect, ui.id().with(("tile", whose.session, whose.track)), sense)
+}
+
 fn grid_layout(n: usize, area: Rect, gap: f32) -> Vec<Rect> {
     if n == 0 {
         return Vec::new();
@@ -509,7 +516,7 @@ impl PyrApp {
         // (0.16.24: gone in on their screen, a drag moves it about.)
         let zooms = t.screen && rect.height() >= crate::zoom::LEAST;
         let gone_in = zooms && self.ui.zooms.get(&t.key).is_some_and(|z| z.on());
-        let resp = ui.allocate_rect(rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
+        let resp = on_the_page(ui, t.key, rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
         // Their voice meter, in `style` (not on a screen share's tile: theirs is on their own).
         let style = if t.screen { crate::meter::Style::Off } else { style };
         let p = ui.painter_at(rect);
@@ -619,7 +626,8 @@ impl PyrApp {
                     }
                     if !t.is_me {
                         let b = Rect::from_center_size(pos2(x, y + btn_h / 2.0), vec2(140f32.min(rect.width() - 16.0), btn_h));
-                        let br = ui.put(b, theme::primary_button("Watch Stream"));
+                        let watch = egui::UiBuilder::new().id(ui.id().with(("watch", t.key.session))).max_rect(b).layout(Layout::centered_and_justified(egui::Direction::TopDown));
+                        let br = ui.scope_builder(watch, |ui| ui.add(theme::primary_button("Watch Stream"))).inner;
                         if br.clicked() {
                             acts.push(Act::Watch { session: t.key.session, track: track::SCREEN, on: true });
                             // Like Discord: the stream you start watching takes the big spot.
@@ -1140,11 +1148,11 @@ mod tests {
         assert!(CALL_BUTTONS * 54.0 + (CALL_BUTTONS - 1.0) * 14.0 + 18.0 <= 480.0);
     }
 
-    #[test]
-    fn focus_row_shrinks_to_fit_narrow_windows() {
-        let tile = |session: u32| Tile {
+    /// Somebody in a call.
+    fn somebody(session: u32) -> Tile {
+        Tile {
             key: VideoKey { session, track: track::CAMERA },
-            user_id: String::new(),
+            user_id: format!("u{session}"),
             name: String::new(),
             speaking: false,
             muted: false,
@@ -1170,10 +1178,80 @@ mod tests {
             draw: Default::default(),
             draw_feature: false,
             afk: false,
+        }
+    }
+
+    /// (Dec 27) Blue: "when Prog tries to adjust Chimbita's volume it's not working". A menu belonged to the spot it was opened on: whoever talked next took
+    /// the big spot and the open menu with it, and the slider moved their volume. It's the person's now, wherever they're drawn from then on.
+    #[test]
+    fn a_menu_stays_with_whoever_it_was_opened_on() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
+        let button = |at: egui::Pos2, button, pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: Default::default() };
+        // (`first`: who's there and who has the big spot when the menu's opened, on `whose`; `then`: the same from there on. Returns whose menu it is by then,
+        // and everybody's volume once its slider has been pulled all the way down.)
+        let pulled = |named: bool, first: (&[u32], u32), then: (&[u32], u32), whose: u32| {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut volumes = std::collections::BTreeMap::from([(1, 1.0f32), (2, 1.0), (3, 1.0), (4, 1.0)]);
+            let mut frame = |(there, big): (&[u32], u32), events: Vec<egui::Event>| {
+                let (mut open, mut places) = (None, Vec::new());
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(area), events, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let tiles: Vec<Tile> = there.iter().map(|s| somebody(*s)).collect();
+                        for (i, r) in focus_layout(&tiles, somebody(big).key, area, 10.0) {
+                            let (t, who) = (&tiles[i], there[i]);
+                            places.push((who, r));
+                            let resp = if named { on_the_page(ui, t.key, r, Sense::click()) } else { ui.allocate_rect(r, Sense::click()) };
+                            egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                                crate::menu::style(ui);
+                                let top = ui.cursor().top();
+                                if let Some(v) = crate::menu::volume(ui, ("volume", &t.user_id), volumes[&who]) {
+                                    volumes.insert(who, v);
+                                }
+                                open = Some((who, Rect::from_x_y_ranges(ui.min_rect().x_range(), top..=top + 30.0)));
+                            });
+                        }
+                    });
+                });
+                (open, places, volumes.clone())
+            };
+            let at = frame(first, vec![]).1.iter().find(|p| p.0 == whose).unwrap().1.center();
+            for e in [egui::Event::PointerMoved(at), button(at, egui::PointerButton::Secondary, true), button(at, egui::PointerButton::Secondary, false)] {
+                frame(first, vec![e]);
+            }
+            frame(first, vec![]);
+            assert_eq!(frame(first, vec![]).0.map(|o| o.0), Some(whose), "it opens on whoever was clicked");
+            frame(then, vec![]);
+            let (whose_now, slider) = frame(then, vec![]).0.expect("it's still open");
+            // (The knob's at 100%, the middle of its track; the numbers beside it take 66.)
+            let knob = pos2(slider.left() + (slider.width() - 66.0) / 2.0, slider.center().y);
+            let end = pos2(slider.left() + 4.0, knob.y);
+            for e in [egui::Event::PointerMoved(knob), button(knob, egui::PointerButton::Primary, true), egui::Event::PointerMoved(end), button(end, egui::PointerButton::Primary, false)] {
+                frame(then, vec![e]);
+            }
+            let volumes = frame(then, vec![]).2;
+            (whose_now, volumes.into_iter().filter(|v| v.1 != 1.0).collect::<Vec<_>>())
         };
+        let all: &[u32] = &[1, 2, 3];
+        // Somebody else talks and has the big spot; the menu was opened on who had it, or on somebody in the row.
+        for (whose, talks) in [(2, 3), (2, 1), (3, 1)] {
+            for had in [2, 3] {
+                assert_eq!(pulled(true, (all, had), (all, talks), whose), (whose, vec![(whose, 0.0)]), "{whose}'s menu, {had} big and then {talks}");
+            }
+        }
+        // Somebody comes in, or goes, while a share (here: 4's place) stays big.
+        assert_eq!(pulled(true, (&[4, 2, 3], 4), (&[4, 1, 2, 3], 4), 3), (3, vec![(3, 0.0)]), "one more before them in the row");
+        assert_eq!(pulled(true, (&[4, 1, 2, 3], 4), (&[4, 2, 3], 4), 2), (2, vec![(2, 0.0)]), "one less");
+        // (As it was: named by the order they're drawn in, it's the next one's menu and their volume.)
+        assert_eq!(pulled(false, (all, 2), (all, 3), 2), (3, vec![(3, 0.0)]));
+        assert_eq!(pulled(false, (&[4, 2, 3], 4), (&[4, 1, 2, 3], 4), 3), (2, vec![(2, 0.0)]));
+    }
+
+    #[test]
+    fn focus_row_shrinks_to_fit_narrow_windows() {
         for (w, n) in [(1400.0, 4), (620.0, 4), (380.0, 4), (300.0, 6), (1000.0, 2)] {
             let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 700.0));
-            let tiles: Vec<Tile> = (1..=n).map(tile).collect();
+            let tiles: Vec<Tile> = (1..=n).map(somebody).collect();
             let rects = focus_layout(&tiles, tiles[0].key, area, 10.0);
             assert_eq!(rects.len(), n as usize);
             assert_eq!(rects[0].0, 0, "the focused tile comes first");

@@ -463,10 +463,10 @@ fn main() -> eframe::Result<()> {
 /// Development builds only: `PYR_DEV_VOICE` puts a made-up voice in place of the
 /// microphone (`speech`: words and pauses, deep and bright sounds; a WAV file, 48 kHz mono of 16
 /// bits: that, over and over; anything else: silence), and plays nothing, to see voice meters and
-/// speaking rings on a PC without sound. Never in release builds.
+/// speaking rings on a PC without sound (what would have been heard can be measured: `dev_ears`). Never in release builds.
 #[cfg(debug_assertions)]
 fn dev_voice() -> Option<pyr_engine::AudioIoFactory> {
-    use pyr_engine::audio::{AudioInput, AudioOutput};
+    use pyr_engine::audio::AudioInput;
     let v = pyr_proto::env_var("DEV_VOICE").filter(|v| !v.is_empty())?;
     let speech = v == "speech";
     // (The sound's from the 45th byte on, in a file with nothing else in it.)
@@ -490,7 +490,28 @@ fn dev_voice() -> Option<pyr_engine::AudioIoFactory> {
                 }
             }
         });
-        (AudioInput::Synthetic(input), AudioOutput::None)
+        (AudioInput::Synthetic(input), dev_ears())
+    }))
+}
+
+/// Development builds only: with `PYR_DEV_HEARS` (a file), what would have come out of the speakers goes into it as one
+/// line for every half second: when, and how loud (dBFS). Nothing's played, as without it.
+#[cfg(debug_assertions)]
+fn dev_ears() -> pyr_engine::audio::AudioOutput {
+    use pyr_engine::audio::AudioOutput;
+    let Some(to) = pyr_proto::env_var("DEV_HEARS").filter(|v| !v.is_empty()) else { return AudioOutput::None };
+    let (mut sum, mut n, begun) = (0.0f64, 0usize, std::time::Instant::now());
+    AudioOutput::Synthetic(Box::new(move |x| {
+        sum += x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>();
+        n += x.len();
+        if n >= 48_000 {
+            use std::io::Write;
+            let db = 10.0 * (sum / n as f64).max(1e-12).log10();
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&to) {
+                let _ = writeln!(f, "{:.1} {db:.1}", begun.elapsed().as_secs_f32());
+            }
+            (sum, n) = (0.0, 0);
+        }
     }))
 }
 

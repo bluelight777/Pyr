@@ -1423,7 +1423,7 @@ impl PyrApp {
     }
 
     fn server_row(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, mine: bool) -> egui::Response {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+        let (r, resp) = menu::own(ui, ("server", &s.key), |ui| ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click()));
         let bg = ui.visuals().window_fill;
         if resp.hovered() {
             ui.painter().rect_filled(r, theme::r(8), theme::HOVER());
@@ -1458,7 +1458,7 @@ impl PyrApp {
         let all = waiting(st);
         let n = all.len();
         for (s, id, with, unread) in all.into_iter().take(3) {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+            let (r, resp) = menu::own(ui, ("waiting", &s.key, id), |ui| ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click()));
             let r = r.shrink2(vec2(8.0, 2.0));
             let bg = if resp.hovered() { theme::ELEV2() } else { theme::ELEV() };
             ui.painter().rect_filled(r, theme::r(12), theme::row(bg));

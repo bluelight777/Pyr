@@ -129,14 +129,15 @@ impl PyrApp {
                 }
                 for l in shown {
                     // (Its words are what's clicked, not the row they're in: a right click on them never got to that, and "Take down my line" couldn't be had.)
-                    let resp = ui
-                        .horizontal_wrapped(|ui| {
+                    let resp = super::menus::own(ui, ("line", l.id), |ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let words = |t: RichText| egui::Label::new(t.size(13.5)).sense(Sense::click());
                             ui.add(words(RichText::new(&l.name).strong().color(name_color(&l.uid)))) | ui.add(words(RichText::new(&l.text).color(col::TEXT)))
                         })
                         .inner
-                        .on_hover_text(ago(l.at_ms));
+                    })
+                    .on_hover_text(ago(l.at_ms));
                     if l.uid == me || staff {
                         super::menus::right_click(&resp, |ui| {
                             if super::menus::red(ui, crate::icons::trash, if l.uid == me { "Take down my line" } else { "Take this line down" }).clicked() {

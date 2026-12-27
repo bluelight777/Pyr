@@ -482,7 +482,7 @@ impl PyrApp {
     /// A group in the conversation list: its picture, name and how many are in it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn group_row(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, g: &Group, selected: bool, show_server: bool, acts: &mut Vec<Act>) {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 44.0), Sense::click());
+        let (r, resp) = crate::menu::own(ui, ("conversation", &s.key, g.id), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 44.0), Sense::click()));
         let r = r.translate(vec2(8.0, 0.0));
         if selected || resp.hovered() {
             if selected {
@@ -562,7 +562,7 @@ impl PyrApp {
         let in_call: Vec<String> = s.voice_in(g.id).iter().map(|p| p.user_id.clone()).collect();
         for uid in &g.members {
             let name = s.member_name(uid);
-            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 40.0), Sense::click());
+            let (row, resp) = crate::menu::own(ui, ("in-group", uid), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 40.0), Sense::click()));
             let row = row.translate(vec2(8.0, 0.0));
             if resp.hovered() {
                 ui.painter().rect_filled(row, crate::theme::r(6), theme::HOVER());

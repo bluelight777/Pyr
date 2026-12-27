@@ -501,6 +501,98 @@ async fn late_joiner_gets_keys_audio_and_video() {
     server.shutdown().await;
 }
 
+/// Someone's volume is heard the moment it's moved, for them alone; and it's theirs still after they've been gone, after
+/// my sound's started again, and after I have been gone myself.
+/// (Blue, Dec 27: "when Prog tries to adjust Chimbita's volume it's not working".)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_volume_is_heard_at_once_and_stays_theirs() {
+    let server = pyr_server::start(pyr_server::ServerConfig {
+        data_dir: temp_dir("server4"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_host: Some("127.0.0.1".into()),
+        name: None,
+    })
+    .await
+    .unwrap();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let me = bot("Ann", 550.0, heard.clone());
+    let loud = bot("Ben", 440.0, Arc::default());
+    let other = bot("Cat", 660.0, Arc::default());
+    for (e, link) in [(&me, server.owner_link().unwrap()), (&loud, server.invite_link()), (&other, server.invite_link())] {
+        e.add_server(&link).unwrap();
+    }
+    for e in [&me, &loud, &other] {
+        wait_for("connected", 10, || e.state().servers.first().map(|s| s.status == ConnStatus::Connected).unwrap_or(false)).await;
+    }
+    let key = server_key(&me.state());
+    let lounge = me.state().servers[0].channels.iter().find(|ch| ch.name == "Lounge").unwrap().id;
+    let everyone = |n: usize| {
+        let all = [&me, &loud, &other].iter().filter(|e| e.state().call.as_ref().is_some_and(|c| c.e2ee_ready)).count();
+        all == n && me.state().servers[0].voice.len() == n
+    };
+    for e in [&me, &loud, &other] {
+        e.join_voice(&key, lounge);
+    }
+    wait_for("everyone's in the call", 10, || everyone(3)).await;
+    let uid = loud.state().my_uid.clone();
+    // How loud each of them is to me, over half a second from now on (dB).
+    let hear = async || {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        heard.lock().clear();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let h = heard.lock().clone();
+        let x = &h[h.len().saturating_sub(24_000)..];
+        let all: f32 = x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32;
+        let db = |hz: f32| 10.0 * (tone_ratio(x, hz) * all).max(1e-9).log10();
+        (db(440.0), db(660.0))
+    };
+    let (ben, cat) = hear().await;
+    println!("to begin with: {ben:.1} and {cat:.1} dB");
+    assert!(ben > -20.0 && cat > -20.0, "both are heard: {ben} {cat}");
+    let is = |what: &str, got: (f32, f32), volume: f32| {
+        println!("{what}: {:.1} and {:.1} dB", got.0, got.1);
+        let want = ben + 20.0 * volume.log10();
+        assert!((got.0 - want).abs() < 1.5, "{what}: {:.1} dB where {want:.1} was asked for", got.0);
+        assert!((got.1 - cat).abs() < 1.5, "{what}: the other's voice moved from {cat:.1} to {:.1} dB", got.1);
+    };
+    // As the menus do it, a little at a time, and as the mixer does, kept once it's let go of.
+    for v in [0.9, 0.6, 0.25] {
+        me.set_user_volume(&uid, v);
+    }
+    is("turned down", hear().await, 0.25);
+    me.person_volume(&uid, 1.6, false, false);
+    is("turned up", hear().await, 1.6);
+    me.person_volume(&uid, 0.5, false, true);
+    is("half", hear().await, 0.5);
+    // They go, and come back.
+    loud.leave_voice();
+    wait_for("Ben's gone", 10, || everyone(2)).await;
+    loud.join_voice(&key, lounge);
+    wait_for("Ben's back", 10, || everyone(3)).await;
+    is("they came back", hear().await, 0.5);
+    // My sound starts again (another device chosen, say).
+    let mut s = me.state().settings.clone();
+    s.output_device = Some("another".into());
+    me.update_settings(s);
+    is("my sound began again", hear().await, 0.5);
+    me.set_user_volume(&uid, 0.25);
+    is("and it's still moved", hear().await, 0.25);
+    // I go, and come back.
+    me.leave_voice();
+    wait_for("I'm gone", 10, || me.state().call.is_none() && me.state().servers[0].voice.len() == 2).await;
+    me.join_voice(&key, lounge);
+    wait_for("I'm back", 10, || everyone(3)).await;
+    is("I came back", hear().await, 0.25);
+    // All the way down is nothing at all.
+    me.set_user_volume(&uid, 0.0);
+    let (ben, now) = hear().await;
+    assert!(ben < -60.0 && (now - cat).abs() < 1.5, "all the way down: {ben} {now}");
+    for e in [&me, &loud, &other] {
+        e.shutdown();
+    }
+    server.shutdown().await;
+}
+
 /// A client with a silent microphone whose "speakers" record both channels.
 fn listener(name: &str, heard: Arc<Mutex<(Vec<f32>, Vec<f32>)>>) -> Engine {
     let dir = temp_dir(name);

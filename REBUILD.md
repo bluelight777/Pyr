@@ -673,6 +673,25 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.17.3 (begun Dec 27, 2026):
+- **A menu stays with whoever it was opened on** (`menu::own`, `stage::on_the_page`; Blue, Dec 27, with a picture of a tile's menu in a call: "when Prog tries to adjust Chimbita's volume it's
+  not working", "on Windows"). What a menu opens on went by the order it's drawn in, which is how egui names whatever isn't given a name. On the call's page the big spot goes to whoever talks
+  and is drawn first, so a menu that was open on somebody was somebody else's a moment after another began to talk: the slider that was pulled moved their volume, and Mute, Server Mute and
+  Server Deafen were theirs too.
+  - Seen in Pyr itself with three in a call before anything was changed: Mara's menu became Theo's, and he was the one turned down to 13%. Since: hers stays hers with Theo talking in the big
+    spot, she's 13% and 16 dB quieter in what's heard, and he's as he was. The same with her share watched big and the menu opened on her small tile (the picture's own arrangement), where 100%,
+    13% and 200% are heard at what they say.
+  - The volume was right all along, from the slider to the ear: `a_persons_volume_is_heard_at_once_and_stays_theirs` (three engines and a real server: moved while they talk, after they've been
+    away, after my own sound began anew). Nothing of the call was touched.
+  - It was so wherever a list turns under an open menu: the servers and unread conversations down the side, channels, the member list, friends and their buttons, private chats, who's in a group,
+    the Library's own rows, compact mode's, the soundboard's, the casino's chat.
+  - In the chat it could have been: a message far off the page is only the room it takes, so in a long conversation one more coming in may leave out another further up, and everything below was
+    named anew. It wasn't seen going wrong there (twice tried with the chat as it was: 30 messages, and 75 of which a start loads the last page). Every message has an identity of its own now, and
+    with it the menu on a name, a film's slider that's in hand and the box a message is being changed in. It looks as it did, to the pixel.
+  - `what_opens_a_menu_has_a_name` goes through the source: what a menu opens on is named by what it is, or it's one of a kind and on the test's list, with why.
+- Development builds: `PYR_DEV_HEARS=<file>` writes down how loud the call is (twice a second, nothing's played), and `PYR_DEV_SHARE=test:pattern` shares that picture as soon as the picker's
+  asked for, which never opens: a trial has no business with the PC's real screens.
+
 0.17.2 (begun Dec 26, 2026; the slots made anew, 0.18.0, are on a copy of their own till they're all there):
 - **The mouse going over the window doesn't have it drawn over and over** (gorpnostic's pull request #12: `Redraws::pointed` in `vendor/eframe`, `vendor/egui`, `eguis_rest.rs`): egui drew
   twice more at once after each move, and by then the mouse had moved again. Sixty times a second at most now; a click, a drag, the wheel or what's animated is seen to at once.

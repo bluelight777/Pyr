@@ -243,7 +243,7 @@ impl PyrApp {
         show_server: bool,
         acts: &mut Vec<Act>,
     ) {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 44.0), Sense::click());
+        let (r, resp) = crate::menu::own(ui, ("conversation", &s.key, id), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 44.0), Sense::click()));
         let r = r.translate(vec2(8.0, 0.0));
         if selected || resp.hovered() {
             if selected {
@@ -501,7 +501,7 @@ impl PyrApp {
         acts: &mut Vec<Act>,
         buttons: impl FnOnce(&mut egui::Ui, &mut Vec<Act>),
     ) {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+        let (r, resp) = crate::menu::own(ui, ("friend", &f.uid), |ui| ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click()));
         ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0f32, theme::LINE()));
         if resp.hovered() {
             ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), crate::theme::r(8), theme::HOVER());
@@ -522,7 +522,7 @@ impl PyrApp {
         crate::trust::badge_at(ui, st, &f.uid, &f.name, pos2(after, named.center().y), 14.0);
         crate::emoji::paint_text(ui.painter(), pos2(r.left() + 56.0, r.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, theme::font(12.5), theme::MUTED(), Some((r.width() - 56.0 - 190.0).max(120.0)));
         let br = Rect::from_min_max(pos2(r.center().x, r.top() + 10.0), pos2(r.right() - 12.0, r.bottom() - 10.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(br).layout(Layout::right_to_left(Align::Center)));
+        let mut child = ui.new_child(egui::UiBuilder::new().id(ui.id().with(("friend-buttons", &f.uid))).max_rect(br).layout(Layout::right_to_left(Align::Center)));
         buttons(&mut child, acts);
         let uid = f.uid.clone();
         // Making sure of them goes through a server you share where they're online.

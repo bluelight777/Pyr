@@ -597,7 +597,9 @@ impl PyrApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = GAP;
                             for c in row {
-                                self.sound_cell(ui, st, c, sized.cell, slim, &mut sbui, now, keys_ok, acts);
+                                // (The same sound can be among the favorites, the last ones played and its server's.)
+                                let whose = ("sound", std::mem::discriminant(&sec.rail), &c.sound.server, &c.sound.id);
+                                crate::menu::own(ui, whose, |ui| self.sound_cell(ui, st, c, sized.cell, slim, &mut sbui, now, keys_ok, acts));
                             }
                         });
                         ui.add_space(GAP - ui.spacing().item_spacing.y);
