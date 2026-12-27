@@ -447,7 +447,7 @@ const DISPLAY_FONTS: &[(&str, &[u8])] = &[
     ("barlow", include_bytes!("../assets/fonts/display/BarlowCondensed-Medium.ttf")),
     ("squada", include_bytes!("../assets/fonts/display/SquadaOne-Regular.ttf")),
     ("fjalla", include_bytes!("../assets/fonts/display/FjallaOne-Regular.ttf")),
-    ("archivo-black", include_bytes!("../assets/fonts/display/ArchivoBlack-Regular.ttf")),
+    ("archivo-black", pyr_engine::ink_text::LETTERS),
     ("passion", include_bytes!("../assets/fonts/display/PassionOne-Bold.ttf")),
     ("russo", include_bytes!("../assets/fonts/display/RussoOne-Regular.ttf")),
 ];
@@ -472,7 +472,7 @@ pub fn install_fonts(ctx: &egui::Context, skin: Option<SkinFonts>) {
         .insert("inter".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.otf"))));
     fonts
         .font_data
-        .insert("inter-semibold".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.otf"))));
+        .insert("inter-semibold".into(), Arc::new(FontData::from_static(pyr_engine::ink_text::MORE)));
     let fallbacks: Vec<String> =
         fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let (mut prop, mut b) = (vec!["inter".to_string()], vec!["inter-semibold".to_string()]);

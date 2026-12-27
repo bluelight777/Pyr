@@ -223,7 +223,7 @@ unsafe fn run(target: Target, ink: &Ink, share: SessionId, stop: &AtomicBool) ->
         let mut fading = false;
         let any = ink.board.lock().each(share, Instant::now(), |l, k| {
             let s = ink::stroke(l, k, tw as f32, th as f32);
-            let id = (l.from, l.id, l.points.len(), l.done, k.to_bits());
+            let id = (l.from, l.id, l.rev, l.done, k.to_bits());
             if l.done && k == 1.0 {
                 done.push(s);
                 done_key.push(id);

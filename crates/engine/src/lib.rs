@@ -26,6 +26,7 @@ mod desktop_note;
 pub mod desk_window;
 pub mod idle;
 pub mod ink;
+pub mod ink_text;
 pub mod judge;
 pub mod qos;
 pub mod rest;
@@ -69,6 +70,7 @@ pub mod verify;
 pub mod video;
 #[cfg(target_os = "linux")]
 mod wl;
+pub mod whiteboard;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -229,6 +231,8 @@ pub struct Shared {
     note_to: Mutex<Option<Box<dyn Fn(notes::Note) + Send + Sync>>>,
     /// The apps I have open that are played together, and who else has them open (see `play`).
     pub(crate) play: play::Play,
+    /// The whiteboards of everyone in the call (see `whiteboard`).
+    pub(crate) boards: whiteboard::Boards,
     pub(crate) next_line: std::sync::atomic::AtomicU32,
     /// Read marks changed that aren't saved yet (see `mark_read`).
     read_unsaved: AtomicBool,
@@ -806,6 +810,7 @@ impl Shared {
 
     /// Tear down the call without telling the server (it already knows, or is gone).
     pub fn end_call_local(&self, reason: &str) {
+        whiteboard::clear(self);
         let call = self.call.lock().take();
         if let Some(c) = call {
             c.shutdown(false);
@@ -1131,6 +1136,7 @@ impl Engine {
             ping_to: Default::default(),
             note_to: Default::default(),
             play: Default::default(),
+            boards: Default::default(),
             pen: Mutex::default(),
             next_line: Default::default(),
             read_unsaved: AtomicBool::new(false),
@@ -4354,10 +4360,25 @@ impl Engine {
     }
 
     /// The pen down on `on`'s screen share, which I'm watching and whose sharer lets people draw
-    /// (0.16.22): in one of [`ink::COLORS`] and [`ink::WIDTHS`], at `at` on the picture (0 to 1
-    /// across it, and down it).
-    pub fn draw_start(&self, on: SessionId, color: u8, width: u8, at: (f32, f32)) {
-        ink::start(&self.shared, on, color, width, at);
+    /// (0.16.22), at `at` on the picture (0 to 1 across it, and down it).
+    pub fn draw_start(&self, on: SessionId, nib: ink::Nib, at: (f32, f32)) {
+        ink::start(&self.shared, on, nib, at);
+    }
+
+    /// A shape ([`ink::Shape::points`]) or words (their top left corner the one point) as they are now,
+    /// until they're `done` (0.17.3).
+    pub fn draw_whole(&self, on: SessionId, nib: ink::Nib, points: Vec<(f32, f32)>, text: Option<String>, done: bool) {
+        ink::pull(&self.shared, on, nib, points, text, done);
+    }
+
+    /// What's in hand let go of, as if it had never been.
+    pub fn draw_drop(&self) {
+        ink::drop_it(&self.shared);
+    }
+
+    /// The last thing I drew there taken back for everyone, or all of it.
+    pub fn draw_undo(&self, on: SessionId, all: bool) {
+        if all { ink::clear_mine(&self.shared, on) } else { ink::undo(&self.shared, on) }
     }
 
     pub fn draw_to(&self, at: (f32, f32)) {
@@ -4392,6 +4413,26 @@ impl Engine {
     /// The apps the others in my call have open.
     pub fn playing(&self) -> Vec<(SessionId, String)> {
         play::open_there(&self.shared)
+    }
+
+    /// Something done to `owner`'s whiteboard, one after another (0.17.3, see `whiteboard`).
+    pub fn board_do(&self, owner: SessionId, all: Vec<whiteboard::Do>) {
+        whiteboard::act(&self.shared, owner, all);
+    }
+
+    /// `owner`'s whiteboard, to look at; none while nothing's been put on it.
+    pub fn board<R>(&self, owner: SessionId, f: impl FnOnce(&whiteboard::Board) -> R) -> Option<R> {
+        whiteboard::look(&self.shared, owner, f)
+    }
+
+    /// A picture on a whiteboard: its bytes, or how much of it has come (0 to 1).
+    pub fn board_picture(&self, id: pyr_proto::whiteboard::PicId) -> Result<Arc<Vec<u8>>, f32> {
+        whiteboard::picture(&self.shared, id)
+    }
+
+    /// A number for something new of mine (`me`) on a whiteboard.
+    pub fn board_id(&self, me: SessionId) -> pyr_proto::whiteboard::Id {
+        whiteboard::new_id(&self.shared, me)
     }
 
     /// Each line drawn on `on`'s share now (see [`ink::Board::each`]); false when there are none.
@@ -5127,6 +5168,7 @@ pub(crate) fn leave_voice_on(shared: &Arc<Shared>) {
         // Hanging up stops ringing whoever we were calling.
         st.outgoing_call = None;
     }
+    whiteboard::clear(shared);
     let call = shared.call.lock().take();
     if let Some(c) = call {
         c.shutdown(true);

@@ -30,6 +30,7 @@ pub mod skin;
 pub mod sound;
 #[cfg(feature = "quic")]
 pub mod udp;
+pub mod whiteboard;
 pub mod words;
 
 /// Product name shown to people. Change this (and the crate/binary names) to rebrand.

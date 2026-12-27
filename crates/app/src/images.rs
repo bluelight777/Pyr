@@ -1184,6 +1184,8 @@ pub enum PickFor {
     /// Files for the project that's open in the Studio; and the picture behind the chat of a skin that is.
     StudioFile,
     StudioPicture,
+    /// Pictures for someone's whiteboard in the call (0.17.3).
+    Whiteboard(pyr_proto::control::SessionId),
 }
 
 type Picked = (PickFor, Vec<(String, Vec<u8>)>);

@@ -234,9 +234,17 @@ pub struct Settings {
     /// People watching my screen share may ask to draw on it (0.16.22; see `ink`): each waits for
     /// me to let them, in each call.
     pub share_draw: bool,
-    /// The pen I last drew with: which of the colours and thicknesses (`ink::COLORS`, `WIDTHS`).
+    /// The pen I last drew with: which of the colours (`ink::COLORS`; past them, my own), my own
+    /// colour, the size (`ink::thick`), and what it draws (the app's `draw::Tool`).
     pub pen_color: u8,
-    pub pen_width: u8,
+    pub pen_rgb: [u8; 3],
+    pub pen_size: u8,
+    pub pen_tool: u8,
+    /// The same for whiteboards (0.17.3; the app's `whiteboard`).
+    pub board_color: u8,
+    pub board_rgb: [u8; 3],
+    pub board_size: u8,
+    pub board_tool: u8,
     /// Open Pyr when Windows starts (like Discord), and then only in the tray.
     pub start_with_windows: bool,
     pub start_hidden: bool,
@@ -511,7 +519,13 @@ impl Default for Settings {
             share_audio: true,
             share_draw: true,
             pen_color: 0,
-            pen_width: 1,
+            pen_rgb: [0xff, 0x7a, 0x1a],
+            pen_size: 128,
+            pen_tool: 0,
+            board_color: 0,
+            board_rgb: [0x34, 0x62, 0xff],
+            board_size: 85,
+            board_tool: 0,
             start_with_windows: true,
             start_hidden: true,
             close_to_tray: true,

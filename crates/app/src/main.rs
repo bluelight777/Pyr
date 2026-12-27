@@ -5,6 +5,7 @@ mod app;
 mod audit;
 mod appearance;
 mod autostart;
+mod board_art;
 mod board_volume;
 mod calls;
 mod casino;
@@ -133,6 +134,7 @@ mod update_chip;
 mod watchdog;
 mod webview;
 mod youtube;
+mod whiteboard;
 mod zoom;
 
 use std::sync::Arc;

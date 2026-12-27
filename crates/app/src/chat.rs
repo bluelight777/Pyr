@@ -2208,7 +2208,7 @@ fn paste_files(app: &mut PyrApp, draft: &(String, ChannelId), limit: u64, ctx: &
 /// asked of the desktop, as `paste_keys_down` asks X, which sees only its own windows' keys, so a
 /// picture copied there never pasted. Prog, on Omarchy: "I have trouble both pasting an image in
 /// here".)
-fn paste_swallowed(ui: &egui::Ui, v_seen: &mut bool) -> bool {
+pub(crate) fn paste_swallowed(ui: &egui::Ui, v_seen: &mut bool) -> bool {
     ui.input(|i| {
         let mut swallowed = false;
         for e in &i.events {
@@ -2226,7 +2226,7 @@ fn paste_swallowed(ui: &egui::Ui, v_seen: &mut bool) -> bool {
 }
 
 /// V and Ctrl (or Cmd) are held right now.
-fn paste_keys_down() -> bool {
+pub(crate) fn paste_keys_down() -> bool {
     use device_query::Keycode;
     // (Linux, 0.16.7: through x11rb, never Xlib's; none held without an X server, where
     // `DeviceState::new` ended Pyr.)

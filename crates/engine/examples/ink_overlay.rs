@@ -29,7 +29,7 @@ mod win {
     use pyr_engine::video::border::{Target, shown_rect};
     use pyr_engine::video::ink_overlay::InkOverlay;
     use pyr_engine::video::{FrameSlot, capture};
-    use pyr_proto::draw::DrawPart;
+    use pyr_proto::draw::{DrawPart, Look};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -148,7 +148,7 @@ mod win {
                 Some(InkOverlay::show(Target::Window(hwnd.0 as isize), ink.clone(), 1))
             }
         };
-        let part = |line: u16, color: u8, width: u8, done: bool, pts: Vec<(f32, f32)>| DrawPart { line, color, width, done, points: pts };
+        let part = |line: u16, color: u8, width: u8, done: bool, pts: Vec<(f32, f32)>| DrawPart { line, color, width, done, points: pts, ..Default::default() };
         let wave = |i: i32| (0.15 + i as f32 * 0.0035, 0.72 + (i as f32 * 0.09).sin() * 0.1);
         let ring = |i: i32| { let a = i as f32 * 0.063; (0.5 + a.cos() * 0.12, 0.45 + a.sin() * 0.16) };
         let t0 = Instant::now();
@@ -172,6 +172,16 @@ mod win {
                 }
                 ink.add(1, 9, &part(1, 3, 0, i == 200, vec![(0.2 + i as f32 * 0.003, 0.2 + (i as f32 * 0.4).sin() * 0.03)]), now);
                 i += 1;
+            }
+            // Someone pulls an arrow into shape, and types (0.17.3).
+            if t > 1.0 && t < 2.4 {
+                let (now, k) = (Instant::now(), (t - 1.0) / 1.4);
+                let look = |rgb, size| Some(Look { rgb, size });
+                let arrow = ink::Shape::Arrow.points((0.88, 0.85), (0.88 - 0.2 * k, 0.85 - 0.35 * k), 1.7, 0.012, false);
+                ink.add(1, 10, &DrawPart { look: look([255, 122, 26], 140), anew: true, ..part(5, 0, 1, false, arrow) }, now);
+                let said = "Look here, Größe здесь";
+                let said: String = said.chars().take(1 + (k * 22.0) as usize).collect();
+                ink.add(1, 11, &DrawPart { look: look([16, 16, 20], 150), text: Some(said), anew: true, ..part(6, 0, 1, false, vec![(0.06, 0.05)]) }, now);
             }
             // (The newest picture of the share, as a viewer gets it.)
             if let Some(f) = slot.take_wait(Duration::from_millis(1)) {
