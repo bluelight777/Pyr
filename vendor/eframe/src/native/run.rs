@@ -78,6 +78,9 @@ struct WinitAppWrapper<T: WinitApp> {
     /// (Pyr, 0.16.21) Whether the windows are Wayland's (known at the first redraw asked for).
     wayland: Option<bool>,
 
+    /// (Pyr, 0.17.1) The mouse's buttons that are down on a window of ours.
+    held: Vec<winit::event::MouseButton>,
+
     winit_app: T,
     return_result: Result<(), crate::Error>,
     run_and_return: bool,
@@ -99,6 +102,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         Self {
             redraws: Redraws::default(),
             wayland: None,
+            held: Vec::new(),
             winit_app,
             return_result: Ok(()),
             run_and_return,
@@ -380,7 +384,32 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         r => r,
                     })
                 }
-                _ => self.winit_app.window_event(event_loop, window_id, event),
+                // (Pyr, 0.17.1) The pointer going about with no button down: at a pace of its own (see
+                // `Redraws::pointed`). Dragging something is as smooth as ever.
+                winit::event::WindowEvent::CursorMoved { .. } if self.held.is_empty() => {
+                    let event_result = self.winit_app.window_event(event_loop, window_id, event);
+                    event_result.map(|r| match r {
+                        EventResult::RepaintNext(id) => {
+                            self.redraws.pointed(id, Instant::now());
+                            EventResult::Wait
+                        }
+                        r => r,
+                    })
+                }
+                _ => {
+                    match event {
+                        winit::event::WindowEvent::MouseInput { state, button, .. } => {
+                            self.held.retain(|b| *b != button);
+                            if state.is_pressed() {
+                                self.held.push(button);
+                            }
+                        }
+                        // (Let go of where nobody told us: not held for good.)
+                        winit::event::WindowEvent::Focused(false) => self.held.clear(),
+                        _ => {}
+                    }
+                    self.winit_app.window_event(event_loop, window_id, event)
+                }
             };
 
             self.handle_event_result(event_loop, event_result);

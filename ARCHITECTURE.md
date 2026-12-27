@@ -255,6 +255,8 @@ more of the processor than Discord's own).
   (`vendor/eframe/PYR.md`). A video's next frame, a GIF's, a voice meter: the triangles it was last
   painted with are painted again with the new picture on its texture. Minimized or in the tray nothing's
   painted at all, and the event loop sleeps between things to do.
+- **The mouse going over the window** has it laid out sixty times a second at most, not for each move
+  (`Redraws::pointed`, `vendor/egui/PYR.md`). A click, a drag, the wheel or an animation is seen to at once.
 - **The graphics card.** On Windows, DirectX 12 alone, its memory asked for as it's needed
   (`app::graphics`); what's sent to it goes by way of a few buffers used again and again; a video's
   frames go as their decoder made them, and the card works out the picture (`vendor/egui-wgpu/PYR.md`,
