@@ -68,6 +68,12 @@ impl Art {
         None
     }
 
+    /// The same in whatever size it's here or being read; `wide` if nobody's asked for it yet. (There's one of each. Asked for in two sizes, it would be read over and over, and be there for neither.)
+    pub fn any(&mut self, ctx: &Context, name: &'static str, how: How, wide: u32) -> Option<TextureHandle> {
+        let wide = self.pics.get(&(name, how)).map_or(wide, |(w, _)| *w);
+        self.pic(ctx, name, how, wide)
+    }
+
     /// The same picture as big as it happens to be here, if it is.
     pub fn here(&self, name: &'static str, how: How) -> Option<TextureHandle> {
         self.pics.get(&(name, how)).and_then(|(_, p)| if let Pic::Here(t) = p { Some(t.clone()) } else { None })

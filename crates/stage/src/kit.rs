@@ -1037,7 +1037,8 @@ impl<S: Scene> Game for Show<S> {
     }
 
     fn symbol(&mut self, ctx: &Context, cell: usize, dots: u32) -> Option<(egui::TextureId, Rect)> {
-        let t = self.kit.art.pic(ctx, "symbols", How::AsItIs, (dots * 4).clamp(256, 2048))?;
+        // (As the reels have it, if they do.)
+        let t = self.kit.art.any(ctx, "symbols", How::AsItIs, (dots * 4).clamp(256, 2048))?;
         Some((t.id(), sixteenth(cell)))
     }
 

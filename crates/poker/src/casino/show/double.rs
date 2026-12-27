@@ -1,6 +1,6 @@
 //! Double Trouble (0.18): what bursts goes in her jars.
 //!
-//! Five reels of four. Three or more of a kind on reels side by side, from the left, pay for every way there is through them. They burst, what's over them falls, more comes in, and it goes on for as
+//! Five reels of three. Three or more of a kind on reels side by side, from the left, pay for every way there is through them. They burst, what's over them falls, more comes in, and it goes on for as
 //! long as that wins again. All of it's multiplied by the witch's number, and every burst adds one to that.
 //!
 //! The toadstools, frogs, crystals and bats that burst drop into a jar each, and stay there from one spin to the next. A full jar's a potion: once nothing wins any more she pours it in, the number
@@ -15,7 +15,7 @@ use super::super::remaster::Draw;
 use super::Tape;
 
 pub const REELS: usize = 5;
-pub const ROWS: usize = 4;
+pub const ROWS: usize = 3;
 pub const CELLS: usize = REELS * ROWS;
 
 /// What lies where: reel by reel, each from its top.
@@ -48,7 +48,7 @@ pub const PURPLE: usize = 3;
 pub const JARS: usize = 4;
 
 /// What three, four and five reels of each pay for every way through them, in hundredths of the bet.
-pub const PAYS: [[u32; 3]; KINDS] = [[20, 60, 200], [15, 40, 125], [12, 30, 90], [10, 25, 70], [5, 12, 35], [5, 12, 35], [6, 14, 40], [6, 14, 40]];
+pub const PAYS: [[u32; 3]; KINDS] = [[14, 24, 48], [11, 18, 36], [9, 15, 30], [7, 12, 24], [5, 7, 13], [5, 7, 13], [5, 7, 13], [5, 7, 13]];
 
 /// Everything the game's numbers hang on, in one place.
 #[derive(Clone, Debug)]
@@ -60,16 +60,16 @@ pub struct Rules {
     pub same: u32,
     /// How often a cauldron falls, in every 100,000: as it's played, with more in the pot ([`PLAYS`]), and at midnight.
     pub pots: [u32; 3],
-    /// What a jar holds: as it's played, and at midnight.
-    pub jar: [u32; 2],
+    /// What a jar holds: as it's played, with more in the pot, and at midnight.
+    pub jar: [u32; 3],
     /// How often green makes three, four or five of the reels the same.
     pub twins: [u32; 3],
-    /// How often blue turns them into each of the better four; and how often that's five of them, six or seven.
+    /// How often blue turns them into each of the better four; and how often that's three of them, four or five.
     pub into: [u32; 4],
     pub turns: [u32; 3],
-    /// How often purple lets three, four or five bats out.
+    /// How often purple lets two, three or four bats out.
     pub bats: [u32; 3],
-    /// Every way through midnight: the spins; and the number it begins with, in thousandths (so much for sure, and one more so often): with the jars empty, and full.
+    /// Every way through midnight: the spins; and the number it begins with, in thousandths (so much for sure, and one more so often): as it comes, and boiling.
     pub ways: [(u32, [u32; 2]); 3],
     /// Spins more for three cauldrons there.
     pub again: u32,
@@ -82,14 +82,14 @@ pub struct Rules {
 pub const RULES: Rules = Rules {
     pays: PAYS,
     falls: [8, 10, 12, 13, 17, 17, 17, 17, 2],
-    same: 12,
-    pots: [2_100, 2_100, 1_500],
-    jar: [30, 20],
-    twins: [70, 22, 8],
+    same: 0,
+    pots: [2_454, 2_429, 2_600],
+    jar: [18, 26, 12],
+    twins: [85, 13, 2],
     into: [1, 2, 3, 4],
-    turns: [50, 32, 18],
-    bats: [55, 33, 12],
-    ways: [(10, [1_000, 1_000]), (7, [3_000, 3_000]), (4, [8_000, 8_000])],
+    turns: [60, 30, 10],
+    bats: [75, 22, 3],
+    ways: [(10, [23_428, 72_652]), (7, [38_723, 109_835]), (4, [55_233, 151_021])],
     again: 3,
     four: [5, 25],
     most: 1_000_000,
@@ -100,7 +100,7 @@ pub const PLAYS: [super::Play; 4] = [
     super::Play { name: "Spin", mark: "", says: "A spin.", price: 100, spins: true },
     super::Play { name: "A pinch more", mark: "", says: "All that goes in the jars counts twice.", price: 150, spins: true },
     super::Play { name: "Midnight", mark: "", says: "The bonus, right away.", price: 7_500, spins: false },
-    super::Play { name: "Midnight, boiling", mark: "FULL", says: "The bonus, with all four jars full as it begins.", price: 20_000, spins: false },
+    super::Play { name: "Midnight, boiling", mark: "HOT", says: "The bonus, with her number far up already as it begins.", price: 20_000, spins: false },
 ];
 
 /// The number's never more than this.
@@ -138,8 +138,8 @@ pub enum Beat {
     Pots { at: Places, pays: u64 },
     /// It's nearly midnight: how one begins it is to be said.
     Midnight { boiling: bool },
-    /// It strikes twelve: this way, with so many spins, that number and those jars.
-    Strikes { way: u8, spins: u32, number: u32, jars: Jars },
+    /// It strikes twelve: this way, with so many spins and that number. (The jars are small ones, and empty.)
+    Strikes { way: u8, spins: u32, number: u32 },
     /// One of its spins begins: which, of how many.
     Spin { n: u32, of: u32 },
     /// More spins, for cauldrons.
@@ -268,7 +268,10 @@ fn pours(r: &Rules, potion: usize, grid: &mut Grid, pots: u32, d: &mut impl Draw
         }
         GREEN => {
             let reels = 3 + pick(&r.twins, d);
-            let like = d.below(reels as u32) as usize;
+            // (The most mixed of them has twins: any of those as likely.)
+            let kinds = |reel: usize| (0..KINDS as u8).filter(|k| grid[reel * ROWS..(reel + 1) * ROWS].contains(k)).count();
+            let most = (0..reels).map(kinds).max().unwrap();
+            let like = any((0..reels).filter(|x| kinds(*x) == most).fold(0, |m, x| m | 1 << x), d).trailing_zeros() as usize;
             // (Neither a cauldron nor a hat has a twin.)
             let of: [u8; ROWS] = std::array::from_fn(|row| grid[like * ROWS + row]);
             let mut at = REEL << (like * ROWS);
@@ -289,7 +292,7 @@ fn pours(r: &Rules, potion: usize, grid: &mut Grid, pots: u32, d: &mut impl Draw
             let small = (SMALL..HAT).fold(0, |m, s| m | places(grid, s));
             let mut at = 0;
             // (One on each of the first three reels, and more wherever.)
-            for n in 0..5 + pick(&r.turns, d) {
+            for n in 0..3 + pick(&r.turns, d) {
                 let free = if n < 3 { REEL << (n * ROWS) } else { ALL } & small & !at;
                 if free != 0 {
                     at |= any(free, d);
@@ -301,7 +304,7 @@ fn pours(r: &Rules, potion: usize, grid: &mut Grid, pots: u32, d: &mut impl Draw
         _ => {
             // (One on the second reel and one on the third for sure: with those, all there is on the first wins.)
             let mut at = 0;
-            for n in 0..3 + pick(&r.bats, d) {
+            for n in 0..2 + pick(&r.bats, d) {
                 let free = match n {
                     0 => REEL << ROWS,
                     1 => REEL << (2 * ROWS),
@@ -330,7 +333,7 @@ const NIGHT: usize = 2;
 
 /// One spin, till nothing more wins and no jar's full. `last`: the last one at midnight always ends in a potion, from the fullest jar, whatever's in it.
 fn spin(r: &Rules, how: usize, jars: &mut Jars, number: &mut u32, last: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> Spun {
-    let (size, pots, twice) = (r.jar[usize::from(how == NIGHT)], r.pots[how], 1 + u32::from(how == PINCH));
+    let (size, pots, twice) = (r.jar[how], r.pots[how], 1 + u32::from(how == PINCH));
     let mut grid = [HAT; CELLS];
     (0..REELS).for_each(|reel| fills(r, &mut grid, reel, ROWS, pots, d));
     tape.add(|| Beat::Fresh { grid });
@@ -404,13 +407,13 @@ fn pays_for(r: &Rules, pots: u32) -> u64 {
     }
 }
 
-/// Midnight, this `way` of the three; `paid` is what the round's won before it, and `boiling`: with the jars full.
+/// Midnight, this `way` of the three; `paid` is what the round's won before it, and `boiling`: with the number far up.
 pub fn midnight(r: &Rules, way: usize, boiling: bool, paid: u64, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> u64 {
     let (mut of, begins) = r.ways[way];
     let begins = begins[usize::from(boiling)];
     let mut number = (begins / 1_000 + u32::from(d.below(1_000) < begins % 1_000)).max(1);
-    let (mut jars, mut paid) = ([if boiling { r.jar[1] } else { 0 }; JARS], paid);
-    tape.add(|| Beat::Strikes { way: way as u8, spins: of, number, jars });
+    let (mut jars, mut paid) = ([0; JARS], paid);
+    tape.add(|| Beat::Strikes { way: way as u8, spins: of, number });
     let mut n = 0;
     while n < of {
         n += 1;
@@ -434,7 +437,7 @@ pub fn midnight(r: &Rules, way: usize, boiling: bool, paid: u64, d: &mut impl Dr
     paid
 }
 
-/// What the night begins with, besides the way: as it comes, or bought with its jars full.
+/// What the night begins with, besides the way: as it comes, or bought boiling.
 const COMES: u32 = 0;
 const BOILS: u32 = 1;
 
@@ -584,7 +587,7 @@ mod tests {
         for boiling in [false, true] {
             for way in 0..3 {
                 let was = r.clone();
-                let x = lab::solve(&format!("way {way}, begins{}", if boiling { " boiling" } else { "" }), PLAYS[2 + usize::from(boiling)].price as f64 * 0.0099, 1_000.0, 60_000.0, move |x| {
+                let x = lab::solve(&format!("way {way}, begins{}", if boiling { " boiling" } else { "" }), PLAYS[2 + usize::from(boiling)].price as f64 * 0.0099, 1_000.0, 400_000.0, move |x| {
                     let mut r = was.clone();
                     r.ways[way].1[usize::from(boiling)] = x as u32;
                     lab::worth(n, move |d| midnight(&r, way, boiling, 0, d, &mut Silent))
@@ -633,25 +636,25 @@ mod tests {
         let quiet: Grid = std::array::from_fn(|i| [[MOON, BONES], [FROG, BAT], [PUMPKIN, TOADSTOOL], [MOON, BONES], [FROG, BAT]][i / ROWS][i % 2]);
         assert_eq!(wins(&RULES, &quiet).1, 0);
         let mut g = quiet;
-        for i in [0, 1, 4, 8, 9, 10] {
+        for i in [0, 1, 3, 6, 7, 8] {
             g[i] = CAT;
         }
         let (w, n) = wins(&RULES, &g);
-        assert_eq!((n, w[0]), (1, Win { kind: CAT, at: 0b0111_0001_0011, reels: 3, ways: 6, pays: 6 * PAYS[0][0] }));
+        assert_eq!((n, w[0]), (1, Win { kind: CAT, at: 0b111_001_011, reels: 3, ways: 6, pays: 6 * PAYS[0][0] }));
         // (A hat on the fourth, and one more cat on the last: five reels.)
-        (g[13], g[19]) = (HAT, CAT);
+        (g[10], g[14]) = (HAT, CAT);
         let (w, n) = wins(&RULES, &g);
         assert_eq!((n, w[0].reels, w[0].ways, w[0].pays), (1, 5, 6, 6 * PAYS[0][2]));
         assert_eq!(w[0].at.count_ones(), 8);
         // (Two reels, and then none.)
         let mut g = quiet;
-        for i in [0, 4, 12, 16] {
+        for i in [0, 3, 9, 12] {
             g[i] = CAT;
         }
         assert_eq!(wins(&RULES, &g).1, 0);
         // (Hats on the second and the third: all there is on the first wins.)
         let mut g = quiet;
-        (g[5], g[10]) = (HAT, HAT);
+        (g[4], g[7]) = (HAT, HAT);
         let (w, n) = wins(&RULES, &g);
         assert_eq!((n, w[0].kind, w[1].kind), (2, MOON, BONES));
     }
@@ -741,15 +744,15 @@ mod tests {
                 }
                 (won, jars, hold)
             };
-            let (won, jars, held) = told(&tape, was, 1, RULES.jar[0], 1 + (n % 2) as u32, &mut seen);
+            let (won, jars, held) = told(&tape, was, 1, RULES.jar[(n % 2) as usize], 1 + (n % 2) as u32, &mut seen);
             assert_eq!((won.min(RULES.most), jars, held), (a.paid, a.jars, false), "{n}");
             kept = pack(&a.jars);
             if n % 9 == 0 {
                 let mut tape = Vec::new();
                 let boiling = n % 2 == 0;
                 let paid = midnight(&RULES, (n % 3) as usize, boiling, 700, &mut d, &mut tape);
-                let Beat::Strikes { number, jars, .. } = tape[0] else { panic!("{:?}", tape[0]) };
-                let (won, _, held) = told(&tape, jars, number, RULES.jar[1], 1, &mut seen);
+                let Beat::Strikes { number, .. } = tape[0] else { panic!("{:?}", tape[0]) };
+                let (won, _, held) = told(&tape, [0; JARS], number, RULES.jar[NIGHT], 1, &mut seen);
                 assert_eq!((won + 700).min(RULES.most), paid);
                 seen[2] += i32::from(held);
                 seen[3] += i32::from(tape.iter().any(|b| matches!(b, Beat::More { .. })));
@@ -758,10 +761,9 @@ mod tests {
         assert!(seen[0] > 5_000 && seen[1] > 1_000 && seen[2] > 500 && seen[3] > 20, "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("", &[0.99, 0.99, 0.99, 0.99]);
+    const PROVED: Proved = Proved("", &[0.99085, 0.99096, 0.99072, 0.99056]);
 
     #[test]
-    #[ignore = "its numbers are still being turned"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         lab::pays_back(&PLAYS, 3, format!("{RULES:?} {NUMBER_MOST} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));

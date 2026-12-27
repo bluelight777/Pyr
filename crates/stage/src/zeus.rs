@@ -1167,12 +1167,8 @@ impl crate::Game for Zeus {
         crate::Game::symbol(self, ctx, cell, dots)
     }
     fn symbol(&mut self, ctx: &egui::Context, cell: usize, dots: u32) -> Option<(egui::TextureId, Rect)> {
-        // (As the reels have it: asked for in another size, it'd be made over and over.)
-        let t = match self.art.here("symbols", crate::art::How::AsItIs) {
-            Some(t) => t,
-            None if self.lay.is_none() => self.art.pic(ctx, "symbols", crate::art::How::AsItIs, (dots * 4).clamp(256, 2048))?,
-            None => return None,
-        };
+        // (As the reels have it, if they do.)
+        let t = self.art.any(ctx, "symbols", crate::art::How::AsItIs, (dots * 4).clamp(256, 2048))?;
         Some((t.id(), draw::sym_uv(cell)))
     }
     fn quip(&self, now: f64) -> &'static str {

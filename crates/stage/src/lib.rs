@@ -212,6 +212,30 @@ mod tests {
         }
     }
 
+    /// A symbol by itself (on a card, or on a button) is the sheet the reels have, whatever size it's asked for in. (There's one of each picture: the cards of what can be bought asked for another size of it,
+    /// the reels asked for their own again, and the whole stage was gone for as long as the cards were there.)
+    #[test]
+    fn a_symbol_by_itself_leaves_the_reels_theirs() {
+        let ctx = egui::Context::default();
+        let mut all: Vec<_> = (0..pyr_poker::casino::show::MACHINES.len() as u8).map(|i| (i, open(pyr_poker::casino::show::FIRST + i).unwrap())).collect();
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut first = vec![None; all.len()];
+        while first.iter().any(Option::is_none) {
+            assert!(std::time::Instant::now() < by, "{first:?}");
+            for (i, g) in &mut all {
+                first[*i as usize] = first[*i as usize].or(g.symbol(&ctx, 0, 64));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for (i, g) in &mut all {
+            let was = first[*i as usize].unwrap().0;
+            for dots in [16, 200, 512, 64] {
+                assert_eq!(g.symbol(&ctx, 0, dots).map(|t| t.0), Some(was), "machine {i}, {dots} dots");
+                assert_eq!(g.badge(&ctx, 1, dots).map(|t| t.0), Some(was), "machine {i}, {dots} dots");
+            }
+        }
+    }
+
     /// Whoever stands beside a frame is there whole or not at all, and there on any page as wide as Pyr's own is as it's opened; the frame's on the page, with what hangs on it, and it's never much smaller for
     /// their sake. (Half of Frostbeard was off the page as it's opened, and then all of him.)
     #[test]
