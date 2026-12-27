@@ -17,6 +17,7 @@ pub mod lives;
 pub mod mole;
 pub mod moon;
 pub mod ronin;
+pub mod sticky;
 pub mod zeus;
 
 use serde::{Deserialize, Serialize};
