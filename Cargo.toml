@@ -62,7 +62,7 @@ eframe = { path = "vendor/eframe" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
 # (0.16.29) egui's words, kept from one pass to the next but one (vendor/epaint/PYR.md).
 epaint = { path = "vendor/epaint" }
-# (0.17.1) egui that doesn't draw the window over and over while the mouse only goes over it
+# (0.18.0) egui that doesn't draw the window over and over while the mouse only goes over it
 # (vendor/egui/PYR.md).
 egui = { path = "vendor/egui" }
 # (0.16.24) OpenH264's source, its memory taken only as it's used, and a build that says so when

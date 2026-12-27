@@ -673,7 +673,14 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
-0.17.1 (begun Dec 26, 2026, while 0.17.0 was in its last tests):
+0.18.0 (begun Dec 26, 2026; the slots made anew are on a copy of their own till they're all there):
+- **The mouse going over the window doesn't have it drawn over and over** (gorpnostic's pull request #12: `Redraws::pointed` in `vendor/eframe`, `vendor/egui`, `eguis_rest.rs`): egui drew
+  twice more at once after each move, and by then the mouse had moved again. Sixty times a second at most now; a click, a drag, the wheel or what's animated is seen to at once.
+  - Measured here before it was merged, on Windows at 120 Hz with a mouse of 1,000 moves a second: over a chat 120 pictures a second came down to 70 and 30% of a processor to 17%, over the
+    channels 27% to 17%. (On the desktop nobody sees, Windows says after every move that the mouse has left, and each of those has the window drawn: both builds were measured with that left out.)
+  - Its egui is crates.io's 0.33.3, checked file by file against the crate's own archive, but for the two places its `PYR.md` names.
+
+0.17.1 (begun Dec 26, 2026, while 0.17.0 was in its last tests; published the same day, 9:08 PM, built from 980a348, and all pyr.gg serves of it checked):
 - **Pretend friends in the Studio** (`studio::friends`, `door`'s `friends`, `pyr-mcp`'s `studio_friends`): a game for a call tried by one person. The first real AI in the Studio
   put four of them into the game it was making, to see that everybody saw the same, and wrote down what it missed most: "no way to try `together` alone" (`ai-try-170.md`).
   - Up to three have the app open too, each on a page of their own (`Running::quiet`: without a sound, and nothing it saves is kept) beside the person's, all with the same files.

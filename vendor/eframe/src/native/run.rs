@@ -78,7 +78,7 @@ struct WinitAppWrapper<T: WinitApp> {
     /// (Pyr, 0.16.21) Whether the windows are Wayland's (known at the first redraw asked for).
     wayland: Option<bool>,
 
-    /// (Pyr, 0.17.1) The mouse's buttons that are down on a window of ours.
+    /// (Pyr, 0.18.0) The mouse's buttons that are down on a window of ours.
     held: Vec<winit::event::MouseButton>,
 
     winit_app: T,
@@ -384,7 +384,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         r => r,
                     })
                 }
-                // (Pyr, 0.17.1) The pointer going about with no button down: at a pace of its own (see
+                // (Pyr, 0.18.0) The pointer going about with no button down: at a pace of its own (see
                 // `Redraws::pointed`). Dragging something is as smooth as ever.
                 winit::event::WindowEvent::CursorMoved { .. } if self.held.is_empty() => {
                     let event_result = self.winit_app.window_event(event_loop, window_id, event);
