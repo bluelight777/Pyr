@@ -208,9 +208,9 @@ mod tests {
                 assert!(whole.contains(&num(&p[0])), "{n}: {name} begins at {}, and that isn't whole", p[0]);
             }
             for (name, h) in v["homes"].as_object().unwrap() {
-                for way in [&h[2], &h[3]] {
-                    let (first, long) = (num(&way[0]), num(&way[1]));
-                    for i in (1..long).filter(|i| i % num(&h[1]) == 0) {
+                for way in [&h[1], &h[2]] {
+                    let (first, long) = (num(&way[0]), way[1].as_array().unwrap().len() as u64);
+                    for i in (1..long).filter(|i| i % num(&h[0]) == 0) {
                         assert!(whole.contains(&(first + long - 1 - i)), "{n}: {name}: {i} steps from home isn't whole");
                     }
                 }

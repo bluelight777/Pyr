@@ -882,10 +882,9 @@ mod tests {
         assert!(seen.iter().all(|n| *n > 3), "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("", &[]);
+    const PROVED: Proved = Proved("fed9ef225c48f323", &[0.99157, 0.99006, 0.99076, 0.99105, 0.98914]);
 
     #[test]
-    #[ignore = "its numbers are still being turned"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         let legs: Vec<_> = LEGS.iter().map(|l| (l.stops, l.times, l.one_in)).collect();
