@@ -2,7 +2,9 @@
 //!
 //! Everyone has a few moods, and each mood a place all its pieces begin and end in, to the picture: how they stand there (round and round), what they do (once), and how they go over into another
 //! mood (once, from the one's place to the other's). Between two of those there's nothing to see. What's left is somebody who's in the middle of standing there as they're wanted: they go home
-//! first, back or on, whichever's nearer, by every so many-th picture of that very piece ([`Cast::pieces`]). It's their own movement, only quicker, and never over an eighth of a second.
+//! first, back or on, whichever's sooner. That's their own movement, only quicker: two pieces more for each way they stand, of its very pictures, some way apart ([`Homes`]). They stand there till
+//! they're at a picture the way home has too, and go on from that: so there's no step in it that's wider than those they take by themselves. (By every twentieth picture, as it was at first, it was over
+//! in a tenth of a second: in his fury that's two or three pictures of Zeus with nothing between them.)
 //!
 //! A mood that's one picture is alive too: whoever's in it breathes and sways, that picture bent a little ([`Mood::sways`]), and stands straight again before they go on to anything else.
 //!
@@ -32,7 +34,8 @@ pub struct Act(pub &'static [(&'static str, u64)]);
 pub struct Cast {
     /// Their film, by name.
     pub film: &'static str,
-    /// Where each piece is in it, as the packer wrote it down: `{"every": 20, "pieces": {"stands1": [0, 300], …}}`. Every so many-th picture of how they stand is whole by itself: it can be gone to at once.
+    /// Where each piece is in it, as the packer wrote it down: `{"pieces": {"stands1": [0, 300], …}, "homes": {"stands1": [8, 2, [300, 19], [319, 19]], …}}` ([`Homes`]: how quick, how often one can set
+    /// out, the way back and the way on).
     pub pieces: &'static str,
     pub moods: &'static [Mood],
     pub acts: &'static [Act],
@@ -41,14 +44,22 @@ pub struct Cast {
 /// How many pictures a second all of it has.
 const RATE: f64 = 60.0;
 
-/// So near the mood's place they're as good as there.
-const NEAR: u64 = 3;
+/// The ways home from how somebody stands there: so many of its pictures at a step, back to its first or on to its end, the last of either being home; and one can set out at every so many-th of those.
+#[derive(Clone, Copy, Debug)]
+struct Homes {
+    quick: u64,
+    every: u64,
+    back: (u64, u64),
+    on: (u64, u64),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum On {
     /// They stand there.
     Stands,
-    /// On their way home from there: from this many-th of the pictures that can be gone to, on to the end of it or back to its beginning, one after another.
+    /// The same, but only till so many pictures of it have gone by: from there they go home, in so many steps, back or on.
+    Leaves { at: u64, from: u64, on: bool },
+    /// On their way home from there, so many steps of it.
     Home { from: u64, on: bool },
     Does { act: usize },
     /// Going over into that mood.
@@ -58,7 +69,7 @@ enum On {
 pub struct Actor {
     cast: &'static Cast,
     pieces: HashMap<String, (u64, u64)>,
-    every: u64,
+    homes: HashMap<String, Homes>,
     film: Option<Option<Box<dyn Film>>>,
     tex: Option<TextureHandle>,
     pub mood: usize,
@@ -80,8 +91,10 @@ pub struct Actor {
 impl Actor {
     pub fn new(cast: &'static Cast) -> Actor {
         let v: serde_json::Value = serde_json::from_str(cast.pieces).expect("the pieces' list");
-        let pieces = v["pieces"].as_object().expect("the pieces").iter().map(|(k, p)| (k.clone(), (p[0].as_u64().unwrap(), p[1].as_u64().unwrap()))).collect();
-        Actor { cast, pieces, every: v["every"].as_u64().unwrap_or(20), film: None, tex: None, mood: 0, wants: 0, on: On::Stands, since: 0.0, speed: 1.0, due: None, came: false, came_at: f64::NEG_INFINITY, swayed: 0.0 }
+        let two = |p: &serde_json::Value| (p[0].as_u64().unwrap(), p[1].as_u64().unwrap());
+        let pieces = v["pieces"].as_object().expect("the pieces").iter().map(|(k, p)| (k.clone(), two(p))).collect();
+        let homes = v["homes"].as_object().map(|o| o.iter().map(|(k, h)| (k.clone(), Homes { quick: two(h).0, every: two(h).1, back: two(&h[2]), on: two(&h[3]) })).collect()).unwrap_or_default();
+        Actor { cast, pieces, homes, film: None, tex: None, mood: 0, wants: 0, on: On::Stands, since: 0.0, speed: 1.0, due: None, came: false, came_at: f64::NEG_INFINITY, swayed: 0.0 }
     }
 
     fn piece(&self, name: &str) -> (u64, u64) {
@@ -92,7 +105,7 @@ impl Actor {
     fn plays(&self) -> (u64, u64) {
         let m = &self.cast.moods[self.mood];
         self.piece(match self.on {
-            On::Stands | On::Home { .. } => m.stands,
+            On::Stands | On::Leaves { .. } | On::Home { .. } => m.stands,
             On::Does { act } => self.cast.acts[act].0[self.mood].0,
             On::Turns { into } => m.into[into].unwrap_or(m.stands),
         })
@@ -104,19 +117,29 @@ impl Actor {
         ((now - self.since).max(0.0) * RATE * self.speed + 1e-6) as u64
     }
 
-    /// How many it takes to get home from there.
-    fn steps_home(&self, from: u64, on: bool) -> u64 {
-        if self.plays().1 == 1 {
-            return STRAIGHT;
+    /// The soonest way home from the `at`-th picture of how they stand there: how many more of it they stand till they set out, how many steps it takes, and whether that's on.
+    fn way_home(&self, at: u64) -> (u64, u64, bool) {
+        let (name, (_, long)) = (self.cast.moods[self.mood].stands, self.plays());
+        if long == 1 {
+            return (0, STRAIGHT, false);
         }
-        if on { self.plays().1 / self.every - from } else { from }
+        // (With no way of its own, to the end of it.)
+        let Some(h) = self.homes.get(name) else { return ((long - at) % long, 0, true) };
+        if at <= h.quick || long - at <= h.quick {
+            return (0, 0, at > long / 2);
+        }
+        let far = h.quick * h.every;
+        let back = at.div_ceil(far) * far;
+        let on = long - (long - at) / far * far;
+        let ways = [(back <= h.quick * (h.back.1 - 1)).then(|| (back - at, back / h.quick, false)), (long - on <= h.quick * (h.on.1 - 1)).then(|| (on - at, (long - on) / h.quick, true))];
+        ways.into_iter().flatten().min_by_key(|w| w.0 + w.1).unwrap_or(((long - at) % long, 0, true))
     }
 
     /// How much of their swaying there is just now: it comes by and by, and it's gone by the time they're home.
     fn swaying(&self, now: f64) -> f32 {
         let gone = ((now - self.since).max(0.0) * RATE) as f32;
         match self.on {
-            On::Stands => (gone / 40.0).min(1.0),
+            On::Stands | On::Leaves { .. } => (gone / 40.0).min(1.0),
             On::Home { .. } => self.swayed * (1.0 - gone / STRAIGHT as f32).max(0.0),
             _ => 0.0,
         }
@@ -127,10 +150,12 @@ impl Actor {
         let (first, long) = self.plays();
         let gone = self.gone(now);
         first + match self.on {
-            On::Stands => gone % long,
+            On::Stands | On::Leaves { .. } => gone % long,
+            On::Home { .. } if long == 1 => 0,
             On::Home { from, on } => {
-                let k = if on { from + gone } else { from.saturating_sub(gone) };
-                (k * self.every) % long
+                let Some(h) = self.homes.get(self.cast.moods[self.mood].stands) else { return first };
+                let (piece, n) = if on { h.on } else { h.back };
+                return piece + n - 1 - from.saturating_sub(gone);
             }
             _ => gone.min(long - 1),
         }
@@ -181,7 +206,10 @@ impl Actor {
     pub fn left(&self, now: f64) -> f32 {
         match (self.on, self.due) {
             (On::Does { act }, _) if !self.came => (self.since + self.takes(act) / self.speed - now).max(0.0) as f32,
-            (_, Some((act, when))) => (when - now).max(self.takes(act) / HASTE) as f32,
+            (_, Some((act, when))) => {
+                let home = if self.on == On::Stands { self.way_home(self.gone(now) % self.plays().1) } else { (0, 0, false) };
+                (when - now).max((home.0 + home.1) as f64 / RATE + self.takes(act) / HASTE) as f32
+            }
             _ => 0.0,
         }
     }
@@ -195,23 +223,29 @@ impl Actor {
             let due = self.due.map(|(act, when)| when - self.takes(act));
             match self.on {
                 On::Stands => {
-                    let at = gone % long;
-                    // Back, or on, whichever's nearer.
-                    let on = at > long / 2;
-                    let from = if on { at.div_ceil(self.every) } else { at / self.every };
-                    let home = if long == 1 && self.swaying(now) > 0.05 { (STRAIGHT + 1) as f64 / RATE } else if at <= NEAR || long - at <= NEAR { 0.0 } else { (self.steps_home(from, on) + 1) as f64 / RATE };
+                    let (wait, from, on) = if long == 1 && self.swaying(now) <= 0.05 { (0, 0, false) } else { self.way_home(gone % long) };
+                    let home = (wait + from) as f64 / RATE;
                     if !due.is_some_and(|d| now + home >= d) && !self.may_turn(now + home, due) {
                         return;
                     }
-                    if home > 0.0 {
+                    if wait > 0 {
+                        self.on = On::Leaves { at: gone + wait, from, on };
+                    } else if from > 0 {
                         self.swayed = self.swaying(now);
                         self.goes(On::Home { from, on }, now, 1.0);
                     } else if !self.sets_out(now, due) {
                         return;
                     }
                 }
-                On::Home { from, on } => {
-                    if gone <= self.steps_home(from, on) {
+                On::Leaves { at, from, on } => {
+                    if gone < at {
+                        return;
+                    }
+                    // (Just as that picture came up, whenever this is asked.)
+                    self.goes(On::Home { from, on }, self.since + at as f64 / RATE, 1.0);
+                }
+                On::Home { from, .. } => {
+                    if gone < from {
                         return;
                     }
                     if !self.sets_out(now, due) {
@@ -354,7 +388,8 @@ mod tests {
 
     static CAST: Cast = Cast {
         film: "him",
-        pieces: r#"{"every": 20, "pieces": {"stands1": [0, 300], "stands2": [300, 240], "stands3": [540, 240], "does1": [780, 82], "does2": [862, 86], "does3": [948, 88], "1to2": [1036, 54], "2to3": [1090, 54], "3to1": [1144, 54], "2to1": [1198, 54]}}"#,
+        pieces: r#"{"pieces": {"stands1": [0, 300], "stands2": [338, 240], "stands3": [610, 240], "does1": [900, 82], "does2": [982, 86], "does3": [1068, 88], "1to2": [1156, 54], "2to3": [1210, 54], "3to1": [1264, 54], "2to1": [1318, 54]},
+            "homes": {"stands1": [8, 2, [300, 19], [319, 19]], "stands2": [8, 2, [578, 16], [594, 16]], "stands3": [5, 2, [850, 25], [875, 25]]}}"#,
         moods: &[
             Mood { stands: "stands1", into: &[None, Some("1to2"), None], sways: 0.0 },
             Mood { stands: "stands2", into: &[Some("2to1"), None, Some("2to3")], sways: 0.0 },
@@ -363,10 +398,19 @@ mod tests {
         acts: &[Act(&[("does1", 34), ("does2", 36), ("does3", 36)])],
     };
 
-    /// Which piece a picture's of, and how far in it.
-    fn of(a: &Actor, n: u64) -> (&str, u64, u64) {
+    /// Which piece a picture's of, how far in it, and how long that is: one on a way home is a picture of how they stand there, and which.
+    fn of(a: &Actor, n: u64) -> (String, u64, u64, bool) {
+        for (k, h) in &a.homes {
+            let long = a.piece(k).1;
+            for (way, on) in [(h.back, false), (h.on, true)] {
+                if (way.0..way.0 + way.1).contains(&n) {
+                    let left = (way.0 + way.1 - 1 - n) * h.quick;
+                    return (k.clone(), if on { (long - left) % long } else { left }, long, true);
+                }
+            }
+        }
         let (k, p) = a.pieces.iter().find(|(_, p)| n >= p.0 && n < p.0 + p.1).unwrap();
-        (k, n - p.0, p.1)
+        (k.clone(), n - p.0, p.1, false)
     }
 
     /// The place each piece begins in, and ends in.
@@ -376,7 +420,7 @@ mod tests {
     }
 
     /// Whatever's asked of them and whenever, on any screen: from one picture to the next they never jump. A piece is left at its end, and the next one's begun at its beginning in the same place; and somebody
-    /// who's wanted in the middle of standing there goes home by pictures that can be gone to at once, no further from one to the next than those are apart.
+    /// who's wanted in the middle of standing there goes home by the very pictures of that, a few at a step, from the one that was up.
     #[test]
     fn they_never_jump() {
         let mut d = Dice(7);
@@ -398,23 +442,25 @@ mod tests {
                 if is == was {
                     continue;
                 }
-                let ((k0, i0, long0), (k1, i1, long1)) = (of(&a, was), of(&a, is));
+                let ((k0, i0, long0, h0), (k1, i1, long1, h1)) = (of(&a, was), of(&a, is));
+                let quick = a.homes.get(&k0).map_or(0, |h| h.quick);
                 if k0 == k1 {
                     let apart = i0.abs_diff(i1).min(long0 - i0.abs_diff(i1));
-                    let gone_to = k0.starts_with("stands") && (i1 % 20 == 0 || i0 % 20 == 0) && apart <= 20;
-                    homes += u32::from(gone_to && apart > 3);
-                    assert!(apart <= 3 || gone_to || i0 >= long0 - 4 && i1 <= 3, "{k0}: {i0} to {i1}");
+                    // (On the way home it's a step at a time; as they set out on it, from the picture that was up, and a step or a picture on.)
+                    let most = if h1 || h0 { quick + 1 } else { 3 };
+                    homes += u32::from(h1 && !h0);
+                    assert!(apart <= most, "{k0}: {i0} to {i1} ({h0} {h1})");
                 } else {
-                    assert_eq!(places(k0).1, places(k1).0, "{k0} at {i0} into {k1} at {i1}");
-                    let home = i0 <= NEAR + 1 || i0 >= long0 - 4;
-                    assert!((home || k0.starts_with("stands") && i0 <= 20) && i1 <= 3 && long1 > 3, "{k0} at {i0} of {long0} into {k1} at {i1}");
+                    assert_eq!(places(&k0).1, places(&k1).0, "{k0} at {i0} into {k1} at {i1}");
+                    let near = if k0.starts_with("stands") { quick + 1 } else { 3 };
+                    assert!((i0 <= near && k0.starts_with("stands") || i0 + near + 1 >= long0) && i1 <= 3 && long1 > 3, "{k0} at {i0} of {long0} into {k1} at {i1}");
                     acts += u32::from(k1.starts_with("does"));
                     turns += u32::from(k1.contains("to"));
                 }
                 was = is;
             }
         }
-        assert!(acts > 3_000 && turns > 800 && homes > 3_000, "{acts} {turns} {homes}");
+        assert!(acts > 2_500 && turns > 700 && homes > 2_500, "{acts} {turns} {homes}");
     }
 
     /// Asked a second ahead, as the game does, they come to it when it's wanted, to a frame or two; asked for at once, soon after; and what's left till then is so.
@@ -424,7 +470,7 @@ mod tests {
             let mut a = Actor::new(&CAST);
             let mut now = start as f64 * 0.09;
             a.steps(now);
-            for (ahead, late) in [(1.05, 0.02), (0.75, 0.05), (0.0, 0.62)] {
+            for (ahead, late) in [(1.05, 0.09), (0.75, 0.20), (0.0, 0.95)] {
                 let when = now + ahead;
                 a.does(0, when);
                 let mut said = f64::MAX;
@@ -448,7 +494,7 @@ mod tests {
     /// Somebody who's one picture as they stand there: they're swaying, and straight by the time they do something; and that's in time too.
     #[test]
     fn they_stand_straight_first() {
-        static ONE: Cast = Cast { film: "him", pieces: r#"{"every": 20, "pieces": {"stands": [0, 1], "strikes": [1, 90]}}"#, moods: &[Mood { stands: "stands", into: &[None], sways: 2.0 }], acts: &[Act(&[("strikes", 34)])] };
+        static ONE: Cast = Cast { film: "him", pieces: r#"{"pieces": {"stands": [0, 1], "strikes": [1, 90]}}"#, moods: &[Mood { stands: "stands", into: &[None], sways: 2.0 }], acts: &[Act(&[("strikes", 34)])] };
         let mut a = Actor::new(&ONE);
         let mut now = 5.0;
         a.steps(now);

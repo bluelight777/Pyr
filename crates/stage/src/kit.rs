@@ -380,7 +380,7 @@ pub struct Kit {
     /// Chips a spin.
     pub bet: u64,
     /// What the machine keeps for me at that, as the house last said.
-    pub kept: u32,
+    pub kept: u64,
     /// Wins in a row, for the sounds that climb.
     pub chain: usize,
     /// What this spin's won by itself, and times what; and what the whole round's paid (hundredths of the bet).
@@ -636,6 +636,48 @@ impl Kit {
         let size = fits(r.size() * self.signs.1, room) * big;
         pic(p, fx.id(), uv(bit::SOFT), at, size * vec2(1.5, 2.6), 0.0, ink(Color32::BLACK, 0.55 * a));
         pic(p, signs.id(), *r, at, size, 0.0, ink(Color32::WHITE, a));
+    }
+
+    /// How far along something is that's kept, on a plate of its own: how many times over it counts now (that jumps as it changes, `since` then), how full it is, and what's written on it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gauge(&self, p: &Painter, q: Rect, number: &str, since: f64, full: f32, words: &str, c: [Color32; 2], now: f64, house: &dyn House) {
+        let Some(fx) = self.art.here("fx", How::AsItIs) else { return };
+        let h = q.height();
+        let round = CornerRadius::same((h / 2.0).min(120.0) as u8);
+        p.rect_filled(q, round, ink(self.look.night, 0.92));
+        if full > 0.0 {
+            p.rect_filled(Rect::from_min_max(q.min, pos2(q.left() + (q.width() * full.min(1.0)).max(h), q.bottom())), round, mix(c[0], c[1], full));
+        }
+        p.rect_stroke(q, round, Stroke::new((h * 0.05).max(1.0), self.look.gold), StrokeKind::Inside);
+        // (As big as fits beside the number.)
+        let room = q.width() - h * 1.5;
+        let mut size = (h * 0.42).max(11.0);
+        let ink_ = Color32::from_rgb(255, 246, 226);
+        let mut g = p.layout_no_wrap(words.to_string(), house.font(size, true), ink_);
+        if g.size().x > room {
+            size *= room / g.size().x;
+            g = p.layout_no_wrap(words.to_string(), house.font(size, true), ink_);
+        }
+        let mid = pos2(q.center().x + h * 0.42, q.center().y);
+        p.galley(mid - g.size() / 2.0 + vec2(0.0, h * 0.03), g.clone(), Color32::BLACK.gamma_multiply(0.5));
+        p.galley(mid - g.size() / 2.0, g, ink_);
+        // The number that counts, at its left.
+        let t = (self.clock - since) as f32;
+        let at = pos2(q.left() + h * 0.18, q.center().y);
+        pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(h * 2.6), 0.0, ink(Color32::BLACK, 0.7));
+        pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(h * 2.4), 0.0, light(self.look.gold, 0.30 + 0.10 * (now as f32 * 3.0).sin() + 0.6 * (1.0 - over(t, 0.0, 0.8))));
+        self.number(p, number, at, h * 1.15 * (1.0 + 0.9 * (1.0 - back(over(t, 0.0, 0.45)))), 1.0);
+    }
+
+    /// Something written on a dark plate, as big as fits.
+    pub fn plate(&self, p: &Painter, r: Rect, text: &str, house: &dyn House) {
+        let round = CornerRadius::same((r.height() * 0.3).min(120.0) as u8);
+        p.rect_filled(r, round, ink(self.look.night, 0.92));
+        p.rect_stroke(r, round, Stroke::new((r.height() * 0.03).max(1.0), self.look.gold), StrokeKind::Inside);
+        let size = (r.height() * 0.44).max(11.0);
+        let g = p.layout_no_wrap(text.to_string(), house.font(size, true), Color32::WHITE);
+        let size = size * ((r.width() * 0.90) / g.size().x).min(1.0);
+        p.text(r.center(), Align2::CENTER_CENTER, text, house.font(size, true), Color32::from_rgb(255, 246, 226));
     }
 
     /// The celebration, over everything.
@@ -926,7 +968,7 @@ impl<S: Scene> Game for Show<S> {
         self.kit.hurries();
     }
 
-    fn sets(&mut self, bet: u64, kept: u32, quick: bool) {
+    fn sets(&mut self, bet: u64, kept: u64, quick: bool) {
         (self.kit.bet, self.kit.quick) = (bet, quick);
         if self.is() == Is::Still {
             self.kit.kept = kept;

@@ -22,7 +22,7 @@ pub struct Over {
     /// Hundredths of the bet.
     pub paid: u64,
     /// What the machine keeps after it.
-    pub kept: u32,
+    pub kept: u64,
     /// There was the bonus in it.
     pub bonus: bool,
 }
@@ -111,7 +111,7 @@ pub fn set() -> Vec<(String, Vec<usize>, Vec<u32>)> {
 
 /// Whole rounds, as they're played: `N` on each of `T` threads, of each way to play and to go on. (`ONLY`: just the way to play of that number.) `round`: one of them, by the way it's
 /// played, the way that's gone on, and what's kept.
-pub fn proof(plays: &[Play], ways: usize, round: impl Fn(usize, usize, u32, &mut Quick) -> Over + Send + Sync + Clone + 'static) {
+pub fn proof(plays: &[Play], ways: usize, round: impl Fn(usize, usize, u64, &mut Quick) -> Over + Send + Sync + Clone + 'static) {
     let (n, t) = (env("N", 10_000_000), env("T", 8));
     let only = std::env::var("ONLY").ok().and_then(|v| v.parse::<usize>().ok());
     for (play, p) in plays.iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i)) {
@@ -136,7 +136,7 @@ pub fn proof(plays: &[Play], ways: usize, round: impl Fn(usize, usize, u32, &mut
     }
 }
 
-fn played(play: usize, way: usize, n: u64, seed: u64, round: &impl Fn(usize, usize, u32, &mut Quick) -> Over) -> (Sum, u64) {
+fn played(play: usize, way: usize, n: u64, seed: u64, round: &impl Fn(usize, usize, u64, &mut Quick) -> Over) -> (Sum, u64) {
     let (mut d, mut s, mut kept, mut had) = (Quick(seed), Sum::default(), 0, 0u64);
     for _ in 0..n {
         let o = round(play, way, kept, &mut d);
@@ -159,7 +159,7 @@ pub fn mark(numbers: String) -> String {
 /// It pays back what it says it does, 99 of every 100 however it's played: a short look at every way to play it and to go on, which finds whatever's far off. How close it really is takes
 /// [`proof`] (hundreds of millions of rounds), to be played again when a number changes, and what it came to written in its [`Proved`]. (Poking Zeus paid back 106 of every 100 for an
 /// afternoon: a number that made one thing right had been turned, and nothing looked at the other.)
-pub fn pays_back(plays: &[Play], ways: usize, now: String, proved: &Proved, round: impl Fn(usize, usize, u32, &mut Quick) -> Over + Send + Sync + Clone + 'static) {
+pub fn pays_back(plays: &[Play], ways: usize, now: String, proved: &Proved, round: impl Fn(usize, usize, u64, &mut Quick) -> Over + Send + Sync + Clone + 'static) {
     for (play, p) in plays.iter().enumerate() {
         for way in 0..ways {
             let mut all = Sum::default();

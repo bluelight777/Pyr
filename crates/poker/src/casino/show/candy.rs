@@ -462,8 +462,8 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
             super::Stand { paid: 0, asks: 3, with, kept: b.kept }
         }
         None => {
-            let a = play(r, b.kept, b.play == 1, d, tape);
-            super::Stand { paid: a.paid, asks: if a.machines >= 3 { 3 } else { 0 }, with: a.machines, kept: a.jar }
+            let a = play(r, b.kept as u32, b.play == 1, d, tape);
+            super::Stand { paid: a.paid, asks: if a.machines >= 3 { 3 } else { 0 }, with: a.machines, kept: a.jar as u64 }
         }
         Some((s, way)) => super::Stand { paid: down(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept },
     }
@@ -496,13 +496,13 @@ mod tests {
         r
     }
 
-    fn round(r: &Rules, play: usize, way: usize, jar: u32, d: &mut Quick) -> Over {
+    fn round(r: &Rules, play: usize, way: usize, jar: u64, d: &mut Quick) -> Over {
         if play >= 2 {
             return Over { paid: down(r, way, BOUGHT[play - 2], 0, d, &mut Silent), kept: jar, bonus: true };
         }
-        let a = super::play(r, jar, play == 1, d, &mut Silent);
+        let a = super::play(r, jar as u32, play == 1, d, &mut Silent);
         let bonus = a.machines >= 3;
-        Over { paid: if bonus { down(r, way, a.machines, a.paid, d, &mut Silent) } else { a.paid }, kept: a.jar, bonus }
+        Over { paid: if bonus { down(r, way, a.machines, a.paid, d, &mut Silent) } else { a.paid }, kept: a.jar as u64, bonus }
     }
 
     /// What each part of it is worth (`N` spins on each of `T` threads).

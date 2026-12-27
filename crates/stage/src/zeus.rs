@@ -1136,10 +1136,10 @@ impl crate::Game for Zeus {
     fn hurries(&mut self) {
         Zeus::hurries(self);
     }
-    fn sets(&mut self, bet: u64, kept: u32, quick: bool) {
+    fn sets(&mut self, bet: u64, kept: u64, quick: bool) {
         (self.bet, self.quick) = (bet, quick);
         if Zeus::is(self) == Is::Still {
-            self.grudge = kept;
+            self.grudge = kept as u32;
         }
     }
     fn paid(&self) -> u64 {

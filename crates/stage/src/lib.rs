@@ -10,9 +10,12 @@ pub mod actor;
 pub mod art;
 pub mod brush;
 pub mod candy;
+pub mod fish;
 pub mod fx;
 pub mod kit;
+pub mod mole;
 pub mod num;
+pub mod reels;
 pub mod zeus;
 
 /// A film that can be seen through, one picture after another, round and round.
@@ -77,7 +80,7 @@ pub trait Game {
     /// All of it goes faster till this beat's over; a celebration is over.
     fn hurries(&mut self);
     /// Chips a spin; what the machine has kept for me at that; and whether every spin's a quick one.
-    fn sets(&mut self, bet: u64, kept: u32, quick: bool);
+    fn sets(&mut self, bet: u64, kept: u64, quick: bool);
     /// What this round's paid of what's been shown, in hundredths of the bet.
     fn paid(&self) -> u64;
     /// The bonus is on.
@@ -101,6 +104,8 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
     match n {
         ZEUS => Some(Box::new(zeus::Zeus::new())),
         CANDY => Some(Box::new(kit::Show::<candy::Candy>::new())),
+        MOLE => Some(Box::new(kit::Show::<mole::Mole>::new())),
+        FISH => Some(Box::new(kit::Show::<fish::Fish>::new())),
         _ => None,
     }
 }
@@ -110,6 +115,8 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
     match n {
         ZEUS => zeus::film(name),
         CANDY => candy::film(name),
+        MOLE => mole::film(name),
+        FISH => fish::film(name),
         _ => None,
     }
 }
@@ -119,6 +126,8 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
     let all = match n {
         ZEUS => zeus::SOUNDS,
         CANDY => candy::SOUNDS,
+        MOLE => mole::SOUNDS,
+        FISH => fish::SOUNDS,
         _ => return None,
     };
     all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
@@ -126,6 +135,8 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
 
 const ZEUS: u8 = pyr_poker::casino::show::FIRST;
 const CANDY: u8 = ZEUS + 1;
+const MOLE: u8 = ZEUS + 2;
+const FISH: u8 = ZEUS + 3;
 
 #[cfg(test)]
 mod tests {
@@ -146,9 +157,10 @@ mod tests {
     /// Each sound that's asked for in a machine's code is one it has; and one that climbs is at most a tone and a half off what's kept.
     #[test]
     fn what_a_machine_plays_is_there() {
-        for (n, code) in [(ZEUS, include_str!("zeus.rs")), (CANDY, concat!(include_str!("candy.rs"), include_str!("kit.rs")))] {
+        let kit = include_str!("kit.rs");
+        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit)] {
             let mut seen = 0;
-            for name in code.split("Sound { name: \"").skip(1).map(|r| r.split('"').next().unwrap()) {
+            for name in code.split("Sound { name: \"").skip(1).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {
                 assert!(heard(n, name, 0).is_some(), "{name}");
                 seen += 1;
             }

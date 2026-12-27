@@ -5,8 +5,12 @@
 //! beat; the parts to come can't be told from it, and the round's own seed, which all of them follow from, is shown when it's over, as every round's is.
 
 pub mod candy;
+pub mod fish;
 #[cfg(test)]
 mod lab;
+pub mod lives;
+pub mod mole;
+pub mod ronin;
 pub mod zeus;
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +54,8 @@ pub struct Machine {
     pub plays: &'static [Play],
     /// What a round with its bonus in it is called ("... on Don't Anger Zeus").
     pub bonus: &'static str,
+    /// What it keeps is its ground, dug as it is ([`mole::unpack`]), and not a number that's counted.
+    pub ground: bool,
     /// The older machine that was made anew as this one (by its pictures' name), if any was: where this is, that isn't listed.
     pub was: Option<&'static str>,
 }
@@ -67,7 +73,7 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 2] = [
+pub const MACHINES: [Machine; 4] = [
     Machine {
         id: "zeus",
         name: "Don't Anger Zeus",
@@ -76,6 +82,7 @@ pub const MACHINES: [Machine; 2] = [
         wild: 4,
         plays: &zeus::PLAYS,
         bonus: "the goat in his seat",
+        ground: false,
         was: None,
     },
     Machine {
@@ -86,7 +93,30 @@ pub const MACHINES: [Machine; 2] = [
         wild: 5,
         plays: &candy::PLAYS,
         bonus: "a trip down the mine",
+        ground: false,
         was: Some("sugar"),
+    },
+    Machine {
+        id: "mole",
+        name: "Mole Money",
+        pitch: "Dig down to chests you can see from the start. What you've dug stays dug, even till tomorrow.",
+        most: mole::RULES.most / 100,
+        wild: 3,
+        plays: &mole::PLAYS,
+        bonus: "the lift to the deep",
+        ground: true,
+        was: Some("goldrush"),
+    },
+    Machine {
+        id: "fish",
+        name: "Fish & Chips",
+        pitch: "Fish carry prices. Gary the Shark eats them all, and the bigger he gets, the more he pays.",
+        most: fish::RULES.most / 100,
+        wild: 4,
+        plays: &fish::PLAYS,
+        bonus: "the low tide",
+        ground: false,
+        was: Some("deepsea"),
     },
 ];
 
@@ -104,7 +134,7 @@ pub struct Bet {
     pub play: u8,
     /// What the machine has kept for me at this bet, as the house last said (Zeus: the thrones he remembers): the round begins with it.
     #[serde(default)]
-    pub kept: u32,
+    pub kept: u64,
 }
 
 impl Bet {
@@ -116,7 +146,7 @@ impl Bet {
         if !super::reels::BETS.contains(&self.bet) {
             return Err(format!("a spin is {} to {} chips", super::reels::MIN_BET, super::reels::MAX_BET));
         }
-        if self.kept > KEPT_MOST {
+        if self.kept > KEPT_MOST && !m.ground {
             return Err("nobody has as much as that kept".into());
         }
         Ok(())
@@ -132,8 +162,8 @@ impl Bet {
     }
 }
 
-/// Nothing a machine keeps is more than this.
-const KEPT_MOST: u32 = 100_000;
+/// Nothing a machine counts is more than this.
+const KEPT_MOST: u64 = 100_000;
 
 /// How a round stands between two of its parts, or at its end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,7 +175,7 @@ pub struct Stand {
     /// What the next part hangs on, besides what's said (Zeus: the thrones that brought the seat).
     pub with: u32,
     /// What the machine keeps after it.
-    pub kept: u32,
+    pub kept: u64,
 }
 
 /// All that's a machine's own: its number (from [`FIRST`]), its beats, and its part of a round.
@@ -182,7 +212,7 @@ macro_rules! machines {
         }
     };
 }
-machines!(0 Zeus zeus, 1 Candy candy);
+machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {
@@ -218,7 +248,7 @@ pub struct Outcome {
     pub paid: u64,
     /// What the machine keeps for me after it.
     #[serde(default)]
-    pub keeps: u32,
+    pub keeps: u64,
 }
 
 impl Outcome {
@@ -316,7 +346,7 @@ mod tests {
         for n in 0..3_000 * MACHINES.len() as u64 {
             let (which, n) = ((n % MACHINES.len() as u64) as u8, n / MACHINES.len() as u64);
             let play = (n % 4) as u8 % MACHINES[which as usize].plays.len() as u8;
-            let b = Bet { machine: FIRST + which, bet: 100, play, kept: (n % 290) as u32 };
+            let b = Bet { machine: FIRST + which, bet: 100, play, kept: n % 290 };
             let (house, me) = (seed(n), seed(n + 1_000_000));
             let all = super::super::round_seed(&house, &me, super::super::Game::Reels, n);
             let mut said = Vec::new();

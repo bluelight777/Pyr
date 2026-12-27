@@ -166,11 +166,65 @@ fn candy_own() -> Own {
     }
 }
 
+fn mole_own() -> Own {
+    use pyr_poker::casino::show::mole as m;
+    let of = |x100: u32| super::times(x100 as u64);
+    const CHESTS: [&str; m::KINDS] = ["A wooden chest", "An iron chest", "A golden chest", "A diamond chest"];
+    let blows = |t: u8| m::BLOWS[t as usize];
+    Own {
+        tags: ["Digging", "Stays dug"],
+        how: vec![
+            format!("Six shafts, four blocks deep, and a chest at the bottom of each. What falls through the hatches digs in the shaft it falls in: a spade {} blow, a pick {}, the big hammer {}. Every block of ore that breaks pays, and what's under the last one is yours.", blows(m::SPADE), blows(m::PICK), blows(m::HAMMER)),
+            format!("What's dug stays dug, from one spin to the next and from one day to the next. When a chest is open its shaft goes on down, with four new blocks and another chest. Each bet has ground of its own. Dynamite is worth {} blows, where it falls and on both sides of it. The drill goes straight down through all of them.", blows(m::TNT)),
+            "When the canary sings there's something in it: she never does for nothing.".into(),
+            format!("Three lamps bring the lift. Down there you have {} spins, and every chest you open gives you them back and makes everything worth one time more, for as long as you go on finding them. Which gallery is up to you: the near one has chests by the dozen, the far one hardly anything that isn't gold. Each is worth the same.", m::RULES.lives),
+        ],
+        pays_head: "What's in a chest, in times the bet: the least, the middle and the most",
+        pays: (0..m::KINDS).map(|k| {
+            let p = m::RULES.prizes[k];
+            (CHESTS[k], [p[0].0, p[p.len() / 2].0, p[p.len() - 1].0])
+        }).collect(),
+        counts: ["Most", "Middle", "Least"],
+        specials: vec![
+            (m::LAMP as usize, "The lamp", "Three anywhere bring the lift, and every one more makes all of it worth more from the start.".into()),
+            (m::TNT as usize, "Dynamite", "It goes off once everything's stopped digging, and takes what's beside it too.".into()),
+            (m::DRILL as usize, "The drill", "Straight down, through whatever's in the way.".into()),
+            (7, "Ore", format!("The deeper the block, the more it pays: up to {} times the bet for one.", of(m::BLOCK[m::BLOCK.len() - 1].1))),
+        ],
+    }
+}
+
+fn fish_own() -> Own {
+    use pyr_poker::casino::show::fish as f;
+    const NAMES: [&str; f::KINDS] = ["The lobster", "The oyster", "The crab", "The glass float", "The chips", "The lemon", "The ketchup", "The mushy peas"];
+    let sizes: Vec<String> = f::SIZES.iter().skip(1).map(|(n, x)| format!("{x} times over from {n} fish on")).collect();
+    let [long, breeze, big] = f::RULES.spins;
+    Own {
+        tags: ["1,024 ways", "Gary grows"],
+        how: vec![
+            "Five reels of four. Three or more of a kind on reels side by side from the left pay, for every way they lie.".into(),
+            "Fish swim in with a price on their side, and by themselves they pay nothing. They're Gary's. When Gary the Shark comes up he eats every fish there is, wherever it is, and pays what they were worth.".into(),
+            format!("And he grows by what he eats. He pays {}. He stays as big as he is from one spin to the next and from one day to the next, till he's had one meal at his biggest: then he sleeps it off, and is small again. Each bet has a Gary of its own.", sizes.join(", ")),
+            format!("Three parcels and the tide goes out. Fish that land stay where they are, and there are more of them with every spin, till he comes and eats the lot. Every meal down there makes him bigger, up to {} times over, and on the last spin he always comes. How long the tide stays out is up to you: {long} spins of small fry, {breeze} of some of everything, or {big} of tuna and koi. Each is worth the same.", f::TIDE[f::TIDE.len() - 1]),
+        ],
+        pays_head: "So many reels side by side pay times the bet, for every way",
+        pays: (0..f::KINDS).map(|i| (NAMES[i], f::PAYS[i])).collect(),
+        counts: FIVES,
+        specials: vec![
+            (f::GARY as usize, "Gary", "He goes for anything that pays, and eats every fish there is.".into()),
+            (f::PARCEL as usize, "The parcel", format!("Three, four or five put the tide out, and he's bigger from the start the more there were. Three out there are {} spins more.", f::RULES.again)),
+            (15, "The golden koi", format!("The rarest of them, with up to {} times the bet on its side.", chips_text(f::RULES.prices.iter().flat_map(|p| p.iter()).map(|p| p.0).max().unwrap_or(0) as u64 / 100))),
+        ],
+    }
+}
+
 /// One of the slots made anew (0.18).
 fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
     let key = pyr_poker::casino::reels_key(machine);
     let own = match m.id {
         "candy" => candy_own(),
+        "mole" => mole_own(),
+        "fish" => fish_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };

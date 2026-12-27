@@ -59,6 +59,16 @@ impl Glyphs {
     }
 }
 
+/// A number as short as it can be said: 9,950, 12.5K, 340K, 1.2M.
+pub fn short(n: u64) -> String {
+    let one = |unit: u64, letter: char| if n < 100 * unit && n % unit >= unit / 10 { format!("{}.{}{letter}", n / unit, n % unit / (unit / 10)) } else { format!("{}{letter}", n / unit) };
+    match n {
+        0..10_000 => commas(n),
+        10_000..1_000_000 => one(1_000, 'K'),
+        _ => one(1_000_000, 'M'),
+    }
+}
+
 /// 12345678 as "12,345,678".
 pub fn commas(n: u64) -> String {
     let s = n.to_string();
@@ -78,6 +88,13 @@ mod tests {
     fn a_number_as_its_written() {
         for (n, s) in [(0, "0"), (999, "999"), (1_000, "1,000"), (12_345_678, "12,345,678"), (100_000, "100,000")] {
             assert_eq!(super::commas(n), s);
+        }
+    }
+
+    #[test]
+    fn as_short_as_it_can_be_said() {
+        for (n, s) in [(0, "0"), (950, "950"), (9_999, "9,999"), (10_000, "10K"), (12_549, "12.5K"), (99_999, "99.9K"), (340_900, "340K"), (1_000_000, "1M"), (1_250_000, "1.2M")] {
+            assert_eq!(super::short(n), s);
         }
     }
 }

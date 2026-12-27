@@ -1153,7 +1153,7 @@ pub struct CasinoView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shows: Vec<crate::casino::show::Open>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kept: Vec<(u8, u64, u32)>,
+    pub kept: Vec<(u8, u64, u64)>,
 }
 
 /// How many of those playing a game are told by name.

@@ -65,7 +65,7 @@ pub struct CasinoLive {
     /// (machine, bet).
     pub shows: BTreeMap<u8, show::Open>,
     pub show_seq: u64,
-    pub kept: BTreeMap<(u8, u64), u32>,
+    pub kept: BTreeMap<(u8, u64), u64>,
 }
 
 impl CasinoLive {

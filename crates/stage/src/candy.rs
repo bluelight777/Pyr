@@ -100,6 +100,8 @@ pub struct Candy {
     deep: f32,
     /// How many tiles are hot as it begins, for each way down.
     hot: [u32; 3],
+    /// Where the sweets in the jar lie ([`pile`]).
+    pile: Vec<(f32, f32)>,
 }
 
 fn each(at: Places) -> impl Iterator<Item = usize> {
@@ -330,23 +332,11 @@ impl Candy {
             c + vec2(v.x * co - v.y * s, v.x * s + v.y * co)
         };
         let mut m = Mesh::with_texture(syms.id());
-        let there = self.jar / full * SWEETS as f32 * (1.0 - smooth(over_, 0.55, 1.0));
-        let mut n = 0u64;
-        'all: for row in 0..9 {
-            let y = 0.915 - row as f32 * 0.072;
-            // (How wide the jar is inside, there.)
-            let half = 0.455 * (1.0 - ((y - 0.62) / 0.40).powi(2)).max(0.0).sqrt() - 0.05;
-            let many = ((half * 2.0 / 0.125) as u64).max(1) + u64::from(row % 2 == 0);
-            for j in 0..many {
-                if n as f32 >= there {
-                    break 'all;
-                }
-                let x = 0.5 + (if many == 1 { 0.0 } else { j as f32 / (many - 1) as f32 - 0.5 }) * 2.0 * half + 0.02 * (hash(n, 71) - 0.5);
-                // (The last one drops in.)
-                let new = if n as f32 + 1.0 > there { 1.0 - out(over((k.clock - self.jar_at) as f32, 0.0, 0.22)) } else { 0.0 };
-                quad(&mut m, sixteenth((hash(n, 70) * 7.0) as usize), at(x, y - 0.35 * new), Vec2::splat(w * 0.205), hash(n, 72) * 6.0 + turn, Color32::WHITE);
-                n += 1;
-            }
+        let there = (self.jar / full * self.pile.len() as f32 * (1.0 - smooth(over_, 0.55, 1.0))).ceil() as usize;
+        for (n, (x, y)) in self.pile.iter().take(there).enumerate() {
+            // (The last one drops in.)
+            let new = if n + 1 == there { 1.0 - out(over((k.clock - self.jar_at) as f32, 0.0, 0.22)) } else { 0.0 };
+            quad(&mut m, sixteenth((hash(n as u64, 70) * 7.0) as usize), at(*x, *y - 0.35 * new), Vec2::splat(w * 0.215), hash(n as u64, 72) * 6.0 + turn, Color32::WHITE);
         }
         p.add(Shape::mesh(m));
         pic(p, jar.id(), WHOLE, c, r.size(), turn, Color32::WHITE);
@@ -375,8 +365,20 @@ impl Candy {
     }
 }
 
-/// How many of the sweets that fall in are seen in it, once it's full.
-const SWEETS: usize = 46;
+/// Where the sweets lie in the jar (parts of its picture), from the first that falls in.
+fn pile() -> Vec<(f32, f32)> {
+    let mut all: Vec<(f32, f32)> = Vec::new();
+    for row in 0..9 {
+        // (It's round: so wide is it inside, there.)
+        let y = 0.805 - row as f32 * 0.058;
+        let half = 0.455 * (1.0 - ((y - 0.57) / 0.346).powi(2)).max(0.0).sqrt() - 0.115;
+        let many = ((half * 2.0 / 0.128) as usize).max(2) + usize::from(row % 2 == 0);
+        let mut these: Vec<(f32, f32)> = (0..many).map(|j| (0.5 + (j as f32 / (many - 1) as f32 - 0.5) * 2.0 * half, y + 0.018 * (hash(j as u64 + row * 16, 71) - 0.5))).collect();
+        these.sort_by(|a, b| hash((a.0 * 1_000.0) as u64, 73).total_cmp(&hash((b.0 * 1_000.0) as u64, 73)));
+        all.extend(these);
+    }
+    all
+}
 
 impl Scene for Candy {
     type Beat = Beat;
@@ -410,6 +412,7 @@ impl Scene for Candy {
             mine: None,
             deep: 0.0,
             hot: [0; 3],
+            pile: pile(),
         }
     }
 
@@ -596,9 +599,11 @@ impl Scene for Candy {
                         gone |= w.at;
                         let won = w.pays as u64 * w.times as u64;
                         let mid = middle(lay, w.at);
-                        k.say(&commas(k.chips(won)), mid, 0.62 + (w.times as f32).ln() * 0.05, GOLD);
+                        // (What it's worth, and times what: the bigger, the bigger.)
+                        let big = 0.72 + (w.times as f32).ln() * 0.06;
+                        k.say(&commas(k.chips(won)), mid, big, GOLD);
                         if w.times > 1 {
-                            k.say(&format!("x{}", w.times), mid + vec2(0.0, side * 0.62), 0.42, PINK);
+                            k.say(&format!("x{}", w.times), mid + vec2(0.0, side * big * 0.92), big * 0.66, PINK);
                         }
                         k.won += won;
                     }
@@ -705,7 +710,7 @@ impl Scene for Candy {
         if self.jar < self.jar_to {
             let was = self.jar;
             self.jar = (self.jar + dt * (22.0f32).max((self.jar_to - self.jar) * 5.0)).min(self.jar_to);
-            let shown = |n: f32| (n / RULES.jar.0 as f32 * SWEETS as f32) as u32;
+            let shown = |n: f32| (n / RULES.jar.0 as f32 * self.pile.len() as f32).ceil() as u32;
             if shown(self.jar) > shown(was) {
                 self.jar_at = k.clock;
                 house.sound(Sound { name: "jar", loud: 0.45, pan: -0.6, cents: ((self.jar / RULES.jar.0 as f32) * 1_200.0) as i32 });

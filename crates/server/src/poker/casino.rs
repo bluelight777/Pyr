@@ -511,7 +511,7 @@ impl Poker {
         Ok(Some(ToApp::Casino { res }))
     }
 
-    fn kept(hub: &Hub, uid: &str) -> Vec<(u8, u64, u32)> {
+    fn kept(hub: &Hub, uid: &str) -> Vec<(u8, u64, u64)> {
         Self::meta_json(hub, &format!("{KEPT}{uid}"))
     }
 

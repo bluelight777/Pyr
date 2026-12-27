@@ -180,8 +180,8 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
             super::Stand { paid: 0, asks: 3, with, kept: b.kept }
         }
         None => {
-            let a = play(r, b.kept, b.play == 1, d, tape);
-            super::Stand { paid: a.paid, asks: if a.seat { 3 } else { 0 }, with: a.thrones, kept: a.grudge }
+            let a = play(r, b.kept as u32, b.play == 1, d, tape);
+            super::Stand { paid: a.paid, asks: if a.seat { 3 } else { 0 }, with: a.thrones, kept: a.grudge as u64 }
         }
         Some((s, way)) => super::Stand { paid: sit(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept },
     }
