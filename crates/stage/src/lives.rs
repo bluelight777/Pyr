@@ -742,6 +742,8 @@ impl Scene for Lives {
         self.book(k, p, lay, now);
         // How many she has, in words.
         let words = match (self.left, self.tomb) {
+            (0, false) => "She's awake!".to_string(),
+            (0, true) => "No lives left".to_string(),
             (1, _) => "Her last life".to_string(),
             (n, _) => format!("{n} lives left"),
         };

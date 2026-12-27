@@ -1,0 +1,795 @@
+//! Frostbeard, as it's seen: a frozen fjord by night, and the Viking beside the reels with his daughter's daisies in his beard.
+//!
+//! What it has in common with the other machines is in `kit.rs`, and its reels in `reels.rs`. Its own are the runes that stay where they froze while the reels go by behind them, each in a block of ice with how many
+//! times over it counts and how many spins it has yet; the cold that creeps in from the window's edges as there are more of them; the bridge of light over all five; and the long night behind it.
+
+use std::collections::VecDeque;
+
+use egui::{Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use pyr_poker::casino::show::Beats;
+use pyr_poker::casino::show::frost::{BIGGEST, Beat, CELLS, COLS, Frozen, HOLDS, Ice, LINES, MEAD, ROWS, RULES, RUNE, SHIP, WOLF, touched, unpack};
+
+use crate::actor::{Act, Cast, Mood};
+use crate::art::How;
+use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
+use crate::fx::{Bit, Layer, bit, uv};
+use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::num::commas;
+use crate::reels::{Reels, Way, ray};
+use crate::{House, Sound};
+
+/// The game's files, by name (the pictures; its film and sounds are the house's to play).
+pub fn file(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "fx" => include_bytes!("../assets/fx.webp"),
+        "symbols" => include_bytes!("../assets/frost/symbols.webp"),
+        "numbers" => include_bytes!("../assets/zeus/numbers.webp"),
+        "titles" => include_bytes!("../assets/frost/titles.webp"),
+        "signs" => include_bytes!("../assets/frost/signs.webp"),
+        "frame" => include_bytes!("../assets/frost/frame.webp"),
+        "logo" => include_bytes!("../assets/frost/logo.webp"),
+        "back" => include_bytes!("../assets/frost/back.webp"),
+        "him" => include_bytes!("../assets/frost/him.webp"),
+        _ => return None,
+    })
+}
+
+/// Its film.
+pub fn film(name: &str) -> Option<&'static [u8]> {
+    (name == "him").then_some(include_bytes!("../assets/frost/him.mp4"))
+}
+
+include!("../assets/frost/sounds.rs");
+
+const GOLD: Color32 = Color32::from_rgb(255, 214, 120);
+const ICE: Color32 = Color32::from_rgb(140, 222, 255);
+const AURORA: Color32 = Color32::from_rgb(92, 255, 178);
+const VIOLET: Color32 = Color32::from_rgb(170, 116, 255);
+const EMBER: Color32 = Color32::from_rgb(255, 166, 78);
+const SNOW: Color32 = Color32::from_rgb(234, 246, 255);
+const NIGHT: Color32 = Color32::from_rgb(8, 16, 38);
+
+/// In the sheet: a block of ice, and a bridge with snow on it. (Between them there's his daughter's work: a braid with daisies in it.)
+const BLOCK: usize = 10;
+const BRIDGE: usize = 12;
+
+/// Where things are in the frame's picture.
+const PLACE: Place = Place {
+    frame: Vec2 { x: 2198.0, y: 1475.0 },
+    window: Rect { min: Pos2 { x: 328.0, y: 240.0 }, max: Pos2 { x: 1870.0, y: 1302.0 } },
+    cols: COLS,
+    rows: ROWS,
+    sum: Pos2 { x: 1099.0, y: 1392.0 },
+    meter: Rect { min: Pos2 { x: 236.0, y: 1338.0 }, max: Pos2 { x: 660.0, y: 1448.0 } },
+    him: Vec2 { x: 720.0, y: 1094.0 },
+    top: 187.0,
+    face: 0.66,
+    lap: 120.0,
+    tall: 0.80,
+    left: false,
+};
+
+/// The three ways to go in, as they're said; and what goes with each.
+const WAYS: [(&str, &str, usize); 3] = [("A barrel of mead", "It'll be a long one.", MEAD as usize), ("The old wolf", "He knows the way.", WOLF as usize), ("The golden ship", "Short, and mighty.", SHIP as usize)];
+
+/// How long from one of them to the next as the light goes over the bridge (seconds), and till it's all lit.
+const STEP: f32 = 0.16;
+const LIT: f32 = 0.95;
+
+/// What runs past in the reels, about as often as it falls.
+fn strip(n: u64) -> (u8, u32) {
+    const MANY: [u8; 40] = [0, 1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 9, 2, 4, 6, 8];
+    (MANY[(n % 40) as usize], 0)
+}
+
+/// What's frozen on a reel, as it's seen: since when, how big it was before it last grew, and then; when it was last part of something; and when one of its spins was last over.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    ice: Ice,
+    since: f64,
+    was: u8,
+    grew: f64,
+    hit: f64,
+    less: f64,
+}
+
+const NONE: Held = Held { ice: Ice { row: 0, size: 0, left: 0 }, since: -10.0, was: 0, grew: -10.0, hit: -10.0, less: -10.0 };
+
+pub struct Frost {
+    reels: Reels,
+    ice: [Held; COLS],
+    /// What the machine kept for me, as it was last looked at.
+    kept: u64,
+    /// Those that have thawed: which reel, how it was, since when.
+    melts: Vec<(usize, Ice, f64)>,
+    /// Lines that pay: which, how far along it, since when, what colour.
+    lines: Vec<(usize, usize, f64, Color32)>,
+    /// There's a bridge, since then.
+    bridge: Option<f64>,
+    /// Which spin of the night it is, of how many; and how far in it is, as it's seen.
+    night: Option<(u32, u32)>,
+    inside: f32,
+    /// How cold it is (0 to 1), as it's seen.
+    cold: f32,
+    /// As it's asked how: so many are frozen already.
+    begins: u32,
+}
+
+impl Frost {
+    fn frozen(&self) -> usize {
+        self.ice.iter().filter(|h| h.ice.size > 0).count()
+    }
+
+    /// What lies behind the ice: while the reels go by it's nothing to look at, and once they stand it's the rune that's in it.
+    fn behind(&mut self, sym: u8) {
+        for (c, h) in self.ice.iter().enumerate().filter(|(_, h)| h.ice.size > 0) {
+            self.reels.cells[c * ROWS + h.ice.row as usize].sym = sym;
+        }
+    }
+
+    /// That's what's frozen now, whatever was. (One that's new comes up, and one that isn't there any more is gone.)
+    fn becomes(&mut self, ice: &Frozen, clock: f64) {
+        for (h, i) in self.ice.iter_mut().zip(ice) {
+            if h.ice.size != i.size || h.ice.row != i.row {
+                *h = Held { ice: *i, since: clock, was: i.size, ..NONE };
+            }
+            h.ice = *i;
+        }
+    }
+
+    fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64) {
+        let (area, d) = (lay.area, smooth(self.inside, 0.0, 1.0));
+        let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
+        // (Out on the ice, and up into the night.)
+        let r = Rect::from_center_size(area.center() + vec2(0.0, area.height() * 0.09 * d), area.size() * (1.03 + 0.34 * d)).translate(off * 0.35 + vec2((now * 0.08).sin() as f32 * area.width() * 0.005, 0.0));
+        pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(146, 156, 232), 0.75 * d));
+        let on = |x: f32, y: f32| r.min + r.size() * vec2(x, y);
+        // The fires before the hall, its windows, and a lantern on the pier.
+        for (i, (x, y, big)) in [(0.200f32, 0.628f32, 0.30f32), (0.307, 0.622, 0.24), (0.382, 0.575, 0.18), (0.176, 0.570, 0.14), (0.262, 0.572, 0.14), (0.207, 0.438, 0.13), (0.111, 0.572, 0.09), (0.866, 0.586, 0.15)].into_iter().enumerate() {
+            let t = now as f32 * (4.6 + i as f32 * 0.6) + i as f32 * 2.3;
+            pic(p, fx.id(), uv(bit::SOFT), on(x, y), Vec2::splat(area.height() * big), 0.0, light(EMBER, 0.30 + 0.05 * t.sin() + 0.04 * (t * 2.3).sin()));
+        }
+        // The northern lights: curtains that hang from the sky and drift, faint till the night's a long one.
+        let mut m = Mesh::with_texture(fx.id());
+        for (row, (x0, x1, y, c)) in [(0.12f32, 0.52f32, 0.20f32, AURORA), (0.46, 0.88, 0.16, AURORA), (0.22, 0.80, 0.11, VIOLET)].into_iter().enumerate() {
+            for i in 0..26 {
+                let u = i as f32 / 25.0;
+                let t = now as f32 * (0.16 + 0.05 * row as f32);
+                let wave = (u * 5.0 + t * 1.7 + row as f32).sin() * 0.55 + (u * 11.0 - t * 2.3).sin() * 0.45;
+                let shine = 0.5 + 0.5 * (u * 17.0 + now as f32 * (0.5 + 0.2 * row as f32) + row as f32 * 2.0).sin();
+                let ends = (u * std::f32::consts::PI).sin();
+                let at = on(x0 + (x1 - x0) * u, y + 0.045 * wave);
+                let high = area.height() * (0.30 + 0.10 * shine) * (1.0 + 0.35 * d);
+                quad(&mut m, uv(bit::SOFT), at, vec2(area.width() * 0.045, high), 0.05 * wave, light(c, (0.05 + 0.20 * d) * ends * (0.35 + 0.65 * shine)));
+            }
+        }
+        // Snow, near and far; in the night there's a wind.
+        for i in 0..(64 + (70.0 * d) as u64) {
+            let near = hash(i, 1);
+            let t = (now * (0.035 + 0.055 * near as f64) * (1.0 + 1.1 * d as f64) + hash(i, 2) as f64).fract() as f32;
+            let sway = (now as f32 * (0.5 + hash(i, 3)) + i as f32).sin();
+            let x = (hash(i, 4) * 1.2 - 0.1 + 0.018 * sway + (0.05 + 0.30 * d) * t).rem_euclid(1.1) - 0.05;
+            let at = pos2(area.left() + area.width() * x, area.top() + area.height() * (1.06 * t - 0.03));
+            quad(&mut m, uv(bit::SOFT), at, Vec2::splat(area.height() * (0.007 + 0.014 * near * near)), 0.0, light(SNOW, (0.35 + 0.45 * near) * (t * std::f32::consts::PI).sin().powf(0.5)));
+        }
+        p.add(Shape::mesh(m));
+    }
+
+    fn window(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
+        let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
+        let (r, side, d) = (lay.reels, lay.side(), smooth(self.inside, 0.0, 1.0));
+        let in_it = r.expand2(vec2(10.0, 8.0) * lay.k);
+        let clip = p.with_clip_rect(in_it.intersect(p.clip_rect()));
+        let (hi, lo) = (mix(Color32::from_rgb(30, 58, 98), Color32::from_rgb(40, 40, 112), d), mix(Color32::from_rgb(10, 21, 46), Color32::from_rgb(12, 11, 46), d));
+        pic4(&clip, fx.id(), Rect::from_center_size(uv(bit::DOT).center(), Vec2::ZERO), in_it, [hi, hi, lo, lo]);
+        let mut m = Mesh::with_texture(fx.id());
+        quad(&mut m, uv(bit::SOFT), pos2(r.center().x, r.top()), vec2(r.width() * 1.3, r.height() * 0.8), 0.0, light(mix(ICE, AURORA, d), 0.12 + 0.02 * (now as f32 * 1.1).sin()));
+        clip.add(Shape::mesh(m));
+        for c in 1..COLS {
+            let x = r.left() + c as f32 * lay.cell.x;
+            clip.rect_filled(Rect::from_min_max(pos2(x - 1.0, in_it.top()), pos2(x + 1.0, in_it.bottom())), 0.0, Color32::from_rgba_unmultiplied(170, 220, 255, 24));
+        }
+        // The one that's missing: any rune there, and there's a bridge.
+        if self.bridge.is_none()
+            && self.frozen() == COLS - 1
+            && let Some(c) = self.ice.iter().position(|h| h.ice.size == 0)
+        {
+            let q = Rect::from_min_size(pos2(r.left() + c as f32 * lay.cell.x, in_it.top()), vec2(lay.cell.x, in_it.height()));
+            let runs = !self.reels.stands(c);
+            let a = if runs { 0.44 + 0.18 * (now as f32 * 14.0).sin() } else { 0.20 + 0.07 * (now as f32 * 3.0).sin() };
+            pic4(&clip, fx.id(), Rect::from_center_size(uv(bit::DOT).center(), Vec2::ZERO), q, [light(ICE, a), light(ICE, a), light(VIOLET, a * 0.6), light(VIOLET, a * 0.6)]);
+        }
+        k.fx.draw(&clip, fx.id(), Layer::Under, now);
+        self.reels.draw(k, &clip, lay, now, |s| {
+            let mut w = Way { big: 0.90, ..Way::default() };
+            w.hide = s.i.is_some_and(|i| self.ice[i / ROWS].ice.size > 0 && self.ice[i / ROWS].ice.row as usize == i % ROWS);
+            match s.sym {
+                RUNE => (w.big, w.glow, w.rays, w.turn) = (0.98, Some((ICE, 2.0)), Some(ICE.gamma_multiply(0.6)), 0.05 * (now as f32 * 1.7).sin()),
+                SHIP => w.glow = Some((GOLD.gamma_multiply(0.45), 1.6)),
+                _ => {}
+            }
+            w
+        });
+        // The bridge goes behind the ice, from one block to the next.
+        if let Some(since) = self.bridge {
+            let t = (k.clock - since) as f32;
+            let at: Vec<Pos2> = (0..COLS).filter(|c| self.ice[*c].ice.size > 0).map(|c| lay.at(c * ROWS + self.ice[c].ice.row as usize)).collect();
+            let far = ((t / STEP) as usize + 1).clamp(1, at.len());
+            if far > 1 {
+                let pulse = 0.75 + 0.15 * (now as f32 * 2.2).sin() + 0.6 * (1.0 - over(t, LIT, LIT + 0.6)) * over(t, LIT - 0.1, LIT);
+                ray(&clip, fx.id(), &at[..far], side * 0.10, mix(ICE, AURORA, d), pulse, (now * 0.6).fract() as f32);
+            }
+        }
+        for c in 0..COLS {
+            self.block(k, &clip, lay, c, now);
+        }
+        self.frosty(k, &clip, in_it, now);
+        k.fx.draw(&clip, fx.id(), Layer::Board, now);
+        for (l, reels, since, c) in &self.lines {
+            let t = (k.clock - since) as f32;
+            if t < 0.0 {
+                continue;
+            }
+            let at: Vec<Pos2> = (0..*reels).map(|x| lay.at(x * ROWS + LINES[*l][x] as usize)).collect();
+            ray(&clip, fx.id(), &at, side * 0.040, *c, over(t, 0.0, 0.16) * (1.0 - 0.72 * smooth(t, 0.35, 0.7)), t / 0.45);
+        }
+    }
+
+    /// The cold comes in from the edges: the more of them are frozen, the further.
+    fn frosty(&self, k: &Kit, p: &Painter, r: Rect, now: f64) {
+        let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
+        let a = self.cold * (0.85 + 0.15 * (now as f32 * 1.9).sin());
+        if a < 0.02 {
+            return;
+        }
+        let mut m = Mesh::with_texture(fx.id());
+        for i in 0..44u64 {
+            // (All round, thicker in the corners.)
+            let u = i as f32 / 44.0 * 4.0;
+            let (x, y) = match u as u32 {
+                0 => (u.fract(), 0.0),
+                1 => (1.0, u.fract()),
+                2 => (1.0 - u.fract(), 1.0),
+                _ => (0.0, 1.0 - u.fract()),
+            };
+            let corner = ((x - 0.5).abs() * 2.0).powi(3) * ((y - 0.5).abs() * 2.0).powi(3);
+            let big = r.height() * (0.16 + 0.12 * hash(i, 31) + 0.20 * corner) * (0.5 + 0.8 * a);
+            quad(&mut m, uv(if i % 3 == 0 { bit::SMOKE + (i % 2) as u8 } else { bit::SOFT }), r.min + r.size() * vec2(x, y), Vec2::splat(big), hash(i, 32) * 6.0, light(ICE, 0.42 * a));
+        }
+        p.add(Shape::mesh(m));
+    }
+
+    /// One in its ice: what it counts, and how long it has.
+    fn block(&self, k: &Kit, p: &Painter, lay: &Lay, c: usize, now: f64) {
+        let h = &self.ice[c];
+        let t = (k.clock - h.since) as f32;
+        if h.ice.size == 0 || t < 0.0 {
+            return;
+        }
+        let at = lay.at(c * ROWS + h.ice.row as usize);
+        self.frozen_at(k, p, at, lay.side(), h, t, self.night.is_some(), c as u64, now);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frozen_at(&self, k: &Kit, p: &Painter, at: Pos2, side: f32, h: &Held, t: f32, stays: bool, seed: u64, now: f64) {
+        let (Some(fx), Some(syms), Some(white)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs), k.art.here("symbols", How::White)) else { return };
+        let form = back(over(t, 0.0, 0.30)).max(0.0);
+        let grew = (k.clock - h.grew) as f32;
+        let hit = (k.clock - h.hit) as f32;
+        let pulse = if (0.0..0.45).contains(&hit) { (hit / 0.45 * std::f32::consts::PI).sin() } else { 0.0 };
+        // (The last of its spins: it's at the point of going.)
+        let last = !stays && h.ice.left == 1;
+        let shake = if last { vec2((now as f32 * 31.0 + seed as f32).sin(), (now as f32 * 27.0).cos()) * side * 0.006 } else { Vec2::ZERO };
+        let at = at + shake;
+        let size = side * (1.0 + 0.030 * (h.ice.size.min(BIGGEST[1]) - 1) as f32) * (1.0 + 0.10 * pulse);
+        pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(size * (1.75 + 0.5 * pulse)), 0.0, light(ICE, (0.34 + 0.06 * (now as f32 * 2.0 + seed as f32).sin() + 0.5 * pulse) * form.min(1.0)));
+        p.rect_filled(Rect::from_center_size(at, Vec2::splat(size * 0.86 * form)), CornerRadius::same((size * 0.10) as u8), ink(NIGHT, 0.66));
+        let turn = 0.045 * (now as f32 * 1.3 + seed as f32).sin();
+        pic(p, fx.id(), uv(bit::RAYS), at, Vec2::splat(size * 0.95 * form), now as f32 * 0.35 + seed as f32, light(ICE, 0.40));
+        pic(p, syms.id(), sixteenth(RUNE as usize), at - vec2(0.0, size * 0.03), Vec2::splat(size * 0.70 * (1.0 + 0.08 * pulse)), turn, Color32::WHITE);
+        pic(p, syms.id(), sixteenth(BLOCK), at, Vec2::splat(size * 1.05 * form), 0.0, ink(Color32::WHITE, if last { 0.80 } else { 0.96 }));
+        // (White as it freezes, and as it grows.)
+        let b = (1.0 - over(t, 0.0, 0.38)).max(if grew >= 0.0 { 0.8 * (1.0 - over(grew, 0.0, 0.32)) } else { 0.0 });
+        if b > 0.0 {
+            pic(p, white.id(), sixteenth(BLOCK), at, Vec2::splat(size * 1.05 * form.max(0.6)), 0.0, light(SNOW, 0.95 * b));
+        }
+        if h.ice.size > 1 {
+            let pop = if grew >= 0.0 { 1.0 + 0.90 * (1.0 - back(over(grew, 0.0, 0.42))) } else { 1.0 };
+            let n = if (0.0..0.06).contains(&grew) { h.was.max(1) } else { h.ice.size };
+            if n > 1 {
+                let q = at + vec2(size * 0.17, size * 0.235);
+                pic(p, fx.id(), uv(bit::SOFT), q, vec2(size * 0.85, size * 0.62), 0.0, ink(Color32::BLACK, 0.62));
+                k.number(p, &format!("x{n}"), q, size * 0.40 * pop * (1.0 + 0.16 * pulse), 1.0);
+            }
+        }
+        if stays {
+            return;
+        }
+        // So many spins yet: a light for each.
+        let less = (k.clock - h.less) as f32;
+        for i in 0..HOLDS {
+            let q = at + vec2(size * (-0.335 + 0.125 * i as f32), size * 0.365);
+            let on = i < h.ice.left;
+            let gone = if i == h.ice.left && less >= 0.0 { over(less, 0.0, 0.40) } else { 1.0 };
+            p.circle_filled(q, size * 0.050, ink(NIGHT, 0.85));
+            if on || gone < 1.0 {
+                let c = if last { EMBER } else { ICE };
+                let a = if on { if last { 0.65 + 0.35 * (now as f32 * 8.0).sin() } else { 1.0 } } else { 1.0 - gone };
+                p.circle_filled(q, size * 0.036 * (1.0 + 0.8 * if on { 0.0 } else { gone }), ink(mix(c, Color32::WHITE, 0.45), a));
+                pic(p, fx.id(), uv(bit::SOFT), q, Vec2::splat(size * 0.20), 0.0, light(c, 0.8 * a));
+            }
+        }
+        // (And it drips.)
+        if last {
+            for j in 0..2u64 {
+                let u = (now as f32 * 0.9 + 0.5 * j as f32 + seed as f32 * 0.37).fract();
+                let q = at + vec2(size * (-0.16 + 0.36 * j as f32), size * (0.46 + 0.55 * u * u));
+                p.circle_filled(q, size * 0.022 * over(u, 0.0, 0.15), ink(ICE, 0.9 * (1.0 - u)));
+            }
+        }
+    }
+
+    /// Those that have thawed: the ice goes in pieces, and what was in it is only a rune.
+    fn thaws(&mut self, k: &mut Kit, lay: &Lay, c: usize, ice: Ice, now: f64) {
+        let (at, side) = (lay.at(c * ROWS + ice.row as usize), lay.side());
+        self.reels.cells[c * ROWS + ice.row as usize].sym = RUNE;
+        for j in 0..12u64 {
+            let a = j as f32 / 12.0 * std::f32::consts::TAU + hash(j, 41);
+            let v = vec2(a.cos(), a.sin() - 0.5) * side * (1.6 + 1.6 * hash(j, 42));
+            k.fx.add(Bit { at: at + vec2(a.cos(), a.sin()) * side * 0.36, vel: v, fall: side * 11.0, drag: 0.6, size: (side * (0.13 + 0.10 * hash(j, 43)), side * 0.05), turn: a, spin: 5.0, born: now, life: 0.75, cell: bit::SPLINTER, c: Color32::from_rgb(176, 226, 250), a: 0.9, light: false, layer: Layer::Board, ..Default::default() });
+        }
+        for j in 0..4u64 {
+            k.fx.add(Bit { at, vel: vec2(hash(j, 44) - 0.5, -0.4 * hash(j, 45)) * side * 1.6, drag: 1.4, size: (side * 0.5, side * 1.1), turn: j as f32, spin: 0.4, born: now, life: 0.7, cell: bit::SMOKE + (j % 3) as u8, c: SNOW, a: 0.22, light: false, layer: Layer::Board, ..Default::default() });
+        }
+    }
+
+    /// One freezes where it lies.
+    fn freezes(&mut self, k: &mut Kit, lay: &Lay, c: usize, now: f64, late: f64, house: &mut dyn House) {
+        let (at, side) = (lay.at(c * ROWS + self.ice[c].ice.row as usize), lay.side());
+        k.fx.add(Bit { at, size: (side * 2.2, side * 0.5), born: now + late, life: 0.26, cell: bit::RING, c: ICE, layer: Layer::Board, ..Default::default() });
+        k.fx.add(Bit { at, size: (side * 0.6, side * 2.6), born: now + late + 0.10, life: 0.45, cell: bit::RING, c: SNOW, a: 0.8, layer: Layer::Board, ..Default::default() });
+        for j in 0..10u64 {
+            let a = j as f32 / 10.0 * std::f32::consts::TAU + hash(j, 51);
+            k.fx.add(Bit { at: at + vec2(a.cos(), a.sin()) * side * 0.4, vel: vec2(a.cos(), a.sin()) * side * 2.6, drag: 3.0, size: (side * 0.16, side * 0.04), turn: a, spin: 3.0, born: now + late + 0.08, life: 0.5, cell: bit::SPLINTER, c: Color32::from_rgb(200, 238, 255), layer: Layer::Board, ..Default::default() });
+        }
+        k.fx.sparks(now, at, 12, side * 3.6, side * 0.13, ICE, 0.6, Layer::Board);
+        house.sound(Sound { name: "freeze", loud: 1.0, pan: c as f32 * 0.2 - 0.4, cents: climb(self.frozen().saturating_sub(1)) });
+    }
+
+    /// He stands there; or, till his film's here, a picture of him.
+    fn himself(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
+        let Some(r) = lay.him else { return };
+        let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
+        let foot = pos2(r.center().x, r.bottom() - r.height() * 0.034);
+        pic(p, fx.id(), uv(bit::SOFT), r.center() + vec2(0.0, r.height() * 0.05), r.size() * vec2(1.3, 1.0), 0.0, light(mix(EMBER, AURORA, self.inside), 0.20 + 0.03 * (now as f32 * 1.3).sin()));
+        pic(p, fx.id(), uv(bit::SOFT), foot, vec2(r.width() * 0.85, r.width() * 0.15), 0.0, ink(Color32::BLACK, 0.75));
+        if k.actor.draws(p, r, now, Color32::WHITE) {
+            return;
+        }
+        let Some(t) = k.art.here("him", How::AsItIs) else { return };
+        let h = r.height() * 0.80;
+        pic(p, t.id(), WHOLE, pos2(r.center().x, foot.y - h / 2.0), vec2(h * 900.0 / 1_414.0, h * (1.0 + 0.006 * (now as f32 * 1.8).sin())), 0.0, Color32::WHITE);
+    }
+}
+
+impl Scene for Frost {
+    type Beat = Beat;
+    const LOOK: Look = Look {
+        file,
+        numbers: include_str!("../assets/zeus/numbers.json"),
+        titles: include_str!("../assets/frost/titles.json"),
+        signs: include_str!("../assets/frost/signs.json"),
+        signed: &["FROZEN!", "LAST SPIN", "THE LONG NIGHT", "+3 SPINS", "THE BRIDGE HOLDS!"],
+        gold: GOLD,
+        night: NIGHT,
+        lights: [ICE, AURORA, VIOLET, SNOW, GOLD],
+        sign: 2,
+        asks: "What do you take with you? Each is worth the same.",
+        home: "Home before the mead got cold",
+    };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/frost/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("drinks", 40)])] };
+
+    fn new() -> Frost {
+        // (Something to look at before the first spin.)
+        const FIRST: [u8; CELLS] = [8, 1, 5, 7, 6, 3, 8, 4, 2, 7, 0, 5, 7, 4, 6, 8, 5, 3, 1, 6];
+        Frost {
+            reels: Reels::new(COLS, ROWS, strip, |i| (FIRST[i], 0)),
+            ice: [NONE; COLS],
+            kept: 0,
+            melts: Vec::new(),
+            lines: Vec::new(),
+            bridge: None,
+            night: None,
+            inside: 0.0,
+            cold: 0.0,
+            begins: 0,
+        }
+    }
+
+    fn beats(b: Beats) -> Vec<Beat> {
+        if let Beats::Frost(b) = b { b } else { Vec::new() }
+    }
+
+    fn lays(&self, area: Rect) -> Lay {
+        Lay::of(area, &PLACE)
+    }
+
+    fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool {
+        let dots = ctx.pixels_per_point();
+        let area = lay.area;
+        let sheet = ((lay.side() * 1.15 * dots * 4.0) as u32).clamp(256, 2_048);
+        let a = &mut k.art;
+        let all = [
+            a.pic(ctx, "symbols", How::AsItIs, sheet),
+            a.pic(ctx, "symbols", How::White, sheet / 2),
+            a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
+            a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.45 * dots) as u32).min(1_300)),
+            a.pic(ctx, "back", How::AsItIs, (area.width().max(area.height() * 16.0 / 9.0) * 1.2 * dots) as u32),
+            a.pic(ctx, "him", How::AsItIs, ((area.height() * 0.5 * dots) as u32).min(900)),
+        ];
+        all.iter().all(Option::is_some)
+    }
+
+    fn leaves(&mut self, k: &mut Kit, spun: bool, house: &mut dyn House) {
+        self.lines.clear();
+        self.melts.clear();
+        self.bridge = None;
+        if self.night.take().is_some() {
+            house.music(Some("fjord"));
+            self.ice = [NONE; COLS];
+        }
+        self.becomes(&unpack(k.kept).unwrap_or_default(), k.clock);
+        self.kept = k.kept;
+        if spun {
+            self.behind(MEAD);
+            self.reels.spins(k.clock, 0);
+            house.sound(Sound { name: "spin", loud: 0.7, pan: 0.0, cents: 0 });
+        }
+    }
+
+    fn stays(&mut self, k: &mut Kit) {
+        self.reels.back(k.clock);
+    }
+
+    fn begins(&mut self, k: &mut Kit, beat: &Beat, _next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
+        let since = k.clock;
+        match beat {
+            Beat::Stops { grid, ice } => {
+                k.fresh();
+                self.lines.clear();
+                self.becomes(ice, since);
+                // (What's frozen isn't on the reel that goes by behind it. And with only one missing, that one takes its time.)
+                let shown: Vec<u8> = grid.iter().enumerate().map(|(i, s)| if ice[i / ROWS].size > 0 && ice[i / ROWS].row as usize == i % ROWS { MEAD } else { *s }).collect();
+                let has = |c: usize| ice[c].size > 0 || grid[c * ROWS..c * ROWS + ROWS].contains(&RUNE);
+                let misses = (0..COLS).find(|c| ice[*c].size == 0 && (0..*c).all(has) && (c + 1..COLS).all(|x| ice[x].size > 0)).filter(|_| self.bridge.is_none());
+                if misses.is_some() {
+                    house.sound(Sound { name: "wind", loud: 0.9, pan: 0.0, cents: 0 });
+                }
+                self.reels.stops(&shown, None, since, |c| 0.14 + c as f64 * 0.18 + if misses.is_some_and(|m| c >= m) { 0.95 } else { 0.0 })
+            }
+            Beat::Freezes { reels, ice } => {
+                for (n, c) in (0..COLS).filter(|c| reels & 1 << c != 0).enumerate() {
+                    let late = 0.13 * n as f64;
+                    self.ice[c] = Held { ice: ice[c], since: since + late, was: ice[c].size, ..NONE };
+                    self.freezes(k, lay, c, now, late, house);
+                }
+                // (One to go.)
+                if self.frozen() == COLS - 1 && self.bridge.is_none() {
+                    house.sound(Sound { name: "nearly", loud: 0.9, pan: 0.0, cents: 0 });
+                }
+                0.34 + 0.13 * reels.count_ones() as f32
+            }
+            Beat::Wins { wins } => {
+                k.chain += 1;
+                let most = wins.iter().map(|w| w.reels).max().unwrap_or(3) as usize;
+                house.sound(Sound { name: "win", loud: 0.85, pan: 0.0, cents: climb((most - 3) * 2 + (wins.len() - 1).min(4)) });
+                let ice: Frozen = std::array::from_fn(|c| self.ice[c].ice);
+                if touched(wins, &ice) != 0 && wins.iter().any(|w| w.times > 1) {
+                    house.sound(Sound { name: "times", loud: 0.8, pan: 0.0, cents: climb(wins.iter().map(|w| w.times as usize).max().unwrap_or(1) - 1) });
+                }
+                0.90 + 0.11 * (wins.len() - 1).min(9) as f32
+            }
+            Beat::Grows { reels, ice } => {
+                for c in (0..COLS).filter(|c| reels & 1 << c != 0) {
+                    let h = &mut self.ice[c];
+                    (h.was, h.ice, h.grew) = (h.ice.size, ice[c], since);
+                    let at = lay.at(c * ROWS + ice[c].row as usize);
+                    k.fx.sparks(now, at, 10, lay.side() * 3.4, lay.side() * 0.13, ICE, 0.5, Layer::Board);
+                }
+                house.sound(Sound { name: "grows", loud: 0.9, pan: 0.0, cents: climb((0..COLS).filter(|c| reels & 1 << c != 0).map(|c| ice[c].size as usize).max().unwrap_or(1) - 1) });
+                0.36
+            }
+            Beat::Over { won, melts, ice } => {
+                self.reels.cells.iter_mut().for_each(|c| c.lit = None);
+                self.lines.clear();
+                for c in 0..COLS {
+                    let h = &mut self.ice[c];
+                    if melts & 1 << c != 0 {
+                        let was = h.ice;
+                        *h = NONE;
+                        self.melts.push((c, was, since));
+                        self.thaws(k, lay, c, was, now);
+                    } else if h.ice.left != ice[c].left {
+                        (h.ice, h.less) = (ice[c], since);
+                    }
+                }
+                if *melts != 0 {
+                    house.sound(Sound { name: "melts", loud: 0.7, pan: 0.0, cents: 0 });
+                }
+                if *won > 0 {
+                    k.banks(*won, 0.25);
+                    // (Something to drink to.)
+                    if *won >= 2_000 && !k.actor.busy() {
+                        k.actor.does(0, now + 0.65);
+                    }
+                }
+                if *won > 0 || *melts != 0 { 0.30 } else { 0.06 }
+            }
+            Beat::Bridge => {
+                self.bridge = Some(since);
+                if self.night.is_none() {
+                    k.actor.does(0, now + 1.1 / k.pace() as f64);
+                }
+                1.95
+            }
+            Beat::Night { frozen } => {
+                self.begins = *frozen;
+                house.sound(Sound { name: "night", loud: 1.0, pan: 0.0, cents: 0 });
+                f32::INFINITY
+            }
+            Beat::In { spins, ice, .. } => {
+                k.cards_down();
+                (self.night, self.bridge) = (Some((0, *spins)), None);
+                self.ice = [NONE; COLS];
+                self.melts.clear();
+                k.fx.flash(now, ICE, 0.5, 0.7);
+                house.sound(Sound { name: "in", loud: 1.0, pan: 0.0, cents: 0 });
+                house.music(Some("night"));
+                for (n, c) in (0..COLS).filter(|c| ice[*c].size > 0).enumerate() {
+                    let late = 0.9 + 0.28 * n as f64;
+                    self.ice[c] = Held { ice: ice[c], since: since + late, was: ice[c].size, ..NONE };
+                    self.freezes(k, lay, c, now, late, house);
+                }
+                1.6
+            }
+            Beat::Spin { n, of } => {
+                k.fresh();
+                k.counts_from(k.paid);
+                self.night = Some((*n, *of));
+                self.lines.clear();
+                self.behind(MEAD);
+                self.reels.spins(since, 0);
+                house.sound(Sound { name: "spin", loud: 0.55, pan: 0.0, cents: 0 });
+                if n == of {
+                    k.say("LAST SPIN", lay.reels.center(), 0.9, GOLD);
+                    house.sound(Sound { name: "last", loud: 0.75, pan: 0.0, cents: 0 });
+                    0.60
+                } else {
+                    0.22
+                }
+            }
+            Beat::More { spins, ice } => {
+                k.say(&format!("+{spins} SPINS"), lay.reels.center(), 1.1, GOLD);
+                if let Some((_, of)) = &mut self.night {
+                    *of += spins;
+                }
+                for (c, i) in ice.iter().enumerate() {
+                    let h = &mut self.ice[c];
+                    (h.was, h.ice, h.grew) = (h.ice.size, *i, since + 0.10 * c as f64);
+                }
+                house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
+                1.1
+            }
+            Beat::Most => 0.4,
+        }
+    }
+
+    fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
+        let t = (k.clock - d.since) as f32;
+        let side = lay.side();
+        match &d.beat {
+            Beat::Stops { .. } => {
+                if t >= d.long {
+                    self.behind(RUNE);
+                }
+                t >= d.long
+            }
+            Beat::Wins { wins } => {
+                while (d.step as usize) < wins.len() && t >= 0.11 * d.step as f32 {
+                    let w = &wins[d.step as usize];
+                    let c = Self::LOOK.lights[d.step as usize % 5];
+                    self.lines.push((w.line as usize, w.reels as usize, k.clock, c));
+                    for x in 0..w.reels as usize {
+                        let row = LINES[w.line as usize][x];
+                        let i = x * ROWS + row as usize;
+                        if self.ice[x].ice.size > 0 && self.ice[x].ice.row == row {
+                            if k.clock - self.ice[x].hit > 0.3 {
+                                self.ice[x].hit = k.clock;
+                            }
+                        } else if self.reels.cells[i].lit.is_none() {
+                            self.reels.cells[i].lit = Some(k.clock);
+                            k.fx.sparks(now, lay.at(i), 5, side * 3.2, side * 0.13, c, 0.6, Layer::Board);
+                        }
+                    }
+                    k.won += w.pays as u64;
+                    k.counts(k.paid + k.won, 0.3);
+                    if wins.len() <= 3 {
+                        // (Over the reel in the middle of it, unless there's a rune in the way.)
+                        let x = if self.ice[1].ice.size > 0 && self.ice[1].ice.row == LINES[w.line as usize][1] { 2 } else { 1 };
+                        k.say(&commas(k.chips(w.pays as u64)), lay.at(x * ROWS + LINES[w.line as usize][x] as usize), 0.42, GOLD);
+                    }
+                    if d.step > 0 {
+                        house.sound(Sound { name: "line", loud: 0.5, pan: 0.0, cents: climb(d.step as usize) });
+                    }
+                    d.step += 1;
+                }
+                if d.step as usize == wins.len() && wins.len() > 3 {
+                    d.step += 1;
+                    k.say(&commas(k.chips(k.won)), lay.reels.center(), 0.8, GOLD);
+                }
+                if t >= d.long {
+                    self.reels.cells.iter_mut().for_each(|c| c.lit = None);
+                }
+                t >= d.long
+            }
+            Beat::Bridge => {
+                // One after another, from this side to the other.
+                while (d.step as usize) < COLS && t >= STEP * d.step as f32 {
+                    let c = d.step as usize;
+                    self.ice[c].hit = k.clock;
+                    let at = lay.at(c * ROWS + self.ice[c].ice.row as usize);
+                    k.fx.sparks(now, at, 16, side * 4.4, side * 0.15, SNOW, 0.6, Layer::Board);
+                    house.sound(Sound { name: "step", loud: 1.0, pan: c as f32 * 0.2 - 0.4, cents: climb(c) });
+                    d.step += 1;
+                }
+                if d.step as usize == COLS && t >= LIT {
+                    d.step += 1;
+                    k.say(if self.night.is_some() { "THE BRIDGE HOLDS!" } else { "FROZEN!" }, lay.reels.center(), 1.1, ICE);
+                    k.fx.flash(now, ICE, 0.35, 0.5);
+                    k.fx.shake(now, 8.0, 0.4);
+                    for c in 0..COLS {
+                        self.ice[c].hit = k.clock;
+                    }
+                    house.sound(Sound { name: "bridge", loud: 1.0, pan: 0.0, cents: 0 });
+                }
+                t >= d.long
+            }
+            Beat::Night { .. } => {
+                if d.step == 0 && t >= 0.35 {
+                    d.step = 1;
+                    k.asks();
+                }
+                k.answered() && more
+            }
+            _ => t >= d.long,
+        }
+    }
+
+    fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
+        let want = if self.night.is_some() { 1.0 } else { 0.0 };
+        self.inside += (want - self.inside) * (1.0 - (-1.8 * dt).exp());
+        let cold = (self.frozen() as f32 / COLS as f32).powf(1.6);
+        self.cold += (cold - self.cold) * (1.0 - (-3.0 * dt).exp());
+        // (Another bet has ice of its own: it's there as soon as that's looked at.)
+        if self.kept != k.kept && self.night.is_none() && !self.reels.running() {
+            self.kept = k.kept;
+            self.becomes(&unpack(k.kept).unwrap_or_default(), k.clock);
+            self.behind(RUNE);
+        }
+        let clock = k.clock;
+        self.melts.retain(|m| clock - m.2 < 1.0);
+        let side = lay.side();
+        for c in self.reels.lands(k.clock) {
+            let pan = c as f32 / 4.0 * 0.8 - 0.4;
+            house.sound(Sound { name: "land", loud: 0.7, pan, cents: c as i32 * 45 });
+            for i in c * ROWS..(c + 1) * ROWS {
+                if self.reels.cells[i].sym == RUNE {
+                    house.sound(Sound { name: "rune", loud: 0.9, pan, cents: climb(self.frozen()) });
+                    k.fx.add(Bit { at: lay.at(i), size: (side * 0.5, side * 1.9), born: now, life: 0.45, cell: bit::RING, c: ICE, a: 0.9, layer: Layer::Board, ..Default::default() });
+                }
+            }
+        }
+    }
+
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, off: Vec2, now: f64, house: &mut dyn House) {
+        self.backdrop(k, p, lay, off, now);
+        self.window(k, p, lay, now);
+        if let Some(f) = k.art.here("frame", How::AsItIs) {
+            pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(196, 206, 255), 0.6 * self.inside));
+        }
+        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
+            // (Over him if there's room; else he stands in front of it.)
+            let room = Rect::from_min_max(pos2(lay.frame.right() - 60.0 * lay.k, lay.area.top() + 4.0), pos2(lay.area.right() - 6.0, lay.area.top() + lay.area.height() * 0.32));
+            let size = fits(vec2(1_300.0, 1_071.0), room.size());
+            let down = (him.top() + him.height() * 0.16 - room.top() - size.y).min(0.0);
+            if size.x > 90.0 {
+                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + down * 0.2 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, Color32::WHITE);
+            }
+        }
+        self.himself(k, p, lay, now);
+        // How many there are, in words; and in the night which spin it is.
+        let n = self.frozen();
+        let words = match (self.night, n) {
+            (Some(_), _) if self.bridge.is_some() => "The bridge holds".to_string(),
+            (Some(_), 0) => "Nothing thaws".to_string(),
+            (Some(_), n) => format!("{n} frozen for good"),
+            (None, 0) => "Nothing frozen".to_string(),
+            (None, COLS) => "A bridge!".to_string(),
+            (None, n) => format!("{n} of {COLS} frozen"),
+        };
+        k.plate(p, lay.meter, &words, house);
+        if let Some((n, of)) = self.night.filter(|n| n.0 > 0) {
+            let r = Rect::from_min_max(lay.frame.min + vec2(1_538.0, 1_338.0) * lay.k, lay.frame.min + vec2(1_962.0, 1_448.0) * lay.k);
+            k.plate(p, r, &format!("Spin {n} of {of}"), house);
+        }
+    }
+
+    fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House) {
+        let (Some(syms), Some(fx)) = (k.art.here("symbols", How::AsItIs), k.art.here("fx", How::AsItIs)) else { return };
+        let mid = pos2(r.center().x, r.top() + r.height() * 0.27);
+        pic(p, fx.id(), uv(bit::SOFT), mid, vec2(r.width() * 1.3, r.height() * 0.55), 0.0, light([EMBER, ICE, GOLD][way], (0.24 + 0.12 * hot) * a));
+        pic(p, syms.id(), sixteenth(WAYS[way].2), mid, Vec2::splat(r.width() * (0.74 + 0.05 * hot)), 0.03 * (now as f32 * 1.6 + way as f32).sin(), ink(Color32::WHITE, a));
+        // What a rune's like there as it freezes.
+        let at = pos2(r.center().x, r.top() + r.height() * 0.545);
+        let big = r.width() * 0.30;
+        if a > 0.5 {
+            let size = RULES.sizes[way];
+            self.frozen_at(k, p, at, big, &Held { ice: Ice { row: 0, size, left: HOLDS }, was: size, ..NONE }, 9.0, true, way as u64, now);
+        }
+        let (z, soft) = (s.max(0.55), Color32::from_rgb(214, 228, 246));
+        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
+        line(p, r, 0.755, &format!("{} spins", RULES.spins[way]), 38.0 * z, true, ink(GOLD, a), house);
+        line(p, r, 0.815, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
+        line(p, r, 0.858, &if RULES.sizes[way] == 1 { "Runes freeze as they are".to_string() } else { format!("Runes freeze {} times as big", RULES.sizes[way]) }, 19.0 * z, false, ink(soft, a), house);
+        line(p, r, 0.901, if self.begins > 1 { "Two are frozen already" } else { "Nothing thaws" }, 19.0 * z, true, ink(GOLD, a), house);
+    }
+
+    fn home(&self, k: &Kit, p: &Painter, r: Rect, now: f32, a: f32) {
+        if let Some(t) = k.art.here("him", How::AsItIs) {
+            let size = fits(vec2(900.0, 1_414.0), r.size());
+            pic(p, t.id(), WHOLE, r.center(), size, 0.02 * (now * 1.3).sin(), ink(Color32::WHITE, a));
+        }
+    }
+
+    fn seated(&self) -> bool {
+        self.night.is_some()
+    }
+
+    fn music(&self) -> &'static str {
+        if self.night.is_some() { "night" } else { "fjord" }
+    }
+
+    fn badge(&self, way: u8) -> usize {
+        // (A rune, the ice, the bridge, and the ship.)
+        match way {
+            1 => BLOCK,
+            2 => BRIDGE,
+            3 => SHIP as usize,
+            _ => RUNE as usize,
+        }
+    }
+
+    fn quips(&self) -> &'static [&'static str] {
+        &[
+            "A rune stays frozen for three spins more. Then it's only a rune.",
+            "What's frozen keeps till tomorrow. It's cold enough.",
+            "Five reels frozen, and he walks across.",
+            "Nothing thaws in the long night.",
+            "Every line a rune's part of makes it bigger.",
+            "Two runes on one line? Add them up.",
+            "His daughter does his beard. He wouldn't move a daisy.",
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What's in the sheet is where it's looked for: its last pieces, too.
+    #[test]
+    fn whats_in_the_sheet() {
+        assert_eq!((RUNE as usize + 1, BLOCK + 2), (BLOCK, BRIDGE));
+        assert!(strip(0).0 == SHIP && (0..200).all(|n| (strip(n).0 as usize) < BLOCK));
+    }
+}

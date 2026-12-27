@@ -6,8 +6,10 @@
 
 pub mod candy;
 pub mod fish;
+pub mod frost;
 #[cfg(test)]
 mod lab;
+pub mod light;
 pub mod lives;
 pub mod mole;
 pub mod ronin;
@@ -54,7 +56,7 @@ pub struct Machine {
     pub plays: &'static [Play],
     /// What a round with its bonus in it is called ("... on Don't Anger Zeus").
     pub bonus: &'static str,
-    /// What it keeps is its ground, dug as it is ([`mole::unpack`]), and not a number that's counted.
+    /// What it keeps is how its reels are (dug: [`mole::unpack`]; frozen: [`frost::unpack`]; lit: [`light::unpack`]), and not a number that's counted.
     pub ground: bool,
     /// The older machine that was made anew as this one (by its pictures' name), if any was: where this is, that isn't listed.
     pub was: Option<&'static str>,
@@ -73,7 +75,7 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 6] = [
+pub const MACHINES: [Machine; 8] = [
     Machine {
         id: "zeus",
         name: "Don't Anger Zeus",
@@ -139,6 +141,28 @@ pub const MACHINES: [Machine; 6] = [
         bonus: "the tomb",
         ground: false,
         was: Some("tomb"),
+    },
+    Machine {
+        id: "frost",
+        name: "Frostbeard",
+        pitch: "What freezes stays. Freeze all five reels and walk over the ice into the great winter.",
+        most: frost::RULES.most / 100,
+        wild: 4,
+        plays: &frost::PLAYS,
+        bonus: "the great winter",
+        ground: true,
+        was: Some("frost"),
+    },
+    Machine {
+        id: "light",
+        name: "Last Light",
+        pitch: "Every empty spin lights a candle, and every win over lit ones pays that many times more.",
+        most: light::RULES.most / 100,
+        wild: 5,
+        plays: &light::PLAYS,
+        bonus: "the long night",
+        ground: true,
+        was: None,
     },
 ];
 
@@ -234,7 +258,7 @@ macro_rules! machines {
         }
     };
 }
-machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives);
+machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {

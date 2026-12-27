@@ -11,6 +11,7 @@ pub mod art;
 pub mod brush;
 pub mod candy;
 pub mod fish;
+pub mod frost;
 pub mod fx;
 pub mod kit;
 pub mod lives;
@@ -110,6 +111,7 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
         FISH => Some(Box::new(kit::Show::<fish::Fish>::new())),
         RONIN => Some(Box::new(kit::Show::<ronin::Ronin>::new())),
         LIVES => Some(Box::new(kit::Show::<lives::Lives>::new())),
+        FROST => Some(Box::new(kit::Show::<frost::Frost>::new())),
         _ => None,
     }
 }
@@ -123,6 +125,7 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
         FISH => fish::film(name),
         RONIN => ronin::film(name),
         LIVES => lives::film(name),
+        FROST => frost::film(name),
         _ => None,
     }
 }
@@ -136,6 +139,7 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         FISH => fish::SOUNDS,
         RONIN => ronin::SOUNDS,
         LIVES => lives::SOUNDS,
+        FROST => frost::SOUNDS,
         _ => return None,
     };
     all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
@@ -147,6 +151,7 @@ const MOLE: u8 = ZEUS + 2;
 const FISH: u8 = ZEUS + 3;
 const RONIN: u8 = ZEUS + 4;
 const LIVES: u8 = ZEUS + 5;
+const FROST: u8 = ZEUS + 6;
 
 #[cfg(test)]
 mod tests {
@@ -168,7 +173,7 @@ mod tests {
     #[test]
     fn what_a_machine_plays_is_there() {
         let kit = include_str!("kit.rs");
-        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit)] {
+        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit)] {
             let mut seen = 0;
             for name in code.split("Sound { name: \"").skip(1).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {
                 assert!(heard(n, name, 0).is_some(), "{name}");
