@@ -1487,7 +1487,7 @@ impl PyrApp {
             let room = sign.left() - 8.0 - x;
             crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 7.5), Align2::LEFT_CENTER, &name, theme::bold_font(13.5), theme::TEXT(), Some(room));
             // What they said, when it's here to show.
-            let last = s.logs.get(&id).filter(|_| !self.streamer_mode()).and_then(|l| l.messages.last()).filter(|m| m.author != st.my_uid && !m.content.is_empty()).map(|m| m.content.replace('\n', " "));
+            let last = s.logs.get(&id).filter(|_| !self.streamer_mode()).and_then(|l| l.messages.last()).filter(|m| m.author != st.my_uid && !m.content.is_empty()).map(|m| crate::markdown::plain(&m.content));
             let says = last.unwrap_or_else(|| if unread == 1 { "A new message".into() } else { format!("{unread} new messages") });
             crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y + 8.5), Align2::LEFT_CENTER, &says, theme::font(12.0), theme::MUTED(), Some(room));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

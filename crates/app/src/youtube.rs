@@ -73,10 +73,9 @@ pub fn video_id(url: &str) -> Option<String> {
 /// written <like this>, which is how Discord's people say "no preview" (chat shows it as
 /// it's written).
 pub fn links_in(text: &str) -> Vec<Video> {
-    use crate::markdown::Block;
     let mut out: Vec<Video> = Vec::new();
     for block in crate::markdown::blocks(text) {
-        let (Block::Text(t) | Block::Quote(t)) = block else { continue };
+        let Some(t) = block.prose() else { continue };
         let chars: Vec<char> = t.chars().collect();
         let mut i = 0;
         while i < chars.len() {

@@ -34,6 +34,7 @@ mod emoji_picker;
 mod films;
 mod songs;
 mod fixes;
+mod format;
 mod forward;
 mod gallery;
 mod game_notice;
@@ -92,6 +93,8 @@ mod theme;
 mod tray;
 #[cfg(any(windows, test))]
 mod tray_fire;
+#[cfg(windows)]
+mod tray_menu;
 mod trust;
 mod tube;
 

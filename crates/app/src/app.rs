@@ -1777,6 +1777,14 @@ impl PyrApp {
         Some((self.textures.get(&key)?.texture.id(), vec2(frame.width as f32, frame.height as f32)))
     }
 
+    /// The same, for the menu of the icon by the clock: a window of its own, so it isn't one of those this one shows.
+    #[cfg(windows)]
+    pub(crate) fn picture_of(&mut self, key: VideoKey) -> Option<(egui::TextureId, egui::Vec2)> {
+        let frame = self.engine.video_frame(key)?;
+        self.new_picture(key, &frame);
+        Some((self.textures.get(&key)?.texture.id(), vec2(frame.width as f32, frame.height as f32)))
+    }
+
     /// Puts a video's new frame on its texture, if it isn't on it yet.
     fn new_picture(&mut self, key: VideoKey, frame: &SharedFrame) {
         let new = || OnScreen { texture: Default::default(), generation: 0, size: (0, 0), small: None };
@@ -1851,6 +1859,10 @@ impl eframe::App for PyrApp {
     /// one's left as it is.
     fn paint_again(&mut self, ctx: &egui::Context, window: egui::ViewportId) -> eframe::Again {
         use eframe::Again;
+        #[cfg(windows)]
+        if crate::tray_menu::is(window) {
+            return crate::tray_menu::paint_again(self);
+        }
         if window != egui::ViewportId::ROOT {
             return self.popped_again(ctx, window);
         }
@@ -1894,6 +1906,8 @@ impl eframe::App for PyrApp {
         crate::watchdog::reopening(true);
         let memory = crate::watchdog::pc_memory_in_use().map(|m| format!(", the PC's memory {m}% in use")).unwrap_or_default();
         tracing::warn!("the graphics card went away under the window ({why}{memory}); opening it again");
+        #[cfg(windows)]
+        crate::tray_menu::not_now();
         // (Not a trace of it may be left: see `Painter::close`.)
         crate::the_cards_queue(None);
     }
@@ -1945,12 +1959,12 @@ impl eframe::App for PyrApp {
         if pyr_proto::env_set("DEV_KEEP_MOUSE") {
             raw_input.events.retain(|e| !matches!(e, egui::Event::PointerGone));
         }
+        #[cfg(all(feature = "shots", not(target_os = "linux")))]
+        self.ui.shots.click(raw_input);
         // (0.17.3) The rest is about Pyr's own window: a share that's out in one of its own comes by here as well.
         if raw_input.viewport_id != egui::ViewportId::ROOT {
             return;
         }
-        #[cfg(all(feature = "shots", not(target_os = "linux")))]
-        self.ui.shots.click(raw_input);
         // (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
         // them there on X11 and Windows (see `images::wayland_drops`).
         #[cfg(target_os = "linux")]
@@ -1995,6 +2009,8 @@ impl eframe::App for PyrApp {
         // Updating: just the "Updating Pyr" screen.
         if self.updating.is_some() {
             crate::watchdog::frame("the update");
+            #[cfg(windows)]
+            crate::tray_menu::not_now();
             self.updating_frame(ctx);
             return;
         }
@@ -2358,6 +2374,9 @@ impl eframe::App for PyrApp {
         if let Some((key, channel)) = crate::tray::clicked_note() {
             self.note_clicked(&key, channel);
         }
+        // (0.17.3) The icon's menu, if it's open, and what was chosen in it that's for this window.
+        #[cfg(windows)]
+        crate::tray_menu::step(self, ctx, &mut acts);
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         // The skin: what Pyr looks like (its picture goes under everything, so first).
         {
@@ -2652,7 +2671,7 @@ impl PyrApp {
     }
 
     /// The call's page, somebody's screen being asked for: the stage, or (in the slim window) its first page.
-    fn show_call(&mut self) {
+    pub(crate) fn show_call(&mut self) {
         self.ui.call_view = true;
         if self.compact.on() {
             self.compact.show_call();

@@ -1,8 +1,9 @@
 //! Pyr's icon by the clock (the Windows notification area, or "system tray").
 //!
-//! Click the icon to open Pyr; right-click it to set your status (Online, Idle, Do Not Disturb
-//! or Invisible), mute, deafen, leave voice, check for updates (and update, when there's one),
-//! or quit. The
+//! Click the icon to open Pyr; right-click it to see who's in your call and what they're sharing,
+//! share your screen, set your status (Online, Idle, Do Not Disturb or Invisible), mute, deafen,
+//! leave voice, check for updates (and update, when there's one), or quit. That menu is Pyr's own
+//! (0.17.3, [`crate::tray_menu`]); when it can't be made, it's one of Windows'. The
 //! window's close button (and Alt+F4) never quits: it hides Pyr to the icon, so calls and
 //! messages keep coming in, like Discord. Only the icon's Quit Pyr (or Settings → Quit)
 //! ends it.
@@ -73,24 +74,29 @@ const WM_PYR_UPDATE: u32 = WM_APP + 6;
 const WM_PYR_CALL: u32 = WM_APP + 7;
 /// Somebody's written while Pyr isn't in front (see `tell_note`).
 const WM_PYR_NOTE: u32 = WM_APP + 8;
+/// Something was chosen in the icon's menu (`choose`), and that menu's window has somewhere to go.
+const WM_PYR_CHOSEN: u32 = WM_APP + 9;
+const WM_PYR_MENU: u32 = WM_APP + 10;
 /// Enter or Space on the icon (NIN_SELECT | NINF_KEY).
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const ICON_ID: u32 = 1;
 
-const CMD_OPEN: usize = 1;
+pub const CMD_OPEN: usize = 1;
 const CMD_MUTE: usize = 2;
 const CMD_DEAFEN: usize = 3;
 const CMD_LEAVE: usize = 4;
-const CMD_QUIT: usize = 5;
-const CMD_UPDATE: usize = 6;
-const CMD_CHECK: usize = 7;
+pub const CMD_QUIT: usize = 5;
+pub const CMD_UPDATE: usize = 6;
+pub const CMD_CHECK: usize = 7;
 /// My status, one of four (in this order: `CheckMenuRadioItem` marks one of a run).
 const CMD_ONLINE: usize = 8;
 const CMD_IDLE: usize = 9;
 const CMD_DND: usize = 10;
 const CMD_INVISIBLE: usize = 11;
 /// Compact mode, on or off (compact.rs).
-const CMD_COMPACT: usize = 12;
+pub const CMD_COMPACT: usize = 12;
+/// Share my screen (Pyr's window asks which), or stop.
+const CMD_SHARE: usize = 13;
 
 struct State {
     tray: HWND,
@@ -666,6 +672,15 @@ fn hide_main_now() {
     }
 }
 
+#[cfg(feature = "shots")]
+pub fn shots_hide(hide: bool) {
+    if hide {
+        hide_main();
+    } else {
+        choose(CMD_OPEN);
+    }
+}
+
 fn show_main() {
     let Some((main, ctx)) = with_state(|s| (s.main, s.ctx.clone())) else { return };
     unsafe {
@@ -717,7 +732,37 @@ fn quit_now(from: &str) -> ! {
     std::process::exit(0);
 }
 
+/// The icon's menu: Pyr's own, or if that can't be made, Windows'.
 fn show_menu(tray: HWND, x: i32, y: i32) {
+    let Some((engine, ctx)) = with_state(|s| (s.engine.clone(), s.ctx.clone())) else { return };
+    // (In front from the click on: Windows lets the one that is say which window's next.)
+    unsafe {
+        let _ = SetForegroundWindow(tray);
+    }
+    if !crate::tray_menu::open(&ctx, &engine, x, y) {
+        show_windows_menu(tray, x, y);
+    }
+}
+
+/// Something chosen in Pyr's own menu that Windows' has too: done once the current frame is.
+pub fn choose(cmd: usize) {
+    post(WM_PYR_CHOSEN, cmd);
+}
+
+/// Pyr's own menu has somewhere to go, once the current frame is done.
+pub fn settle_menu() {
+    post(WM_PYR_MENU, 0);
+}
+
+fn post(what: u32, with: usize) {
+    if let Some(tray) = with_state(|s| s.tray) {
+        unsafe {
+            let _ = PostMessageW(Some(tray), what, WPARAM(with), LPARAM(0));
+        }
+    }
+}
+
+fn show_windows_menu(tray: HWND, x: i32, y: i32) {
     use crate::update::Status;
     let Some((engine, updater)) = with_state(|s| (s.engine.clone(), s.updater.clone())) else { return };
     // Updating: "Update Pyr to 0.7.3" once there's a newer version (its progress while it
@@ -746,6 +791,7 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
         })
     };
     let leave = leave.map(|s| wide(&s));
+    let sharing = engine.state().call.as_ref().is_some_and(|c| c.screen_on);
     let check = |on: bool| -> MENU_ITEM_FLAGS { if on { MF_CHECKED } else { MF_UNCHECKED } };
     let compact = engine.state().settings.compact;
     // My status, as my status menu in the window has it (Online: idle by itself when I'm away).
@@ -770,6 +816,7 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
         // (A dot by the one I'm on.)
         let _ = CheckMenuRadioItem(menu, CMD_ONLINE as u32, CMD_INVISIBLE as u32, mine as u32, MF_BYCOMMAND.0);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING | grey(leave.is_none()), CMD_SHARE, if sharing { w!("Stop sharing your screen") } else { w!("Share your screen…") });
         let _ = AppendMenuW(menu, MF_STRING | check(muted), CMD_MUTE, w!("Mute"));
         let _ = AppendMenuW(menu, MF_STRING | check(deafened), CMD_DEAFEN, w!("Deafen"));
         if let Some(label) = &leave {
@@ -797,13 +844,30 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
         let _ = DestroyMenu(menu);
         cmd
     };
+    chosen(cmd);
+}
+
+/// What was chosen in the icon's menu, done.
+fn chosen(cmd: usize) {
+    use crate::update::Status;
+    use pyr_engine::idle::Status as Mine;
+    let Some((engine, updater)) = with_state(|s| (s.engine.clone(), s.updater.clone())) else { return };
+    let (muted, deafened) = engine.voice_prefs();
     match cmd {
         CMD_OPEN => show_main(),
         // (The window folds, or opens out, as it's next drawn.)
         CMD_COMPACT => {
             let settings = engine.state().settings.clone();
-            engine.update_settings(pyr_engine::config::Settings { compact: !compact, ..settings });
+            engine.update_settings(pyr_engine::config::Settings { compact: !settings.compact, ..settings });
             show_main();
+        }
+        CMD_SHARE => {
+            if engine.state().call.as_ref().is_some_and(|c| c.screen_on) {
+                engine.stop_screen();
+            } else {
+                crate::tray_menu::want(crate::tray_menu::Wanted::Share);
+                show_main();
+            }
         }
         CMD_ONLINE => engine.set_status(Mine::Online),
         CMD_IDLE => engine.set_status(Mine::Idle),
@@ -964,6 +1028,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_PYR_UPDATE => {
             tell_update_answers();
+            LRESULT(0)
+        }
+        WM_PYR_CHOSEN => {
+            chosen(wparam.0);
+            LRESULT(0)
+        }
+        WM_PYR_MENU => {
+            crate::tray_menu::settle();
             LRESULT(0)
         }
         WM_PYR_CALL => {

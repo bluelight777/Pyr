@@ -135,6 +135,21 @@ fn cut(text: String, most: usize) -> String {
     if text.chars().count() <= most { text } else { text.chars().take(most - 1).chain(['…']).collect() }
 }
 
+/// (0.17.3) What's written without what's in its ||spoilers||: a notice has nothing to click to see it.
+fn uncovered(content: &str) -> String {
+    let parts: Vec<&str> = content.split("||").collect();
+    let mut out = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        // (Every other one's between two marks, but for one that's never closed.)
+        match (i % 2, i + 1 == parts.len()) {
+            (1, false) => out.push_str("(spoiler)"),
+            (1, true) => out.push_str(&format!("||{part}")),
+            _ => out.push_str(part),
+        }
+    }
+    out
+}
+
 /// What's written, on one line and no longer than there's room for, and without the marks for bold and the like.
 fn line(content: &str) -> String {
     // (The language named after a block of code's three marks isn't something they wrote.)
@@ -144,10 +159,11 @@ fn line(content: &str) -> String {
             Some((lang, code)) if i % 2 == 1 && !lang.is_empty() && lang.chars().all(|c| c.is_ascii_alphanumeric() || "+-#".contains(c)) => code,
             _ => part,
         };
-        plain.push_str(part);
+        // (Two bars in code are only an or.)
+        plain.push_str(&if i % 2 == 1 { part.to_string() } else { uncovered(part) });
         plain.push(' ');
     }
-    let plain = plain.replace("**", "").replace("~~", "").replace('`', "");
+    let plain = plain.replace("**", "").replace("~~", "").replace("__", "").replace('`', "");
     let mut out = String::new();
     for word in plain.split_whitespace() {
         if !out.is_empty() {
@@ -240,6 +256,9 @@ mod tests {
         assert_eq!(line("see:\n```rust\nlet x = 1;\n```\nok"), "see: let x = 1; ok");
         assert_eq!(line("```\nplain words\n```"), "plain words");
         assert_eq!(line("snake_case and 2 * 3"), "snake_case and 2 * 3");
+        assert_eq!(line("the end: ||he **dies**|| and __that__'s it"), "the end: (spoiler) and that's it");
+        assert_eq!(line("```\na || b || c\n```"), "a || b || c");
+        assert_eq!(line("this || that"), "this || that");
     }
 
     #[test]
