@@ -252,8 +252,17 @@ impl ShowUi {
 
 /// The ones the server plays.
 pub(super) fn here(s: &ServerView) -> impl Iterator<Item = (u8, &'static rules::Machine)> {
-    let n = if s.has(pyr_proto::control::SHOW_FEATURE) { rules::MACHINES.len() } else { 0 };
-    rules::MACHINES[..n].iter().enumerate().map(|(i, m)| (rules::FIRST + i as u8, m))
+    rules::MACHINES[..how_many(&s.features)].iter().enumerate().map(|(i, m)| (rules::FIRST + i as u8, m))
+}
+
+/// How many of them a server has, by what it says it does (one from before this Pyr has fewer of them, or none).
+fn how_many(features: &[String]) -> usize {
+    features.iter().find_map(|f| f.strip_prefix(pyr_proto::control::SHOW_FEATURE)?.parse().ok()).map_or(0, |n: usize| n.min(rules::MACHINES.len()))
+}
+
+/// Whether a server has the game of that statistics key, as far as these go: what I played on another server may not be on this one.
+pub(super) fn has(features: &[String], key: &str) -> bool {
+    (0..rules::MACHINES.len()).find(|i| casino::reels_key(rules::FIRST + *i as u8) == key).is_none_or(|i| i < how_many(features))
 }
 
 /// How far a round can go, for a badge.
@@ -985,6 +994,18 @@ mod tests {
             assert!(!super::super::floor::lettering(&art).0.is_empty(), "{}", m.name);
             assert!(reach(m).starts_with(&chips_text(m.most)), "{}: {}", m.name, reach(m));
             assert!(casino::slot_rtp_bp(&casino::reels_key(rules::FIRST + i as u8)).is_some());
+        }
+    }
+
+    /// (Dec 27) A server from before this Pyr has fewer machines, or none: no others are shown, nor offered to go on with. (One from after it has more: those it's got.)
+    #[test]
+    fn only_what_the_server_has() {
+        let says = |f: &str| vec!["poker".to_string(), f.to_string()];
+        let (all, third) = (rules::MACHINES.len(), casino::reels_key(rules::FIRST + 3));
+        for (f, n) in [("casino_show:3", 3), ("casino_show:200", all), ("casino_show:0", 0), ("casino_show", 0), ("casino_show:x", 0), ("casino_store", 0)] {
+            assert_eq!(how_many(&says(f)), n, "{f}");
+            assert_eq!(has(&says(f), &third), n > 3, "{f}");
+            assert!(has(&says(f), "keno") && has(&says(f), &casino::reels_key(3)), "{f}");
         }
     }
 

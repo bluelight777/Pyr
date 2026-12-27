@@ -350,6 +350,8 @@ async fn messages_are_end_to_end_encrypted() {
     wait_for("bob connected", 10, || b.state().servers.first().is_some_and(|s| s.status == ConnStatus::Connected)).await;
     let key = server_key(&a.state());
     assert!(a.state().servers[0].has(pyr_proto::control::SEALED_FEATURE));
+    // (0.18) It says how many of the slots made anew it plays: an app from after it offers no others.
+    assert!(a.state().servers[0].has(&format!("{}{}", pyr_proto::control::SHOW_FEATURE, pyr_poker::casino::show::MACHINES.len())));
     let general = a.state().servers[0].channels.iter().find(|c| c.name == "General").unwrap().id;
     let opened = |e: &Engine, text: &str| {
         e.state().servers[0].logs.get(&general).is_some_and(|l| l.messages.iter().any(|m| m.content == text && m.lock == pyr_proto::control::Lock::Open))

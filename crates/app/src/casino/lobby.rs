@@ -691,7 +691,8 @@ impl PyrApp {
         let day = pyr_proto::now_ms().max(0) as u64 / 86_400_000;
         let tables = s.poker.lobby.clone().unwrap_or_default();
         let stats = &s.poker.casino.stats;
-        let cards = quick(&self.casino_recent, &s.poker.casino.here, &tables, |k| stats.contains_key(k), &me, |u| s.member_name(u), day, if cols == 1 { 2 } else { 4 });
+        let recent: Vec<String> = self.casino_recent.iter().filter(|k| super::show::has(&s.features, k)).cloned().collect();
+        let cards = quick(&recent, &s.poker.casino.here, &tables, |k| stats.contains_key(k), &me, |u| s.member_name(u), day, if cols == 1 { 2 } else { 4 });
         if cards.is_empty() {
             return;
         }

@@ -601,13 +601,17 @@ impl Kit {
         if shown == 0 {
             return;
         }
-        let (at, high) = (lay.sum, 128.0 * lay.k);
+        // (Under the reels, and not over what lies on them: as big as there's room for there, but never small.)
+        let edge = 4.0 * lay.k;
+        let under = lay.sum.y > lay.reels.center().y;
+        let room = if under { (lay.area.bottom() - edge - lay.reels.bottom()) / SUM } else { f32::INFINITY };
+        let (at, high) = (lay.sum, (128.0 * lay.k).min(room.max(92.0 * lay.k)));
         let text = commas(shown);
         let more = (self.mult > 1 && self.won > 0).then(|| format!("{}x", self.mult));
         let wide = self.glyphs.wide(&text, high) + more.as_ref().map_or(0.0, |m| self.glyphs.wide(m, high * 0.92) + high * 0.5);
         // (All of it on the page, however low the frame's edge is.)
-        let tall = high * 1.42;
-        let at = pos2(at.x, at.y.min(lay.area.bottom() - tall / 2.0 - 4.0 * lay.k));
+        let tall = high * SUM;
+        let at = pos2(at.x, if under { at.y.max(lay.reels.bottom() + tall / 2.0) } else { at.y }.min(lay.area.bottom() - tall / 2.0 - edge));
         let plate = Rect::from_center_size(at, vec2(wide + high * 1.3, tall));
         let round = CornerRadius::same((plate.height() / 2.0).min(120.0) as u8);
         p.rect_filled(plate, round, ink(self.look.night, 0.90));
@@ -791,6 +795,9 @@ impl Kit {
 }
 
 // ---------------------------------------------------------------------- the two put together
+
+/// How high the plate under the sum is, by its numbers.
+const SUM: f32 = 1.42;
 
 /// What's a machine's own.
 pub trait Scene: Sized + 'static {

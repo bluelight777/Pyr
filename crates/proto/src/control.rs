@@ -818,9 +818,9 @@ pub const STORE_FEATURE: &str = "casino_store";
 /// Who has the front seat in the casino's lobby is the control room's to pick (0.16.31).
 pub const FRONT_SEAT_FEATURE: &str = "casino_front_seat";
 pub const STORE_CAP: &str = "casino_store";
-/// The slots made anew (0.18; `pyr_poker::casino::show`): Reel Row's machines from number 12 on, played a part at a time. Apps say [`SHOW_CAP`]: the house plays them with no
-/// other.
-pub const SHOW_FEATURE: &str = "casino_show";
+/// The slots made anew (0.18; `pyr_poker::casino::show`): Reel Row's machines from number 12 on, played a part at a time. A server says how many of them it has after this
+/// ("casino_show:16"), so that an app from after it offers no others. Apps say [`SHOW_CAP`]: the house plays them with no other.
+pub const SHOW_FEATURE: &str = "casino_show:";
 pub const SHOW_CAP: &str = "casino_show";
 /// In `Login::caps`: this app updates with the new release key (the rebuild's: the one before
 /// was lost). A server tells an app without it, as it logs in, that a new Pyr is out and where
