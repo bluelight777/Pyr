@@ -240,13 +240,15 @@ pub(crate) fn drop_of(p: &Painter, at: Pos2, n: usize, wide: f32, ink: Color32, 
 }
 
 /// The line a size draws, on a card over the drop it's from: as thick as it'll be, and what it's called. `edge`: the edge
-/// it has over somebody's screen.
+/// it has over somebody's screen. `keys`: a small line under the name.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn line_card(p: &Painter, tip: Pos2, within: Rect, ink: Color32, half: f32, card: Color32, edge: Option<Color32>, name: &str) {
+pub(crate) fn line_card(p: &Painter, tip: Pos2, within: Rect, ink: Color32, half: f32, card: Color32, edge: Option<Color32>, name: &str, keys: Option<&str>) {
     let on_light = light(card);
     let name = p.layout_no_wrap(name.into(), theme::bold_font(13.0), if on_light { Color32::from_rgb(0x4c, 0x48, 0x56) } else { Color32::from_rgb(0xd8, 0xd5, 0xde) });
+    let keys = keys.map(|t| p.layout_no_wrap(t.into(), theme::font(11.0), if on_light { Color32::from_rgb(0x6e, 0x6a, 0x78) } else { Color32::from_rgb(0xa9, 0xa5, 0xb2) }));
     let up = (8.0 - half * 0.18).max(2.5);
-    let size = vec2((60.0 + half * 2.0).max(name.size().x) + 28.0, up * 2.0 + half * 2.0 + name.size().y + 25.0);
+    let (keys_wide, keys_high) = keys.as_ref().map_or((0.0, 0.0), |g| (g.size().x, g.size().y + 1.0));
+    let size = vec2((60.0 + half * 2.0).max(name.size().x).max(keys_wide) + 28.0, up * 2.0 + half * 2.0 + name.size().y + keys_high + 25.0);
     let x = tip.x.clamp(within.left() + size.x / 2.0 + 4.0, (within.right() - size.x / 2.0 - 4.0).max(within.left() + size.x / 2.0 + 4.0));
     let r = Rect::from_min_max(pos2(x - size.x / 2.0, tip.y - 7.0 - size.y), pos2(x + size.x / 2.0, tip.y - 7.0));
     under(p, r, 10.0, 3, 14, 150);
@@ -264,7 +266,10 @@ pub(crate) fn line_card(p: &Painter, tip: Pos2, within: Rect, ink: Color32, half
         line(half + 1.4, e);
     }
     line(half, ink);
-    p.galley(pos2(x - name.size().x / 2.0, r.bottom() - name.size().y - 7.0), name, Color32::PLACEHOLDER);
+    p.galley(pos2(x - name.size().x / 2.0, r.bottom() - name.size().y - keys_high - 7.0), name, Color32::PLACEHOLDER);
+    if let Some(g) = keys {
+        p.galley(pos2(x - g.size().x / 2.0, r.bottom() - g.size().y - 7.0), g, Color32::PLACEHOLDER);
+    }
 }
 
 // ---- the boards
@@ -329,15 +334,22 @@ pub(crate) fn hang(p: &Painter, page: Rect, dark: bool, ground: Color32) {
     glow(p, Rect::from_center_size(r.center() - vec2(0.0, w * 0.02), r.size() * vec2(1.5, 1.7)), Color32::from_white_alpha(16));
     let blur = (w * 0.035).clamp(10.0, 60.0);
     under(p, r.shrink2(vec2(w * 0.012, 0.0)), 4.0, (w * 0.014).clamp(4.0, 24.0) as i8, blur as u8, 150);
-    match whole(p, hung(dark).picture, r) {
-        Some((tex, at)) => {
-            p.image(tex, at, ALL, Color32::WHITE);
-        }
-        None => {
-            p.rect_filled(r, 3, if dark { Color32::from_rgb(0x5a, 0x35, 0x22) } else { Color32::from_gray(48) });
-            p.rect_filled(page, 0, ground);
-        }
+    let picture = hung(dark).picture;
+    let there = whole(p, picture, r);
+    // (One that's still to be made takes half a second: it comes up over the plain one, and doesn't jump out.)
+    let up = p.ctx().animate_bool_with_time(egui::Id::new(("a board's picture", picture)), there.is_some(), 0.18);
+    if there.is_none() || up < 1.0 {
+        p.rect_filled(r, 3, if dark { Color32::from_rgb(0x5a, 0x35, 0x22) } else { Color32::from_gray(48) });
+        p.rect_filled(page, 0, ground);
     }
+    if let Some((tex, at)) = there {
+        p.image(tex, at, ALL, Color32::WHITE.gamma_multiply(up));
+    }
+}
+
+/// Has the picture of a board made that's about to be hung.
+pub(crate) fn soon(p: &Painter, page: Rect, dark: bool) {
+    sharp::ready(p, hung(dark).picture, (0, 1), frame(page, dark), (0.5, 0.5));
 }
 
 /// An empty board's words, written on it by hand, in the middle of the page: where they end. None till they're there.

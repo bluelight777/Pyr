@@ -552,7 +552,7 @@ fn drops(ui: &egui::Ui, p: &Painter, b: Rect, resp: &egui::Response, nib: Nib, h
         }
         size = if pulled { board_art::size_at(&at, b, x) } else { board_art::STOPS[board_art::drop_at(&at, x)] };
         picked = Some(Pick::Size(size, !held));
-        tip = Some((if pulled { x.clamp(at[0].0, at[4].0) } else { at[board_art::nearest(size)].0 }, size));
+        tip = Some((if pulled { x.clamp(at[0].0, at[4].0) } else { at[board_art::nearest(size)].0 }, size, true));
     }
     let mine = board_art::nearest(size);
     let under = resp.hover_pos().filter(|_| pointer.is_none()).map(|q| board_art::drop_at(&at, q.x));
@@ -570,18 +570,20 @@ fn drops(ui: &egui::Ui, p: &Painter, b: Rect, resp: &egui::Response, nib: Nib, h
     if changed {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    tip = tip.or_else(|| under.map(|n| (at[n].0, if n == mine { size } else { board_art::STOPS[n] }))).or_else(|| changed.then(|| (at[mine].0, size)));
+    tip = tip.or_else(|| under.map(|n| (at[n].0, if n == mine { size } else { board_art::STOPS[n] }, true))).or_else(|| changed.then(|| (at[mine].0, size, false)));
     let shown = ctx.animate_bool_with_time(id.with("shown"), tip.is_some(), 0.1);
     match tip {
         Some(t) => ctx.data_mut(|d| d.insert_temp(id.with("tip"), t)),
         None => tip = ctx.data(|d| d.get_temp(id.with("tip"))),
     }
-    if let Some((x, size)) = tip.filter(|_| shown > 0.0) {
+    if let Some((x, size, pointed_at)) = tip.filter(|_| shown > 0.0) {
         let mut p = p.clone();
         p.multiply_opacity(shown);
         let half = (ink::thick(size) * high / 2.0).max(0.6);
         let edge = paper.is_none().then(|| color(ink::edge_color(nib.rgb)));
-        board_art::line_card(&p, pos2(x, dish.top() - 3.0 + (1.0 - shown) * 4.0), ui.clip_rect(), ink_now, half, on, edge, board_art::NAMES[board_art::nearest(size)]);
+        // (Its keys are told to whoever's there with the mouse, and not again to who's just pressed them.)
+        let keys = pointed_at.then_some("or press [ and ]");
+        board_art::line_card(&p, pos2(x, dish.top() - 3.0 + (1.0 - shown) * 4.0), ui.clip_rect(), ink_now, half, on, edge, board_art::NAMES[board_art::nearest(size)], keys);
     }
     picked
 }
