@@ -373,7 +373,7 @@ impl PyrApp {
             i.pointer.any_click()
                 && i.pointer.interact_pos().is_some_and(|p| !resp.response.rect.contains(p) && !anchors.iter().any(|a| a.1.contains(p)))
         });
-        let escape = !was_recording && !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let escape = self.ui.sb.open && !was_recording && !menu_open && crate::esc::pressed(ctx);
         if self.ui.sb.open && ((outside && !egui::Popup::is_any_open(ctx)) || escape) {
             self.close_soundboard();
         }
@@ -417,7 +417,7 @@ impl PyrApp {
                     let typing = if needs_modifier(&combo) { " In Pyr's message boxes it still types; in other apps it plays it whenever you press it in a call." } else { "" };
                     acts.push(Act::Toast(format!("{label} now plays {}.{typing}", sound.name), false));
                 }
-            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            } else if crate::esc::pressed(ui.ctx()) {
                 sbui.recording = None;
                 sbui.key_hint = None;
                 self.engine.record_sound_key(false);

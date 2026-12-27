@@ -483,6 +483,10 @@ impl PyrApp {
         let zooms = t.screen && rect.height() >= crate::zoom::LEAST;
         let gone_in = zooms && self.ui.zooms.get(&t.key).is_some_and(|z| z.on());
         let resp = on_the_page(ui, t.key, rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
+        // (0.17.3: Escape gets out of it.)
+        if t.screen && t.watching && !t.is_me {
+            self.ui.esc.shows(t.key, rect);
+        }
         // Their voice meter, in `style` (not on a screen share's tile: theirs is on their own).
         let style = if t.screen { crate::meter::Style::Off } else { style };
         let p = ui.painter_at(rect);
@@ -846,7 +850,7 @@ impl PyrApp {
                 }
                 ui.separator();
             }
-            if screen && watching && !is_me && crate::menu::item(ui, crate::icons::stop, "Stop watching").clicked() {
+            if screen && watching && !is_me && crate::menu::item_keys(ui, crate::icons::stop, "Stop watching", "Esc").clicked() {
                 acts.push(Act::Watch { session: key.session, track: track::SCREEN, on: false });
                 ui.close();
             }
@@ -1276,7 +1280,7 @@ impl PyrApp {
         };
         let texture = st.call.as_ref().and_then(|_| self.texture(key));
         // (With the pen in hand, Esc puts it down first: `share_ink` takes it.)
-        let exit_key = self.ui.pens.pen != Some(key) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let exit_key = self.ui.pens.pen != Some(key) && crate::esc::pressed(ctx);
         let Some((id, size)) = texture.filter(|_| !exit_key) else {
             self.ui.fullscreen = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));

@@ -142,7 +142,7 @@ impl PyrApp {
                 acts.push(Act::KeepMix(trimmed));
                 open = false;
             }
-            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if ui.button("Cancel").clicked() || crate::esc::pressed(ui.ctx()) {
                 open = false;
             }
         });

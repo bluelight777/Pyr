@@ -588,6 +588,8 @@ pub struct UiState {
     /// A stream filling the whole screen, and whether the window is in full screen for it.
     pub fullscreen: Option<VideoKey>,
     pub fullscreen_on: bool,
+    /// What Escape gets out of (0.17.3).
+    pub esc: crate::esc::Out,
     /// Drawing on the screen shares in this window (0.16.22; see `draw`).
     pub pens: crate::draw::Pens,
     /// How far in I've gone on each screen share I'm watching (0.16.24; see `zoom`).
@@ -3064,6 +3066,10 @@ impl PyrApp {
         self.noise_shows = false;
         self.ui.reads = None;
         self.pages(ctx, st, acts);
+        // (Everything that's open has had the key by now.)
+        if let Some(key) = self.ui.esc.of(ctx, self.ui.focus) {
+            acts.push(Act::Watch { session: key.session, track: key.track, on: false });
+        }
         // (Whichever page it was. Each was to say for itself that there's no conversation on it, and the Library, the Studio, every game that's played in Pyr and all that
         // fills the screen never did: what came to the one that had been open before went as read, without a sound or a mark. Blue, Dec 26: "when someone gets a message it
         // doesn't always give a notification in Pyr".)
@@ -3430,7 +3436,7 @@ impl PyrApp {
         // can press and release within one frame).
         let pressed_at = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
         let clicked_outside = pressed_at.is_some_and(|p| !area.response.rect.contains(p) && !row.contains(p));
-        if chose || clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if chose || clicked_outside || crate::esc::pressed(ctx) {
             self.ui.profile_card = None;
         }
     }

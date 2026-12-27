@@ -5,6 +5,9 @@
 //! The screens' edges pull, and so do Pyr's own window and the other shares that are out. Within [`CATCHES`] of one, it's on it; it has to be
 //! pulled [`LETS_GO`] to come off again, so it can't flutter between the two. Whatever's done to it, it keeps the shape of the screen in it:
 //! there are never black bars.
+//!
+//! Pyr's own window goes by the same sums in compact mode ("Pyr compact mode should be magnetic too"), with whatever's stuck to it: they're
+//! one body then, and any of them can be what's caught ([`Around::moved_all`]).
 
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
@@ -124,6 +127,15 @@ impl Placed {
     }
 }
 
+/// Where windows that are stuck to one another go, all by the same, and what has which of them there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Together {
+    /// How far off the hand's place it has them.
+    pub by: Vec2,
+    pub held: [Option<(usize, Catch)>; 2],
+    pub pulls: [Option<(usize, Pull)>; 2],
+}
+
 /// How far two stretches are from one another (0: they meet).
 fn gap(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.1).max(b.0 - a.1).max(0.0)
@@ -177,23 +189,25 @@ impl Around {
         out
     }
 
-    /// The edge that gets it, of those that could: the nearest one that's near enough. The one that has it already holds on to it.
-    fn caught(&self, r: Rect, upright: bool, had: Option<Catch>, of: impl Fn(&Catch) -> bool) -> (Option<Catch>, Option<Pull>) {
-        let mut best: Option<(f32, Catch)> = None;
-        let mut pull: Option<Pull> = None;
-        for c in self.edges(r, upright).into_iter().filter(of) {
-            let far = (c.side.of(r) - c.at).abs() / self.k;
-            let has = had.is_some_and(|h| h.side == c.side && h.to == c.to && (h.at - c.at).abs() <= SAME);
-            if far <= if has { LETS_GO } else { CATCHES } {
-                // (Two edges near one another don't toss it to and fro: the one that has it is taken for nearer than it is.)
-                let far = if has { far * 0.55 } else { far };
-                if best.is_none_or(|(f, _)| far < f) {
-                    best = Some((far, c));
-                }
-            } else if far <= FEELS && !c.lined {
-                let how = 1.0 - (far - CATCHES).max(0.0) / (FEELS - CATCHES);
-                if pull.is_none_or(|p| how > p.how) {
-                    pull = Some(Pull { side: c.side, to: c.to, how });
+    /// The edge that gets one of `body`, of those that could: the nearest one that's near enough. The one that has it already holds on to it.
+    fn caught(&self, body: &[Rect], upright: bool, had: Option<(usize, Catch)>, of: impl Fn(&Catch) -> bool) -> (Option<(usize, Catch)>, Option<(usize, Pull)>) {
+        let mut best: Option<(f32, (usize, Catch))> = None;
+        let mut pull: Option<(usize, Pull)> = None;
+        for (n, r) in body.iter().enumerate() {
+            for c in self.edges(*r, upright).into_iter().filter(&of) {
+                let far = (c.side.of(*r) - c.at).abs() / self.k;
+                let has = had.is_some_and(|(m, h)| m == n && h.side == c.side && h.to == c.to && (h.at - c.at).abs() <= SAME);
+                if far <= if has { LETS_GO } else { CATCHES } {
+                    // (Two edges near one another don't toss it to and fro: the one that has it is taken for nearer than it is.)
+                    let far = if has { far * 0.55 } else { far };
+                    if best.is_none_or(|(f, _)| far < f) {
+                        best = Some((far, (n, c)));
+                    }
+                } else if far <= FEELS && !c.lined {
+                    let how = 1.0 - (far - CATCHES).max(0.0) / (FEELS - CATCHES);
+                    if pull.is_none_or(|(_, p)| how > p.how) {
+                        pull = Some((n, Pull { side: c.side, to: c.to, how }));
+                    }
                 }
             }
         }
@@ -202,24 +216,48 @@ impl Around {
 
     /// Dragged: where it goes with the hand at `free`, `was` being where it went a moment ago.
     pub fn moved(&self, free: Rect, was: &Placed) -> Placed {
-        let mut out = Placed::free(free);
+        let was = Together { held: was.held.map(|c| c.map(|c| (0, c))), ..Default::default() };
+        let t = self.moved_all(&[free], &was);
+        Placed { at: whole(free.translate(t.by)), held: t.held.map(|c| c.map(|c| c.1)), pulls: t.pulls.map(|p| p.map(|p| p.1)) }
+    }
+
+    /// The same for windows that are stuck to one another: any of them can be what's caught, and the others go with it.
+    pub fn moved_all(&self, free: &[Rect], was: &Together) -> Together {
+        let mut out = Together::default();
+        let at = |by: Vec2| free.iter().map(|r| r.translate(by)).collect::<Vec<_>>();
         for (i, upright) in [(0, true), (1, false)] {
-            let (held, pull) = self.caught(out.at, upright, was.held[i], |_| true);
-            if let Some(c) = held {
-                let by = c.at - c.side.of(out.at);
-                out.at = out.at.translate(if upright { vec2(by, 0.0) } else { vec2(0.0, by) });
+            let now = at(out.by);
+            let (held, pull) = self.caught(&now, upright, was.held[i], |_| true);
+            if let Some((n, c)) = held {
+                out.by[i] += c.at - c.side.of(now[n]);
             }
             (out.held[i], out.pulls[i]) = (held, pull);
         }
         // (Only now that it's right above or below something can it be in line with its sides.)
-        if out.held[0].is_none() && out.held[1].is_some_and(|c| !c.lined && c.to != Thing::Screen) {
-            let (held, _) = self.caught(out.at, true, was.held[0], |c| c.lined);
-            if let Some(c) = held {
-                out.at = out.at.translate(vec2(c.at - c.side.of(out.at), 0.0));
+        if out.held[0].is_none() && out.held[1].is_some_and(|(_, c)| !c.lined && c.to != Thing::Screen) {
+            let now = at(out.by);
+            let (held, _) = self.caught(&now, true, was.held[0], |c| c.lined);
+            if let Some((n, c)) = held {
+                out.by.x += c.at - c.side.of(now[n]);
                 (out.held[0], out.pulls[0]) = (held, None);
             }
         }
-        out.at = whole(out.at);
+        out
+    }
+
+    /// Pyr's own window made bigger or smaller by some of its sides (it takes any shape): those that are near enough to an edge are on it.
+    pub fn pulled(&self, r: Rect, by: impl Fn(Side) -> bool) -> Rect {
+        let mut out = r;
+        for upright in [true, false] {
+            if let (Some((_, c)), _) = self.caught(&[out], upright, None, |c| by(c.side)) {
+                match c.side {
+                    Side::Left => out.min.x = c.at,
+                    Side::Top => out.min.y = c.at,
+                    Side::Right => out.max.x = c.at,
+                    Side::Bottom => out.max.y = c.at,
+                }
+            }
+        }
         out
     }
 
@@ -285,9 +323,9 @@ impl Around {
                 continue;
             }
             let moves = stays[i].across();
-            let (held, pull) = self.caught(out.at, upright, was.held[i], |c| c.side == moves);
-            out.pulls[i] = pull;
-            let Some(c) = held else { continue };
+            let (held, pull) = self.caught(&[out.at], upright, was.held[i].map(|c| (0, c)), |c| c.side == moves);
+            out.pulls[i] = pull.map(|p| p.1);
+            let Some((_, c)) = held else { continue };
             let far = (c.at - stays[i].of(from)).abs();
             let wide = if upright { far } else { far * shape };
             let off = (c.side.of(out.at) - c.at).abs();
@@ -343,6 +381,22 @@ impl Around {
         };
         let r = Rect::from_min_size(pos2(x, pyr.min.y), s);
         whole(r.translate(back_on(r, free)))
+    }
+
+    /// `r`, where there's a share out already: under that one, or over it, or beside it, wherever there's room. (Nowhere: a little off it.)
+    pub fn clear(&self, r: Rect) -> Rect {
+        let over = |r: Rect| {
+            let much = |o: &Rect| if o.intersects(r) { o.intersect(r).area() } else { 0.0 };
+            self.shares.iter().copied().filter(|o| much(o) > r.area() * 0.12).max_by(|a, b| much(a).total_cmp(&much(b)))
+        };
+        let Some(on) = over(r) else { return r };
+        let free = self.screen(r).map_or(r, |s| s.1);
+        let beside = [Side::Bottom, Side::Top, Side::Left, Side::Right].map(|side| Stuck { side, along: 0.0, from_end: false }.place(r.size(), on));
+        let there = beside.into_iter().find(|r| free.expand(SAME).contains_rect(*r) && over(*r).is_none());
+        there.unwrap_or_else(|| {
+            let off = r.translate(Vec2::splat((28.0 * self.k).round()));
+            off.translate(back_on(off, free))
+        })
     }
 
     /// It was left at `r`: there again, in the shape it has now, if there's still a screen there. (`None`: there isn't.)
@@ -672,6 +726,77 @@ mod tests {
     }
 
     /// It's felt before it's caught, more and more the nearer it comes.
+    /// Pyr's slim window with a share stuck to its left: the two go together, and whichever's nearest an edge is what's caught.
+    #[test]
+    fn what_is_stuck_together_is_caught_together() {
+        let a = Around { pyr: None, ..his() };
+        let k = a.k;
+        let strip = r(1200.0, 300.0, 510.0, 990.0);
+        let share = r(1200.0 - 960.0, 300.0, 960.0, 540.0);
+        let to = |by: Vec2, was: &Together| a.moved_all(&[strip.translate(by), share.translate(by)], was);
+        // Far from everything: nothing has them.
+        let mid = to(vec2(40.0, 60.0), &Together::default());
+        assert_eq!((mid.by, mid.held), (Vec2::ZERO, [None, None]));
+        // Near the screen's left it's the share's left that's caught, and its top with it.
+        let near = vec2(-240.0 + 15.0 * k, -300.0 + 10.0 * k);
+        let got = to(near, &mid);
+        assert_eq!(share.translate(near + got.by).min, pos2(0.0, 0.0));
+        assert_eq!(got.held[0].map(|(n, c)| (n, c.side, c.to)), Some((1, Side::Left, Thing::Screen)));
+        // (The strip's still right beside it: they've gone by the same.)
+        assert_eq!(strip.translate(near + got.by).min.x, share.translate(near + got.by).max.x);
+        // At the screen's right it's the strip's.
+        let (_, free) = a.screens[0];
+        let near = vec2(free.max.x - strip.max.x - 12.0 * k, 0.0);
+        let got = to(near, &mid);
+        assert_eq!(strip.translate(near + got.by).max.x, free.max.x);
+        assert_eq!(got.held[0].map(|(n, c)| (n, c.side)), Some((0, Side::Right)));
+        // Held, it takes more to come off than it took to be caught, for them too.
+        let off = |by: f32, was: &Together| to(near + vec2(by * k, 0.0), was).held[0].is_some();
+        assert!(off(12.0 - LETS_GO + 1.0, &got) && !off(12.0 - LETS_GO - 1.0, &got) && !off(12.0 - LETS_GO + 1.0, &mid));
+    }
+
+    /// Pyr's own window by itself, brought to a share that's out: it's caught by it, whichever of the two was dragged.
+    #[test]
+    fn pyr_is_caught_by_a_share() {
+        let share = r(900.0, 400.0, 960.0, 540.0);
+        let a = Around { pyr: None, shares: vec![share], ..his() };
+        let strip = r(900.0 + 960.0 + 14.0 * a.k, 400.0 + 9.0 * a.k, 510.0, 990.0);
+        let got = a.moved(strip, &Placed::free(strip));
+        assert_eq!(got.at.min, pos2(share.max.x, share.min.y), "beside it, their tops in line");
+        assert!(got.by(Side::Left).is_some_and(|c| c.to == Thing::Share(0) && !c.lined) && got.by(Side::Top).is_some_and(|c| c.lined));
+        assert_eq!(Stuck::of(share, got.at).map(|s| (s.side, s.along)), Some((Side::Left, 0.0)));
+    }
+
+    /// Made bigger by a side, Pyr's own window ends on the edge that's near it; the sides that aren't pulled stay.
+    #[test]
+    fn pyrs_side_is_caught_as_its_pulled() {
+        let a = Around { pyr: None, ..his() };
+        let (_, free) = a.screens[0];
+        let was = r(1000.0, 300.0, 510.0, 990.0);
+        let near = Rect::from_min_max(was.min, pos2(was.max.x + 200.0, free.max.y - 15.0 * a.k));
+        let got = a.pulled(near, |s| matches!(s, Side::Bottom | Side::Right));
+        assert_eq!(got, Rect::from_min_max(was.min, pos2(near.max.x, free.max.y)));
+        // (Its top's as near to an edge, and nobody's pulling at that.)
+        let high = was.translate(vec2(0.0, 5.0 - was.min.y));
+        assert_eq!(a.pulled(high, |s| s == Side::Right), high);
+        assert_eq!(a.pulled(high, |s| s == Side::Top).min.y, 0.0);
+    }
+
+    /// A second share doesn't open over the first.
+    #[test]
+    fn a_second_one_isnt_on_the_first() {
+        let first = r(400.0, 200.0, 960.0, 540.0);
+        let a = Around { shares: vec![first], ..his() };
+        let got = a.clear(first);
+        assert_eq!(got, first.translate(vec2(0.0, 540.0)), "right under it");
+        assert_eq!(a.clear(r(2400.0, 200.0, 960.0, 540.0)), r(2400.0, 200.0, 960.0, 540.0), "it isn't in its way there");
+        // As big as the screen: a little off it, and on the screen.
+        let (_, free) = a.screens[0];
+        let big = Around { shares: vec![free], ..his() };
+        let got = big.clear(r(0.0, 0.0, 1920.0, 1080.0));
+        assert!(got.min != pos2(0.0, 0.0) && free.contains_rect(got), "{got:?}");
+    }
+
     #[test]
     fn an_edge_pulls_before_it_catches() {
         let a = his();
