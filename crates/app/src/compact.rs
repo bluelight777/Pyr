@@ -1619,6 +1619,7 @@ impl PyrApp {
         let ping = if other { format!("{ping} · {}", s.name) } else { ping };
         let p = ui.painter();
         let g = p.layout_no_wrap(ping.clone(), theme::font(12.0), theme::MUTED());
+        let says = if kept.is_some() { kept_title(p, room - g.size().x).into() } else { says };
         let main = crate::emoji::paint_text(p, pos2(x, r.center().y + 9.5), Align2::LEFT_CENTER, &says, theme::bold_font(12.0), ink, Some(room));
         if !ping.is_empty() && main.right() + g.size().x <= x + room {
             p.galley(pos2(main.right(), r.center().y + 9.5 - g.size().y / 2.0), g, theme::MUTED());
@@ -2173,6 +2174,12 @@ impl PyrApp {
     }
 }
 
+/// What's said of a talk key a program keeps, with so much room: in fewer words where it's the only way to have the program's name after it whole. (0.17.2: it was "Task Mana…".)
+fn kept_title(p: &egui::Painter, room: f32) -> &'static str {
+    let fits = |t: &&str| p.layout_no_wrap((*t).into(), theme::bold_font(12.0), theme::TEXT()).size().x <= room;
+    [crate::app::TALK_KEPT, "Key not heard"].into_iter().find(fits).unwrap_or(crate::app::TALK_KEPT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2524,6 +2531,25 @@ mod tests {
         let mut deep = [Page::People, Page::Chat, Page::Channels, Page::Messages];
         deep.sort_by_key(|p| p.depth());
         assert_eq!(deep, [Page::Channels, Page::Messages, Page::Chat, Page::People]);
+    }
+
+    /// A program that keeps the talk key is named whole in the slim window (189 points are left for it there), and in all the words there are where there's room.
+    #[test]
+    fn who_keeps_the_talk_key_is_named_whole() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let p = ctx.debug_painter();
+            let wide = |t: &str, bold: bool| p.layout_no_wrap(t.into(), if bold { theme::bold_font(12.0) } else { theme::font(12.0) }, theme::TEXT()).size().x;
+            for name in ["Task Manager", "Registry Editor", "Game"] {
+                let after = wide(&format!(" · {name}"), false);
+                let said = kept_title(&p, 189.0 - after);
+                assert!(wide(said, true) + after <= 189.0, "{said} · {name}");
+                assert_eq!(kept_title(&p, 400.0 - after), crate::app::TALK_KEPT);
+            }
+            // (One that's too long either way is cut, after all the words.)
+            assert_eq!(kept_title(&p, 20.0), crate::app::TALK_KEPT);
+        });
     }
 
     #[test]

@@ -707,6 +707,7 @@ only the first time, and adds to the Keeper's list after.
   - With a program in front that runs as administrator (Task Manager, an installer, some games, a terminal opened so) Windows says no key's held, to every program that isn't one itself
     (GetAsyncKeyState's own page: "UIPI"; Discord's the same). There's no way round it that's fit for a chat app: `Keeper` looks at the program in front four times a second, and once it's
     been there for a second, in a call, unmuted, Pyr says so on the desktop and in its window, once for each program; the call's panel says it for as long as it lasts, and so does pyr.log.
+    In compact mode there's less room for it, and it's the program's name that has to be read: "Key not heard" there, wherever the longer title would have cut that short.
   - The thread that looked at the key took its turn with everything else: with two processors kept busy by threads a step above normal it waited up to 254 and 316 ms between two looks. It
     goes first now: 9 ms (`a_busy_pc_doesnt_hold_the_key_up`, `--ignored`).
   - The ` key's number goes by the language of the program in front (Alt + Shift pressed by mistake): it's asked about by its place too, left of 1 (`win_keys::talks`). It's the only one of
