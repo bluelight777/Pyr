@@ -18,6 +18,7 @@ pub mod kit;
 pub mod light;
 pub mod lives;
 pub mod mole;
+pub mod moon;
 pub mod num;
 pub mod reels;
 pub mod ronin;
@@ -102,6 +103,12 @@ pub trait Game {
     fn badge(&mut self, ctx: &egui::Context, way: u8, dots: u32) -> Option<(egui::TextureId, egui::Rect)>;
     /// What there is to say with nothing going on.
     fn quip(&self, now: f64) -> &'static str;
+    /// The spins go by themselves, or they don't: what's asked in the middle of them may then be answered by itself, after a while (a flight lands).
+    fn alone(&mut self, _on: bool) {}
+    /// What the big button says while it's asked how it goes on, and which of the ways that is. None: it's only to be picked on the machine.
+    fn button(&self) -> Option<(&'static str, usize)> {
+        None
+    }
 }
 
 /// Machine `n` (as the rules number them), on its stage.
@@ -116,6 +123,7 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
         FROST => Some(Box::new(kit::Show::<frost::Frost>::new())),
         LIGHT => Some(Box::new(kit::Show::<light::LastLight>::new())),
         DOUBLE => Some(Box::new(kit::Show::<double::Double>::new())),
+        MOON => Some(Box::new(kit::Show::<moon::Moon>::new())),
         _ => None,
     }
 }
@@ -132,6 +140,7 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
         FROST => frost::film(name),
         LIGHT => light::film(name),
         DOUBLE => double::film(name),
+        MOON => moon::film(name),
         _ => None,
     }
 }
@@ -148,6 +157,7 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         FROST => frost::SOUNDS,
         LIGHT => light::SOUNDS,
         DOUBLE => double::SOUNDS,
+        MOON => moon::SOUNDS,
         _ => return None,
     };
     all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
@@ -162,6 +172,7 @@ const LIVES: u8 = ZEUS + 5;
 const FROST: u8 = ZEUS + 6;
 const LIGHT: u8 = ZEUS + 7;
 const DOUBLE: u8 = ZEUS + 8;
+const MOON: u8 = ZEUS + 9;
 
 #[cfg(test)]
 mod tests {
@@ -194,6 +205,7 @@ mod tests {
             (FROST, include_str!("../assets/frost/him.json")),
             (LIGHT, include_str!("../assets/light/him.json")),
             (DOUBLE, include_str!("../assets/double/him.json")),
+            (MOON, include_str!("../assets/moon/him.json")),
         ];
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
         for (n, pieces) in all {
@@ -216,6 +228,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Nobody's hand flies: on the way home from how they stand, from one picture to the next, the quickest of them goes no further than [`actor::GOES`] dots of their film, as its packer measured it; and
+    /// nothing they do is quicker than an arm can be seen to go. (Zeus went 94 on his way back from his fury, and 28 is what it's packed for.) Those who were packed before it was measured are still to be.
+    #[test]
+    fn they_go_no_faster_than_can_be_seen() {
+        let all = [
+            ("zeus", include_str!("../assets/zeus/him.json")),
+            ("candy", include_str!("../assets/candy/him.json")),
+            ("mole", include_str!("../assets/mole/him.json")),
+            ("fish", include_str!("../assets/fish/him.json")),
+            ("ronin", include_str!("../assets/ronin/him.json")),
+            ("lives", include_str!("../assets/lives/him.json")),
+            ("frost", include_str!("../assets/frost/him.json")),
+            ("light", include_str!("../assets/light/him.json")),
+            ("double", include_str!("../assets/double/him.json")),
+            ("moon", include_str!("../assets/moon/him.json")),
+        ];
+        assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
+        let mut left = Vec::new();
+        for (n, pieces) in all {
+            let v: serde_json::Value = serde_json::from_str(pieces).unwrap();
+            let Some(moves) = v["moves"].as_object() else {
+                left.push(n);
+                continue;
+            };
+            for (name, far) in moves {
+                let far = far.as_f64().unwrap();
+                let most = if name.ends_with(" back") || name.ends_with(" on") { actor::GOES } else { 85.0 };
+                assert!(far <= most, "{n}: {name} goes {far} dots from one picture to the next");
+            }
+            for (name, _) in v["homes"].as_object().unwrap() {
+                assert!(moves.contains_key(&format!("{name} back")) && moves.contains_key(&format!("{name} on")), "{n}: {name}");
+            }
+        }
+        assert_eq!(left, ["candy", "mole", "fish", "ronin", "lives", "frost", "light", "double"], "(they've been packed: take them out of here)");
     }
 
     /// A symbol by itself (on a card, or on a button) is the sheet the reels have, whatever size it's asked for in. (There's one of each picture: the cards of what can be bought asked for another size of it,
@@ -255,6 +303,7 @@ mod tests {
             ("frost", &frost::PLACE),
             ("light", &light::PLACE),
             ("double", &double::PLACE),
+            ("moon", &moon::PLACE),
         ];
         assert_eq!(all.len() + 1, pyr_poker::casino::show::MACHINES.len(), "a machine isn't looked at here");
         for (name, s) in all {
@@ -275,7 +324,7 @@ mod tests {
     #[test]
     fn what_a_machine_plays_is_there() {
         let kit = include_str!("kit.rs");
-        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit)] {
+        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit), (MOON, include_str!("moon.rs"), kit)] {
             let mut seen = 0;
             for name in code.split("Sound { name: \"").skip(1).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {
                 assert!(heard(n, name, 0).is_some(), "{name}");

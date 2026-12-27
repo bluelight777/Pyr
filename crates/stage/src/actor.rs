@@ -56,7 +56,7 @@ struct Homes {
 
 /// How far the quickest of anybody may go from one picture to the next on their way home, in dots of their film.
 #[cfg(test)]
-const GOES: f64 = 40.0;
+pub(crate) const GOES: f64 = 40.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum On {

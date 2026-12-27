@@ -412,6 +412,11 @@ pub struct Kit {
     pub ghosts: Vec<(Pos2, usize, f64)>,
     /// How dark it is behind the cards, or behind what's said of a big win (a game's own name makes way for theirs).
     pub dark: f32,
+    /// The ways to go on are on the machine itself just now ([`Scene::choices`]): nothing's dark behind them; and how much each of them is pointed at.
+    pub open: bool,
+    pub hot: [f32; 3],
+    /// The spins go by themselves: what's asked in the middle of them may be answered by itself, too ([`Scene::alone`]).
+    pub alone: bool,
 }
 
 impl Kit {
@@ -447,6 +452,9 @@ impl Kit {
             says: Vec::new(),
             ghosts: Vec::new(),
             dark: 0.0,
+            open: false,
+            hot: [0.0; 3],
+            alone: false,
         }
     }
 
@@ -481,6 +489,11 @@ impl Kit {
         for s in self.says.iter_mut().filter(|s| self.look.signed.contains(&s.text.as_str())) {
             s.since = s.since.min(self.clock - 0.93);
         }
+    }
+
+    /// That isn't said any more: something else is, right there.
+    pub fn unsay(&mut self, text: &str) {
+        self.says.retain(|s| s.text.as_str() != text);
     }
 
     /// The sum goes up to that, in so long.
@@ -525,6 +538,16 @@ impl Kit {
         (self.choice, self.picked) = (None, None);
     }
 
+    /// For how long it's been asked.
+    pub fn asked_for(&self) -> f32 {
+        self.choice.map_or(0.0, |at| (self.clock - at) as f32)
+    }
+
+    /// Which way was picked, and how long ago.
+    pub fn picked(&self) -> Option<(usize, f32)> {
+        self.picked.map(|(way, at)| (way, (self.clock - at) as f32))
+    }
+
     /// How big a win that is. Where the bonus was paid for, that's by what's left with its price off it.
     fn level_of(&self, paid: u64) -> usize {
         match self.cost {
@@ -549,7 +572,7 @@ impl Kit {
         self.last = Some(now);
         self.clock += (dt * self.pace()) as f64;
         self.fx.step(now);
-        let want = if self.choice.is_some() || self.party.is_some() { 1.0 } else { 0.0 };
+        let want = if self.party.is_some() || (self.choice.is_some() && !self.open) { 1.0 } else { 0.0 };
         self.dark += (want - self.dark) * (1.0 - (-7.0 * dt).exp());
         if let Some(p) = &mut self.party {
             if p.done.is_none() && (self.clock - p.since) as f32 >= p.long {
@@ -832,6 +855,18 @@ pub trait Scene: Sized + 'static {
     fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House);
     /// Whoever comes home with less than was paid, in `r`.
     fn home(&self, k: &Kit, p: &Painter, r: Rect, now: f32, a: f32);
+    /// Where the ways to go on are, if they're on the machine itself (the scene draws them): as many as there are. None: they're on the cards.
+    fn choices(&self, _k: &Kit, _lay: &Lay) -> Option<Vec<Rect>> {
+        None
+    }
+    /// The way it goes on by itself while the spins go by themselves, and after how many seconds of asking.
+    fn alone(&self, _k: &Kit) -> Option<(usize, f32)> {
+        None
+    }
+    /// What the big button says while it's asked, and which way that is.
+    fn button(&self, _k: &Kit) -> Option<(&'static str, usize)> {
+        None
+    }
     /// The bonus is on.
     fn seated(&self) -> bool;
     fn music(&self) -> &'static str;
@@ -885,6 +920,11 @@ impl<S: Scene> Show<S> {
     /// Goes on to `now`: the beats, and all that's moving.
     fn steps(&mut self, now: f64, lay: &Lay, house: &mut dyn House) {
         let dt = self.kit.ticks(now);
+        if self.kit.alone && self.is() == Is::Asks {
+            if let Some((way, _)) = self.scene.alone(&self.kit).filter(|(_, after)| self.kit.asked_for() >= *after) {
+                self.picks(way, house);
+            }
+        }
         self.kit.actor.steps(now);
         self.scene.steps(&mut self.kit, dt, now, lay, house);
         // (Several may be over between one frame and the next.)
@@ -907,8 +947,33 @@ impl<S: Scene> Show<S> {
         }
     }
 
+    /// The ways to go on that are on the machine itself: they're pointed at and pressed there.
+    fn open(&mut self, ui: &mut Ui, at: &[Rect], house: &mut dyn House) {
+        let (t, free) = (self.kit.asked_for(), self.kit.picked.is_none());
+        let mut pressed = None;
+        for (i, r) in at.iter().enumerate().take(3) {
+            let resp = ui.interact(*r, ui.id().with(("stage-way", i)), Sense::click());
+            self.kit.hot[i] = ui.ctx().animate_bool_with_time(ui.id().with(("stage-way-hot", i)), resp.hovered() && free, 0.12);
+            if free && resp.clicked() && t > 0.35 {
+                pressed = Some(i);
+            }
+            if free {
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+        }
+        if let Some(i) = pressed {
+            self.picks(i, house);
+        }
+    }
+
     /// The cards that ask how it goes on.
-    fn cards(&mut self, ui: &mut Ui, p: &Painter, area: Rect, now: f64, house: &mut dyn House) {
+    fn cards(&mut self, ui: &mut Ui, p: &Painter, area: Rect, lay: &Lay, now: f64, house: &mut dyn House) {
+        if self.kit.choice.is_none() {
+            return;
+        }
+        if let Some(at) = self.scene.choices(&self.kit, lay) {
+            return self.open(ui, &at, house);
+        }
         let k = &self.kit;
         let Some(since) = k.choice else { return };
         let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
@@ -1004,6 +1069,14 @@ impl<S: Scene> Game for Show<S> {
         self.kit.hurries();
     }
 
+    fn alone(&mut self, on: bool) {
+        self.kit.alone = on;
+    }
+
+    fn button(&self) -> Option<(&'static str, usize)> {
+        self.scene.button(&self.kit)
+    }
+
     fn sets(&mut self, bet: u64, kept: u64, play: u8, quick: bool) {
         (self.kit.bet, self.kit.quick) = (bet, quick);
         if self.is() == Is::Still {
@@ -1035,6 +1108,7 @@ impl<S: Scene> Game for Show<S> {
             self.kit.last = Some(now);
             return false;
         }
+        self.kit.open = self.kit.choice.is_some() && self.scene.choices(&self.kit, &lay).is_some();
         self.steps(now, &lay, house);
         self.kit.actor.films(&ctx, now, house);
         let hall = self.kit.fx.quakes(now);
@@ -1045,7 +1119,7 @@ impl<S: Scene> Game for Show<S> {
         self.kit.sum(&p, &lay);
         self.kit.words(&p, &lay, house);
         self.kit.fx.draw_flash(&p, area, now);
-        self.cards(ui, &p, area, now, house);
+        self.cards(ui, &p, area, &lay, now, house);
         let scene = &self.scene;
         self.kit.party_shows(ui, &p, area, now, house, &mut |k, p, r, t, a| scene.home(k, p, r, t, a));
         true

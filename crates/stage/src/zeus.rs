@@ -228,12 +228,12 @@ static CAST: Cast = Cast {
         Mood { stands: "stands2", into: &[Some("2to1"), None, Some("2to3")], sways: 0.0 },
         Mood { stands: "stands3", into: &[Some("3to1"), None, None], sways: 0.0 },
     ],
-    acts: &[Act(&[("throws1", 33), ("throws2", 34), ("throws3", 35)])],
+    acts: &[Act(&[("throws1", 23), ("throws2", 41), ("throws3", 37)])],
 };
 const THROWS: usize = 0;
 
 /// Where his hand is as he lets go, in each mood (a fraction of the picture).
-const HANDS: [Vec2; 3] = [Vec2 { x: 0.17, y: 0.36 }, Vec2 { x: 0.10, y: 0.54 }, Vec2 { x: 0.07, y: 0.62 }];
+const HANDS: [Vec2; 3] = [Vec2 { x: 0.35, y: 0.32 }, Vec2 { x: 0.12, y: 0.59 }, Vec2 { x: 0.15, y: 0.53 }];
 
 /// How the bonus stands.
 #[derive(Clone, Copy, Debug, Default)]
