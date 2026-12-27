@@ -679,6 +679,9 @@ only the first time, and adds to the Keeper's list after.
   - Measured here before it was merged, on Windows at 120 Hz with a mouse of 1,000 moves a second: over a chat 120 pictures a second came down to 70 and 30% of a processor to 17%, over the
     channels 27% to 17%. (On the desktop nobody sees, Windows says after every move that the mouse has left, and each of those has the window drawn: both builds were measured with that left out.)
   - Its egui is crates.io's 0.33.3, checked file by file against the crate's own archive, but for the two places its `PYR.md` names.
+- **What's unread is a speech bubble on embers on the taskbar's button** (`unread::news_pixels`; Blue, Dec 26, with a picture of it: "this white icon looks lousy, fix it please"): it was an
+  empty white circle with a black rim over the icon's corner. As big as the red number, and with no rim either. The icon by the clock keeps its light dot: there it lies on the fire, and
+  embers on fire can't be told from it.
 
 0.17.1 (begun Dec 26, 2026, while 0.17.0 was in its last tests; published the same day, 9:08 PM, built from 980a348, and all pyr.gg serves of it checked):
 - **Pretend friends in the Studio** (`studio::friends`, `door`'s `friends`, `pyr-mcp`'s `studio_friends`): a game for a call tried by one person. The first real AI in the Studio

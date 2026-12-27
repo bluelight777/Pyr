@@ -457,7 +457,7 @@ fn show_unread() {
         let (cx, cy) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
         let dot = match level {
             0 => None,
-            1 => Some(*s.taskbar_dots[0].get_or_insert_with(|| unsafe { dot_icon(cx, cy) }.unwrap_or_default())),
+            1 => Some(*s.taskbar_dots[0].get_or_insert_with(|| unsafe { news_icon(cx, cy) }.unwrap_or_default())),
             _ => {
                 let label = crate::unread::badge_label(u.pings);
                 Some(*s.taskbar_badges.entry(label.clone()).or_insert_with(|| unsafe { badge_icon(cx, cy, &label) }.unwrap_or_default()))
@@ -590,14 +590,10 @@ unsafe fn dotted_icon(icon: HICON, red: bool) -> Option<HICON> {
     }
 }
 
-/// Just a light dot, for the taskbar button's corner.
-unsafe fn dot_icon(w: i32, h: i32) -> Option<HICON> {
+/// The taskbar button's mark for what's only unread: a speech bubble on embers.
+unsafe fn news_icon(w: i32, h: i32) -> Option<HICON> {
     let (w, h) = (w.max(8) as usize, h.max(8) as usize);
-    let mut px = vec![0u8; w * h * 4];
-    let unit = w as f32 / 16.0;
-    let ring = 1.0 * unit;
-    let r = w as f32 / 2.0 - ring - 0.5;
-    crate::unread::paint_dot(&mut px, w, h, (w as f32 / 2.0, h as f32 / 2.0), r, ring, crate::unread::LIGHT);
+    let px = crate::unread::news_pixels(w, h);
     unsafe { icon_from_pixels(&px, w, h) }
 }
 

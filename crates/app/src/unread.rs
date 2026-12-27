@@ -95,7 +95,8 @@ impl Unread {
 }
 
 /// The badge colors: red for mentions and direct messages, just the red, as Discord's is (0.16.28; it had a dark ring too);
-/// light for other unread messages, with a dark ring, so it shows on a light taskbar.
+/// light for other unread messages on the icon by the clock, with a dark ring, so it shows on a light taskbar. (On the taskbar's
+/// button that was an empty white circle over the icon: it's [`news_pixels`] now.)
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const RED: [u8; 3] = [0xf2, 0x3f, 0x43];
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -140,6 +141,55 @@ pub fn corner_dot(px: &mut [u8], w: usize, h: usize, red: bool) {
     let (r, ring) = (3.4 * unit, 1.0 * unit);
     let (cx, cy) = (w as f32 - r - ring, h as f32 - r - ring);
     if red { paint_dot(px, w, h, (cx, cy), r + ring, 0.0, RED) } else { paint_dot(px, w, h, (cx, cy), r, ring, LIGHT) }
+}
+
+/// The taskbar's mark for what's unread and isn't to me (0.18.0; Blue, Dec 26, of the white circle with a black rim there was: "this white icon looks lousy"): a disc
+/// the color of embers across the whole icon, as big as the red one and with no outline either, and a speech bubble on it. BGRA with straight alpha, top row first.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn news_pixels(w: usize, h: usize) -> Vec<u8> {
+    // (Each pixel by 8 x 8 places in it: at 16 pixels across there's no room for a rough edge.)
+    const N: usize = 8;
+    const HI: [f32; 3] = [255.0, 170.0, 64.0];
+    const LO: [f32; 3] = [238.0, 76.0, 26.0];
+    const DOTS: [f32; 3] = [226.0, 84.0, 28.0];
+    // The bubble: how wide and high it is about its middle, and its tail's three corners.
+    const MID: (f32, f32) = (0.5, 0.465);
+    const HALF: (f32, f32) = (0.30, 0.215);
+    const TAIL: [(f32, f32); 3] = [(0.296, 0.551), (0.488, 0.637), (0.272, 0.809)];
+    let round = HALF.1 * 0.92;
+    let bubble = |x: f32, y: f32| {
+        let (dx, dy) = (((x - MID.0).abs() - HALF.0 + round).max(0.0), ((y - MID.1).abs() - HALF.1 + round).max(0.0));
+        let side = |i: usize| {
+            let (a, b) = (TAIL[i], TAIL[(i + 1) % 3]);
+            (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0)
+        };
+        let s = [side(0), side(1), side(2)];
+        dx * dx + dy * dy <= round * round || s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
+    };
+    // (Three dots in it, where there's room for them to be seen.)
+    let dots = w >= 20;
+    let dot = |x: f32, y: f32| dots && [-1.0f32, 0.0, 1.0].iter().any(|k| (x - MID.0 - k * 0.155).powi(2) + (y - MID.1).powi(2) <= 0.054f32.powi(2));
+    let mut px = vec![0u8; w * h * 4];
+    for py in 0..h {
+        for px_ in 0..w {
+            let (mut on, mut sum) = (0u32, [0.0f32; 3]);
+            for k in 0..N * N {
+                let (x, y) = ((px_ as f32 + ((k % N) as f32 + 0.5) / N as f32) / w as f32, (py as f32 + ((k / N) as f32 + 0.5) / N as f32) / h as f32);
+                if (x - 0.5).powi(2) + (y - 0.5).powi(2) > 0.25 {
+                    continue;
+                }
+                on += 1;
+                let c = if dot(x, y) { DOTS } else if bubble(x, y) { [255.0; 3] } else { std::array::from_fn(|i| HI[i] + (LO[i] - HI[i]) * y) };
+                (0..3).for_each(|i| sum[i] += c[i]);
+            }
+            if on > 0 {
+                let i = (py * w + px_) * 4;
+                (0..3).for_each(|c| px[i + 2 - c] = (sum[c] / on as f32).round() as u8);
+                px[i + 3] = (on as f32 / (N * N) as f32 * 255.0).round() as u8;
+            }
+        }
+    }
+    px
 }
 
 /// What the taskbar's red badge says: the number up to nine, then 9+.
@@ -331,6 +381,37 @@ mod tests {
         st.muted_channels.clear();
         st.blocked.insert("seth".into());
         assert_eq!(Unread::of(&st).places, ["#off-topic"]);
+    }
+
+    /// What's unread and isn't to me is a speech bubble on embers, at every size Windows asks for: no rim round it and nothing dark on it, out to the sides as the red one
+    /// is, white enough in the middle to be seen, and with nothing of the red one's color.
+    #[test]
+    fn whats_unread_is_a_bubble_on_embers() {
+        for size in [16usize, 20, 24, 28, 32, 40, 48] {
+            let px = news_pixels(size, size);
+            let at = |x: usize, y: usize| {
+                let i = (y * size + x) * 4;
+                (px[i + 2], px[i + 1], px[i], px[i + 3])
+            };
+            if let Some(dir) = std::env::var_os("PYR_SAVE_BADGE") {
+                let rgba: Vec<u8> = px.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+                image::RgbaImage::from_raw(size as u32, size as u32, rgba).unwrap().save(std::path::Path::new(&dir).join(format!("news-{size}.png"))).unwrap();
+            }
+            assert_eq!(px.chunks(4).filter(|p| p[3] > 0 && p[2] < 215).count(), 0, "{size}: something dark");
+            for (x, y) in [(0, size / 2), (size - 1, size / 2), (size / 2, 0), (size / 2, size - 1)] {
+                let p = at(x, y);
+                assert!(p.3 > 200 && p.0 > 230 && p.1 > 70 && p.1 < 180 && p.2 < 80, "{size}: embers to the side at {x}, {y}: {p:?}");
+            }
+            assert_eq!((at(0, 0).3, at(size - 1, 0).3, at(0, size - 1).3), (0, 0, 0), "the corners are see-through");
+            let white = px.chunks(4).filter(|p| p[0] > 225 && p[1] > 225 && p[2] > 225 && p[3] == 255).count() as f32 / (size * size) as f32;
+            assert!((0.10..0.30).contains(&white), "{size}: {white} of it white");
+            // (Three dots in the bubble, once they can be told apart.)
+            if size >= 24 {
+                let row: Vec<bool> = (0..size).map(|x| at(x, (0.465 * size as f32) as usize).2 > 200).collect();
+                let whites = row.windows(2).filter(|w| !w[0] && w[1]).count();
+                assert_eq!(whites, 4, "{size}: {row:?}");
+            }
+        }
     }
 
     #[test]
