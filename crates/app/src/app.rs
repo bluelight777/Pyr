@@ -2934,10 +2934,13 @@ pub(crate) fn key_kept(engine: &Engine) -> Option<(String, Duration)> {
     engine.ptt_kept()
 }
 
-/// That push to talk's key isn't heard while `name` is in front, in a few words and in full (0.17.2; see the engine's `win_keys::Keeper`).
+/// What's said where it said "Voice Connected", while a program keeps push to talk's key.
+pub(crate) const TALK_KEPT: &str = "Talk key not heard";
+
+/// And of the program: in a few words (its name first: that's what has to be seen, however narrow it is), and in full (0.17.2; see the engine's `win_keys::Keeper`).
 pub(crate) fn talk_key_kept(name: &str) -> (String, String) {
     (
-        format!("Talk key not heard in {name}"),
+        format!("{name} is in front"),
         format!("{name} is in front, and it runs as administrator: Windows keeps your keys to it alone. In any other window push to talk works. (Started as administrator, Pyr hears it there too.)"),
     )
 }
@@ -4416,18 +4419,19 @@ impl PyrApp {
         let dm_call = st.is_dm_call(&call.server_key, call.channel_id);
         // My voice meter, across the panel under "Voice Connected": it moves with what I send.
         let style = crate::meter::Style::now(&st.settings);
+        let kept = key_kept(&self.engine).filter(|_| !call.muted && !call.deafened).map(|k| talk_key_kept(&k.0));
+        let ink = if kept.is_some() { IDLE } else { theme::ONLINE() };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-            icons::signal(ui.painter(), r, theme::ONLINE());
+            icons::signal(ui.painter(), r, ink);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let label = ui.add(egui::Label::new(RichText::new("Voice Connected").font(theme::bold_font(13.5)).color(theme::ONLINE())).sense(Sense::click()));
+                let label = ui.add(egui::Label::new(RichText::new(if kept.is_some() { TALK_KEPT } else { "Voice Connected" }).font(theme::bold_font(13.5)).color(ink)).sense(Sense::click()));
                 let srv = server.map(|s| s.name.clone()).unwrap_or_default();
                 // (Leaving room for the Disconnect button.)
                 let w = (ui.available_width() - 40.0).max(40.0);
-                let kept = key_kept(&self.engine).filter(|_| !call.muted && !call.deafened).map(|k| talk_key_kept(&k.0));
                 match kept {
-                    Some((short, long)) => crate::emoji::label_line(ui, &short, theme::font(12.0), theme::EMBER2(), w, &mut |_| None).on_hover_text(long),
+                    Some((short, long)) => crate::emoji::label_line(ui, &short, theme::font(12.0), theme::TEXT(), w, &mut |_| None).on_hover_text(long),
                     None => crate::emoji::label_line(ui, &format!("{channel_name} · {} ms", call.stats.rtt_ms), theme::font(12.0), theme::MUTED(), w, &mut |_| None).on_hover_text(format!("{channel_name} / {srv}")),
                 };
                 if label.clicked() {

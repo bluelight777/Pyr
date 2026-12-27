@@ -1600,16 +1600,22 @@ impl PyrApp {
             at += w + gap;
         }
         crate::emoji::paint_text(ui.painter(), pos2(at, r.center().y - 8.5), Align2::LEFT_CENTER, title, theme::bold_font(15.0), theme::TEXT(), Some(room - (at - x)));
+        let keys = !call.e2ee_ready && there.len() > 1;
+        let kept = crate::app::key_kept(&self.engine).filter(|_| !call.muted && !call.deafened && call.audio_error.is_none() && !keys).map(|k| (crate::app::talk_key_kept(&k.0).1, k.0));
         let (says, ink) = if let Some(e) = &call.audio_error {
             (format!("Sound problem: {e}"), theme::LIVE())
-        } else if !call.e2ee_ready && there.len() > 1 {
+        } else if keys {
             ("Exchanging keys…".into(), theme::EMBER2())
-        } else if let Some((name, _)) = crate::app::key_kept(&self.engine).filter(|_| !call.muted && !call.deafened) {
-            (crate::app::talk_key_kept(&name).0, theme::EMBER2())
+        } else if kept.is_some() {
+            (crate::app::TALK_KEPT.into(), crate::app::IDLE)
         } else {
             ("Voice Connected".into(), theme::ONLINE())
         };
-        let ping = if call.audio_error.is_some() { String::new() } else { format!(" · {} ms", call.stats.rtt_ms) };
+        let ping = match &kept {
+            _ if call.audio_error.is_some() => String::new(),
+            Some((_, name)) => format!(" · {name}"),
+            None => format!(" · {} ms", call.stats.rtt_ms),
+        };
         let other = self.ui.server.as_deref() != Some(s.key.as_str()) && !dm;
         let ping = if other { format!("{ping} · {}", s.name) } else { ping };
         let p = ui.painter();
@@ -1623,6 +1629,8 @@ impl PyrApp {
         let words = Rect::from_min_max(pos2(x, r.top()), pos2(x + room, r.bottom()));
         let tip = if let Some(e) = &call.audio_error {
             e.clone()
+        } else if let Some((long, _)) = kept {
+            long
         } else {
             let safe = if call.e2ee_ready { format!("End-to-end encrypted, call code {}.", call.call_code) } else { "Exchanging encryption keys…".into() };
             format!("{place} / {}\n{} ms ping, {} ms buffer\n{safe}", s.name, call.stats.rtt_ms, call.stats.buffer_ms)
