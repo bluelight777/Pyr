@@ -344,6 +344,8 @@ pub struct Zeus {
     actor: Actor,
     cells: [Cell; CELLS],
     beats: VecDeque<Beat>,
+    /// When he threw the first of the bolts that are coming, and when the last of them came.
+    threw: (f64, f64),
     doing: Option<Doing>,
     /// Asked for a round, and it hasn't come.
     asked: bool,
@@ -444,6 +446,7 @@ impl Zeus {
             actor: Actor::new(&CAST),
             cells: [NOTHING; CELLS],
             beats: VecDeque::new(),
+            threw: (-9.0, -9.0),
             doing: None,
             asked: false,
             clock: 0.0,
@@ -990,7 +993,13 @@ impl Zeus {
     /// Lightning from his hand to a place.
     fn hits(&mut self, i: usize, now: f64, wide: f32, c: Color32, life: f32, lay: &Lay) {
         let to = lay.at(i);
+        if now - self.threw.1 > 0.5 {
+            self.threw.0 = now;
+        }
+        self.threw.1 = now;
         let from = match lay.him {
+            // (Calm as he is he points at the sky, once, and his arm's down again: what else there is comes from up there.)
+            Some(_) if self.actor.mood == 0 && now - self.threw.0 > 0.10 => pos2(to.x + lay.side() * (crate::kit::hash(i as u64, 97) - 0.5) * 3.0, lay.area.top() - 12.0),
             Some(r) => r.min + HANDS[self.actor.mood] * r.size(),
             None => pos2(lay.reels.right() + 40.0, lay.reels.top() - 30.0),
         };

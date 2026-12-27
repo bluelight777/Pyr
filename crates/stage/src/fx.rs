@@ -226,7 +226,9 @@ impl Fx {
                 let t = (now - b.born) as f32;
                 if t >= 0.0 {
                     let gone = over(t, b.life * 0.4, b.life);
-                    lightning(p, tex, b.from, b.to, b.seed.wrapping_add((t / 0.045) as u64 * 7_919), b.wide * (1.0 - 0.5 * gone), b.c, (1.0 - gone) * if (t / 0.03) as u32 % 5 == 3 { 0.6 } else { 1.0 }, over(t, 0.0, 0.06), 3);
+                    // (Once it's thrown it's off to where it strikes: whoever threw it has their hand somewhere else by then.)
+                    let from = b.from + (b.to - b.from) * (0.88 * over(t, 0.07, b.life * 0.85));
+                    lightning(p, tex, from, b.to, b.seed.wrapping_add((t / 0.045) as u64 * 7_919), b.wide * (1.0 - 0.5 * gone), b.c, (1.0 - gone) * if (t / 0.03) as u32 % 5 == 3 { 0.6 } else { 1.0 }, over(t, 0.0, 0.06), 3);
                 }
             }
         }
