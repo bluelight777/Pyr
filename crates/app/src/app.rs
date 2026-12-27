@@ -4970,9 +4970,11 @@ impl PyrApp {
         // Notices fade after 6 seconds; errors stay until dismissed, so they can be read and
         // copied (to send to whoever runs the server, say). A friend request stays until it's
         // answered or closed (and goes if it's answered elsewhere, or taken back).
+        // (And one of a message that's right there on the page now has nothing more to say.)
         let visible: Vec<_> = st
             .toasts
             .iter()
+            .filter(|t| t.to.is_none() || t.to != self.ui.active_view)
             .filter(|t| match &t.friend {
                 Some(uid) => !self.ui.toasts_dismissed.contains(&t.id) && st.relation(uid) == Some(pyr_proto::control::RelationKind::Incoming),
                 None if t.error => !self.ui.toasts_dismissed.contains(&t.id),
