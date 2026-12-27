@@ -258,7 +258,7 @@ impl Mole {
                     k.won += self.worth(pays);
                     k.counts(k.paid + k.won * self.times() as u64, 0.25);
                     k.fx.sparks(now, mid, 14, side * 5.0, side * 0.16, CRUMBS[sort], 0.6, Layer::Board);
-                    k.say(&commas(k.chips(self.worth(pays) * self.times() as u64)), mid, 0.44, GOLD);
+                    k.tells(self.worth(pays) * self.times() as u64, &[mid], mid, 0.44, 0.0, lay);
                     k.chain += 1;
                     house.sound(Sound { name: "win", loud: 0.7, pan, cents: climb(k.chain.min(9)) });
                 }

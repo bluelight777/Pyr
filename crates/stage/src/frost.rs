@@ -614,9 +614,15 @@ impl Scene for Frost {
                     k.won += w.pays as u64;
                     k.counts(k.paid + k.won, 0.3);
                     if wins.len() <= 3 {
-                        // (Over the reel in the middle of it, unless there's a rune in the way.)
-                        let x = if self.ice[1].ice.size > 0 && self.ice[1].ice.row == LINES[w.line as usize][1] { 2 } else { 1 };
-                        k.say(&commas(k.chips(w.pays as u64)), lay.at(x * ROWS + LINES[w.line as usize][x] as usize), 0.42, GOLD);
+                        // (Over one of its reels where no rune's in the way, if there is one.)
+                        let row = |x: usize| LINES[w.line as usize][x];
+                        let bare = |x: &usize| !(self.ice[*x].ice.size > 0 && self.ice[*x].ice.row == row(*x));
+                        let mut on: Vec<usize> = (0..w.reels as usize).filter(bare).collect();
+                        if on.is_empty() {
+                            on = (0..w.reels as usize).collect();
+                        }
+                        let over: Vec<Pos2> = on.iter().map(|x| lay.at(x * ROWS + row(*x) as usize)).collect();
+                        k.tells(w.pays as u64, &over, over[(over.len() - 1) / 2], 0.42, 0.0, lay);
                     }
                     if d.step > 0 {
                         house.sound(Sound { name: "line", loud: 0.5, pan: 0.0, cents: climb(d.step as usize) });

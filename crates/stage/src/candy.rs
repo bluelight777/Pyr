@@ -13,7 +13,6 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
-use crate::num::commas;
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
@@ -598,12 +597,12 @@ impl Scene for Candy {
                     for w in wins {
                         gone |= w.at;
                         let won = w.pays as u64 * w.times as u64;
-                        let mid = middle(lay, w.at);
+                        let over: Vec<Pos2> = each(w.at).map(|i| lay.at(i)).collect();
                         // (What it's worth, and times what: the bigger, the bigger.)
                         let big = 0.72 + (w.times as f32).ln() * 0.06;
-                        k.say(&commas(k.chips(won)), mid, big, GOLD);
+                        let at = k.tells(won, &over, middle(lay, w.at), big, if w.times > 1 { 0.75 } else { 0.0 }, lay);
                         if w.times > 1 {
-                            k.say(&format!("x{}", w.times), mid + vec2(0.0, side * big * 0.92), big * 0.66, PINK);
+                            k.say(&format!("x{}", w.times), at + vec2(0.0, side * big * 0.92), big * 0.66, PINK);
                         }
                         k.won += won;
                     }

@@ -1723,9 +1723,8 @@ impl Scene for Moon {
                     k.won += w.pays as u64;
                     k.counts(k.paid + k.won, 0.3);
                     if wins.len() <= 4 {
-                        let last = w.reels as usize - 1;
-                        let at = lay.at(last * ROWS + LINES[w.line as usize][last] as usize);
-                        k.say(&commas(k.chips(w.pays as u64)), pos2(at.x - lay.cell.x * 0.5 * last as f32, at.y), 0.46, GOLD);
+                        let over: Vec<Pos2> = (0..w.reels as usize).map(|x| lay.at(x * ROWS + LINES[w.line as usize][x] as usize)).collect();
+                        k.tells(w.pays as u64, &over, over[(over.len() - 1) / 2], 0.46, 0.0, lay);
                     }
                     if d.step > 0 {
                         house.sound(Sound { name: "line", loud: 0.5, pan: 0.0, cents: climb(d.step as usize) });

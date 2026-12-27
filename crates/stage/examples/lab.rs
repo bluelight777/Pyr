@@ -12,6 +12,7 @@
 //!        on Frostbeard  freezes:<n> | four (four frozen) | melts | bridge;
 //!        on Last Light  lit (one more) | out (the little flame) | under:<n> (a win, more than so many times over) | wildfire | all (all lit);
 //!        on Double Trouble  red | green | blue | purple (she pours that one) | pours:<n> | tease (two cauldrons) | pots:<n>
+//!        on High Note  chain:<n> | glass:<n> (so many break) | mood | tease (two roses) | gala | encore (kept:9) | house | highc
 //!        on To the Moon  lines:<n> | fuel:<n> | lifts:<n> | red (kept:19) | both (kept:19) | tease (two moons) | moons:<n> | moonlift (a flight, and three moons)
 //!   buy[:<which>]    the bonus, paid for
 //!   way:<0-2>[:less | :more | :dawn]   how it goes on, once it's asked (and that it comes to less than was paid, or more; on Last Light, that day breaks on its last spin;
@@ -29,7 +30,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, double, fish, frost, light, lives, mole, moon, ronin, zeus, Stand};
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, double, fish, frost, high, light, lives, mole, moon, ronin, zeus, Stand};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -222,6 +223,7 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool) -> Round {
             "light" => of_light(kind, n, kept, glass, &mut d),
             "double" => of_double(kind, n, kept, glass, &mut d),
             "moon" => of_moon(kind, n, kept, glass, &mut d),
+            "high" => of_high(kind, n, kept, glass, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
         if let Some(r) = r {
@@ -472,6 +474,36 @@ fn of_moon(kind: &str, n: u32, kept: u64, boosters: bool, d: &mut Quick) -> Opti
     ok.then(|| Round { beats: Beats::Moon(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
 }
 
+fn of_high(kind: &str, n: u32, kept: u64, front: bool, d: &mut Quick) -> Option<Round> {
+    use high::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let s = high::starts(&high::RULES, usize::from(front), kept, d, &mut tape);
+    let wins = tape.iter().filter(|b| matches!(b, Beat::Wins { .. })).count() as u32;
+    let glasses = tape.iter().map(|b| if let Beat::Breaks { at, .. } = b { at.count_ones() } else { 0 }).sum::<u32>();
+    let has = |f: &dyn Fn(&Beat) -> bool| tape.iter().any(f);
+    let (mood, encore, gala) = (has(&|b| matches!(b, Beat::Mood { .. })), has(&|b| matches!(b, Beat::Encore { .. })), has(&|b| matches!(b, Beat::Gala { .. })));
+    let (grid, open) = tape.iter().find_map(|b| if let Beat::Reels { grid, open } = b { Some((*grid, *open)) } else { None })?;
+    let roses = |reels: usize| grid[..reels * high::ROWS].iter().filter(|x| **x == high::ROSE).count();
+    let house = open.iter().all(|h| *h as usize == high::ROWS);
+    let highc = has(&|b| matches!(b, Beat::Climbs { note, .. } if *note >= high::HIGH_C));
+    let plain = !encore && !gala && !mood;
+    let ok = match kind {
+        "none" => wins == 0 && glasses == 0 && plain && roses(6) < 2 && !house,
+        "win" => wins == 1 && glasses == 0 && plain && roses(6) < 2 && !house,
+        "chain" => wins == n && glasses == 0 && plain && roses(6) < 2 && !house,
+        "glass" => glasses == n.max(1) && plain && roses(6) < 2 && !house,
+        "mood" => mood && !encore && !gala,
+        "tease" => plain && wins == 0 && roses(5) == 2 && roses(3) == 2 && roses(6) == 2,
+        "gala" => gala && !encore && wins == n,
+        "encore" => encore && !gala && wins >= n,
+        "house" => house && plain && wins >= n,
+        "highc" => highc && plain,
+        "party" => pyr_stage::kit::party_level(s.paid) as u32 == n && !encore && !gala,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::High(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
+}
+
 /// What's meant by a word for how a flight goes on, or for what floats.
 fn moon_goes(what: &str, tape: &[moon::Beat]) -> bool {
     use moon::Beat;
@@ -520,6 +552,11 @@ fn bought(on: &str, which: usize) -> (Beats, u32, u64) {
 
 /// How it goes on, `way`, from what it's paid before: its beats, and what it's paid with that.
 fn goes_on(on: &str, way: usize, with: u32, kept: u64, paid: u64, d: &mut Quick) -> (Beats, u64) {
+    if on == "high" {
+        let mut tape = Vec::new();
+        let s = high::goes_on(&high::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
+        return (Beats::High(tape), s.paid);
+    }
     if on == "light" {
         let mut tape = Vec::new();
         let lights = if with == 0 { std::array::from_fn(|i| (kept >> (2 * i) & 3) as u8) } else { light::bought(&light::RULES, with == 2, d) };
@@ -679,6 +716,18 @@ fn main() {
                         game.sets(bet, kept, u8::from(glass), quick);
                         game.buys(price, &mut lab);
                         game.comes(Beats::Moon(tape));
+                        after = None;
+                    }
+                    "buy" if free && on == "high" => {
+                        // (An encore's all of it; the Galas ask.)
+                        let which = 2 + rest.parse().unwrap_or(0usize).min(2);
+                        let mut tape = Vec::new();
+                        let s = high::starts(&high::RULES, which, kept, &mut Quick(seed), &mut tape);
+                        (seed, price, with) = (seed + 1_000_003, high::PLAYS[which].price, s.with);
+                        numbers = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                        game.sets(bet, kept, u8::from(glass), quick);
+                        game.buys(price, &mut lab);
+                        game.comes(Beats::High(tape));
                         after = None;
                     }
                     "buy" if free => {

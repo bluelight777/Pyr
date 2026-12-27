@@ -779,7 +779,13 @@ impl Zeus {
                     }
                     for (k, _, pays) in wins {
                         let (sum, many) = mid[*k as usize];
-                        self.say(&commas(self.chips(*pays as u64)), (sum / many.max(1.0)).to_pos2(), 0.62, GOLD);
+                        // (Several kinds at once, all over the page: each sum on one of its own, clear of the others.)
+                        let over: Vec<Pos2> = places(*at).filter(|i| self.cells[*i].sym == *k).map(|i| lay.at(i)).collect();
+                        let text = commas(self.chips(*pays as u64));
+                        let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * side * 0.5;
+                        let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < crate::kit::SAID).map(|s| (s.at, half(&s.text, s.big))).collect();
+                        let on = crate::kit::clear_of(&there, &over, (sum / many.max(1.0)).to_pos2(), half(&text, 0.62), lay.cell.y);
+                        self.say(&text, on, 0.62, GOLD);
                         self.won += *pays as u64;
                     }
                     self.counts(self.paid + self.won, 0.35);
@@ -1073,7 +1079,7 @@ impl Zeus {
     /// A round that's come to so much is celebrated, if it's worth it. (What a seat that was paid for came to is said, whatever it was, and only that where it's no more than the seat.)
     fn party_of(&mut self, paid: u64, house: &mut dyn House) {
         let level = self.level_of(paid);
-        if level > 0 || self.cost > 0 {
+        if level > 0 || (self.cost > 0 && paid > 0) {
             self.party = Some(Party { to: paid, since: self.clock, long: COUNTS[level], done: None, level });
             house.sound(Sound { name: ["gather", "big1", "big2", "big3", "big4", "big5"][level], loud: 1.0, pan: 0.0, cents: 0 });
         }

@@ -4,7 +4,7 @@
 //! the rest falls, and then her note goes up by one, the curtains with it: the next win's sung at that note, which is what it's multiplied by, all the way up to the high C.
 //!
 //! The champagne glasses each have a note engraved. When she gets to it the glass breaks, and it and whatever its shards hit is crystal, which goes for anything: so there's mostly another win, and another
-//! note. (Now and then, when nothing's won and a glass still stands there, she sings it its note for the love of it.) Every glass broken lights one of the ten footlights, and those stay lit from one spin to
+//! note. (Now and then, when nothing's won and a glass still stands there, she sings it its note for the love of it.) Every glass broken lights one of the ten lamps, and those stay lit from one spin to
 //! the next; with all ten lit she sings an encore, which always wins.
 //!
 //! Three roses are the Gala: her note doesn't come down any more from one spin to the next, a rose thrown is one more spin, and in the last one the chandelier comes down in crystal. Which aria it is, is theirs
@@ -103,7 +103,7 @@ pub struct Rules {
     pub roses: [u32; 2],
     /// Out of 1,000 spins that won nothing and have a glass standing there: she sings to it.
     pub mood: u32,
-    /// So many footlights.
+    /// So many lamps.
     pub lamps: u32,
     /// An encore begins at this note.
     pub encore: u8,
@@ -168,11 +168,11 @@ pub enum Beat {
     Wins { wins: Vec<Win>, at: Places, note: u8, paid: u64 },
     /// What won has burst, her note's gone up to this, and the curtains by one: what's there now that the rest has fallen.
     Climbs { note: u8, grid: Grid, open: Open },
-    /// Those glasses break at her note, and those are what their shards hit: they're all crystal now. (So many footlights are lit with that: all of them, sometimes.)
+    /// Those glasses break at her note, and those are what their shards hit: they're all crystal now. (So many lamps are lit with that: all of them, sometimes.)
     Breaks { at: Places, hit: Places, grid: Grid, lamps: u32 },
     /// Nothing's won, and there's a glass: she sings it its note.
     Mood { at: u8, note: u8 },
-    /// All the footlights are lit: an encore. So many are lit after it's begun.
+    /// All the lamps are lit: an encore. So many are lit after it's begun.
     Encore { lamps: u32, note: u8 },
     /// Roses enough.
     Roses { at: Places },
@@ -254,7 +254,7 @@ struct Stage<'a> {
     /// How often it's a glass, and a rose.
     glasses: u32,
     roses: u32,
-    /// How many footlights are lit. (At the Gala none of them count.)
+    /// How many lamps are lit. (At the Gala none of them count.)
     lamps: Option<u32>,
 }
 
@@ -916,7 +916,7 @@ mod tests {
             assert_eq!((is.won.min(RULES.most), s.asks > 0), (s.paid, matches!(tape.last(), Some(Beat::Gala { .. }))), "{n}");
             assert!(s.kept < RULES.lamps as u64);
             if play == ENCORE {
-                assert_eq!(s.kept, kept, "what's bought leaves the footlights alone");
+                assert_eq!(s.kept, kept, "what's bought leaves the lamps alone");
             } else {
                 assert_eq!(is.lamps.min(RULES.lamps - 1) as u64, s.kept);
                 kept = s.kept;

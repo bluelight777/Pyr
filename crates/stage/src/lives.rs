@@ -574,8 +574,8 @@ impl Scene for Lives {
                     k.won += w.pays as u64;
                     k.counts(k.paid + k.won, 0.3);
                     if wins.len() <= 3 {
-                        let i = ROWS + LINES[w.line as usize][1] as usize;
-                        k.say(&commas(k.chips(w.pays as u64)), lay.at(i), 0.42, GOLD);
+                        let over: Vec<Pos2> = (0..w.reels as usize).map(|x| lay.at(x * ROWS + LINES[w.line as usize][x] as usize)).collect();
+                        k.tells(w.pays as u64, &over, over[(over.len() - 1) / 2], 0.42, 0.0, lay);
                     }
                     if d.step > 0 {
                         house.sound(Sound { name: "line", loud: 0.5, pan: 0.0, cents: climb(d.step as usize) });

@@ -502,7 +502,8 @@ impl Scene for Fish {
                     let w = &wins[d.step as usize];
                     let n = w.at.count_ones() as f32;
                     let mid = each(w.at).map(|i| lay.at(i).to_vec2()).fold(Vec2::ZERO, |a, b| a + b) / n;
-                    k.say(&commas(k.chips(w.pays as u64)), mid.to_pos2(), 0.50 + 0.07 * (w.reels - 3) as f32, GOLD);
+                    let over: Vec<Pos2> = each(w.at).map(|i| lay.at(i)).collect();
+                    k.tells(w.pays as u64, &over, mid.to_pos2(), 0.50 + 0.07 * (w.reels - 3) as f32, 0.0, lay);
                     k.won += w.pays as u64;
                     k.counts(k.paid + k.won, 0.35);
                     for i in each(w.at) {

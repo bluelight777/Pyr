@@ -80,7 +80,7 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 10] = [
+pub const MACHINES: [Machine; 11] = [
     Machine {
         id: "zeus",
         name: "Don't Anger Zeus",
@@ -201,6 +201,18 @@ pub const MACHINES: [Machine; 10] = [
         tales: &moon::TALES,
         was: Some("cosmic"),
     },
+    Machine {
+        id: "high",
+        name: "High Note",
+        pitch: "Every win takes her a note higher, and the note she's at multiplies the next one.",
+        most: high::RULES.most / 100,
+        wild: 4,
+        plays: &high::PLAYS,
+        bonus: "the Gala",
+        ground: false,
+        tales: &[],
+        was: Some("cabaret"),
+    },
 ];
 
 pub fn machine(n: u8) -> Option<&'static Machine> {
@@ -308,7 +320,7 @@ macro_rules! machines {
         }
     };
 }
-machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon);
+machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon, 10 High high);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {

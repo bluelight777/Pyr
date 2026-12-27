@@ -359,6 +359,36 @@ pub struct Says {
     c: Color32,
 }
 
+/// How long a sum stands over the reels.
+pub const SAID: f64 = 0.95;
+
+/// Whether it's written in the golden digits.
+fn is_sum(text: &str) -> bool {
+    text.chars().all(|c| "0123456789,.x+KM".contains(c))
+}
+
+/// Where to write what some places have won together (`over`: their middles): on one of them, or between two of its reel's, clear of the sums that stand there already (`there`: where, and half as big as
+/// each is), and as near `mid` as that allows. Lines share their places more often than not, and a number on top of a number can't be read.
+pub fn clear_of(there: &[(Pos2, Vec2)], over: &[Pos2], mid: Pos2, half: Vec2, row: f32) -> Pos2 {
+    // (They rise while they stand there, the first of them first: that wants a little more room up and down.)
+    let clear = |at: Pos2| {
+        let all = there.iter().map(|(on, big)| {
+            let (off, room) = ((*on - at).abs(), *big + half);
+            (off.x / room.x.max(1.0)).max(off.y / (room.y + row * 0.10))
+        });
+        all.fold(1.05, f32::min)
+    };
+    let mut best = (f32::NEG_INFINITY, mid);
+    let between = over.iter().flat_map(|c| [(*c, 0.0), (*c - vec2(0.0, row * 0.5), 0.25), (*c + vec2(0.0, row * 0.5), 0.25)]);
+    for (at, less) in std::iter::once((mid, 0.0)).chain(between) {
+        let good = clear(at) * 10.0 - (at - mid).length() / row * 0.5 - less;
+        if good > best.0 {
+            best = (good, at);
+        }
+    }
+    best.1
+}
+
 /// One beat being shown.
 pub struct Doing<B> {
     pub beat: B,
@@ -484,6 +514,19 @@ impl Kit {
         self.says.push(Says { text: text.into(), at, since: self.clock, big, c });
     }
 
+    /// What some places have won together (`over`: their middles) comes up on one of them, as near `mid` as there's room among the sums that stand there already. `hang` is how much is to be
+    /// written under it, in heights of its own. Where it's come up, for that.
+    pub fn tells(&mut self, x100: u64, over: &[Pos2], mid: Pos2, big: f32, hang: f32, lay: &Lay) -> Pos2 {
+        let text = commas(self.chips(x100));
+        let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * lay.side() * 0.5;
+        let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < SAID && is_sum(&s.text)).map(|s| (s.at, half(&s.text, s.big))).collect();
+        let down = vec2(0.0, lay.side() * big * hang * 0.5);
+        let over: Vec<Pos2> = over.iter().map(|c| *c + down).collect();
+        let at = clear_of(&there, &over, mid + down, half(&text, big) * vec2(1.0, 1.0 + hang), lay.cell.y) - down;
+        self.say(&text, at, big, self.look.gold);
+        at
+    }
+
     /// The signs that stand there already make way for what comes now.
     pub fn hush(&mut self) {
         for s in self.says.iter_mut().filter(|s| self.look.signed.contains(&s.text.as_str())) {
@@ -557,10 +600,10 @@ impl Kit {
         }
     }
 
-    /// A round that's come to so much is celebrated, if it's worth it. (What a bonus that was paid for came to is said, whatever it was, and only that where it's no more than its price.)
+    /// A round that's come to so much is celebrated, if it's worth it. (What a bonus that was paid for came to is said, and only that where it's no more than its price. One that came to nothing has shown it already.)
     fn party_of(&mut self, paid: u64, house: &mut dyn House) {
         let level = self.level_of(paid);
-        if level > 0 || self.cost > 0 {
+        if level > 0 || (self.cost > 0 && paid > 0) {
             self.party = Some(Party { to: paid, since: self.clock, long: COUNTS[level], done: None, level });
             house.sound(Sound { name: ["gather", "big1", "big2", "big3", "big4", "big5"][level], loud: 1.0, pan: 0.0, cents: 0 });
         }
@@ -657,7 +700,7 @@ impl Kit {
             let t = (self.clock - s.since) as f32;
             let big = back(over(t, 0.0, 0.22));
             let sign = self.look.signed.iter().position(|x| *x == s.text);
-            let (stay, long) = if sign.is_some() { (0.85, 1.2) } else { (0.55, 0.95) };
+            let (stay, long) = if sign.is_some() { (0.85, 1.2) } else { (0.55, SAID as f32) };
             let a = 1.0 - over(t, stay, long);
             if a <= 0.0 {
                 continue;
@@ -672,7 +715,7 @@ impl Kit {
             }
             let at = s.at - vec2(0.0, lay.side() * (0.25 * out(over(t, 0.0, 0.3)) + 0.5 * over(t, 0.45, long)));
             let high = lay.side() * s.big * big;
-            if s.text.chars().all(|c| "0123456789,.x+KM".contains(c)) {
+            if is_sum(&s.text) {
                 self.number(p, &s.text, at, high, a);
             } else {
                 p.text(at, Align2::CENTER_CENTER, &s.text, house.font(high, true), ink(s.c, a));
@@ -712,7 +755,7 @@ impl Kit {
         }
         let left = q.center().x - (wide + gap + g.size().x) / 2.0;
         let words = pos2(left + wide + gap, q.center().y - g.size().y / 2.0);
-        p.galley(words + vec2(0.0, h * 0.03), g.clone(), Color32::BLACK.gamma_multiply(0.5));
+        p.galley_with_override_text_color(words + vec2(0.0, h * 0.03), g.clone(), Color32::BLACK.gamma_multiply(0.5));
         p.galley(words, g, ink_);
         let t = (self.clock - since) as f32;
         let at = pos2(left + wide / 2.0, q.center().y);
@@ -1148,5 +1191,46 @@ impl<S: Scene> Game for Show<S> {
     fn quip(&self, now: f64) -> &'static str {
         let all = self.scene.quips();
         all[(now / 9.0) as usize % all.len()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyr_poker::casino::show::{frost, lives, moon, ronin};
+
+    /// Lines share their places, and what each has won is written over it: up to four of them on the same page, and never one on top of another.
+    #[test]
+    fn sums_dont_lie_on_each_other() {
+        // (As on the page: how big a place is, how tall the digits, and how wide the longest of them is for its height.)
+        let machines: [(&[[u8; 5]], Vec2, f32, usize); 4] =
+            [(&moon::LINES, vec2(163.0, 165.0), 0.46, 4), (&ronin::LINES, vec2(150.0, 150.0), 0.46, 4), (&frost::LINES, vec2(150.0, 150.0), 0.42, 3), (&lives::LINES, vec2(150.0, 150.0), 0.42, 3)];
+        for (lines, cell, big, most) in machines {
+            for wide in [1.1, 2.0, 2.7] {
+                let half = vec2(wide, 1.0) * big * cell.min_elem() * 0.5;
+                let (mut all, mut bad) = (0, 0);
+                for seed in 0..4_000u64 {
+                    let pick = |n: u64, of: usize| ((hash(seed, n) * of as f32) as usize).min(of - 1);
+                    let many = 2 + pick(9, most - 1);
+                    let mut there: Vec<(Pos2, Vec2)> = Vec::new();
+                    let mut used: Vec<usize> = Vec::new();
+                    while used.len() < many {
+                        let line = (pick(used.len() as u64, lines.len())..).map(|l| l % lines.len()).find(|l| !used.contains(l)).unwrap();
+                        used.push(line);
+                        let reels = 3 + pick(20 + used.len() as u64, 3);
+                        let over: Vec<Pos2> = (0..reels).map(|x| pos2(x as f32 + 0.5, lines[line][x] as f32 + 0.5)).map(|p| (p.to_vec2() * cell).to_pos2()).collect();
+                        let at = clear_of(&there, &over, over[(reels - 1) / 2], half, cell.y);
+                        there.push((at, half));
+                    }
+                    all += 1;
+                    let lies = |a: &(Pos2, Vec2), b: &(Pos2, Vec2)| Rect::from_center_size(a.0, a.1 * 2.0).shrink(1.0).intersects(Rect::from_center_size(b.0, b.1 * 2.0).shrink(1.0));
+                    bad += (0..many).any(|i| (0..i).any(|j| lies(&there[i], &there[j]))) as u32;
+                }
+                assert!(bad * 200 <= all, "{bad} of {all} pages with {wide} wide sums have two that lie on each other");
+            }
+        }
+        // One by itself stands where it's wanted.
+        let over = [pos2(75.0, 75.0), pos2(225.0, 75.0), pos2(375.0, 225.0)];
+        assert_eq!(clear_of(&[], &over, over[1], vec2(60.0, 30.0), 150.0), over[1]);
     }
 }

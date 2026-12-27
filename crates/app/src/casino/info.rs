@@ -35,13 +35,13 @@ pub enum StatsTab {
 }
 
 /// A symbol in a paytable: its picture (a cell of a sheet, or Pyr Sevens' BAR, drawn), its
-/// name, and what three, four and five pay.
+/// name, and what so many of it pay (the fewest first).
 struct PayRow {
     sheet: String,
     cell: Option<usize>,
     drawn: Option<u8>,
     name: String,
-    pays: [String; 3],
+    pays: Vec<String>,
 }
 
 /// A slot, as its Info panel tells it.
@@ -58,13 +58,13 @@ struct About {
     pays_head: String,
     pays: Vec<PayRow>,
     /// How many of one that's for: the most first.
-    counts: [&'static str; 3],
+    counts: &'static [&'static str],
     specials: Vec<(PayRow, String)>,
     challenges: Vec<&'static str>,
     accent: Color32,
 }
 
-const FIVES: [&str; 3] = ["5×", "4×", "3×"];
+const FIVES: &[&str] = &["5×", "4×", "3×"];
 
 /// "99.00%" from hundredths of a percent.
 pub fn percent_bp(bp: u32) -> String {
@@ -107,8 +107,9 @@ struct Own {
     how: Vec<String>,
     pays_head: &'static str,
     /// Its symbols that pay: what each is called, and what so many of them pay, the fewest first (hundredths of the bet).
-    pays: Vec<(&'static str, [u32; 3])>,
-    counts: [&'static str; 3],
+    pays: Vec<(&'static str, Vec<u32>)>,
+    /// How many that's for, the most first.
+    counts: &'static [&'static str],
     /// And those that do something else.
     specials: Vec<(usize, &'static str, String)>,
 }
@@ -128,8 +129,8 @@ fn zeus_own() -> Own {
             format!("Thrones that weren't enough aren't lost: he remembers every one, and once there are {}, the seat's yours. Each bet has a count of its own, and so does each way to spin.", z::RULES.grudge),
         ],
         pays_head: "So many of a kind, anywhere, pay times the bet",
-        pays: (0..z::KINDS).map(|i| (NAMES[i], z::PAYS[i])).collect(),
-        counts: ["12+", "10", "8"],
+        pays: (0..z::KINDS).map(|i| (NAMES[i], z::PAYS[i].to_vec())).collect(),
+        counts: &["12+", "10", "8"],
         specials: vec![
             (z::THRONE as usize, "His throne", format!("Four, five or six anywhere put you in his seat, and pay {}, {} or {} times the bet.", of(z::THRONES_PAY[0]), of(z::THRONES_PAY[1]), of(z::THRONES_PAY[2]))),
             (10, "His lightning", "What a bolt hits becomes a multiplier: blue, purple, red and gold, from small to huge.".into()),
@@ -157,8 +158,8 @@ fn candy_own() -> Own {
             "Now and then, when nothing's won, the miner loses his patience and hits the ground, and then something is. He always does on the last spin down there, if it needs him.".into(),
         ],
         pays_head: "So many of a kind that touch pay times the bet",
-        pays: (0..c::KINDS).map(|i| (NAMES[i], [c::PAYS[i][0], c::PAYS[i][5], c::PAYS[i][10]])).collect(),
-        counts: ["15+", "10", "5"],
+        pays: (0..c::KINDS).map(|i| (NAMES[i], vec![c::PAYS[i][0], c::PAYS[i][5], c::PAYS[i][10]])).collect(),
+        counts: &["15+", "10", "5"],
         specials: vec![
             (c::MACHINE as usize, "The gumball machine", format!("Three anywhere open the mine, and every one more makes its ground hotter. Three down there are {} spins more.", c::RULES.again)),
             (10, "Hot ground", "What it's worth is on the tile, and it multiplies whatever bursts there.".into()),
@@ -182,9 +183,9 @@ fn mole_own() -> Own {
         pays_head: "What's in a chest, in times the bet: the least, the middle and the most",
         pays: (0..m::KINDS).map(|k| {
             let p = m::RULES.prizes[k];
-            (CHESTS[k], [p[0].0, p[p.len() / 2].0, p[p.len() - 1].0])
+            (CHESTS[k], vec![p[0].0, p[p.len() / 2].0, p[p.len() - 1].0])
         }).collect(),
-        counts: ["Most", "Middle", "Least"],
+        counts: &["Most", "Middle", "Least"],
         specials: vec![
             (m::LAMP as usize, "The lamp", "Three anywhere bring the lift, and every one more makes all of it worth more from the start.".into()),
             (m::TNT as usize, "Dynamite", "It goes off once everything's stopped digging, and takes what's beside it too.".into()),
@@ -208,7 +209,7 @@ fn fish_own() -> Own {
             format!("Three parcels and the tide goes out. Fish that land stay where they are, and there are more of them with every spin, till he comes and eats the lot. Every meal down there makes him bigger, up to {} times over, and on the last spin he always comes. How long the tide stays out is up to you: {long} spins of small fry, {breeze} of some of everything, or {big} of tuna and koi. Each is worth the same.", f::TIDE[f::TIDE.len() - 1]),
         ],
         pays_head: "So many reels side by side pay times the bet, for every way",
-        pays: (0..f::KINDS).map(|i| (NAMES[i], f::PAYS[i])).collect(),
+        pays: (0..f::KINDS).map(|i| (NAMES[i], f::PAYS[i].to_vec())).collect(),
         counts: FIVES,
         specials: vec![
             (f::GARY as usize, "Gary", "He goes for anything that pays, and eats every fish there is.".into()),
@@ -232,7 +233,7 @@ fn ronin_own() -> Own {
             format!("Three gates open the dojo. In there whoever wins a reel holds it for {} rounds, and now and then somebody dares him: whoever wins that, his number goes on top, and the reel is his for as long again. Which hall you go into is up to you. {}. {}. {}. Each is worth the same.", r::HOLDS, hall(0, "The bamboo hall"), hall(1, "The lantern hall"), hall(2, "The thunder hall")),
         ],
         pays_head: "So many of a kind on a line, from the left, pay times the bet",
-        pays: (0..r::KINDS).map(|i| (NAMES[i], r::PAYS[i])).collect(),
+        pays: (0..r::KINDS).map(|i| (NAMES[i], r::PAYS[i].to_vec())).collect(),
         counts: FIVES,
         specials: vec![
             (r::FISTS as usize, "The fists", "A duel for the whole reel.".into()),
@@ -254,7 +255,7 @@ fn lives_own() -> Own {
             format!("Three books open the tomb. Something is chosen in there, and wherever it lands on three reels or more it fills them from top to bottom and pays on all ten lines, side by side or not. Nobody counts the spins: she has so many lives, and a spin that pays costs none. How it goes is up to you: {milk} lives and something small, {nap} lives and it could be anything, or {bowl} lives and one of the best. Each is worth the same."),
         ],
         pays_head: "So many of a kind on a line, from the left, pay times the bet",
-        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i])).collect(),
+        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i].to_vec())).collect(),
         counts: FIVES,
         specials: vec![(l::BOOK as usize, "The book", format!("It goes for anything, and three open the tomb. Four pay {} the bet as well, and five {}. Three more in there are {} lives more, and something else is chosen too.", super::times(l::RULES.books[0] as u64), super::times(l::RULES.books[1] as u64), l::RULES.again))],
     }
@@ -272,7 +273,7 @@ fn frost_own() -> Own {
             format!("With one frozen on every reel there's a bridge, and Frostbeard walks over it into the great winter. Nothing thaws there, and they grow up to {}×. What he takes with him is up to you. {}. {}. {}. Each is worth the same. A bridge out there holds: it's {} spins longer then, and every rune's one bigger.", f::BIGGEST[1], night(0, "The mead"), night(1, "The old wolf"), night(2, "The golden ship"), f::RULES.again),
         ],
         pays_head: "So many of a kind on a line, from the left, pay times the bet",
-        pays: (0..f::KINDS).map(|i| (NAMES[i], f::PAYS[i])).collect(),
+        pays: (0..f::KINDS).map(|i| (NAMES[i], f::PAYS[i].to_vec())).collect(),
         counts: FIVES,
         specials: vec![(f::RUNE as usize, "The rune", format!("It goes for anything, one to a reel, and it freezes. Runes alone on a line pay as ships do. In a cold snap ({} the bet) they freeze more often.", super::times(f::PLAYS[1].price)))],
     }
@@ -294,8 +295,8 @@ fn light_own() -> Own {
             format!("With all {} lit the long night begins. Every niche has a number there, by how high its candle burned. A win's worth the highest number under it times over, every number under it doubles, up to {}×, and none of them ever goes down. A spin that wins nothing doubles {} of them anyway. The night's last spin always wins: if nothing pays by itself, day breaks, and all the light falls on is the same, round the highest number there is. What the Lamplighter carries through it is up to you. {}. {}. {}. Each is worth the same.", l::CELLS, l::times(l::HOTTEST), ["none", "one", "two", "three", "four"][l::RULES.flares.min(4) as usize], way(0, "The candelabra"), way(1, "The torch"), way(2, "The match")),
         ],
         pays_head: "So many of a kind that touch pay times the bet",
-        pays: (0..l::KINDS).map(|i| (NAMES[i], [l::PAYS[i][0], l::PAYS[i][4], l::PAYS[i][8]])).collect(),
-        counts: ["13+", "9", "5"],
+        pays: (0..l::KINDS).map(|i| (NAMES[i], vec![l::PAYS[i][0], l::PAYS[i][4], l::PAYS[i][8]])).collect(),
+        counts: &["13+", "9", "5"],
         specials: vec![
             (9, "A small candle", "One time more for whatever pays over it.".into()),
             (10, "A tall candle", "Two times more.".into()),
@@ -322,8 +323,8 @@ fn double_own() -> Own {
             format!("Three cauldrons on the reels are midnight. The jars are small ones there, {} to fill one, and her number never goes back to 1. Three cauldrons in a spin there are {} spins more, and the last spin always ends in a potion, whatever's in the jars. How you begin it is up to you. {}. {}. {}. Each is worth the same. Four cauldrons pay {} times the bet besides, and five of them {}.", l::RULES.jar[2], l::RULES.again, way(0, "Stir it slowly"), way(1, "By the book"), way(2, "All at once"), l::RULES.four[0], l::RULES.four[1]),
         ],
         pays_head: "Each way through so many reels pays times the bet",
-        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i])).collect(),
-        counts: ["5", "4", "3"],
+        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i].to_vec())).collect(),
+        counts: &["5", "4", "3"],
         specials: vec![
             (l::HAT as usize, "The hat", "Goes for any of them. It's never on the first reel.".into()),
             (l::POT as usize, "The cauldron", "Three of them, wherever they are, and it's midnight.".into()),
@@ -348,13 +349,37 @@ fn moon_own() -> Own {
             format!("Three moons are zero gravity: everything lets go, and what floats in stays there with its price on it. You have {} spins, and whenever something floats in it's {} again. A row or a column that's full counts twice, and a full sky doubles all of it. At the end there's always a comet, and it makes one of them worth up to {comet} times as much. How far out you go is up to you: close to home plenty floats by, and at the far edge there's hardly anything, but it can be huge.", l::SPINS, l::SPINS),
         ],
         pays_head: "So many of a kind on a line, from the left, pay times the bet",
-        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i])).collect(),
+        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i].to_vec())).collect(),
         counts: FIVES,
         specials: vec![
             (l::ROCKET as usize, "The golden rocket", "Goes for any of them, and lifts off if it wins. It's never on the first reel. In zero gravity it's worth all the rest together.".into()),
             (l::MOON as usize, "The moon", format!("Three of them are zero gravity. Four pay {} the bet as well, and five {}.", super::times(l::RULES.four[0] as u64 * 100), super::times(l::RULES.four[1] as u64 * 100))),
             (10, "The red rocket", "It goes up by itself when its tank's full, and never with little aboard.".into()),
             (12, "The comet", "It comes at the end of every zero gravity, whatever happened before.".into()),
+        ],
+    }
+}
+
+fn high_own() -> Own {
+    use pyr_poker::casino::show::high as l;
+    const NAMES: [&str; l::KINDS] = ["The tiara", "The violin", "The mask", "The opera glasses", "The fan", "The perfume", "The champagne", "The tickets"];
+    let aria = |a: &l::Aria| format!("{} is {} spins, from {} on (×{}).", a.name, a.spins, l::NOTES[a.note as usize], l::times(a.note));
+    Own {
+        tags: ["Up to 15,625 ways", "Tumbles"],
+        how: vec![
+            "Six reels, each behind a curtain of its own that lets two to five of its places be seen. The same thing on the first three reels or more pays, wherever on them it lies, once for every way through them: two on each of three reels are eight ways. What's won bursts, the rest falls, and more comes in.".into(),
+            format!("Every win is sung a note higher than the last. The first is Do, and pays what it says. The next is Re, and pays twice that, and so on up to the high C, which pays {} times. With every note the curtains go up by a place too, so there are more and more ways to win again.", l::times(l::HIGH_C)),
+            format!("The champagne glasses each have a note engraved. When she gets to it the glass breaks, and it and whatever its shards hit turn to crystal, which goes for anything. Every glass broken lights one of her {} lamps, and those stay lit, from one spin to the next and from one day to the next. With all of them lit she sings an encore, from {} on, and it always wins. Each bet has lamps of its own, and so does each way to spin.", l::RULES.lamps, l::NOTES[l::RULES.encore as usize]),
+            format!("Three roses are the Gala. There her note doesn't come down any more between the spins, all the way up to ×{}, every rose that's thrown is one spin more, and in the last one the chandelier comes down in crystal. Which aria she sings is up to you. {} Each is worth the same.", l::times(l::TOP_C), l::ARIAS.iter().map(aria).collect::<Vec<_>>().join(" ")),
+        ],
+        pays_head: "On so many reels in a row, from the first, for every way: times the bet",
+        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i].to_vec())).collect(),
+        counts: &["6 reels", "5", "4", "3"],
+        specials: vec![
+            (10, "A champagne glass", "Breaks when she gets to its note, and the higher that is, the more its shards hit. Now and then, when a spin wins nothing, she sings to one that's still standing.".into()),
+            (l::CRYSTAL as usize, "Crystal", "Goes for any of them. It's never on the first reel.".into()),
+            (l::ROSE as usize, "The rose", "Three are the Gala, and every one beyond the third makes the aria longer from the start.".into()),
+            (12, "Her lamps", format!("{} of them, kept for you. All lit, they're an encore.", l::RULES.lamps)),
         ],
     }
 }
@@ -372,6 +397,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "light" => light_own(),
         "double" => double_own(),
         "moon" => moon_own(),
+        "high" => high_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };
@@ -387,7 +413,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         key,
         paragraphs,
         pays_head: own.pays_head.into(),
-        pays: own.pays.into_iter().enumerate().map(|(i, (name, pays))| PayRow { pays: pays.map(|p| super::times(p as u64)), ..row(i, name) }).collect(),
+        pays: own.pays.into_iter().enumerate().map(|(i, (name, pays))| PayRow { pays: pays.into_iter().map(|p| super::times(p as u64)).collect(), ..row(i, name) }).collect(),
         counts: own.counts,
         specials: own.specials.into_iter().map(|(cell, name, what)| (row(cell, name), what)).collect(),
         challenges: vec!["casino_first", "big_win", "whale"],
@@ -418,7 +444,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 cell: cell(s),
                 drawn: (s == sv::BAR).then_some(s),
                 name: sv::symbol_name(s).to_string(),
-                pays: [0, 1, 2].map(|k| format!("×{}", sv::PAYS[s as usize][k])),
+                pays: [0, 1, 2].map(|k| format!("×{}", sv::PAYS[s as usize][k])).to_vec(),
             };
             let order = [sv::WILD, sv::SEVEN, sv::DIAMOND, sv::BAR, sv::BELL, sv::GRAPES, sv::PLUM, sv::LEMON, sv::CHERRY];
             Some(About {
@@ -468,7 +494,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 cell: Some(s),
                 drawn: None,
                 name: plain(th.symbols[s]).to_string(),
-                pays: [0, 1, 2].map(|k| times_tt(rr::PAY[s][k] * point)),
+                pays: [0, 1, 2].map(|k| times_tt(rr::PAY[s][k] * point)).to_vec(),
             };
             let blank = |s: usize| PayRow { sheet: sheet.clone(), cell: Some(s), drawn: None, name: plain(th.symbols[s]).to_string(), pays: Default::default() };
             let (game_name, game_what) = rw::GAMES[(machine as usize).min(11)];
@@ -538,7 +564,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 cell: Some(s),
                 drawn: None,
                 name: plain(th.symbols[s]).to_string(),
-                pays: [0, 1, 2].map(|k| times_tt(rr::PAY[s][k] * rr::POINT_TENTHOUSANDTHS)),
+                pays: [0, 1, 2].map(|k| times_tt(rr::PAY[s][k] * rr::POINT_TENTHOUSANDTHS)).to_vec(),
             };
             let blank = |s: usize| PayRow { sheet: sheet.clone(), cell: Some(s), drawn: None, name: plain(th.symbols[s]).to_string(), pays: Default::default() };
             let mut tags = vec![rtp_tag(&key).unwrap_or_default(), "Slots".into(), "243 ways".into(), if wheel { "Prize wheel".into() } else { "Pick-and-dodge".into() }, "Bonus buy".into()];
@@ -622,7 +648,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 cell: Some(CELL[s]),
                 drawn: None,
                 name: NAMES[s].to_string(),
-                pays: [0, 1, 2].map(|k| times_tt(dg::PAY[s][k] * dg::POINT_TENTHOUSANDTHS)),
+                pays: [0, 1, 2].map(|k| times_tt(dg::PAY[s][k] * dg::POINT_TENTHOUSANDTHS)).to_vec(),
             };
             let blank = |s: usize| PayRow { sheet: "dragon-symbols".into(), cell: Some(CELL[s]), drawn: None, name: String::new(), pays: Default::default() };
             let ages: Vec<String> = dg::AGES.iter().map(|(g, name, m)| format!("{name} ×{m} ({g} eggs)")).collect();
@@ -879,8 +905,10 @@ impl PyrApp {
         p.text(hr.left_center(), Align2::LEFT_CENTER, "PAYTABLE", theme::bold_font(14.0), col::GOLD);
         p.text(pos2(hr.left() + 90.0, hr.center().y), Align2::LEFT_CENTER, &ab.pays_head, theme::font(12.5), col::MUTED);
         ui.add_space(6.0);
-        let cols = if w >= 640.0 { 3 } else if w >= 420.0 { 2 } else { 1 };
         let gap = 10.0;
+        let many = ab.counts.len().max(1);
+        let need = 86.0 + 40.0 * many as f32;
+        let cols = if (w - 2.0 * gap) / 3.0 >= need { 3 } else if (w - gap) / 2.0 >= need { 2 } else { 1 };
         let cw = (w - gap * (cols - 1) as f32) / cols as f32;
         for chunk in ab.pays.chunks(cols) {
             let (r, _) = ui.allocate_exact_size(vec2(w, 84.0), Sense::hover());
@@ -894,11 +922,11 @@ impl PyrApp {
                 }
                 let tx = pic.right() + 10.0;
                 p.text(pos2(tx, c.top() + 18.0), Align2::LEFT_CENTER, &pr.name, theme::bold_font(13.5), col::TEXT);
-                let colw = ((c.right() - tx - 8.0) / 3.0).max(40.0);
+                let colw = ((c.right() - tx - 8.0) / many as f32).max(40.0);
                 for (k, n) in ab.counts.iter().enumerate() {
                     let cx = tx + k as f32 * colw;
                     p.text(pos2(cx, c.top() + 42.0), Align2::LEFT_CENTER, *n, theme::font(11.0), col::MUTED);
-                    p.text(pos2(cx, c.top() + 58.0), Align2::LEFT_CENTER, &pr.pays[2 - k], theme::bold_font(13.5), if k == 0 { col::GOLD2 } else { col::TEXT });
+                    p.text(pos2(cx, c.top() + 58.0), Align2::LEFT_CENTER, &pr.pays[many - 1 - k], theme::bold_font(13.5), if k == 0 { col::GOLD2 } else { col::TEXT });
                 }
             }
         }

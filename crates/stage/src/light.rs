@@ -432,7 +432,8 @@ impl LastLight {
             gone |= w.at;
             let won = w.pays as u64 * w.times as u64;
             // (The more times over, the bigger.)
-            k.say(&commas(k.chips(won)), middle(lay, w.at), 0.70 + (w.times as f32).ln() * 0.11, GOLD);
+            let over: Vec<Pos2> = each(w.at).map(|i| lay.at(i)).collect();
+            k.tells(won, &over, middle(lay, w.at), 0.70 + (w.times as f32).ln() * 0.11, 0.0, lay);
             k.won += won;
         }
         for i in each(gone) {
