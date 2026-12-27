@@ -36,6 +36,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "back" => include_bytes!("../assets/moon/back.webp"),
         "back2" => include_bytes!("../assets/moon/back2.webp"),
         "space" => include_bytes!("../assets/moon/space.webp"),
+        "sun" => include_bytes!("../assets/moon/sun.webp"),
         "him" => include_bytes!("../assets/moon/him.webp"),
         _ => return None,
     })
@@ -428,6 +429,8 @@ pub struct Moon {
     words: Option<(String, String, f64, f32)>,
     /// It's being asked how far out: whether it's close to the Sun.
     hot: Option<bool>,
+    /// Whether it's the one close to the Sun, and how much of that's to be seen.
+    sun: (bool, f32),
     /// Nothing weighs anything; and how much of that there is to be seen.
     seated: bool,
     deep: f32,
@@ -495,6 +498,11 @@ impl Moon {
             let on = ((now * 0.62 + i as f64 * 0.41).fract() < 0.16) as u8 as f32;
             glow(day, night, 0.055, RED, 0.25 + 0.75 * on);
             glow(day, night, 0.16, RED, 0.42 * on);
+        }
+        let hot = smooth(self.sun.1, 0.0, 1.0);
+        if hot > 0.0 {
+            let w = lay.frame;
+            quad(&mut m, uv(bit::SOFT), w.center() + vec2(0.0, w.height() * 0.30), w.size() * vec2(1.55, 1.40), 0.0, light(ORANGE, (0.34 + 0.03 * (t * 0.9).sin()) * hot));
         }
         // Dust: down here it hardly moves, and up there it's off in every direction.
         for i in 0..(30 + (50.0 * d) as u64) {
@@ -632,6 +640,44 @@ impl Moon {
                 pic(p, t.id(), uv, q.center(), q.size(), 0.0, c);
             }
         }
+    }
+
+    /// Close to the Sun: it comes up over the window's lower edge, and what it throws off goes by.
+    fn sunrise(&self, k: &Kit, p: &Painter, r: Rect, now: f64, a: f32) {
+        let u = self.sun.1;
+        let (Some(fx), Some(s)) = (k.art.here("fx", How::AsItIs), k.art.here("sun", How::AsItIs)) else { return };
+        if u <= 0.0 {
+            return;
+        }
+        let (t, full) = (now as f32, a * over(u, 0.0, 0.55));
+        let rises = 1.0 - out(over(u, 0.0, 0.80));
+        // (Its upper edge is only there once it's come to rest: till then it goes over into the space there was.)
+        let q = r.translate(vec2(0.0, rises * 0.24 * r.height()));
+        let part = cover(vec2(16.0, 9.0), r, (0.5, 1.0));
+        let cut = 0.34;
+        let (y, v) = (q.top() + cut * q.height(), part.top() + cut * part.height());
+        let (above, below) = (ink(Color32::WHITE, full * over(u, 0.80, 1.0)), ink(Color32::WHITE, full));
+        pic4(p, s.id(), Rect::from_min_max(part.min, pos2(part.right(), v)), Rect::from_min_max(q.min, pos2(q.right(), y)), [above, above, below, below]);
+        pic(p, s.id(), Rect::from_min_max(pos2(part.left(), v), part.max), pos2(q.center().x, (y + q.bottom()) / 2.0), vec2(q.width(), q.bottom() - y), 0.0, below);
+        let at = |x: f32, y: f32| q.min + q.size() * vec2(x, y);
+        let mut m = Mesh::with_texture(fx.id());
+        // It's never still: its light comes and goes, here and there along its edge.
+        quad(&mut m, uv(bit::SOFT), at(0.5, 0.90), q.size() * vec2(1.35, 0.62), 0.0, light(ORANGE, (0.20 + 0.05 * (t * 0.9).sin()) * full));
+        for i in 0..7u64 {
+            let x = 0.06 + 0.88 * hash(i, 31);
+            let far = (x - 0.5) * 2.0;
+            let on = (0.5 + 0.5 * (t * (0.5 + 0.5 * hash(i, 32)) + i as f32 * 1.9).sin()).powi(2);
+            quad(&mut m, uv(bit::SOFT), at(x, 0.80 + 0.17 * far * far), q.height() * vec2(0.42, 0.20) * (0.8 + 0.4 * on), 0.30 * far, light(mix(ORANGE, GOLD, hash(i, 33)), 0.42 * on * full));
+        }
+        // Embers, up and away.
+        for i in 0..46u64 {
+            let near = 0.35 + 0.65 * hash(i, 41);
+            let w = (now * (0.05 + 0.10 * near as f64) + hash(i, 42) as f64).fract() as f32;
+            let x = hash(i, 43) + 0.05 * (t * (0.5 + hash(i, 44)) + i as f32).sin() * w + 0.10 * (hash(i, 45) - 0.5) * w;
+            let big = q.height() * (0.008 + 0.018 * near);
+            quad(&mut m, uv(bit::SPARK), at(x, 0.90 - 0.86 * w), Vec2::splat(big), t * 0.4 + i as f32, light(if i % 3 == 0 { GOLD } else { ORANGE }, (w * PI).sin().max(0.0).sqrt() * (0.45 + 0.55 * near) * full));
+        }
+        p.add(Shape::mesh(m));
     }
 
     /// A rocket: its middle, how big its picture is, which way it goes, how long its fire is, and how much of it there is.
@@ -887,6 +933,7 @@ impl Moon {
     /// Nothing weighs anything: what's floated in, each in its place, with its price under it.
     fn afloat(&self, k: &Kit, p: &Painter, ground: Rect, lay: &Lay, now: f64, a: f32) {
         self.space(k, p, ground, (now * 0.0030) as f32 + 0.37, a);
+        self.sunrise(k, p, ground, now, a);
         let (Some(f), Some(fx), Some(syms), Some(sky)) = (&self.floats, k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs), k.art.here("sky", How::AsItIs)) else { return };
         let (clock, side, t, r) = (k.clock, lay.side(), now as f32, lay.reels);
         let there = f.there();
@@ -920,6 +967,11 @@ impl Moon {
         }
         for i in 0..CELLS {
             let at = lay.at(i);
+            // (Dark behind them where the Sun is, or what's in them couldn't be read.)
+            let shade = [0.0, 0.30, 0.85][i % ROWS] * self.sun.1 * a * if there >> i & 1 == 1 { over((clock - f.came[i]) as f32, 0.0, DRIFTS) } else { 0.0 };
+            if shade > 0.0 {
+                quad(&mut m, uv(bit::SOFT), at, Vec2::splat(side * 1.45), 0.0, ink(NIGHT, shade));
+            }
             let lit = shines * (1.0 - over((beam - at.x).abs(), 0.0, lay.cell.x * 0.75));
             quad(&mut m, uv(bit::HOOP), at, Vec2::splat(side * 0.97), 0.0, light(CYAN, (0.17 + 0.55 * lit) * a));
             quad(&mut m, uv(bit::SOFT), at, Vec2::splat(side * 1.2), 0.0, light(CYAN, (0.05 + 0.22 * lit) * a));
@@ -1003,6 +1055,16 @@ impl Moon {
         pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, Color32::WHITE);
         // Its lamps go round; faster while something's up, and all of them at a win.
         let mut m = Mesh::with_texture(fx.id());
+        // (And the Sun shines on it from in there: most of all below.)
+        let hot = smooth(self.sun.1, 0.0, 1.0);
+        if hot > 0.0 {
+            let (r, k_) = (lay.reels, lay.k);
+            let a = (0.50 + 0.05 * (t * 0.9).sin()) * hot;
+            quad(&mut m, uv(bit::BAND), pos2(r.center().x, r.bottom() + 20.0 * k_), vec2(r.width() * 1.10, 96.0 * k_), 0.0, light(ORANGE, a));
+            for x in [r.left() - 20.0 * k_, r.right() + 20.0 * k_] {
+                quad(&mut m, uv(bit::SOFT), pos2(x, r.bottom() - r.height() * 0.12), vec2(120.0 * k_, r.height() * 0.80), 0.0, light(ORANGE, a * 0.9));
+            }
+        }
         let busy = if self.up || self.seated { 7.0 } else { 2.6 };
         let wins = !self.lines.is_empty();
         let mut lamp = |n: usize, x: f32, y: f32, c: Color32| {
@@ -1192,8 +1254,8 @@ impl Moon {
                 (_, _, 1) => ("Last spin".to_string(), ORANGE),
                 (_, _, n) => (format!("{n} spins left"), CYAN),
             }
-        } else if self.hot.is_some() {
-            ("Zero gravity".to_string(), GOLD)
+        } else if let Some(hot) = self.hot {
+            (if hot { "Close to the Sun" } else { "Zero gravity" }.to_string(), GOLD)
         } else if self.voyage.as_ref().is_some_and(|v| !v.over && v.crafts.iter().any(|c| c.red)) {
             ("The red one's off!".to_string(), RED)
         } else {
@@ -1237,7 +1299,12 @@ impl Moon {
         let foot = pos2(r.left() + r.width() * 0.50, lay.area.bottom() - r.height() * 0.022);
         pic(p, fx.id(), uv(bit::SOFT), r.center() + vec2(0.0, r.height() * 0.05), r.size() * vec2(1.35, 1.05), 0.0, light(mix(CYAN, VIOLET, d), 0.16 + 0.03 * (t * 1.3).sin() + 0.12 * d));
         pic(p, fx.id(), uv(bit::SOFT), foot, vec2(r.width() * 0.80, r.width() * 0.14), 0.0, ink(Color32::BLACK, 0.60 - 0.30 * d));
-        if k.actor.draws(p, r, now, Color32::WHITE) {
+        // (Close to the Sun it's on her as well.)
+        let hot = smooth(self.sun.1, 0.0, 1.0);
+        if hot > 0.0 {
+            pic(p, fx.id(), uv(bit::SOFT), r.center() + vec2(-r.width() * 0.10, r.height() * 0.14), r.size() * vec2(1.30, 0.95), 0.0, light(ORANGE, 0.30 * hot));
+        }
+        if k.actor.draws(p, r, now, mix(Color32::WHITE, Color32::from_rgb(255, 224, 188), hot)) {
             return;
         }
         // (No film here: she stands still, but for her breath.)
@@ -1293,7 +1360,7 @@ impl Scene for Moon {
         film: "him",
         pieces: include_str!("../assets/moon/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
-        acts: &[Act(&[("hops", 42), ("cheers", 47)]), Act(&[("points", 38), ("cheers", 47)]), Act(&[("waves", 60), ("cheers", 47)])],
+        acts: &[Act(&[("hops", 35), ("cheers", 47)]), Act(&[("points", 38), ("cheers", 47)]), Act(&[("waves", 60), ("cheers", 47)])],
     };
 
     fn new() -> Moon {
@@ -1313,6 +1380,7 @@ impl Scene for Moon {
             pad: -9.0,
             words: None,
             hot: None,
+            sun: (false, 0.0),
             seated: false,
             deep: 0.0,
             floats: None,
@@ -1348,6 +1416,9 @@ impl Scene for Moon {
         // (It comes up slowly, over what's sharp already: it needn't be as big.)
         if near {
             a.pic(ctx, "back2", How::AsItIs, back.min(2_560));
+        }
+        if self.sun.0 {
+            a.pic(ctx, "sun", How::AsItIs, ((lay.reels.height() * 1.85 * dots) as u32).min(2_560));
         }
         if k.actor.filmless() {
             a.pic(ctx, "him", How::AsItIs, ((area.height() * 0.6 * dots) as u32).min(720));
@@ -1506,13 +1577,13 @@ impl Scene for Moon {
                 f32::INFINITY
             }
             Beat::Floats { hot, .. } => {
-                self.hot = Some(*hot);
+                (self.hot, self.sun.0) = (Some(*hot), *hot);
                 house.sound(Sound { name: "floats", loud: 1.0, pan: 0.0, cents: 0 });
                 f32::INFINITY
             }
-            Beat::Sky { sky, .. } => {
+            Beat::Sky { sky, hot, .. } => {
                 k.cards_down();
-                self.hot = None;
+                (self.hot, self.sun.0) = (None, *hot);
                 self.seated = true;
                 // Everything lets go. What stays are the moons.
                 for (i, c) in self.reels.cells.iter_mut().enumerate() {
@@ -1968,6 +2039,8 @@ impl Scene for Moon {
         let goes = |v: f32, on: bool, long: f32| if on { (v + by / long).min(1.0) } else { (v - by / long).max(0.0) };
         self.away = goes(self.away, self.up, 0.80);
         self.deep = goes(self.deep, self.seated, 1.40);
+        // (It comes up as we get there; and goes with all the rest.)
+        self.sun.1 = if self.seated { goes(self.sun.1, self.sun.0, 2.60) } else { self.sun.1.min(self.deep) };
         if self.away == 0.0 && self.voyage.as_ref().is_some_and(|v| v.over) {
             // (There's another red one, for the next time.)
             if self.voyage.take().is_some_and(|v| v.crafts.iter().any(|c| c.red)) {

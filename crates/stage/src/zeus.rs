@@ -228,7 +228,7 @@ static CAST: Cast = Cast {
         Mood { stands: "stands2", into: &[Some("2to1"), None, Some("2to3")], sways: 0.0 },
         Mood { stands: "stands3", into: &[Some("3to1"), None, None], sways: 0.0 },
     ],
-    acts: &[Act(&[("throws1", 23), ("throws2", 41), ("throws3", 37)])],
+    acts: &[Act(&[("throws1", 23), ("throws2", 41), ("throws3", 36)])],
 };
 const THROWS: usize = 0;
 
