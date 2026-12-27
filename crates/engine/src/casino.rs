@@ -61,11 +61,11 @@ pub struct CasinoLive {
     pub cheered_seq: u64,
     /// My own Congrats! and drinks the house passed on: by the win's cheer, (congrats, drink).
     pub cheers_sent: BTreeMap<u64, (bool, bool)>,
-    /// The new slots (0.18): my rounds that wait for me to say how they go on, by machine, and how many times the house has said so; and what each machine keeps for me, by
-    /// (machine, bet).
+    /// The new slots (0.18): my rounds that wait for me to say how they go on, by machine, and how many times the house has said so; and what each machine keeps for me,
+    /// by whose it is.
     pub shows: BTreeMap<u8, show::Open>,
     pub show_seq: u64,
-    pub kept: BTreeMap<(u8, u64), u64>,
+    pub kept: BTreeMap<show::KeptAt, u64>,
 }
 
 impl CasinoLive {
@@ -103,7 +103,7 @@ impl CasinoLive {
                 self.playing = view.playing.into_iter().collect();
                 self.here = view.here.into_iter().collect();
                 self.shows = view.shows.into_iter().map(|o| (o.bet.machine, o)).collect();
-                self.kept = view.kept.into_iter().map(|(m, b, n)| ((m, b), n)).collect();
+                self.kept = view.kept.into_iter().map(|(m, b, w, n)| ((m, b, w), n)).collect();
                 self.busy = false;
             }
             CasinoRes::Round { round } => {
@@ -125,7 +125,7 @@ impl CasinoLive {
                             self.problems.push(format!("Round {}: the house told a part of it otherwise than it came out", round.nonce));
                         }
                     }
-                    if o.keeps > 0 { self.kept.insert((o.bet.machine, o.bet.bet), o.keeps) } else { self.kept.remove(&(o.bet.machine, o.bet.bet)) };
+                    if o.keeps > 0 { self.kept.insert(o.bet.keeps_at(), o.keeps) } else { self.kept.remove(&o.bet.keeps_at()) };
                 }
                 self.chips = round.chips;
                 self.jackpot = round.jackpot;

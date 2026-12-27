@@ -12,7 +12,7 @@
 //!        on Frostbeard  freezes:<n> | four (four frozen) | melts | bridge;
 //!        on Last Light  lit (one more) | out (the little flame) | under:<n> (a win, more than so many times over) | wildfire | all (all lit)
 //!   buy[:<which>]    the bonus, paid for
-//!   way:<0-2>[:less | :more]      how it goes on, once it's asked (and that it comes to less than was paid, or more)
+//!   way:<0-2>[:less | :more | :dawn]   how it goes on, once it's asked (and that it comes to less than was paid, or more; on Last Light, that day breaks on its last spin)
 //!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
 //!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>
 //!   candles:<n> (Last Light: so many are lit already)   glass | dark (its spins are under storm glass from here on, or not)
@@ -597,7 +597,8 @@ fn main() {
                         for n in 0..100_000u64 {
                             let mut d = Quick(numbers.wrapping_add(n.wrapping_mul(0x9e37_79b9_7f4a_7c15)));
                             (beats, paid) = goes_on(&on, way, with, kept, game.paid(), &mut d);
-                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, _ => true } {
+                            let dawns = || matches!(&beats, Beats::Light(b) if b.iter().any(|b| matches!(b, light::Beat::Dawn { .. })));
+                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, "dawn" => paid > price && dawns(), _ => true } {
                                 break;
                             }
                         }

@@ -3,7 +3,7 @@
 //! Six shafts side by side, and over each a hatch. With every spin tools fall through them: each strikes the block that's on top as often as it's good for, and goes on with what's under it. Ore pays
 //! what's in it. Under every four blocks there's a chest, and it's seen from the first blow on: wood, iron, gold or diamond. Open, it pays, and the shaft goes on down to the next.
 //!
-//! The ground stays as it's been left, from one spin to the next and from one day to the next (each bet has its own): a diamond chest that's two blocks away is still two blocks away tomorrow. So
+//! The ground stays as it's been left, from one spin to the next and from one day to the next (each bet has its own, and each way to spin): a diamond chest that's two blocks away is still two blocks away tomorrow. So
 //! there's no spin that does nothing, and nothing's told that isn't so.
 //!
 //! Three lamps are the lift. In the deep it's all ore and better tools, and it goes on for as long as chests are opened: three spins, and three again with every chest. Each makes all that's

@@ -1,7 +1,7 @@
 //! Last Light, as it's seen: a wall of niches in a dark hall with a candle in each, and the Lamplighter, who lights one for every spin that comes to nothing.
 //!
 //! What it has in common with the other machines is in `kit.rs`; what's here is its own: the candles and what they light up, how a win gathers the light under it before it pays, the storm glass, the little
-//! flame that gets out of its lantern, wildfire, and the long night with its numbers.
+//! flame that gets out of its lantern, wildfire, the long night with its numbers, and the day that breaks at the end of it.
 
 use std::collections::VecDeque;
 
@@ -14,7 +14,7 @@ use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -34,6 +34,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "back" => include_bytes!("../assets/light/back.webp"),
         "back2" => include_bytes!("../assets/light/back2.webp"),
         "back3" => include_bytes!("../assets/light/back3.webp"),
+        "back4" => include_bytes!("../assets/light/back4.webp"),
         "him" => include_bytes!("../assets/light/him.webp"),
         _ => return None,
     })
@@ -52,6 +53,8 @@ const EMBER: Color32 = Color32::from_rgb(255, 98, 44);
 const MOON: Color32 = Color32::from_rgb(142, 184, 255);
 const VIOLET: Color32 = Color32::from_rgb(190, 112, 255);
 const WAX: Color32 = Color32::from_rgb(255, 240, 216);
+const SUN: Color32 = Color32::from_rgb(255, 226, 170);
+const DAY: Color32 = Color32::from_rgb(255, 196, 124);
 const NIGHT: Color32 = Color32::from_rgb(13, 14, 26);
 
 /// The two lights of each thing: what it breaks into.
@@ -136,6 +139,11 @@ const LEAVES: f32 = 0.26;
 const FLIES: f32 = 0.25;
 const APART: f32 = 0.075;
 
+/// As day breaks: how long nobody breathes, when the first of what the light falls on turns, and how far apart they are.
+const HUSH: f32 = 0.34;
+const TURNS: f32 = 0.92;
+const NEXT: f32 = 0.090;
+
 /// What a win comes to, as it's counted over it.
 #[derive(Clone, Copy)]
 struct Tally {
@@ -206,6 +214,10 @@ pub struct LastLight {
     /// The moon's eyes are open till then; and how far.
     awake: f64,
     eyes: f32,
+    /// Day's broken; how much of it there is, as it's seen; and where its first light fell, and when.
+    day: bool,
+    morning: f32,
+    ray: Option<(Places, f64)>,
 }
 
 /// The middle of these.
@@ -452,13 +464,16 @@ impl LastLight {
         let part = cover(vec2(16.0, 9.0), r, (0.5, 0.5));
         pic(p, back.id(), part, r.center(), r.size(), 0.0, Color32::WHITE);
         let waves = 1.0 + 0.03 * (now as f32 * 2.3).sin() + 0.02 * (now as f32 * 5.9).sin();
-        for (name, a) in [("back2", self.bright * waves), ("back3", self.deep)] {
+        for (name, a) in [("back2", self.bright * waves), ("back3", self.deep), ("back4", smooth(self.morning, 0.0, 1.0))] {
             if let Some(t) = k.art.here(name, How::AsItIs).filter(|_| a > 0.004) {
                 pic(p, t.id(), part, r.center(), r.size(), 0.0, ink(Color32::WHITE, a));
             }
         }
+        if self.morning > 0.01 {
+            self.daylight(k, p, lay, (r, part), fx.id(), now);
+        }
         // What comes off the wall of candles.
-        let c = mix(FLAME, EMBER, 0.7 * self.deep);
+        let c = mix(mix(FLAME, EMBER, 0.7 * self.deep), SUN, 0.8 * self.morning);
         pic(p, fx.id(), uv(bit::SOFT), lay.reels.center(), lay.reels.size() * vec2(2.3, 1.7), 0.0, light(c, (0.05 + 0.20 * self.bright + 0.10 * self.deep) * waves));
         // Dust in the dark, and sparks going up as it's lit.
         let warm = self.bright.max(self.deep);
@@ -472,6 +487,49 @@ impl LastLight {
             quad(&mut m, uv(bit::SPARK), pos2(x, y), Vec2::splat(area.height() * (0.006 + 0.012 * hash(i, 4))), 0.0, light(mix(MOON, if i % 3 == 0 { EMBER } else { GOLD }, warm * 1.4), a));
         }
         p.add(Shape::mesh(m));
+    }
+
+    /// The day: the sun stands in the great window, and the wall stands before it: it comes round that on all sides, and in at the windows over the stairs. (`hall`: where its picture is,
+    /// and which part of that.)
+    fn daylight(&self, k: &Kit, p: &Painter, lay: &Lay, (hall, part): (Rect, Rect), fx: egui::TextureId, now: f64) {
+        let m = smooth(self.morning, 0.0, 1.0);
+        if let Some(t) = k.art.here("back4", How::AsItIs) {
+            pic(p, t.id(), part, hall.center(), hall.size(), 0.0, light(SUN, 0.30 * m));
+        }
+        let (sun, high) = (lay.frame.center() - vec2(0.0, lay.frame.height() * 0.08), lay.frame.height());
+        pic(p, fx, uv(bit::SOFT), sun, vec2(lay.frame.width() * 2.1, high * 1.9), 0.0, light(DAY, 0.62 * m));
+        for (turn, size, a) in [(0.020, 3.1, 0.30), (-0.013, 2.5, 0.22)] {
+            pic(p, fx, uv(bit::RAYS), sun, Vec2::splat(high * size), (now * turn) as f32, light(SUN, a * m));
+        }
+        // (Where they come in and where they fall, in the hall's picture; how wide at both ends; how bright.)
+        let at = |(x, y): (f32, f32)| hall.min + vec2((x - part.min.x) / part.width(), (y - part.min.y) / part.height()) * hall.size();
+        const BEAMS: [((f32, f32), (f32, f32), f32, f32, f32); 6] = [
+            ((0.918, 0.27), (0.760, 1.04), 0.026, 0.120, 0.40),
+            ((0.930, 0.24), (0.860, 1.04), 0.020, 0.080, 0.30),
+            ((0.780, -0.03), (0.665, 1.02), 0.030, 0.085, 0.24),
+            ((0.082, 0.27), (0.240, 1.04), 0.026, 0.120, 0.40),
+            ((0.070, 0.24), (0.140, 1.04), 0.020, 0.080, 0.30),
+            ((0.220, -0.03), (0.335, 1.02), 0.030, 0.085, 0.24),
+        ];
+        const N: usize = 8;
+        let mut beams = Mesh::with_texture(fx);
+        let (white, wide) = (uv(bit::DOT).center(), hall.width() / part.width());
+        for (i, (from, to, narrow, broad, a)) in BEAMS.into_iter().enumerate() {
+            let (from, to, first) = (at(from), at(to), beams.vertices.len() as u32);
+            let breath = 0.84 + 0.16 * (now as f32 * 0.6 + i as f32 * 1.7).sin();
+            for j in 0..=N {
+                let x = j as f32 / N as f32;
+                let soft = (x * std::f32::consts::PI).sin().powf(1.3) * a * breath * m;
+                for (end, w, a) in [(from, narrow, soft), (to, broad, 0.22 * soft)] {
+                    beams.vertices.push(Vertex { pos: end + vec2((x - 0.5) * w * wide, 0.0), uv: white, color: light(SUN, a) });
+                }
+            }
+            for j in 0..N as u32 {
+                let v = first + j * 2;
+                beams.indices.extend_from_slice(&[v, v + 1, v + 3, v, v + 3, v + 2]);
+            }
+        }
+        p.add(Shape::mesh(beams));
     }
 
     /// The wall: its niches, what lies in them, and their candles.
@@ -546,6 +604,13 @@ impl LastLight {
                 quad(&mut under, uv(bit::SOFT), lay.at(i), Vec2::splat(side * 1.7), 0.0, light(GLOWS[sym][1], 0.75 * over(t, 0.0, 0.12)));
             } else if wins {
                 dim *= 0.42;
+            } else if let Some(since) = c.struck {
+                // It was something else a moment ago.
+                let t = (clock - since) as f32;
+                grown = 1.0 + 0.16 * (1.0 - back(over(t, 0.0, 0.30)));
+                bright = 0.95 * (1.0 - over(t, 0.0, 0.34));
+                dim = 1.0;
+                quad(&mut under, uv(bit::SOFT), lay.at(i), Vec2::splat(side * 1.6), 0.0, light(SUN, 0.42 + 0.40 * (1.0 - over(t, 0.0, 0.4))));
             }
             // (It gives as it lands, from its foot up too.)
             let (at, big) = lies(lay, i, sym, grown);
@@ -575,6 +640,7 @@ impl LastLight {
         }
         self.rims(&clip, lay, clock, fx.id());
         self.candles(k, &clip, lay, now, wins, [syms.id(), fx.id(), bits.id()]);
+        self.sunlight(k, &clip, lay, fx.id(), now);
 
         // What each niche is worth in the night, in its corner.
         for i in (0..CELLS).filter(|i| self.heat[*i] > 0) {
@@ -618,6 +684,55 @@ impl LastLight {
             p.add(Shape::mesh(glow));
             p.extend(line);
         }
+    }
+
+    /// The first light of the day, down the wall from the moon's place to where it falls, with dust in it.
+    fn sunlight(&self, k: &Kit, p: &Painter, lay: &Lay, fx: egui::TextureId, now: f64) {
+        let Some((at, since)) = self.ray else { return };
+        let t = (k.clock - since) as f32;
+        let a = over(t, 0.0, 0.16) * (1.0 - smooth(t, 1.5, 2.9));
+        if a <= 0.0 {
+            return;
+        }
+        let on = each(at).map(|i| Rect::from_center_size(lay.at(i), lay.cell)).reduce(|a, b| a.union(b)).unwrap_or(lay.reels);
+        let (from, side) = (pos2(lay.frame.left() + MOON_AT.x * lay.k, lay.reels.top() - lay.side() * 0.35), lay.side());
+        // (It comes down in no time, and it's soft at both its sides.)
+        let down = out(over(t, 0.0, 0.22));
+        const N: usize = 14;
+        let mut m = Mesh::with_texture(fx);
+        let white = uv(bit::DOT).center();
+        for j in 0..=N {
+            let x = j as f32 / N as f32;
+            let soft = (x * std::f32::consts::PI).sin().powf(0.75) * (0.82 + 0.18 * (now as f32 * 1.1 + x * 11.0).sin());
+            let top = from + vec2((x - 0.5) * side * 0.9, 0.0);
+            let foot = top + (pos2(on.left() - side * 0.10 + (on.width() + side * 0.20) * x, on.bottom() + side * 0.05) - top) * down;
+            for (pos, a) in [(top, 0.62 * a * soft), (foot, 0.30 * a * soft)] {
+                m.vertices.push(Vertex { pos, uv: white, color: light(SUN, a) });
+            }
+        }
+        for j in 0..N as u32 {
+            m.indices.extend_from_slice(&[j * 2, j * 2 + 1, j * 2 + 3, j * 2, j * 2 + 3, j * 2 + 2]);
+        }
+        p.add(Shape::mesh(m));
+        // Dust, turning over in it.
+        let mut m = Mesh::with_texture(fx);
+        for i in 0..26u64 {
+            let (u, v) = ((hash(i, 81) as f64 + now * (0.03 + 0.05 * hash(i, 82) as f64)).fract() as f32, hash(i, 83));
+            let top = from + vec2((v - 0.5) * side * 0.9, 0.0);
+            let foot = pos2(on.left() + on.width() * v, on.bottom());
+            let at = top + (foot - top) * u * down + vec2(side * 0.06 * (now as f32 * 1.3 + i as f32).sin(), 0.0);
+            let glint = 0.4 + 0.6 * (now as f32 * 2.6 + i as f32 * 1.9).sin().abs();
+            quad(&mut m, uv(bit::SPARK), at, Vec2::splat(side * (0.05 + 0.07 * hash(i, 84))), 0.0, light(WAX, a * glint));
+        }
+        p.add(Shape::mesh(m));
+    }
+
+    /// Those places, from the one that's worth the most on out.
+    fn from_the_top(&self, lay: &Lay, at: Places) -> Vec<usize> {
+        let mut all: Vec<usize> = each(at).collect();
+        let Some(top) = all.iter().copied().rev().max_by_key(|i| self.heat[*i]) else { return all };
+        all.sort_by_key(|i| (lay.at(*i) - lay.at(top)).length_sq() as u32);
+        all
     }
 
     /// The candles, before what lies there; with storm glass over those that burn.
@@ -708,10 +823,17 @@ impl LastLight {
     fn frame(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(f), Some(syms), Some(bits)) = (k.art.here("fx", How::AsItIs), k.art.here("frame", How::AsItIs), k.art.here("symbols", How::AsItIs), k.art.here("bits", How::AsItIs)) else { return };
         let r = Rect::from_min_size(lay.frame.min, vec2(lay.frame.width(), FRAME * lay.k));
-        let by = mix(mix(Color32::from_rgb(158, 168, 200), Color32::WHITE, self.bright), Color32::from_rgb(255, 216, 204), self.deep);
+        let by = mix(mix(mix(Color32::from_rgb(158, 168, 200), Color32::WHITE, self.bright), Color32::from_rgb(255, 216, 204), self.deep), Color32::from_rgb(255, 246, 228), self.morning);
         pic(p, f.id(), WHOLE, r.center(), r.size(), 0.0, by);
         let at = lay.frame.min + MOON_AT * lay.k;
         let big = MOON_R * 2.0 * lay.k;
+        if self.morning > 0.01 {
+            // It's the sun now.
+            let m = self.morning;
+            pic(p, fx.id(), uv(bit::RAYS), at, Vec2::splat(big * 8.5 * out(m)), now as f32 * 0.12, light(SUN, 0.55 * m));
+            pic(p, fx.id(), uv(bit::RAYS), at, Vec2::splat(big * 6.0 * out(m)), now as f32 * -0.17, light(GOLD, 0.40 * m));
+            pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(big * 5.0), 0.0, light(SUN, 0.80 * m));
+        }
         if self.eyes > 0.01 {
             let e = self.eyes;
             pic(p, fx.id(), uv(bit::RAYS), at, Vec2::splat(big * 5.0 * e), now as f32 * 0.25, light(GOLD, 0.35 * e));
@@ -746,7 +868,7 @@ impl LastLight {
         let foot = pos2(r.left() + r.width() * 0.555, r.bottom() - r.height() * 0.025);
         pic(p, fx.id(), uv(bit::SOFT), pos2(r.left() + r.width() * 0.24, r.top() + r.height() * 0.33), Vec2::splat(r.width() * 1.25), 0.0, light(mix(FLAME, GOLD, 0.4), 0.26 * flicker(50, now)));
         pic(p, fx.id(), uv(bit::SOFT), foot, vec2(r.width() * 0.80, r.width() * 0.14), 0.0, ink(Color32::BLACK, 0.75));
-        let by = mix(Color32::from_rgb(214, 218, 236), Color32::WHITE, self.bright.max(self.deep));
+        let by = mix(mix(Color32::from_rgb(214, 218, 236), Color32::WHITE, self.bright.max(self.deep)), Color32::from_rgb(255, 244, 226), self.morning);
         if k.actor.draws(p, r, now, by) {
             return;
         }
@@ -801,7 +923,7 @@ impl Scene for LastLight {
         numbers: include_str!("../assets/zeus/numbers.json"),
         titles: include_str!("../assets/light/titles.json"),
         signs: include_str!("../assets/light/signs.json"),
-        signed: &["WILDFIRE!", "LAST SPIN", "THE LONG NIGHT", "ALL LIT!", "+3 SPINS"],
+        signed: &["WILDFIRE!", "LAST SPIN", "THE LONG NIGHT", "ALL LIT!", "+3 SPINS", "DAWN!"],
         gold: GOLD,
         night: NIGHT,
         lights: [GOLD, FLAME, EMBER, VIOLET, Color32::from_rgb(255, 232, 160)],
@@ -847,6 +969,9 @@ impl Scene for LastLight {
             ducked: -10.0,
             awake: -10.0,
             eyes: 0.0,
+            day: false,
+            morning: 0.0,
+            ray: None,
         }
     }
 
@@ -881,6 +1006,9 @@ impl Scene for LastLight {
         if self.asked.is_some() || self.night.is_some() || self.deep > 0.0 {
             a.pic(ctx, "back3", How::AsItIs, sky.min(1_920));
         }
+        if self.night.is_some() || self.morning > 0.0 {
+            a.pic(ctx, "back4", How::AsItIs, sky.min(1_920));
+        }
         if k.actor.filmless() {
             a.pic(ctx, "him", How::AsItIs, ((area.height() * 0.6 * dots) as u32).min(736));
         }
@@ -891,7 +1019,7 @@ impl Scene for LastLight {
         if self.night.take().is_some() {
             house.music(Some("hall"));
         }
-        self.asked = None;
+        (self.asked, self.day, self.ray) = (None, false, None);
         (self.heat, self.told, self.notes) = ([0; CELLS], false, 0);
         (self.tallies, self.gathers) = (Vec::new(), Vec::new());
         self.remembers(k);
@@ -939,6 +1067,11 @@ impl Scene for LastLight {
             }
             Beat::Fall { grid } => self.board.falls(grid, since),
             Beat::Over { paid } => {
+                // (Day breaks after the last of the night's spins, whatever it's come to.)
+                if self.night.is_some_and(|(n, of)| n == of) && !matches!(next.front(), Some(Beat::More { .. })) {
+                    self.day = true;
+                    house.music(Some("hall"));
+                }
                 if *paid == 0 {
                     0.10
                 } else {
@@ -994,6 +1127,14 @@ impl Scene for LastLight {
                 } else {
                     0.16
                 }
+            }
+            Beat::Dawn { .. } => {
+                // They all duck; and it's quiet.
+                self.ducked = since;
+                k.actor.does(CHEERS, now + (HUSH / k.pace()) as f64);
+                house.music(None);
+                house.sound(Sound { name: "dawn", loud: 1.0, pan: 0.0, cents: 0 });
+                f32::INFINITY
             }
             Beat::More { at, spins } => {
                 if let Some(n) = &mut self.night {
@@ -1187,6 +1328,30 @@ impl Scene for LastLight {
                 }
                 t >= d.long
             }
+            Beat::Dawn { at, into } => {
+                if d.step == 0 && t >= HUSH {
+                    d.step = 1;
+                    (self.day, self.ray) = (true, Some((*at, k.clock)));
+                    // (Where the light isn't falling.)
+                    let high = middle(lay, *at).y < lay.reels.center().y;
+                    k.say("DAWN!", lay.reels.center() + vec2(0.0, lay.reels.height() * if high { 0.27 } else { -0.27 }), 1.2, SUN);
+                    k.fx.flash(now, SUN, 0.42, 0.8);
+                    k.fx.shake(now, 6.0, 0.5);
+                }
+                // What lies in the light turns, from the highest number on out.
+                let all = self.from_the_top(lay, *at);
+                while (1..=all.len()).contains(&(d.step as usize)) && t >= TURNS + (d.step - 1) as f32 * NEXT {
+                    let (n, i) = (d.step as usize - 1, all[d.step as usize - 1]);
+                    let was = (self.board.cells[i].sym as usize).min(KINDS - 1);
+                    k.ghosts.push((lies(lay, i, was, 1.0).0, was, now));
+                    self.board.cells[i] = Cell { struck: Some(k.clock), ..Cell::of(*into) };
+                    k.fx.add(Bit { at: lay.at(i), size: (side * 0.5, side * 1.6), born: now, life: 0.36, cell: bit::RING, c: SUN, a: 0.85, layer: Layer::Board, ..Default::default() });
+                    k.fx.sparks(now, lay.at(i), 9, side * 3.0, side * 0.10, SUN, 0.6, Layer::Board);
+                    house.sound(Sound { name: "glow", loud: 0.9, pan: (i / SIDE) as f32 / 4.0 * 0.7 - 0.35, cents: climb(n + 1) });
+                    d.step += 1;
+                }
+                d.step as usize > all.len() && t >= TURNS + all.len() as f32 * NEXT + 0.24
+            }
             Beat::Flares { cells, heat } => {
                 if d.step == 0 {
                     if k.actor.left(now) > 0.0 {
@@ -1223,6 +1388,10 @@ impl Scene for LastLight {
         to(&mut self.deep, if night && here("back3") { 1.0 } else { 0.0 }, 2.0);
         to(&mut self.dome, if self.glass && !night { 1.0 } else { 0.0 }, 9.0);
         to(&mut self.eyes, if night || k.clock < self.awake { 1.0 } else { 0.0 }, 7.0);
+        to(&mut self.morning, if self.day && here("back4") { 1.0 } else { 0.0 }, if self.day { 2.6 } else { 3.5 });
+        if self.morning < 0.004 && !self.day {
+            self.morning = 0.0;
+        }
         if self.bright < 0.002 && n == 0 {
             self.bright = 0.0;
         }
@@ -1344,7 +1513,7 @@ impl Scene for LastLight {
     }
 
     fn music(&self) -> &'static str {
-        if self.night.is_some() { "night" } else { "hall" }
+        if self.night.is_some() && !self.day { "night" } else { "hall" }
     }
 
     fn badge(&self, way: u8) -> usize {
@@ -1365,6 +1534,7 @@ impl Scene for LastLight {
             "What pays burns out what's under it.",
             "The brighter it gets, the likelier wildfire.",
             "All twenty-five lit, and the long night begins.",
+            "The night's last spin always pays.",
             "The little flame gets out now and then.",
             "What's lit stays lit. Tomorrow too.",
         ]

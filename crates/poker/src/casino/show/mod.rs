@@ -5,6 +5,8 @@
 //! beat; the parts to come can't be told from it, and the round's own seed, which all of them follow from, is shown when it's over, as every round's is.
 
 pub mod candy;
+#[cfg(test)]
+pub mod double;
 pub mod fish;
 pub mod frost;
 #[cfg(test)]
@@ -56,7 +58,7 @@ pub struct Machine {
     pub plays: &'static [Play],
     /// What a round with its bonus in it is called ("... on Don't Anger Zeus").
     pub bonus: &'static str,
-    /// What it keeps is how its reels are (dug: [`mole::unpack`]; frozen: [`frost::unpack`]; lit: [`light::unpack`]), and not a number that's counted.
+    /// What it keeps is how its reels are (dug: [`mole::unpack`]; frozen: [`frost::unpack`]; lit: [`light::unpack`]; in the jars: [`double::unpack`]), and not a number that's counted.
     pub ground: bool,
     /// The older machine that was made anew as this one (by its pictures' name), if any was: where this is, that isn't listed.
     pub was: Option<&'static str>,
@@ -178,7 +180,7 @@ pub struct Bet {
     /// Which of its ways to play (0: a spin).
     #[serde(default)]
     pub play: u8,
-    /// What the machine has kept for me at this bet, as the house last said (Zeus: the thrones he remembers): the round begins with it.
+    /// What the machine has kept for me (at [`Bet::keeps_at`]), as the house last said (Zeus: the thrones he remembers): the round begins with it.
     #[serde(default)]
     pub kept: u64,
 }
@@ -198,6 +200,12 @@ impl Bet {
         Ok(())
     }
 
+    /// Whose is what it's kept? Each bet has its own, and each way to spin. (With one for both ways, somebody who goes to and fro between them by how much there is of it takes out more
+    /// than they put in: 109.7% on Last Light, measured.) What's bought touches none of it, and goes by the plain way's.
+    pub fn keeps_at(&self) -> KeptAt {
+        (self.machine, self.bet, if self.bought() == 0 { self.play } else { 0 })
+    }
+
     /// What's paid for it where nothing's spun, in hundredths of the bet (0: it's a spin).
     pub fn bought(&self) -> u64 {
         machine(self.machine).and_then(|m| m.plays.get(self.play as usize)).filter(|p| !p.spins).map_or(0, |p| p.price)
@@ -207,6 +215,9 @@ impl Bet {
         machine(self.machine).and_then(|m| m.plays.get(self.play as usize)).map_or(u64::MAX, |p| super::feature::cost(self.bet, p.price))
     }
 }
+
+/// Where something's kept: the machine, the bet, and which way to spin.
+pub type KeptAt = (u8, u64, u8);
 
 /// Nothing a machine counts is more than this.
 const KEPT_MOST: u64 = 100_000;

@@ -2,7 +2,7 @@
 //!
 //! Five reels of four and ten lines, from the left. The rune crystal goes for anything, and where one lands it freezes: it stays on its reel for three spins more, whatever goes by, and then it's gone. Every win
 //! it's part of makes it bigger, up to three times, and a line through it pays as many times over as it's big (two of them on it are added up). What's frozen is kept from one spin to the next and from one day to the
-//! next (each bet has its own).
+//! next (each bet has its own, and each way to spin).
 //!
 //! With one frozen on every reel there's a bridge of ice from one side to the other, and Frostbeard walks over it into the great winter. Nothing thaws there. How long it is, and how big they are as they freeze,
 //! is theirs to say, and every winter is worth the same. A bridge there holds: it's longer then, and all of them grow.

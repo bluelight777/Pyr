@@ -511,7 +511,7 @@ impl Poker {
         Ok(Some(ToApp::Casino { res }))
     }
 
-    fn kept(hub: &Hub, uid: &str) -> Vec<(u8, u64, u64)> {
+    fn kept(hub: &Hub, uid: &str) -> Vec<(u8, u64, u8, u64)> {
         Self::meta_json(hub, &format!("{KEPT}{uid}"))
     }
 
@@ -524,7 +524,7 @@ impl Poker {
         bet.check()?;
         let total = bet.total();
         let (mut rec, _) = hub.db.poker_record(uid);
-        if Self::kept(hub, uid).iter().find(|k| (k.0, k.1) == (bet.machine, bet.bet)).map_or(0, |k| k.2) != bet.kept {
+        if Self::kept(hub, uid).iter().find(|k| (k.0, k.1, k.2) == bet.keeps_at()).map_or(0, |k| k.3) != bet.kept {
             return Err("out of step with the house: what the machine keeps for you has changed since; try again".into());
         }
         let p = player(hub, &mut st.casino, uid);
@@ -567,10 +567,10 @@ impl Poker {
                     Self::note_shows(hub, uid, p);
                 }
                 if o.keeps != round.bet.kept {
-                    let mut kept = Self::kept(hub, uid);
-                    kept.retain(|k| (k.0, k.1) != (round.bet.machine, round.bet.bet));
+                    let (mut kept, at) = (Self::kept(hub, uid), round.bet.keeps_at());
+                    kept.retain(|k| (k.0, k.1, k.2) != at);
                     if o.keeps > 0 {
-                        kept.push((round.bet.machine, round.bet.bet, o.keeps));
+                        kept.push((at.0, at.1, at.2, o.keeps));
                     }
                     Self::set_meta_json(hub, &format!("{KEPT}{uid}"), &kept);
                 }
@@ -853,7 +853,7 @@ mod tests {
     }
 
     /// A round on Don't Anger Zeus from the bet to its end: the bonus waits for a word whatever happens meanwhile, the server stopping too; nothing of what's to come is told; it's
-    /// paid once; and what he remembers is kept by bet.
+    /// paid once; and what he remembers is kept by bet, and by how it's spun.
     #[test]
     fn a_round_that_waits_for_a_word() {
         use pyr_poker::casino::show;
@@ -891,18 +891,21 @@ mod tests {
         assert!(round.outcome.paid() > 0, "the last spin always wins");
         assert!(ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST, way: 1 }).is_err(), "it's over");
         assert!(open(&hub, "alice").shows.is_empty());
-        // Spins till he remembers something: at this bet, and no other.
+        // Spins till he remembers something, one way and the other in turn: at this bet and no other, and each way for itself.
         let mut bet = show::Bet { play: 0, ..bet };
+        let kept_at = |v: &CasinoView, at: show::KeptAt| v.kept.iter().find(|k| (k.0, k.1, k.2) == at).map_or(0, |k| k.3);
         for n in 0..200 {
+            bet.play = n % 2;
             let v = open(&hub, "alice");
-            let kept = v.kept.iter().find(|k| k.1 == 100).map_or(0, |k| k.2);
+            let kept = kept_at(&v, bet.keeps_at());
             assert!(ask(&hub, "alice", play(&v, show::Bet { kept: kept + 1, ..bet })).unwrap_err().contains("out of step"));
             bet.kept = kept;
             match ask(&hub, "alice", play(&v, bet)).unwrap() {
                 CasinoRes::Round { round } => {
                     let Outcome::Show(o) = &round.outcome else { panic!() };
-                    let now = open(&hub, "alice").kept.iter().find(|k| (k.0, k.1) == (show::FIRST, 100)).map_or(0, |k| k.2);
-                    assert_eq!(now, o.keeps, "{n}");
+                    let (now, other) = (open(&hub, "alice"), show::Bet { play: 1 - bet.play, ..bet });
+                    assert_eq!(kept_at(&now, bet.keeps_at()), o.keeps, "{n}");
+                    assert_eq!(kept_at(&now, other.keeps_at()), kept_at(&v, other.keeps_at()), "{n}: the other way's is as it was");
                 }
                 CasinoRes::Show { .. } => {
                     ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST, way: 0 }).unwrap();
@@ -911,7 +914,13 @@ mod tests {
             }
         }
         let v = open(&hub, "alice");
-        assert!(v.kept.iter().any(|k| k.2 > 0) && v.kept.iter().all(|k| k.1 == 100), "{:?}", v.kept);
+        assert!([0, 1].iter().all(|w| v.kept.iter().any(|k| k.2 == *w && k.3 > 0)) && v.kept.iter().all(|k| k.1 == 100), "{:?}", v.kept);
+        // What's bought goes by the plain way's, and leaves it alone.
+        let seat = show::Bet { play: 2, ..bet };
+        assert_eq!(seat.keeps_at(), show::Bet { play: 0, ..bet }.keeps_at());
+        ask(&hub, "alice", play(&v, show::Bet { kept: kept_at(&v, seat.keeps_at()), ..seat })).unwrap();
+        ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST, way: 0 }).unwrap();
+        assert_eq!(open(&hub, "alice").kept, v.kept);
         assert!(v.stats.get("reel_row:12").is_some_and(|s| s.rounds >= 200), "{:?}", v.stats);
     }
 

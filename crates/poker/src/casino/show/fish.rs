@@ -1,7 +1,7 @@
 //! Fish & Chips (0.18): Gary eats.
 //!
 //! Five reels of four, and what lies side by side from the left pays, whichever way it goes (1,024 ways). Fish swim in among it with a price on their side, and pay nothing by themselves: they're Gary's.
-//! When he comes up he eats every fish there is, wherever it is, and pays what they were worth. And he grows by what he eats, from one spin to the next and from one day to the next (each bet has its own
+//! When he comes up he eats every fish there is, wherever it is, and pays what they were worth. And he grows by what he eats, from one spin to the next and from one day to the next (each bet has its own, and each way to spin
 //! Gary): the bigger he is, the more times over he pays, till he's had so much that he's to sleep it off.
 //!
 //! Three parcels of fish and chips, and the tide's out: fish that land lie where they are, and more of them with each spin, till he comes and eats the lot. Down there every meal makes him bigger, and he

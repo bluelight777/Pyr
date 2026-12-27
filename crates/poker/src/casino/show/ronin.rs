@@ -2,7 +2,7 @@
 //!
 //! Five reels of five, and nineteen lines from the left. Where fists land, the Ronin and a stranger face each other on that reel, each with a number on his blade, and it's fifty-fifty who's left standing. The
 //! whole reel goes wild with the winner's number on it, and what a line pays is paid that many times over (the numbers of all the reels it goes through, added up). They don't draw for nothing: there's only a
-//! duel where it makes a line pay. And the Ronin's number is worth once more for every duel he's won in a row, from one spin to the next and from one day to the next (each bet has its own), till he loses one.
+//! duel where it makes a line pay. And the Ronin's number is worth once more for every duel he's won in a row, from one spin to the next and from one day to the next (each bet has its own, and each way to spin), till he loses one.
 //!
 //! Three gates open the dojo. In there the winner holds his reel for three rounds, and now and then somebody dares him: whoever wins that, what's on his blade goes on top, and it's his for three rounds again.
 //! Which of the three halls it is, is theirs to say, and every hall is worth the same.

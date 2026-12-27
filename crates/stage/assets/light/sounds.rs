@@ -10,6 +10,7 @@ pub const SOUNDS: &[(&str, i32, &[u8])] = &[
     ("big5", 0, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/light/sound/big5.opus"))),
     ("burst", 0, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/light/sound/burst.opus"))),
     ("clink", 0, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/light/sound/clink.opus"))),
+    ("dawn", 0, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/light/sound/dawn.opus"))),
     ("double", 0, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/light/sound/double.0.opus"))),
     ("double", 400, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/light/sound/double.400.opus"))),
     ("double", 900, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/light/sound/double.900.opus"))),

@@ -238,6 +238,9 @@ impl ShowUi {
         if had == 0 && self.waiting.is_none() {
             // (One from before: it's taken up where it was left.)
             self.bet = open.bet.bet;
+            if open.bet.bought() == 0 {
+                self.play = open.bet.play;
+            }
             on.sets(self.bet, open.bet.kept, self.quick);
             on.buys(open.bet.bought(), &mut self.here);
         }
@@ -303,7 +306,10 @@ impl PyrApp {
         let Some(m) = rules::machine(n) else { return };
         let Some(way) = m.plays.get(play as usize) else { return };
         let u = &self.poker.casino.show;
-        let bet = rules::Bet { machine: n, bet: u.bet, play, kept: s.poker.casino.kept.get(&(n, u.bet)).copied().unwrap_or(0) };
+        let mut bet = rules::Bet { machine: n, bet: u.bet, play, kept: 0 };
+        bet.kept = s.poker.casino.kept.get(&bet.keeps_at()).copied().unwrap_or(0);
+        // (A bonus that's bought: what's seen is still the way's that's picked.)
+        let seen = if way.spins { bet.kept } else { s.poker.casino.kept.get(&(n, u.bet, u.play)).copied().unwrap_or(0) };
         if bet.total() > super::chips_now(s) {
             let u = &mut self.poker.casino.show;
             u.auto.stop();
@@ -320,7 +326,7 @@ impl PyrApp {
         let c = &mut self.poker.casino;
         let u = &mut c.show;
         let Some(on) = u.on.as_mut() else { return };
-        on.sets(u.bet, bet.kept, u.quick);
+        on.sets(u.bet, seen, u.quick);
         if way.spins { on.spins(&mut u.here) } else { on.buys(way.price, &mut u.here) }
         (u.waiting, u.ends, u.paid, u.next_at, u.buys, u.sure) = (Some(Instant::now()), false, 0, None, None, None);
         u.turn.1 = 13.0;
@@ -344,7 +350,7 @@ impl PyrApp {
         let high = (area.height() * 0.115).clamp(66.0, 108.0).min(area.width() * 0.115).max(52.0);
         let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high);
         let u = &mut self.poker.casino.show;
-        let kept = s.poker.casino.kept.get(&(n, u.bet)).copied().unwrap_or(0);
+        let kept = s.poker.casino.kept.get(&(n, u.bet, u.play)).copied().unwrap_or(0);
         let mut said = None;
         if let Some(on) = u.on.as_mut() {
             on.sets(u.bet, kept, u.quick || u.rushing);

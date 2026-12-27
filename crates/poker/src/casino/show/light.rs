@@ -2,7 +2,7 @@
 //!
 //! Five by five niches in a dark hall, and a candle in each. Five or more of a kind that touch pay, what's over them falls, and more comes in, as long as that pays again. A spin that pays nothing isn't
 //! lost: the Lamplighter lights a candle for it, and one that's burning already burns higher. What pays over lit candles pays more times over: once more for a small one, twice for a tall one, three
-//! times for one that blazes. And it burns them out. What's lit stays lit from one spin to the next and from one day to the next (each bet has its own).
+//! times for one that blazes. And it burns them out. What's lit stays lit from one spin to the next and from one day to the next (each bet has its own, and each way to spin).
 //!
 //! With all twenty-five lit the long night begins; and the brighter the hall, the likelier it is that wildfire lights all the rest at once. In the long night every niche has a number, by how high its
 //! candle burned. What touches pays times the highest number under it, and then every number under it doubles, and none of them ever goes back. How long the night is, and how hot it begins, is theirs to
@@ -69,6 +69,8 @@ pub struct Rules {
     pub flares: u32,
     /// Spins more, the first time one gets as high as they go.
     pub again: u32,
+    /// What dawn makes of what it falls on, by kind; and how often that's five niches, six, seven...
+    pub dawn: ([u32; KINDS], [u32; 4]),
     /// How often a niche's candle is small, tall or blazing where the night was bought, and where it was bought hot.
     pub bought: [[u32; 3]; 2],
     /// The most a round pays, in hundredths of the bet.
@@ -78,12 +80,13 @@ pub struct Rules {
 pub const RULES: Rules = Rules {
     pays: PAYS,
     falls: [4, 6, 11, 15, 18, 22, 24],
-    same: [0, 0, 413, 396, 429, 383, 374, 420, 550, 551, 608, 408, 393, 431],
+    same: [0, 0, 206, 172, 272, 182, 156, 277, 460, 496, 695, 202, 167, 257],
     lit: [86, 12, 2],
-    wildfire: [18_261, 28_042],
-    ways: [(12, 0), (9, 1), (6, 2)],
+    wildfire: [20_002, 30_278],
+    ways: [(10, 0), (7, 1), (4, 2)],
     flares: 2,
     again: 3,
+    dawn: ([1, 2, 4, 8, 15, 30, 40], [70, 20, 8, 2]),
     bought: [[45, 35, 20], [5, 25, 70]],
     most: 1_000_000,
 };
@@ -135,6 +138,8 @@ pub enum Beat {
     In { way: u8, spins: u32, heat: Heat },
     /// One of its spins begins: which, of how many.
     Spin { n: u32, of: u32 },
+    /// The last of them has come to nothing, and day breaks: what lies here, round the highest number, is all the same now.
+    Dawn { at: Places, into: u8 },
     /// An empty spin there: these double all the same.
     Flares { cells: Vec<u8>, heat: Heat },
     /// One's as high as they go: so many spins more.
@@ -287,19 +292,26 @@ enum Under<'a> {
     Night { heat: &'a mut Heat },
 }
 
-/// One spin, till nothing more pays: what it's won.
-fn spin(r: &Rules, half: usize, under: &mut Under, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> u64 {
+/// One spin, till nothing more pays: what it's won, and whether day broke. (`last`: the night's last always wins something, see [`dawn`].)
+fn spin(r: &Rules, half: usize, last: bool, under: &mut Under, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> (u64, bool) {
     let f = Falls::of(r, half);
     let mut grid = [STONE; CELLS];
     for c in 0..SIDE {
         f.fills(&mut grid, c, SIDE, d);
     }
     tape.add(|| Beat::Fresh { grid });
-    let mut won = 0u64;
+    let (mut won, mut day) = (0u64, false);
     loop {
-        let (now, n) = wins(&grid);
+        let (mut now, mut n) = wins(&grid);
+        if let (0, 0, true, Under::Night { heat }) = (n, won, last, &*under) {
+            let (at, into) = dawn(r, heat, d);
+            each(at).for_each(|i| grid[i] = into);
+            tape.add(|| Beat::Dawn { at, into });
+            day = true;
+            (now, n) = wins(&grid);
+        }
         if n == 0 {
-            return won;
+            return (won, day);
         }
         let (mut gone, mut told) = (0, [Win { kind: 0, at: 0, pays: 0, times: 1 }; SIDE]);
         for ((kind, at), t) in now[..n].iter().zip(&mut told) {
@@ -339,6 +351,20 @@ fn spin(r: &Rules, half: usize, under: &mut Under, d: &mut impl Draw, tape: &mut
     }
 }
 
+/// The night's last spin has come to nothing, and the first ray of day falls through the window: on the highest number there is, and on four or more niches round it. What lies in them is all the
+/// same now, and it pays.
+fn dawn(r: &Rules, heat: &Heat, d: &mut impl Draw) -> (Places, u8) {
+    let (kinds, many) = &r.dawn;
+    let into = pick(kinds, kinds.iter().sum(), d) as u8;
+    let many = 5 + pick(many, many.iter().sum(), d) as u32;
+    let top = heat.iter().max().copied().unwrap_or(0);
+    let mut at: Places = 1 << any((0..CELLS).filter(|i| heat[*i] == top).fold(0, |m, i| m | 1 << i), d);
+    while at.count_ones() < many {
+        at |= 1 << any(beside(at) & !at, d);
+    }
+    (at, into)
+}
+
 /// How a spin of the ordinary game has left things.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct After {
@@ -355,7 +381,7 @@ pub fn play(r: &Rules, kept: u64, glass: bool, d: &mut impl Draw, tape: &mut imp
     if glass {
         tape.add(|| Beat::Glass);
     }
-    let mut paid = spin(r, usize::from(glass), &mut Under::Hall { lights: &mut lights, glass }, d, tape);
+    let (mut paid, _) = spin(r, usize::from(glass), false, &mut Under::Hall { lights: &mut lights, glass }, d, tape);
     tape.add(|| Beat::Over { paid });
     if paid >= r.most {
         paid = r.most;
@@ -426,7 +452,7 @@ pub fn inside(r: &Rules, way: usize, lights: &Lights, how: u32, paid: u64, d: &m
     while n < of {
         n += 1;
         tape.add(|| Beat::Spin { n, of });
-        let won = spin(r, 2 + 3 * how as usize + way, &mut Under::Night { heat: &mut heat }, d, tape);
+        let (won, day) = spin(r, 2 + 3 * how as usize + way, n == of, &mut Under::Night { heat: &mut heat }, d, tape);
         paid += won;
         tape.add(|| Beat::Over { paid: won });
         if paid >= r.most {
@@ -445,8 +471,8 @@ pub fn inside(r: &Rules, way: usize, lights: &Lights, how: u32, paid: u64, d: &m
             }
             tape.add(|| Beat::Flares { cells: cells[..m].to_vec(), heat });
         }
-        // (Once.)
-        if let Some(at) = heat.iter().position(|h| *h == HOTTEST).filter(|_| !longer) {
+        // (Once; and not once it's day.)
+        if let Some(at) = heat.iter().position(|h| *h == HOTTEST).filter(|_| !longer && !day) {
             longer = true;
             of += r.again;
             tape.add(|| Beat::More { at: at as u8, spins: r.again });
@@ -509,6 +535,8 @@ mod tests {
                 "ways" => r.ways = [(v[0], v[1] as u8), (v[2], v[3] as u8), (v[4], v[5] as u8)],
                 "flares" => r.flares = v[0],
                 "again" => r.again = v[0],
+                "dawn" => r.dawn.0 = v.try_into().unwrap(),
+                "many" => r.dawn.1 = v.try_into().unwrap(),
                 "bought" => r.bought[at[0]] = v.try_into().unwrap(),
                 _ => panic!("{name}"),
             }
@@ -719,7 +747,7 @@ mod tests {
     /// where something paid, and what the wins come to is what was paid.
     #[test]
     fn whats_told_is_what_was_paid() {
-        let (mut kept, mut seen) = (0u64, [0; 9]);
+        let (mut kept, mut seen) = (0u64, [0; 10]);
         for n in 0..30_000u64 {
             let mut d = Quick(n);
             let mut tape = Vec::new();
@@ -810,17 +838,28 @@ mod tests {
                     }
                     Beat::Most => seen[8] += 1,
                     Beat::Night { lights: l } => assert_eq!(*l, lights),
+                    Beat::Dawn { at, into } => {
+                        assert!(spins == of && won == 0 && wins(&grid).1 == 0, "only as the last has come to nothing");
+                        assert!((5..=8).contains(&at.count_ones()) && each(*at).any(|i| heat[i] == *heat.iter().max().unwrap()));
+                        each(*at).for_each(|i| grid[i] = *into);
+                        assert!(wins(&grid).0.iter().any(|(k, w)| k == into && w & at == *at), "they touch, all of them");
+                        seen[9] += 1;
+                    }
                 }
+            }
+            // (There's no night whose last spin comes to nothing.)
+            if let Some(Beat::Over { paid }) = tape[first..].iter().rev().find(|b| matches!(b, Beat::Over { .. })) {
+                assert!(*paid > 0, "{n}");
             }
             assert_eq!(sum.min(RULES.most), paid, "{n}");
             assert!(tape.len() == first || spins == of || paid == RULES.most);
             assert_eq!(a.night, lit(&a.lights) == 25);
             kept = if a.night { 0 } else { pack(&a.lights) };
         }
-        assert!(seen[..8].iter().all(|s| *s > 5), "{seen:?}");
+        assert!(seen[..8].iter().chain(&seen[9..]).all(|s| *s > 5), "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("fa8af8af392bae4b", &[0.98922, 0.99191, 0.99036, 0.99062]);
+    const PROVED: Proved = Proved("dd2cee417d5a48f5", &[0.98873, 0.99005, 0.98837, 0.99029]);
 
     #[test]
     fn it_pays_back_what_it_says() {

@@ -125,7 +125,7 @@ fn zeus_own() -> Own {
             "Six columns of five. Eight or more of a kind pay, wherever they lie. They burst, what's over them falls, more comes in, and it goes on for as long as that wins again.".into(),
             format!("Every burst makes Zeus angrier. The angrier he is, the more lightning he throws, and whatever it hits becomes a multiplier, from {}× to {}×. When the spin's over, all of them together multiply everything it won. At his angriest he loses it: he blasts the whole board, and all of it falls anew.", z::VALUES[0], chips_text(z::VALUES[z::VALUES.len() - 1] as u64)),
             format!("Four of his thrones and you're in his seat. How your goat sits there is up to you. {}. {}. {}. Every multiplier goes on the pile, the pile multiplies every win, and it never goes back down. Each way is worth the same.", seat(polite, "Politely"), seat(feet, "Feet up"), seat(crown, "Wearing his crown")),
-            format!("Thrones that weren't enough aren't lost: he remembers every one, and once there are {}, the seat's yours. Each bet has a count of its own.", z::RULES.grudge),
+            format!("Thrones that weren't enough aren't lost: he remembers every one, and once there are {}, the seat's yours. Each bet has a count of its own, and so does each way to spin.", z::RULES.grudge),
         ],
         pays_head: "So many of a kind, anywhere, pay times the bet",
         pays: (0..z::KINDS).map(|i| (NAMES[i], z::PAYS[i])).collect(),
@@ -152,7 +152,7 @@ fn candy_own() -> Own {
         how: vec![
             "Seven columns of seven. Five or more of a kind that touch burst, what's over them falls, more comes in, and it goes on for as long as that wins again.".into(),
             format!("The ground remembers. Where something bursts, the tile under it cracks. Where something bursts on a cracked tile it's worth {} from then on, then {} and at last {}. What bursts pays times all the tiles under it, added up. And a tile that gets to {}× quakes, and cracks the four beside it.", ladder[0], ladder[1..ladder.len() - 1].join(", "), ladder[ladder.len() - 1], c::times(c::QUAKES)),
-            format!("Every sweet that bursts drops into the jar, and stays there. At {full} it tips over, and the next spin begins with {tiles} tiles at {}×. Each bet has a jar of its own.", c::times(how)),
+            format!("Every sweet that bursts drops into the jar, and stays there. At {full} it tips over, and the next spin begins with {tiles} tiles at {}×. Each bet has a jar of its own, and so does each way to spin.", c::times(how)),
             format!("Three gumball machines open the mine. Down there the ground stays hot from the first spin to the last. How you go down is up to you. {}. {}. {}. Each way is worth the same.", way(0, "Take the stairs"), way(1, "Take the cart"), way(2, "Jump")),
             "Now and then, when nothing's won, the miner loses his patience and hits the ground, and then something is. He always does on the last spin down there, if it needs him.".into(),
         ],
@@ -175,7 +175,7 @@ fn mole_own() -> Own {
         tags: ["Digging", "Stays dug"],
         how: vec![
             format!("Six shafts, four blocks deep, and a chest at the bottom of each. What falls through the hatches digs in the shaft it falls in: a spade {} blow, a pick {}, the big hammer {}. Every block of ore that breaks pays, and what's under the last one is yours.", blows(m::SPADE), blows(m::PICK), blows(m::HAMMER)),
-            format!("What's dug stays dug, from one spin to the next and from one day to the next. When a chest is open its shaft goes on down, with four new blocks and another chest. Each bet has ground of its own. Dynamite is worth {} blows, where it falls and on both sides of it. The drill goes straight down through all of them.", blows(m::TNT)),
+            format!("What's dug stays dug, from one spin to the next and from one day to the next. When a chest is open its shaft goes on down, with four new blocks and another chest. Each bet has ground of its own, and so does each way to spin. Dynamite is worth {} blows, where it falls and on both sides of it. The drill goes straight down through all of them.", blows(m::TNT)),
             "When the canary sings there's something in it: she never does for nothing.".into(),
             format!("Three lamps bring the lift. Down there you have {} spins, and every chest you open gives you them back and makes everything worth one time more, for as long as you go on finding them. Which gallery is up to you: the near one has chests by the dozen, the far one hardly anything that isn't gold. Each is worth the same.", m::RULES.lives),
         ],
@@ -204,7 +204,7 @@ fn fish_own() -> Own {
         how: vec![
             "Five reels of four. Three or more of a kind on reels side by side from the left pay, for every way they lie.".into(),
             "Fish swim in with a price on their side, and by themselves they pay nothing. They're Gary's. When Gary the Shark comes up he eats every fish there is, wherever it is, and pays what they were worth.".into(),
-            format!("And he grows by what he eats. He pays {}. He stays as big as he is from one spin to the next and from one day to the next, till he's had one meal at his biggest: then he sleeps it off, and is small again. Each bet has a Gary of its own.", sizes.join(", ")),
+            format!("And he grows by what he eats. He pays {}. He stays as big as he is from one spin to the next and from one day to the next, till he's had one meal at his biggest: then he sleeps it off, and is small again. Each bet has a Gary of its own, and so does each way to spin.", sizes.join(", ")),
             format!("Three parcels and the tide goes out. Fish that land stay where they are, and there are more of them with every spin, till he comes and eats the lot. Every meal down there makes him bigger, up to {} times over, and on the last spin he always comes. How long the tide stays out is up to you: {long} spins of small fry, {breeze} of some of everything, or {big} of tuna and koi. Each is worth the same.", f::TIDE[f::TIDE.len() - 1]),
         ],
         pays_head: "So many reels side by side pay times the bet, for every way",
@@ -228,7 +228,7 @@ fn ronin_own() -> Own {
         how: vec![
             "Five reels of five and nineteen lines, from the left. The blossom goes for anything.".into(),
             format!("Where fists land there's a duel: the Ronin and a stranger, each with a number on his blade, up to {}×. It's fifty-fifty who's left standing. The whole reel goes wild with the winner's number on it, and every line through it pays that many times over. Go through two of them, and their numbers are added up. They only fight when there's something to fight for: where a line pays by it.", most(0)),
-            format!("The Ronin gets sharper with every duel he wins in a row: his number is worth twice as much after one, three times as much after two, and so on up to {}×. It's kept from one spin to the next and from one day to the next, till he loses one. Each bet has a Ronin of its own.", r::STREAK),
+            format!("The Ronin gets sharper with every duel he wins in a row: his number is worth twice as much after one, three times as much after two, and so on up to {}×. It's kept from one spin to the next and from one day to the next, till he loses one. Each bet has a Ronin of its own, and so does each way to spin.", r::STREAK),
             format!("Three gates open the dojo. In there whoever wins a reel holds it for {} rounds, and now and then somebody dares him: whoever wins that, his number goes on top, and the reel is his for as long again. Which hall you go into is up to you. {}. {}. {}. Each is worth the same.", r::HOLDS, hall(0, "The bamboo hall"), hall(1, "The lantern hall"), hall(2, "The thunder hall")),
         ],
         pays_head: "So many of a kind on a line, from the left, pay times the bet",
@@ -250,7 +250,7 @@ fn lives_own() -> Own {
         tags: ["10 lines", "Nine lives"],
         how: vec![
             "Five reels of three and ten lines, from the left. The book goes for anything.".into(),
-            format!("The cat has {} lives, and a spin that pays nothing costs her one. When the last of them is gone she's had enough: she picks something out, puts her paw on three reels or more, and they're full of it, on every line at once. Then she has all nine again. What she has left is kept from one spin to the next and from one day to the next, and each bet has a cat of its own.", l::LIVES),
+            format!("The cat has {} lives, and a spin that pays nothing costs her one. When the last of them is gone she's had enough: she picks something out, puts her paw on three reels or more, and they're full of it, on every line at once. Then she has all nine again. What she has left is kept from one spin to the next and from one day to the next. Each bet has a cat of its own, and so does each way to spin.", l::LIVES),
             format!("Three books open the tomb. Something is chosen in there, and wherever it lands on three reels or more it fills them from top to bottom and pays on all ten lines, side by side or not. Nobody counts the spins: she has so many lives, and a spin that pays costs none. How it goes is up to you: {milk} lives and something small, {nap} lives and it could be anything, or {bowl} lives and one of the best. Each is worth the same."),
         ],
         pays_head: "So many of a kind on a line, from the left, pay times the bet",
@@ -268,7 +268,7 @@ fn frost_own() -> Own {
         tags: ["10 lines", "Frozen wilds"],
         how: vec![
             "Five reels of four and ten lines, from the left. The rune goes for anything.".into(),
-            format!("Where a rune lands it freezes. It stays there for {} spins more, whatever goes by behind it, and then it thaws: the lights on its ice say how many it has yet. Every time a line pays by it, it gets bigger, up to {}×, and a line through it pays that many times over. Go through two of them, and they're added up. What's frozen is kept from one spin to the next and from one day to the next, and each bet has ice of its own.", f::HOLDS, f::BIGGEST[0]),
+            format!("Where a rune lands it freezes. It stays there for {} spins more, whatever goes by behind it, and then it thaws: the lights on its ice say how many it has yet. Every time a line pays by it, it gets bigger, up to {}×, and a line through it pays that many times over. Go through two of them, and they're added up. What's frozen is kept from one spin to the next and from one day to the next. Each bet has ice of its own, and so does each way to spin.", f::HOLDS, f::BIGGEST[0]),
             format!("With one frozen on every reel there's a bridge, and Frostbeard walks over it into the great winter. Nothing thaws there, and they grow up to {}×. What he takes with him is up to you. {}. {}. {}. Each is worth the same. A bridge out there holds: it's {} spins longer then, and every rune's one bigger.", f::BIGGEST[1], night(0, "The mead"), night(1, "The old wolf"), night(2, "The golden ship"), f::RULES.again),
         ],
         pays_head: "So many of a kind on a line, from the left, pay times the bet",
@@ -289,9 +289,9 @@ fn light_own() -> Own {
         tags: ["Clusters", "Stays lit"],
         how: vec![
             "Five columns of five, and a candle in every niche. Five or more of a kind that touch pay, what's over them falls, more comes in, and it goes on for as long as that wins again.".into(),
-            format!("A spin that wins nothing lights a candle, and one that's burning already burns higher. Whatever pays over lit candles pays that many times more: once more for a small one, twice for a tall one, {} times for one that blazes, all added up. Then they go out, and the hall's a bit darker. What's lit stays lit from one spin to the next and from one day to the next, and each bet has a hall of its own.", l::BLAZES),
+            format!("A spin that wins nothing lights a candle, and one that's burning already burns higher. Whatever pays over lit candles pays that many times more: once more for a small one, twice for a tall one, {} times for one that blazes, all added up. Then they go out, and the hall's a bit darker. What's lit stays lit from one spin to the next and from one day to the next. Each bet has a hall of its own, and so does each way to spin.", l::BLAZES),
             "Now and then the little flame gets out of its lantern, and lights three, four or five in one run. And the more of the hall is lit, the likelier it is that an empty spin sets off a wildfire, which lights all the rest at once.".into(),
-            format!("With all {} lit the long night begins. Every niche has a number there, by how high its candle burned. A win's worth the highest number under it times over, every number under it doubles, up to {}×, and none of them ever goes down. A spin that wins nothing doubles {} of them anyway. What the Lamplighter carries through it is up to you. {}. {}. {}. Each is worth the same.", l::CELLS, l::times(l::HOTTEST), ["none", "one", "two", "three", "four"][l::RULES.flares.min(4) as usize], way(0, "The candelabra"), way(1, "The torch"), way(2, "The match")),
+            format!("With all {} lit the long night begins. Every niche has a number there, by how high its candle burned. A win's worth the highest number under it times over, every number under it doubles, up to {}×, and none of them ever goes down. A spin that wins nothing doubles {} of them anyway. The night's last spin always wins: if nothing pays by itself, day breaks, and all the light falls on is the same, round the highest number there is. What the Lamplighter carries through it is up to you. {}. {}. {}. Each is worth the same.", l::CELLS, l::times(l::HOTTEST), ["none", "one", "two", "three", "four"][l::RULES.flares.min(4) as usize], way(0, "The candelabra"), way(1, "The torch"), way(2, "The match")),
         ],
         pays_head: "So many of a kind that touch pay times the bet",
         pays: (0..l::KINDS).map(|i| (NAMES[i], [l::PAYS[i][0], l::PAYS[i][4], l::PAYS[i][8]])).collect(),

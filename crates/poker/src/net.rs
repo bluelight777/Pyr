@@ -1149,11 +1149,11 @@ pub struct CasinoView {
     /// And who they are (0.16.29): their user ids by the same key, whoever played last first, [`HERE`] of them at the most.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub here: Vec<(String, Vec<String>)>,
-    /// The new slots (0.18): my rounds that are waiting for me to say how they go on; and what each machine keeps for me at each bet (machine, bet, how much).
+    /// The new slots (0.18): my rounds that are waiting for me to say how they go on; and what each machine keeps for me at each bet and way to spin (machine, bet, way, how much).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shows: Vec<crate::casino::show::Open>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kept: Vec<(u8, u64, u64)>,
+    pub kept: Vec<(u8, u64, u8, u64)>,
 }
 
 /// How many of those playing a game are told by name.
@@ -2200,7 +2200,7 @@ mod tests {
                 seeds: vec!["ab".repeat(32)],
                 said: Vec::new(),
             }],
-            kept: vec![(crate::casino::show::FIRST, 100, 41), (crate::casino::show::FIRST, 5_000, 299)],
+            kept: vec![(crate::casino::show::FIRST, 100, 0, 41), (crate::casino::show::FIRST, 5_000, 1, 299)],
         };
         let m = ToApp::Casino { res: CasinoRes::State { view } };
         let j = serde_json::to_string(&m).unwrap();

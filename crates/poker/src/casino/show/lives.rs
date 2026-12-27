@@ -1,7 +1,7 @@
 //! Nine Lives (0.18): the Pharaoh's cat.
 //!
 //! Five reels of three, and ten lines from the left. She has nine lives, and a spin that pays nothing costs her one. When the last of them goes she's had enough: she picks something out, puts her paw on three
-//! reels or more, and they're full of it, on every line. Then she has all nine again. What she has left is kept from one spin to the next and from one day to the next (each bet has its own).
+//! reels or more, and they're full of it, on every line. Then she has all nine again. What she has left is kept from one spin to the next and from one day to the next (each bet has its own, and each way to spin).
 //!
 //! The book goes for anything, and three of them open the tomb. Something's chosen in there, and wherever it is on three reels or more it fills them from top to bottom and pays on every line, side by side or
 //! not. Nobody counts the spins: she has so many lives, and only a spin that pays nothing costs one. How many, and what's chosen from, is theirs to say, and every way is worth the same.
