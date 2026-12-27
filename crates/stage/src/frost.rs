@@ -54,7 +54,7 @@ const BLOCK: usize = 10;
 const BRIDGE: usize = 12;
 
 /// Where things are in the frame's picture.
-const PLACE: Place = Place {
+pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 2198.0, y: 1475.0 },
     window: Rect { min: Pos2 { x: 328.0, y: 240.0 }, max: Pos2 { x: 1870.0, y: 1302.0 } },
     cols: COLS,
@@ -63,7 +63,7 @@ const PLACE: Place = Place {
     meter: Rect { min: Pos2 { x: 236.0, y: 1338.0 }, max: Pos2 { x: 660.0, y: 1448.0 } },
     him: Vec2 { x: 720.0, y: 1094.0 },
     top: 187.0,
-    face: 0.66,
+    ends: 0.885,
     lap: 120.0,
     tall: 0.80,
     left: false,

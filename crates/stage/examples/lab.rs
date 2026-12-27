@@ -443,7 +443,7 @@ fn goes_on(on: &str, way: usize, with: u32, kept: u64, paid: u64, d: &mut Quick)
     if on == "light" {
         let mut tape = Vec::new();
         let lights = if with == 0 { std::array::from_fn(|i| (kept >> (2 * i) & 3) as u8) } else { light::bought(&light::RULES, with == 2, d) };
-        let paid = light::inside(&light::RULES, way, &lights, with == 2, paid, d, &mut tape);
+        let paid = light::inside(&light::RULES, way, &lights, with, paid, d, &mut tape);
         return (Beats::Light(tape), paid);
     }
     if on == "mole" {

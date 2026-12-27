@@ -56,8 +56,9 @@ pub struct Rules {
     pub pays: [[u32; 9]; KINDS],
     /// How often each kind falls.
     pub falls: [u32; KINDS],
-    /// Out of a thousand, how often what falls is the same as what's beside it, or under it: in the hall, there under storm glass, in each of the nights, and in each that was bought hot.
-    pub same: [u32; 8],
+    /// Out of ten thousand, how often what falls is the same as what's beside it, or under it: in the hall, there under storm glass, and in each of the three nights, by how one got there (`LIT` and so on: the candles
+    /// burn higher under glass and in what's bought hot, and each of the three is to be worth the same as the others).
+    pub same: [u32; 14],
     /// Out of a hundred, how often an empty spin lights one candle, two, or three to five of them in a row: the little flame got out.
     pub lit: [u32; 3],
     /// How likely wildfire is on an empty spin with the whole hall lit but for the last, out of a million, without the glass and with it: with less of it lit it's as much less as the cube of that.
@@ -77,9 +78,9 @@ pub struct Rules {
 pub const RULES: Rules = Rules {
     pays: PAYS,
     falls: [4, 6, 11, 15, 18, 22, 24],
-    same: [0, 0, 39, 38, 43, 55, 56, 61],
+    same: [0, 0, 413, 396, 429, 383, 374, 420, 550, 551, 608, 408, 393, 431],
     lit: [86, 12, 2],
-    wildfire: [22_091, 34_995],
+    wildfire: [18_261, 28_042],
     ways: [(12, 0), (9, 1), (6, 2)],
     flares: 2,
     again: 3,
@@ -239,7 +240,7 @@ impl Falls<'_> {
     fn fills(&self, grid: &mut Grid, col: usize, empty: usize, d: &mut impl Draw) {
         for row in (0..empty).rev() {
             let i = col * SIDE + row;
-            let like = (self.same > 0 && d.below(1_000) < self.same).then(|| {
+            let like = (self.same > 0 && d.below(10_000) < self.same).then(|| {
                 let under = (row + 1 < SIDE).then(|| grid[i + 1]);
                 let left = (col > 0).then(|| grid[i - SIDE]);
                 match (under, left) {
@@ -417,15 +418,15 @@ pub fn bought(r: &Rules, hot: bool, d: &mut impl Draw) -> Lights {
     std::array::from_fn(|_| pick(w, w.iter().sum(), d) as u8 + 1)
 }
 
-/// Through the night, this one of the three, with the candles as they burn; `hot`: it was bought hot. `paid` is what the round's won before it.
-pub fn inside(r: &Rules, way: usize, lights: &Lights, hot: bool, paid: u64, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> u64 {
+/// Through the night, this one of the three, with the candles as they burn, and `how` it came about. `paid` is what the round's won before it.
+pub fn inside(r: &Rules, way: usize, lights: &Lights, how: u32, paid: u64, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> u64 {
     let (mut of, mut paid, mut n, mut longer) = (r.ways[way].0, paid, 0, false);
     let mut heat = begins(r, way, lights);
     tape.add(|| Beat::In { way: way as u8, spins: of, heat });
     while n < of {
         n += 1;
         tape.add(|| Beat::Spin { n, of });
-        let won = spin(r, if hot { 5 } else { 2 } + way, &mut Under::Night { heat: &mut heat }, d, tape);
+        let won = spin(r, 2 + 3 * how as usize + way, &mut Under::Night { heat: &mut heat }, d, tape);
         paid += won;
         tape.add(|| Beat::Over { paid: won });
         if paid >= r.most {
@@ -454,10 +455,11 @@ pub fn inside(r: &Rules, way: usize, lights: &Lights, hot: bool, paid: u64, d: &
     paid
 }
 
-/// How the night came about: the hall was lit, or it was bought, or bought hot.
-const LIT: u32 = 0;
-const BOUGHT: u32 = 1;
-const HOT: u32 = 2;
+/// How the night came about: the hall was lit, or it was bought, or bought hot, or it was lit under storm glass.
+pub const LIT: u32 = 0;
+pub const BOUGHT: u32 = 1;
+pub const HOT: u32 = 2;
+pub const GLASS: u32 = 3;
 
 /// A part of a round: the spin (or none, where the night's been paid for); then the night that was said.
 pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> super::Stand {
@@ -472,14 +474,14 @@ pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut imp
         None => {
             let a = play(r, b.kept, b.play == 1, d, tape);
             // (With all of them lit what's kept is how they burn, till the night's had it.)
-            super::Stand { paid: a.paid, asks: if a.night { 3 } else { 0 }, with: LIT, kept: pack(&a.lights) }
+            super::Stand { paid: a.paid, asks: if a.night { 3 } else { 0 }, with: if a.night && b.play == 1 { GLASS } else { LIT }, kept: pack(&a.lights) }
         }
         Some((s, way)) => {
             let (lights, kept) = match s.with {
-                LIT => (std::array::from_fn(|i| (s.kept >> (2 * i) & 3) as u8), 0),
+                LIT | GLASS => (std::array::from_fn(|i| (s.kept >> (2 * i) & 3) as u8), 0),
                 how => (bought(r, how == HOT, d), s.kept),
             };
-            super::Stand { paid: inside(r, way as usize, &lights, s.with == HOT, s.paid, d, tape), asks: 0, with: 0, kept }
+            super::Stand { paid: inside(r, way as usize, &lights, s.with, s.paid, d, tape), asks: 0, with: 0, kept }
         }
     }
 }
@@ -516,12 +518,11 @@ mod tests {
 
     fn round(r: &Rules, play: usize, way: usize, kept: u64, d: &mut Quick) -> Over {
         if play >= 2 {
-            let hot = play == 3;
-            let lights = bought(r, hot, d);
-            return Over { paid: inside(r, way, &lights, hot, 0, d, &mut Silent), kept, bonus: true };
+            let lights = bought(r, play == 3, d);
+            return Over { paid: inside(r, way, &lights, if play == 3 { HOT } else { BOUGHT }, 0, d, &mut Silent), kept, bonus: true };
         }
         let a = super::play(r, kept, play == 1, d, &mut Silent);
-        Over { paid: if a.night { inside(r, way, &a.lights, false, a.paid, d, &mut Silent) } else { a.paid }, kept: if a.night { 0 } else { pack(&a.lights) }, bonus: a.night }
+        Over { paid: if a.night { inside(r, way, &a.lights, if play == 1 { GLASS } else { LIT }, a.paid, d, &mut Silent) } else { a.paid }, kept: if a.night { 0 } else { pack(&a.lights) }, bonus: a.night }
     }
 
     /// What each part of it is worth (`N` spins on each of `T` threads).
@@ -557,7 +558,7 @@ mod tests {
                         g.burnt += u64::from(a.night && tape.iter().any(|b| matches!(b, Beat::Wildfire { .. })));
                         if a.night {
                             let way = (i % 3) as usize;
-                            g.night[way].add(inside(&r, way, &a.lights, false, 0, &mut d, &mut Silent));
+                            g.night[way].add(inside(&r, way, &a.lights, if glass { GLASS } else { LIT }, 0, &mut d, &mut Silent));
                         }
                         kept = if a.night { 0 } else { pack(&a.lights) };
                     }
@@ -597,23 +598,53 @@ mod tests {
         }
     }
 
-    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: how alike what falls is in each of the nights, how likely wildfire is, and the nights that are bought hot.
+    /// How the candles burn as the whole hall's lit, as it comes about by playing: some of those there have been, one after another.
+    fn as_theyre_lit(r: &Rules, glass: bool, n: usize) -> Vec<Lights> {
+        let (mut d, mut kept, mut all) = (Quick(91 + u64::from(glass)), 0, Vec::new());
+        while all.len() < n {
+            let a = super::play(r, kept, glass, &mut d, &mut Silent);
+            if a.night {
+                all.push(a.lights);
+            }
+            kept = if a.night { 0 } else { pack(&a.lights) };
+        }
+        all
+    }
+
+    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: how alike what falls is in each of the nights, however one got there, so that each is worth what's asked for one; and how
+    /// likely wildfire is. (`ONLY=lit,glass,bought,hot`: the nights of these alone; and wildfire with the first two.)
     #[test]
     #[ignore]
     fn tunes() {
-        let (n, mut r) = (lab::env("N", 20_000), rules());
-        let alike = |r: &Rules, half: usize, way: usize, hot: bool| {
-            let was = r.clone();
-            lab::solve(&format!("night {way}{}, alike", if hot { ", hot" } else { "" }), PLAYS[2 + usize::from(hot)].price as f64 * 0.0099, 0.0, 400.0, move |x| {
-                let mut r = was.clone();
-                r.same[half] = x as u32;
-                lab::worth(n, move |d| round(&r, 2 + usize::from(hot), way, 0, d).paid)
-            }).round() as u32
-        };
-        for way in 0..3 {
-            r.same[2 + way] = alike(&r, 2 + way, way, false);
+        let (n, mut r, only) = (lab::env("N", 20_000), rules(), std::env::var("ONLY").unwrap_or_default());
+        for (name, how) in [("lit", LIT), ("glass", GLASS), ("bought", BOUGHT), ("hot", HOT)] {
+            if !only.is_empty() && !only.split(',').any(|o| o == name) {
+                continue;
+            }
+            let all = if how == LIT || how == GLASS { std::sync::Arc::new(as_theyre_lit(&r, how == GLASS, 40_000)) } else { Default::default() };
+            for way in 0..3 {
+                let (was, all, at) = (r.clone(), all.clone(), 2 + 3 * how as usize + way);
+                // (What's lit by playing is worth what the night that's sold is. Under storm glass the hall's lit more often, and each of its nights is worth a tenth less: with as much in
+                // them as that there'd be nothing left for wildfire, and it's 99% whichever way one plays.)
+                let to = match how {
+                    HOT => PLAYS[3].price as f64,
+                    GLASS => PLAYS[2].price as f64 * 0.9,
+                    _ => PLAYS[2].price as f64,
+                } * 0.0099;
+                r.same[at] = lab::solve(&format!("night {way}, {name}, alike"), to, 0.0, 2_000.0, move |x| {
+                    let (mut r, all) = (was.clone(), all.clone());
+                    r.same[at] = x as u32;
+                    lab::worth(n, move |d| match how {
+                        LIT | GLASS => inside(&r, way, &all[d.below(all.len() as u32) as usize], how, 0, d, &mut Silent),
+                        _ => round(&r, how as usize + 1, way, 0, d).paid,
+                    })
+                }).round() as u32;
+            }
         }
         for glass in [false, true] {
+            if !only.is_empty() && !only.split(',').any(|o| o == if glass { "glass" } else { "lit" }) {
+                continue;
+            }
             let (was, half) = (r.clone(), usize::from(glass));
             let x = lab::solve(&format!("wildfire, glass {glass}"), PLAYS[half].price as f64 * 0.0099, 500.0, 120_000.0, move |x| {
                 let mut r = was.clone();
@@ -621,9 +652,6 @@ mod tests {
                 whole(&r, half, n * 40)
             });
             r.wildfire[half] = x.round() as u32;
-        }
-        for way in 0..3 {
-            r.same[5 + way] = alike(&r, 5 + way, way, true);
         }
         println!("same {:?}\nwildfire {:?}", r.same, r.wildfire);
     }
@@ -701,7 +729,7 @@ mod tests {
             let (first, mut paid) = (tape.len(), a.paid);
             if a.night || n % 60 == 0 {
                 let l = if a.night { a.lights } else { bought(&RULES, true, &mut d) };
-                paid = inside(&RULES, (n % 3) as usize, &l, !a.night, a.paid, &mut d, &mut tape);
+                paid = inside(&RULES, (n % 3) as usize, &l, if !a.night { HOT } else if glass { GLASS } else { LIT }, a.paid, &mut d, &mut tape);
             }
             assert_eq!(tape[0] == Beat::Glass, glass);
             let (mut grid, mut heat, mut sum, mut won, mut of, mut spins, mut longer) = ([STONE; CELLS], [0; CELLS], 0u64, 0u64, 0, 0, false);
@@ -792,10 +820,9 @@ mod tests {
         assert!(seen[..8].iter().all(|s| *s > 5), "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("", &[0.99, 0.99, 0.99, 0.99]);
+    const PROVED: Proved = Proved("fa8af8af392bae4b", &[0.98922, 0.99191, 0.99036, 0.99062]);
 
     #[test]
-    #[ignore = "its numbers are still being turned"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         lab::pays_back(&PLAYS, 3, format!("{RULES:?} {HOTTEST} {BLAZES} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));

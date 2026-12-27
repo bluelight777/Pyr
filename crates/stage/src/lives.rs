@@ -54,7 +54,7 @@ const MILK: usize = 11;
 const STONE: usize = 12;
 
 /// Where things are in the frame's picture.
-const PLACE: Place = Place {
+pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 2281.0, y: 1630.0 },
     window: Rect { min: Pos2 { x: 244.0, y: 412.0 }, max: Pos2 { x: 2037.0, y: 1504.0 } },
     cols: COLS,
@@ -63,7 +63,7 @@ const PLACE: Place = Place {
     meter: Rect { min: Pos2 { x: 262.0, y: 1512.0 }, max: Pos2 { x: 700.0, y: 1622.0 } },
     him: Vec2 { x: 720.0, y: 1094.0 },
     top: 127.0,
-    face: 0.60,
+    ends: 0.82,
     lap: 170.0,
     tall: 0.84,
     left: false,

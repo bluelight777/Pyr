@@ -72,7 +72,7 @@ const OPEN: usize = 12;
 const ROWS: usize = HATCH + BLOCKS + 1;
 
 /// Where things are in the frame's picture.
-const PLACE: Place = Place {
+pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 1834.0, y: 2056.0 },
     window: Rect { min: Pos2 { x: 285.0, y: 199.0 }, max: Pos2 { x: 1546.0, y: 1873.0 } },
     cols: COLS,
@@ -81,7 +81,7 @@ const PLACE: Place = Place {
     meter: Rect { min: Pos2 { x: -430.0, y: 1130.0 }, max: Pos2 { x: 60.0, y: 1890.0 } },
     him: Vec2 { x: 720.0, y: 1094.0 },
     top: 187.0,
-    face: 0.66,
+    ends: 0.94,
     lap: 60.0,
     tall: 0.72,
     left: false,

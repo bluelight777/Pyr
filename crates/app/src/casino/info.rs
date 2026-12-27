@@ -291,7 +291,7 @@ fn light_own() -> Own {
             "Five columns of five, and a candle in every niche. Five or more of a kind that touch pay, what's over them falls, more comes in, and it goes on for as long as that wins again.".into(),
             format!("A spin that wins nothing lights a candle, and one that's burning already burns higher. Whatever pays over lit candles pays that many times more: once more for a small one, twice for a tall one, {} times for one that blazes, all added up. Then they go out, and the hall's a bit darker. What's lit stays lit from one spin to the next and from one day to the next, and each bet has a hall of its own.", l::BLAZES),
             "Now and then the little flame gets out of its lantern, and lights three, four or five in one run. And the more of the hall is lit, the likelier it is that an empty spin sets off a wildfire, which lights all the rest at once.".into(),
-            format!("With all {} lit the long night begins. Every niche has a number there, by how high its candle burned. What pays pays times the highest number under it, every number under it doubles, up to {}×, and none of them ever goes down. A spin that wins nothing doubles {} of them anyway. What the Lamplighter carries through it is up to you. {}. {}. {}. Each is worth the same.", l::CELLS, l::times(l::HOTTEST), ["none", "one", "two", "three", "four"][l::RULES.flares.min(4) as usize], way(0, "The candelabra"), way(1, "The torch"), way(2, "The match")),
+            format!("With all {} lit the long night begins. Every niche has a number there, by how high its candle burned. A win's worth the highest number under it times over, every number under it doubles, up to {}×, and none of them ever goes down. A spin that wins nothing doubles {} of them anyway. What the Lamplighter carries through it is up to you. {}. {}. {}. Each is worth the same.", l::CELLS, l::times(l::HOTTEST), ["none", "one", "two", "three", "four"][l::RULES.flares.min(4) as usize], way(0, "The candelabra"), way(1, "The torch"), way(2, "The match")),
         ],
         pays_head: "So many of a kind that touch pay times the bet",
         pays: (0..l::KINDS).map(|i| (NAMES[i], [l::PAYS[i][0], l::PAYS[i][4], l::PAYS[i][8]])).collect(),
@@ -300,7 +300,7 @@ fn light_own() -> Own {
             (9, "A small candle", "One time more for whatever pays over it.".into()),
             (10, "A tall candle", "Two times more.".into()),
             (11, "One that blazes", "Three times more. They don't get any higher.".into()),
-            (7, "Storm glass", format!("For {} the bet there's glass round every candle: a win burns them down one step, and not out.", super::times(l::PLAYS[1].price))),
+            (7, "Storm glass", format!("For {} the bet there's glass round every candle: a win burns them down one step, and not out. The long night comes round far sooner, and is worth a tenth less.", super::times(l::PLAYS[1].price))),
         ],
     }
 }

@@ -54,7 +54,7 @@ const SWIMS: u8 = 12;
 const SHINES: [Color32; 4] = [Color32::from_rgb(170, 210, 235), CORAL, Color32::from_rgb(90, 150, 255), GOLD];
 
 /// Where things are in the frame's picture.
-const PLACE: Place = Place {
+pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 2234.0, y: 1561.0 },
     window: Rect { min: Pos2 { x: 275.0, y: 282.0 }, max: Pos2 { x: 1958.0, y: 1388.0 } },
     cols: COLS,
@@ -63,7 +63,7 @@ const PLACE: Place = Place {
     meter: Rect { min: Pos2 { x: 250.0, y: 1408.0 }, max: Pos2 { x: 650.0, y: 1540.0 } },
     him: Vec2 { x: 720.0, y: 1094.0 },
     top: 127.0,
-    face: 0.62,
+    ends: 0.965,
     lap: 150.0,
     tall: 0.80,
     left: false,

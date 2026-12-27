@@ -82,7 +82,7 @@ fn sixth(i: usize) -> Rect {
 }
 
 /// Where things are in the frame's picture (and there's room under it, for what's won and for how many are lit).
-const PLACE: Place = Place {
+pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 1582.0, y: 1640.0 },
     window: Rect { min: Pos2 { x: 206.0, y: 214.0 }, max: Pos2 { x: 1375.0, y: 1383.0 } },
     cols: SIDE,
@@ -91,7 +91,7 @@ const PLACE: Place = Place {
     meter: Rect { min: Pos2 { x: 40.0, y: 1482.0 }, max: Pos2 { x: 474.0, y: 1592.0 } },
     him: Vec2 { x: 736.0, y: 1248.0 },
     top: 269.0,
-    face: 0.66,
+    ends: 0.96,
     lap: 40.0,
     tall: 0.80,
     left: false,

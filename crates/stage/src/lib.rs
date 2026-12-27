@@ -212,6 +212,34 @@ mod tests {
         }
     }
 
+    /// Whoever stands beside a frame is there whole or not at all, and there on any page as wide as Pyr's own is as it's opened; the frame's on the page, with what hangs on it, and it's never much smaller for
+    /// their sake. (Half of Frostbeard was off the page as it's opened, and then all of him.)
+    #[test]
+    fn whoever_stands_there_is_there_whole() {
+        let all = [
+            ("candy", &candy::PLACE),
+            ("mole", &mole::PLACE),
+            ("fish", &fish::PLACE),
+            ("ronin", &ronin::PLACE),
+            ("lives", &lives::PLACE),
+            ("frost", &frost::PLACE),
+            ("light", &light::PLACE),
+        ];
+        assert_eq!(all.len() + 1, pyr_poker::casino::show::MACHINES.len(), "a machine isn't looked at here");
+        for (name, s) in all {
+            for (w, h) in [(1288.0, 813.0), (1269.0, 768.0), (866.0, 506.0), (1100.0, 620.0), (1900.0, 900.0), (2560.0, 1300.0), (1200.0, 900.0), (640.0, 700.0), (500.0, 400.0)] {
+                let l = kit::Lay::of(egui::Rect::from_min_size(egui::pos2(30.0, 20.0), egui::vec2(w, h)), s);
+                let page = l.area.expand(0.5);
+                assert!(page.contains_rect(l.frame), "{name} {w}x{h}: {:?}", l.frame);
+                assert!(l.him.is_some() || w < h * 1.5, "{name} {w}x{h}: nobody's there");
+                let Some(him) = l.him else { continue };
+                let (from, to) = (him.left() + him.width() * 0.165, him.left() + him.width() * s.ends);
+                assert!(from >= page.left() && to <= page.right(), "{name} {w}x{h}: from {from} to {to}");
+                assert!(page.x_range().contains(l.meter.left()) && l.frame.height() > h * 0.60, "{name} {w}x{h}: {:?} {:?}", l.meter, l.frame);
+            }
+        }
+    }
+
     /// Each sound that's asked for in a machine's code is one it has; and one that climbs is at most a tone and a half off what's kept.
     #[test]
     fn what_a_machine_plays_is_there() {

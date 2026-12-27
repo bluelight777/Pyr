@@ -99,10 +99,10 @@ pub struct Place {
     pub rows: usize,
     pub sum: Pos2,
     pub meter: Rect,
-    /// How big their picture is, how far down it they begin, how much of its width has to be seen, and how far it goes over the frame's edge.
+    /// How big their picture is, how far down it they begin, how far into its width they end as they stand (from the frame's side), and how far from the reels they begin.
     pub him: Vec2,
     pub top: f32,
-    pub face: f32,
+    pub ends: f32,
     pub lap: f32,
     /// How much of the page's height they are.
     pub tall: f32,
@@ -110,25 +110,31 @@ pub struct Place {
     pub left: bool,
 }
 
+/// How much of their picture's width there is before whoever stands there begins, and the least a frame is of what it could be, for them to be there.
+const EDGE: f32 = 0.165;
+const LEAST: f32 = 0.76;
+
 impl Lay {
     pub fn of(area: Rect, s: &Place) -> Lay {
         let (w, h) = (area.width(), area.height());
-        // As tall as there's room for, and no wider; what's left at the side is theirs. The frame gives way a little, if that's what it takes for all of their face to be there.
+        // As tall as there's room for, and no wider. The frame gives way, by no more than so much, for whoever stands beside it: they're there whole, and with less room than that they aren't, rather than half of them.
         let most = (h * 0.99 / s.frame.y).min(w / s.frame.x);
         let tall = h * s.tall * s.him.y / (s.him.y - s.top).max(1.0);
         let wide = tall * s.him.x / s.him.y;
-        let whole = (w - wide * s.face) / s.frame.x;
-        let k = if whole >= most * 0.86 { most.min(whole) } else { most };
+        // (What's theirs, and what's the frame's: up to where they begin, with what hangs out on the other side of it.)
+        let (theirs, upto, back) = (wide * (s.ends - EDGE), s.lap + if s.left { s.frame.x - s.window.left() } else { s.window.right() }, (-s.meter.left()).max(0.0));
+        let whole = (w - theirs) / (upto + back);
+        let him = whole >= most * LEAST;
+        let k = if him { most.min(whole) } else { most };
         let frame = s.frame * k;
-        let him = w - frame.x > wide * 0.24;
-        let all = if him { frame.x + (wide * 0.78).min(w - frame.x) } else { frame.x };
-        let from = area.left() + ((w - all) / 2.0).max(0.0);
+        let all = if him { (upto * k + theirs).max(frame.x) } else { frame.x };
+        let from = area.left() + ((w - all - back * k) / 2.0).max(0.0) + if him { back * k } else { 0.0 };
         let x = if s.left && him { from + all - frame.x } else { from };
         let frame = Rect::from_min_size(pos2(x, area.bottom() - frame.y), frame);
         let on = |r: Rect| Rect::from_min_max(frame.min + r.min.to_vec2() * k, frame.min + r.max.to_vec2() * k);
         let reels = on(s.window);
         let him = him.then(|| {
-            let x = if s.left { reels.left() - s.lap * k + wide * 0.165 - wide } else { reels.right() + s.lap * k - wide * 0.165 };
+            let x = if s.left { reels.left() - s.lap * k + wide * EDGE - wide } else { reels.right() + s.lap * k - wide * EDGE };
             Rect::from_min_size(pos2(x, area.bottom() - tall), vec2(wide, tall))
         });
         Lay { area, frame, reels, cell: vec2(reels.width() / s.cols as f32, reels.height() / s.rows as f32), rows: s.rows, him, k, sum: frame.min + s.sum.to_vec2() * k, meter: on(s.meter) }
@@ -590,7 +596,10 @@ impl Kit {
         let text = commas(shown);
         let more = (self.mult > 1 && self.won > 0).then(|| format!("{}x", self.mult));
         let wide = self.glyphs.wide(&text, high) + more.as_ref().map_or(0.0, |m| self.glyphs.wide(m, high * 0.92) + high * 0.5);
-        let plate = Rect::from_center_size(at, vec2(wide + high * 1.3, high * 1.42));
+        // (All of it on the page, however low the frame's edge is.)
+        let tall = high * 1.42;
+        let at = pos2(at.x, at.y.min(lay.area.bottom() - tall / 2.0 - 4.0 * lay.k));
+        let plate = Rect::from_center_size(at, vec2(wide + high * 1.3, tall));
         let round = CornerRadius::same((plate.height() / 2.0).min(120.0) as u8);
         p.rect_filled(plate, round, ink(self.look.night, 0.90));
         p.rect_stroke(plate, round, Stroke::new((3.0 * lay.k).max(1.0), self.look.gold), StrokeKind::Inside);

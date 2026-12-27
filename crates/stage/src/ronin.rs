@@ -53,7 +53,7 @@ const PETAL: Color32 = Color32::from_rgb(255, 176, 214);
 const SEAL: usize = 12;
 
 /// Where things are in the frame's picture.
-const PLACE: Place = Place {
+pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 1890.0, y: 1746.0 },
     window: Rect { min: Pos2 { x: 292.0, y: 262.0 }, max: Pos2 { x: 1601.0, y: 1600.0 } },
     cols: COLS,
@@ -62,7 +62,7 @@ const PLACE: Place = Place {
     meter: Rect { min: Pos2 { x: 200.0, y: 1622.0 }, max: Pos2 { x: 570.0, y: 1732.0 } },
     him: Vec2 { x: 720.0, y: 1094.0 },
     top: 127.0,
-    face: 0.60,
+    ends: 0.845,
     lap: 190.0,
     tall: 0.86,
     left: false,

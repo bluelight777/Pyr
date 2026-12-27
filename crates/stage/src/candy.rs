@@ -64,7 +64,7 @@ const GLOWS: [[Color32; 2]; 8] = [
 const TILE: usize = 8;
 
 /// Where things are in the frame's picture.
-const PLACE: Place = Place {
+pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 1901.0, y: 1718.0 },
     window: Rect { min: Pos2 { x: 337.0, y: 233.0 }, max: Pos2 { x: 1565.0, y: 1497.0 } },
     cols: SIDE,
@@ -73,7 +73,7 @@ const PLACE: Place = Place {
     meter: Rect { min: Pos2 { x: 6.0, y: 1128.0 }, max: Pos2 { x: 326.0, y: 1509.0 } },
     him: Vec2 { x: 720.0, y: 1000.0 },
     top: 279.0,
-    face: 0.62,
+    ends: 0.96,
     lap: 40.0,
     tall: 0.70,
     left: false,
