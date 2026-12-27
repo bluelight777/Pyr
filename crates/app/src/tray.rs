@@ -581,7 +581,7 @@ unsafe fn icon_from_pixels(px: &[u8], w: usize, h: usize) -> Option<HICON> {
     }
 }
 
-/// The tray icon with the sign that something's waiting in its bottom right corner.
+/// The tray icon with the sign that something's waiting over its upper right corner.
 unsafe fn signed_icon(icon: HICON, whose: For) -> Option<HICON> {
     unsafe {
         let (mut px, w, h) = icon_pixels(icon)?;
@@ -592,9 +592,9 @@ unsafe fn signed_icon(icon: HICON, whose: For) -> Option<HICON> {
 
 /// The taskbar button's sign, with how many are waiting in it.
 unsafe fn sign_icon(w: i32, h: i32, whose: For, says: &str) -> Option<HICON> {
-    let (w, h) = (w.max(8) as usize, h.max(8) as usize);
-    let px = crate::unread::mark_pixels(w, h, whose, says);
-    unsafe { icon_from_pixels(&px, w, h) }
+    let n = w.min(h).max(8) as usize;
+    let px = crate::unread::bubble_pixels(n, whose, says);
+    unsafe { icon_from_pixels(&px, n, n) }
 }
 
 /// Whether the icon is showing (so the close button may hide the window).

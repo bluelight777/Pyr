@@ -148,70 +148,121 @@ pub fn together(all: impl IntoIterator<Item = u32>) -> u32 {
     if all.peek().is_none() { 0 } else { all.try_fold(0u32, |sum, n| (n > 0).then(|| sum.saturating_add(n))).unwrap_or(0) }
 }
 
-/// The sign's own colors: the disc's from its top down, and what's in the bubble (its dots, and a number, which is thinner and so darker).
+/// The sign's own colors, from its top down: the disc's beside a number, with the three dots in its bubble; and those of the bubble a white number stands in, deeper, for it to be read from.
 struct Inks {
     top: [f32; 3],
     foot: [f32; 3],
     dots: [f32; 3],
-    number: [f32; 3],
+    bubble: [[f32; 3]; 2],
 }
 
 impl For {
     fn inks(self) -> Inks {
         match self {
-            For::All => Inks { top: [255.0, 170.0, 64.0], foot: [238.0, 76.0, 26.0], dots: [226.0, 84.0, 28.0], number: [188.0, 58.0, 14.0] },
-            For::Me => Inks { top: [255.0, 100.0, 98.0], foot: [208.0, 18.0, 44.0], dots: [214.0, 28.0, 50.0], number: [182.0, 12.0, 36.0] },
+            For::All => Inks { top: [255.0, 170.0, 64.0], foot: [238.0, 76.0, 26.0], dots: [226.0, 84.0, 28.0], bubble: [[252.0, 138.0, 30.0], [234.0, 78.0, 16.0]] },
+            For::Me => Inks { top: [255.0, 100.0, 98.0], foot: [208.0, 18.0, 44.0], dots: [214.0, 28.0, 50.0], bubble: [[242.0, 58.0, 64.0], [208.0, 18.0, 42.0]] },
         }
     }
 }
 
-/// The sign that something's waiting to be read, `w` x `h` pixels, BGRA with straight alpha, top row first: a disc across all of it with no outline (Blue, Dec 24: "discords doesn't have
-/// a black outline around the red circle"), and a speech bubble on it. In the bubble are three dots, or what it `says`, where there's no room beside it for a number: on the taskbar.
-pub fn mark_pixels(w: usize, h: usize, whose: For, says: &str) -> Vec<u8> {
+/// The mark that something's waiting to be read, for Pyr's own lists, where the number's beside it: `n` pixels across, BGRA with straight alpha, top row first. A disc across all of it with no
+/// outline (Blue, Dec 24: "discords doesn't have a black outline around the red circle"), and on it a speech bubble with three dots.
+pub fn mark_pixels(n: usize, whose: For) -> Vec<u8> {
     // (Each pixel by 8 x 8 places in it: at 16 pixels across there's no room for a rough edge.)
     const N: usize = 8;
     let ink = whose.inks();
-    // The bubble: its middle, how wide and high it is about that, and its tail's three corners. (Bigger with a number in it, and bigger still where there are few pixels for one.)
-    let (mid, half, tail) = match (says.is_empty(), w < 20) {
-        (true, _) => ((0.5, 0.465), (0.30, 0.215), [(0.296, 0.551), (0.488, 0.637), (0.272, 0.809)]),
-        (false, false) => ((0.5, 0.47), (0.40, 0.315), [(0.24, 0.62), (0.50, 0.76), (0.235, 0.93)]),
-        (false, true) => ((0.5, 0.47), (0.425, 0.345), [(0.22, 0.62), (0.50, 0.76), (0.215, 0.95)]),
-    };
+    // The bubble: its middle, how wide and high it is about that, and its tail's three corners.
+    let (mid, half, tail) = ((0.5, 0.465), (0.30, 0.215), [(0.296, 0.551), (0.488, 0.637), (0.272, 0.809)]);
     let round = half.1 * 0.92;
     let bubble = |x: f32, y: f32| {
         let (dx, dy): (f32, f32) = (((x - mid.0).abs() - half.0 + round).max(0.0), ((y - mid.1).abs() - half.1 + round).max(0.0));
-        let side = |i: usize| {
-            let (a, b): ((f32, f32), (f32, f32)) = (tail[i], tail[(i + 1) % 3]);
-            (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0)
-        };
-        let s = [side(0), side(1), side(2)];
-        dx * dx + dy * dy <= round * round || s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
+        dx * dx + dy * dy <= round * round || from_corners((x, y), &tail) <= 0.0
     };
     // (Three dots in it, where there's room for them to be seen.)
-    let dots = says.is_empty() && w >= 20;
-    let dot = |x: f32, y: f32| dots && [-1.0f32, 0.0, 1.0].iter().any(|k| (x - mid.0 - k * 0.155).powi(2) + (y - mid.1).powi(2) <= 0.054f32.powi(2));
-    let mut px = vec![0u8; w * h * 4];
-    for py in 0..h {
-        for px_ in 0..w {
-            let (mut on, mut sum) = (0u32, [0.0f32; 3]);
-            for k in 0..N * N {
-                let (x, y) = ((px_ as f32 + ((k % N) as f32 + 0.5) / N as f32) / w as f32, (py as f32 + ((k / N) as f32 + 0.5) / N as f32) / h as f32);
-                if (x - 0.5).powi(2) + (y - 0.5).powi(2) > 0.25 {
-                    continue;
-                }
-                on += 1;
-                let c = if dot(x, y) { ink.dots } else if bubble(x, y) { [255.0; 3] } else { std::array::from_fn(|i| ink.top[i] + (ink.foot[i] - ink.top[i]) * y) };
-                (0..3).for_each(|i| sum[i] += c[i]);
+    let dot = |x: f32, y: f32| n >= 20 && [-1.0f32, 0.0, 1.0].iter().any(|k| (x - mid.0 - k * 0.155).powi(2) + (y - mid.1).powi(2) <= 0.054f32.powi(2));
+    let mut px = vec![0u8; n * n * 4];
+    for (at, out) in px.chunks_mut(4).enumerate() {
+        let (mut on, mut sum) = (0u32, [0.0f32; 3]);
+        for k in 0..N * N {
+            let of = |pixel: usize, k: usize| (pixel as f32 + (k as f32 + 0.5) / N as f32) / n as f32;
+            let (x, y) = (of(at % n, k % N), of(at / n, k / N));
+            if (x - 0.5).powi(2) + (y - 0.5).powi(2) > 0.25 {
+                continue;
             }
-            if on > 0 {
-                let i = (py * w + px_) * 4;
-                (0..3).for_each(|c| px[i + 2 - c] = (sum[c] / on as f32).round() as u8);
-                px[i + 3] = (on as f32 / (N * N) as f32 * 255.0).round() as u8;
-            }
+            on += 1;
+            let c = if dot(x, y) { ink.dots } else if bubble(x, y) { [255.0; 3] } else { between(ink.top, ink.foot, y) };
+            (0..3).for_each(|i| sum[i] += c[i]);
+        }
+        if on > 0 {
+            (0..3).for_each(|c| out[2 - c] = (sum[c] / on as f32).round() as u8);
+            out[3] = (on as f32 / (N * N) as f32 * 255.0).round() as u8;
         }
     }
-    if !says.is_empty() {
-        write(&mut px, w, h, says, h as f32 * mid.1, half.0 * 2.0 * 0.80 * w as f32, (h as f32 * if w < 20 { 0.50 } else { 0.46 }).round(), ink.number);
+    px
+}
+
+fn between(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// How far a place is from a shape with those corners: less than nothing inside it.
+fn from_corners(p: (f32, f32), corners: &[(f32, f32)]) -> f32 {
+    let (mut near, mut inside) = (f32::MAX, false);
+    for (i, a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % corners.len()];
+        let (e, v) = ((b.0 - a.0, b.1 - a.1), (p.0 - a.0, p.1 - a.1));
+        let k = ((v.0 * e.0 + v.1 * e.1) / (e.0 * e.0 + e.1 * e.1)).clamp(0.0, 1.0);
+        near = near.min((v.0 - e.0 * k).hypot(v.1 - e.1 * k));
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < e.0 * v.1 / e.1 + a.0 {
+            inside = !inside;
+        }
+    }
+    if inside { -near } else { near }
+}
+
+/// Where the body of the bubble `n` pixels across ends: on a whole pixel, so it's sharp there.
+fn foot(n: usize) -> usize {
+    (n as f32 * 0.8).round() as usize
+}
+
+/// How far a place is from that bubble, in pixels: its body, wider than it's high and well rounded, and its tail, which goes down to the campfire it's over.
+fn from_bubble(x: f32, y: f32, n: usize) -> f32 {
+    let (w, h) = (n as f32, foot(n) as f32);
+    let r = w * 0.315;
+    let (dx, dy) = ((x - w / 2.0).abs() - w / 2.0 + r, (y - h / 2.0).abs() - h / 2.0 + r);
+    let body = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+    body.min(from_corners((x, y), &[(w * 0.205, w * 0.62), (w * 0.56, h - w * 0.02), (w * 0.205, w)]))
+}
+
+/// The sign where there's no room for a number beside it: on the taskbar's button and on the icon by the clock. The speech bubble itself, `n` pixels across, all of its color, and what it
+/// `says` in it in white; or three dots, when it's not known how many are waiting. (It was the disc with a white bubble in it, and in that the number. Blue, Dec 27: "these look like pool
+/// balls like an 8 ball".)
+pub fn bubble_pixels(n: usize, whose: For, says: &str) -> Vec<u8> {
+    let [top, end] = whose.inks().bubble;
+    let mut px = vec![0u8; n * n * 4];
+    let place = |at: usize| (at as f32 % n as f32 + 0.5, (at / n) as f32 + 0.5);
+    for (at, out) in px.chunks_mut(4).enumerate() {
+        let (x, y) = place(at);
+        let on = (0.5 - from_bubble(x, y, n)).clamp(0.0, 1.0);
+        if on > 0.0 {
+            let c = between(top, end, y / n as f32);
+            (0..3).for_each(|i| out[2 - i] = c[i].round() as u8);
+            out[3] = (on * 255.0).round() as u8;
+        }
+    }
+    let foot = foot(n);
+    if says.is_empty() {
+        // (Three dots, where they can be told apart.)
+        let (r, apart, mid) = ((n as f32 * 0.07).max(1.0), n as f32 * 0.235, foot as f32 / 2.0);
+        for (at, out) in px.chunks_mut(4).enumerate().filter(|_| n >= 12) {
+            let (x, y) = place(at);
+            let on = [-1.0f32, 0.0, 1.0].iter().map(|k| r + 0.5 - (x - n as f32 / 2.0 - k * apart).hypot(y - mid)).fold(0.0, f32::max).min(1.0);
+            (0..3).for_each(|i| out[i] = (out[i] as f32 + (255.0 - out[i] as f32) * on).round() as u8);
+        }
+    } else {
+        // (As high as it may be with as much over it as under it, both of them whole pixels.)
+        let high = (4..=foot).filter(|h| (foot - h) % 2 == 0).min_by_key(|h| ((*h as f32 - n as f32 * 0.545).abs() * 100.0) as i32).unwrap_or(foot);
+        write(&mut px, n, n, says, foot as f32 / 2.0, n as f32 * 0.80, high as f32, [255.0; 3]);
     }
     px
 }
@@ -276,28 +327,25 @@ pub fn label(n: u32) -> String {
     }
 }
 
-/// The sign in the bottom right corner of the icon by the clock, on the icon's own pixels (BGRA, straight alpha). A gap is cut out of the icon round it: the icon's a flame, and it's the
-/// color of that itself. (Till 0.17.2 there was a white dot with a dark rim for what isn't to me, and a red one for what is.)
+/// The sign on the icon by the clock, on the icon's own pixels (BGRA, straight alpha): the bubble that's on the taskbar's button, with no number, and as it's there, over the upper right
+/// corner with its tail to the campfire. (In the lower one it lay over the fire and pointed away from it.) A gap is cut out of the icon round it: the icon's a flame, and it's the color of
+/// that itself. (Till 0.17.2 there was a white dot with a dark rim for what isn't to me, and a red one for what is.)
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn corner_mark(px: &mut [u8], w: usize, h: usize, whose: For) {
-    let d = ((w as f32 * 0.625).round() as usize).clamp(4, w.min(h));
-    let (r, gap) = (d as f32 / 2.0, w as f32 / 16.0);
-    let (cx, cy) = (w as f32 - r, h as f32 - r);
+    let d = ((w as f32 * 0.6).round() as usize).clamp(4, w.min(h));
+    let gap = w as f32 / 16.0;
+    let mark = bubble_pixels(d, whose, "");
     for y in 0..h {
         for x in 0..w {
-            let far = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let left = 1.0 - (r + gap + 0.5 - far).clamp(0.0, 1.0);
-            let a = &mut px[(y * w + x) * 4 + 3];
-            *a = (*a as f32 * left).round() as u8;
-        }
-    }
-    let mark = mark_pixels(d, d, whose, "");
-    for y in 0..d {
-        for x in 0..d {
-            let (from, to) = ((y * d + x) * 4, ((y + h - d) * w + x + w - d) * 4);
+            let to = (y * w + x) * 4;
+            let far = from_bubble((x + d) as f32 - w as f32 + 0.5, y as f32 + 0.5, d);
+            px[to + 3] = (px[to + 3] as f32 * (far - gap + 0.5).clamp(0.0, 1.0)).round() as u8;
             // (Under it there's nothing left of the icon.)
-            if mark[from + 3] > 0 {
-                px[to..to + 4].copy_from_slice(&mark[from..from + 4]);
+            if x + d >= w && y < d {
+                let from = (y * d + x + d - w) * 4;
+                if mark[from + 3] > 0 {
+                    px[to..to + 4].copy_from_slice(&mark[from..from + 4]);
+                }
             }
         }
     }
@@ -334,47 +382,60 @@ mod tests {
         assert_eq!((together([]), together([4]), together([4, 5]), together([4, 0, 5])), (0, 4, 9, 0));
     }
 
-    /// One of the sign's pictures, its pixels as red, green, blue and how much of each is there. (`PYR_SAVE_BADGE`: a folder to put it in.)
-    fn picture(size: usize, whose: For, says: &str) -> Vec<[u8; 4]> {
-        let px: Vec<[u8; 4]> = mark_pixels(size, size, whose, says).chunks(4).map(|p| [p[2], p[1], p[0], p[3]]).collect();
+    /// Pixels as red, green, blue and how much of each is there. (`PYR_SAVE_BADGE`: a folder to put them in as a picture.)
+    fn seen(name: &str, size: usize, whose: For, px: Vec<u8>) -> Vec<[u8; 4]> {
+        let px: Vec<[u8; 4]> = px.chunks(4).map(|p| [p[2], p[1], p[0], p[3]]).collect();
         if let Some(dir) = std::env::var_os("PYR_SAVE_BADGE") {
-            let name = format!("{whose:?}-{size}-{}.png", if says.is_empty() { "dots".into() } else { says.replace('+', "plus") });
+            let name = format!("{whose:?}-{size}-{}.png", name.replace('+', "plus"));
             image::RgbaImage::from_raw(size as u32, size as u32, px.concat()).unwrap().save(std::path::Path::new(&dir).join(name)).unwrap();
         }
         px
     }
 
+    /// The mark in Pyr's own lists, and the bubble on the taskbar.
+    fn mark(size: usize, whose: For) -> Vec<[u8; 4]> {
+        seen("mark", size, whose, mark_pixels(size, whose))
+    }
+
+    fn bubble(size: usize, whose: For, says: &str) -> Vec<[u8; 4]> {
+        seen(if says.is_empty() { "dots" } else { says }, size, whose, bubble_pixels(size, whose, says))
+    }
+
     const SIZES: [usize; 7] = [16, 20, 24, 28, 32, 40, 48];
+
+    fn bright(p: &[u8; 4]) -> f32 {
+        p[0] as f32 * 0.30 + p[1] as f32 * 0.59 + p[2] as f32 * 0.11
+    }
 
     /// (Blue: "why do we have two different symbols?") It's one sign, whosever it is: the same shape to the pixel, white in the same places, and only its color's another. The two are told
     /// apart by how bright they are too, by whoever doesn't see red from green.
     #[test]
     fn its_one_sign_in_two_colors() {
-        let seen = |p: &[u8; 4]| p[0] as f32 * 0.30 + p[1] as f32 * 0.59 + p[2] as f32 * 0.11;
         for size in SIZES {
-            for says in ["", "3", "9+"] {
-                let (all, me) = (picture(size, For::All, says), picture(size, For::Me, says));
-                assert!(all.iter().zip(&me).all(|(a, b)| a[3] == b[3]), "{says} at {size}: not the same shape");
-                let white = |p: &[u8; 4]| p[..3] == [255; 3];
-                assert!(all.iter().zip(&me).all(|(a, b)| white(a) == white(b)), "{says} at {size}: not the same bubble");
+            let both = |whose| [mark(size, whose), bubble(size, whose, ""), bubble(size, whose, "3"), bubble(size, whose, "9+")];
+            for (n, (all, me)) in both(For::All).iter().zip(&both(For::Me)).enumerate() {
+                assert!(all.iter().zip(me).all(|(a, b)| a[3] == b[3]), "{n} at {size}: not the same shape");
+                // (White in one of them is white in the other, or a shade off it at the edge of a digit.)
+                let least = |p: &[u8; 4]| p[..3].iter().copied().min().unwrap_or(0);
+                assert!(all.iter().zip(me).all(|(a, b)| least(a).max(least(b)) < 254 || least(a).min(least(b)) > 240), "{n} at {size}: not white in the same places");
                 let of = |px: &[[u8; 4]]| {
-                    let disc: Vec<f32> = px.iter().filter(|p| p[3] == 255 && p[2] < 120).map(seen).collect();
-                    disc.iter().sum::<f32>() / disc.len() as f32
+                    let color: Vec<f32> = px.iter().filter(|p| p[3] == 255 && p[2] < 120).map(bright).collect();
+                    color.iter().sum::<f32>() / color.len() as f32
                 };
-                assert!(of(&all) > of(&me) + 25.0, "{says} at {size}: {} and {}", of(&all), of(&me));
+                assert!(of(all) > of(me) + 25.0, "{n} at {size}: {} and {}", of(all), of(me));
             }
         }
         let (a, b) = (For::All.color(), For::Me.color());
         assert!(a.g() > b.g() + 40 && a.r() > 230 && b.r() > 230, "{a:?} and {b:?}");
     }
 
-    /// It's a speech bubble on a disc of its color, at every size Windows asks for: no rim round it and nothing dark at its edge, out to the sides, its corners see-through, and enough
-    /// white in the middle to be seen.
+    /// In the lists it's a speech bubble on a disc of its color, at every size it's asked for: no rim round it and nothing dark at its edge, out to the sides, its corners see-through, and
+    /// enough white in the middle to be seen.
     #[test]
-    fn its_a_bubble_on_a_disc() {
+    fn in_the_lists_its_a_bubble_on_a_disc() {
         for size in SIZES {
             for whose in [For::All, For::Me] {
-                let px = picture(size, whose, "");
+                let px = mark(size, whose);
                 let at = |x: usize, y: usize| px[y * size + x];
                 assert_eq!(px.iter().filter(|p| p[3] > 0 && p[0] < 200).count(), 0, "{whose:?} at {size}: something dark");
                 for (x, y) in [(0, size / 2), (size - 1, size / 2), (size / 2, 0), (size / 2, size - 1)] {
@@ -393,27 +454,56 @@ mod tests {
         }
     }
 
-    /// On the taskbar the number's in the bubble: dark on its white, in the middle, whole inside it, and as high as a digit can be read from.
+    /// (Blue, of a white spot with a number in it on a colored disc: "these look like pool balls like an 8 ball".) On the taskbar the sign's the bubble itself: wider than it's high, all of its
+    /// color, no white on it but what's written, and nothing dark. And its tail points at the campfire ("the red speech bubble should point toward Pyr logo"): Windows puts the sign over the
+    /// icon's upper right corner, so that's under it at the left, and there's nothing at the right.
+    #[test]
+    fn on_the_taskbar_its_a_bubble_and_no_ball() {
+        for size in SIZES {
+            for whose in [For::All, For::Me] {
+                let px = bubble(size, whose, " ");
+                let at = |x: f32, y: f32| px[(y * size as f32) as usize * size + (x * size as f32) as usize];
+                assert_eq!(px.iter().filter(|p| p[3] > 0 && (p[0] < 200 || p[1] > 150 || p[2] > 80)).count(), 0, "{whose:?} at {size}: something that isn't its color");
+                // How far down it goes at each place along it: the body at the right and in the middle, the tail at the left.
+                let down = |x: f32| (0..size).filter(|y| px[y * size + (x * size as f32) as usize][3] > 127).max().unwrap_or(0) + 1;
+                assert_eq!((down(0.65), down(0.75)), (foot(size), foot(size)), "{whose:?} at {size}: its foot");
+                assert!(down(0.24) as f32 >= size as f32 * 0.93, "{whose:?} at {size}: its tail ends at {}", down(0.24));
+                assert_eq!((at(0.02, 0.95)[3], at(0.80, 0.95)[3], at(0.0, 0.0)[3], at(0.99, 0.0)[3]), (0, 0, 0, 0), "{whose:?} at {size}: beside its tail, and its corners");
+                // Where its tail ends is over the icon, as Windows lays the two: 24 dots of sign on 36 of icon, 21 from its left and 9 above it.
+                let tip = (0..size * size).filter(|i| px[*i][3] > 127).max().map(|i| (i % size, i / size)).unwrap();
+                let (x, y) = (21.0 + tip.0 as f32 / size as f32 * 24.0, tip.1 as f32 / size as f32 * 24.0 - 9.0);
+                assert!((18.0..30.0).contains(&x) && (10.0..18.0).contains(&y), "{whose:?} at {size}: its tail ends at {x}, {y} of the icon");
+                // Out to both sides and to the top, so it's as big as it can be.
+                assert!(at(0.0, 0.4)[3] == 255 && at(0.99, 0.4)[3] == 255 && at(0.5, 0.0)[3] == 255, "{whose:?} at {size}: its sides");
+                // How many isn't known: three dots, white, as far from its left side as from its right.
+                let dots = bubble(size, whose, "");
+                let row: Vec<u8> = (0..size).map(|x| dots[foot(size) / 2 * size + x][2]).collect();
+                assert_eq!(row.windows(2).filter(|w| w[0] <= 150 && w[1] > 150).count(), 3, "{whose:?} at {size}: {row:?}");
+                assert!(row.iter().zip(row.iter().rev()).all(|(a, b)| a.abs_diff(*b) < 40), "{whose:?} at {size}: {row:?}");
+            }
+        }
+    }
+
+    /// The number's in the middle of the bubble's body: white on its color, whole inside it, as much over it as under it, and as high as a digit can be read from.
     #[test]
     fn the_number_is_in_the_bubble() {
         for size in SIZES {
             for whose in [For::All, For::Me] {
                 for says in ["1", "3", "7", "8", "9+"] {
-                    let px = picture(size, whose, says);
-                    // (What the number's darkened: where it'd be white without it.)
-                    let blank = picture(size, whose, " ");
-                    let ink: Vec<(usize, usize)> = (0..size * size).filter(|i| blank[*i][..3] == [255; 3] && px[*i][2] < 190).map(|i| (i % size, i / size)).collect();
+                    let (px, blank) = (bubble(size, whose, says), bubble(size, whose, " "));
+                    let ink: Vec<(usize, usize)> = (0..size * size).filter(|i| px[*i][2] > 150).map(|i| (i % size, i / size)).collect();
                     let (x0, x1) = (ink.iter().map(|p| p.0).min().unwrap(), ink.iter().map(|p| p.0).max().unwrap());
                     let (y0, y1) = (ink.iter().map(|p| p.1).min().unwrap(), ink.iter().map(|p| p.1).max().unwrap());
                     let high = (y1 + 1 - y0) as f32 / size as f32;
-                    assert!(says == "9+" && high >= 0.27 || (0.40..0.60).contains(&high), "{says} at {size}: {high} of it high");
+                    assert!(says == "9+" && high >= 0.33 || (0.45..0.60).contains(&high), "{says} at {size}: {high} of it high");
                     assert!(((x0 + x1) as f32 / 2.0 - (size as f32 - 1.0) / 2.0).abs() <= 1.0, "{says} at {size}: from {x0} to {x1}");
-                    // Nothing of it hangs out of the bubble: off the white nothing's changed.
-                    let out = (0..size * size).filter(|i| blank[*i][2] < 200 && px[*i] != blank[*i]).count();
+                    assert!(y0.abs_diff(foot(size) - 1 - y1) <= 1, "{says} at {size}: from {y0} to {y1} of {}", foot(size));
+                    // Nothing of it hangs out of the bubble: where that isn't whole nothing's changed.
+                    let out = (0..size * size).filter(|i| blank[*i][3] < 255 && px[*i] != blank[*i]).count();
                     assert_eq!(out, 0, "{says} at {size}: {out} pixels of it off the bubble");
-                    // It can be read: well darker than the white it's on.
-                    let darkest = ink.iter().map(|p| px[p.1 * size + p.0]).map(|p| p[0] as f32 * 0.30 + p[1] as f32 * 0.59 + p[2] as f32 * 0.11).fold(255.0, f32::min);
-                    assert!(darkest < 130.0, "{says} at {size}: {darkest}");
+                    // It can be read: white, and well brighter than what it's on.
+                    let on = ink.iter().map(|p| bright(&blank[p.1 * size + p.0])).fold(0.0, f32::max);
+                    assert!(ink.iter().any(|p| bright(&px[p.1 * size + p.0]) > 245.0) && on < 165.0, "{says} at {size}: on {on}");
                 }
             }
         }
@@ -529,7 +619,7 @@ mod tests {
         assert_eq!(Unread::of(&st).places, ["#off-topic"]);
     }
 
-    /// On the icon by the clock it's in the bottom right corner, with a gap cut out of the icon round it, and no outline; the rest of the icon's as it was.
+    /// On the icon by the clock it's in the upper right corner, with a gap cut out of the icon round it, and no outline; the rest of the icon's as it was, and most of the fire's to be seen.
     #[test]
     fn the_sign_by_the_clock_is_cut_out_of_the_icon() {
         for size in [16usize, 20, 24, 32] {
@@ -537,15 +627,20 @@ mod tests {
                 let icon = [0x20u8, 0x90, 0xff, 0xff].repeat(size * size);
                 let mut px = icon.clone();
                 corner_mark(&mut px, size, size, whose);
-                let d = (size as f32 * 0.625).round() as usize;
-                let mark = mark_pixels(d, d, whose, "");
+                seen("clock", size, whose, px.clone());
+                let d = (size as f32 * 0.6).round() as usize;
+                let sign = bubble_pixels(d, whose, "");
                 let at = |x: usize, y: usize| &px[(y * size + x) * 4..(y * size + x) * 4 + 4];
-                assert_eq!(at(size - d / 2 - 1, size - d / 2 - 1), &mark[((d - d / 2 - 1) * d + d - d / 2 - 1) * 4..][..4], "{size}: the sign, in the corner");
-                assert_eq!(px[..size * 4 * (size - d - size / 8 - 1)], icon[..size * 4 * (size - d - size / 8 - 1)], "{size}: the icon's as it was over it");
+                let (mx, my) = (d - d / 2, foot(d) / 2);
+                assert_eq!(at(size - d + mx, my), &sign[(my * d + mx) * 4..][..4], "{size}: the sign, in the corner");
+                let under = size * 4 * (d + size / 8 + 1);
+                assert_eq!(px[under..], icon[under..], "{size}: the icon's as it was under it");
                 // From the icon's left edge to the sign, half way up that: the icon, nothing at all, the sign.
-                let row: Vec<u8> = (0..size).map(|x| at(x, size - d / 2 - 1)[3]).collect();
+                let row: Vec<u8> = (0..size).map(|x| at(x, my)[3]).collect();
                 let gap = row.iter().position(|a| *a < 40).unwrap_or_else(|| panic!("{size}: no gap: {row:?}"));
                 assert!(row[..gap.saturating_sub(1)].iter().all(|a| *a == 255) && row[gap..].iter().skip_while(|a| **a < 240).all(|a| *a >= 240), "{size}: {row:?}");
+                let whole = (0..size * size).filter(|i| px[i * 4..i * 4 + 4] == icon[i * 4..i * 4 + 4]).count() as f32 / (size * size) as f32;
+                assert!(whole > 0.55, "{size}: only {whole} of the icon is as it was");
                 assert!(px.chunks(4).all(|p| p[3] < 255 || p[2] > 200), "{size}: something dark");
             }
         }

@@ -689,6 +689,29 @@ only the first time, and adds to the Keeper's list after.
     named anew. It wasn't seen going wrong there (twice tried with the chat as it was: 30 messages, and 75 of which a start loads the last page). Every message has an identity of its own now, and
     with it the menu on a name, a film's slider that's in hand and the box a message is being changed in. It looks as it did, to the pixel.
   - `what_opens_a_menu_has_a_name` goes through the source: what a menu opens on is named by what it is, or it's one of a kind and on the test's list, with why.
+- **There's one sign for something waiting to be read** (`trail.rs`, `unread.rs`; Blue, Dec 27, with a picture of the channel list: "why do we have two different symbols? shouldn't these be
+  consolidated if they both indicate a message is waiting?", and "I like the orange one better as far as it's design, if you could make that one orange or red it would be cool"). The pill with
+  the speech bubble and the number, orange for what's new and red for what's to me (a mention, a direct message, a missed call, a friend request): channels, servers, private chats, groups, the
+  home button, tabs, compact mode, the call's buttons. The red pill and the red discs are gone, and `no_second_sign` reads the source for one coming back. (Updates to installed apps keep their
+  green disc: that's no message.)
+  - On the taskbar's button and the icon by the clock there's no room for a number beside the bubble, so there it's the bubble itself, in that color, with the number in it in white (three dots
+    by the clock). First it was the disc with a white bubble and in that the number; Blue: "these look like pool balls like an 8 ball". Its tail points at the campfire ("the red speech bubble
+    should point toward Pyr logo"): Windows lays 24 dots of sign over the icon's upper right corner, 21 from its left and 9 above it, measured on his own picture.
+- **Everyone in a call has a whiteboard** (gorpnostic's pull request #14, with #13, which it stands on: any color and size, shapes, arrows, words and undo when drawing on a share).
+  `whiteboard.rs`, `draw.rs`; its own page in ARCHITECTURE.md. What was changed here before it went in, all of it Blue's to pick from pictures:
+  - How thick it draws was a slider with the number of dots on it ("this doesn't look good. fix this particular button"). Three flat drawings of others: "I don't like any of these". Then
+    three finished ones: "I like the drops of ink the best, but it looks very similar to the color choices, maybe you could put the color choices in a box?" So it's five drops of the ink that's
+    in hand, a dot of it on the board as one's pointed at, and the colors are squares in a box.
+  - They were painted tins first, and one of them a white dish: "I don't like that this is all dark, but white where I select the line size", and then "I like how simplified the original looks,
+    the boxes with different colors have so much going on, can you keep the second design but make it more simplified like the first". Everything on the bar's flat now, and the board's frame and
+    ledge are drawn, slim, in one tone each (`board_art.rs`); `the_toolbar_stays_plain` holds it there. "better."
+  - From him to anything like it: a toolbar's plain and flat, two controls beside each other don't share a shape, and nothing in a dark set is bright white.
+- **Escape gets me out of the share I'm watching** (`esc.rs`; Blue, Dec 27: "when I am in someone's screenshare I want to be able to hit escape to get out of the screen share"). From the full
+  screen it's in the window again, as before; in the window the next press stops watching, and the call goes on. One step a press, however long it's held; whatever's open over it goes first (a
+  menu, a card, a picker, a dialog, the pen), and so does a message that's being typed. Whatever closes on Escape takes the key (`esc::pressed`), which a test reads the source for.
+- **"Stop sharing" is in every menu that's about me** (`app::stop_sharing`; Blue, Dec 27, with two pictures from gorpnostic's Pyr: "when he right clicks on himself, he cannot unshare his
+  screen. when he right clicks on his name in the Tavern, same thing"): my tile in the call and my share's, my name in the voice channel (compact mode's too), in the member list and over what
+  I wrote, and the share button's own menu, at its end (what was first there still is). Only while I share; the call goes on. `every_menu_of_mine_can_end_my_share` holds it there.
 - Development builds: `PYR_DEV_HEARS=<file>` writes down how loud the call is (twice a second, nothing's played), and `PYR_DEV_SHARE=test:pattern` shares that picture as soon as the picker's
   asked for, which never opens: a trial has no business with the PC's real screens.
 

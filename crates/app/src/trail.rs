@@ -1,11 +1,11 @@
 //! What leads to a message nobody's read (0.17.2). Blue, Dec 26, the taskbar's mark on and Pyr full on his screen: "what does this even mean? when I have Pyr fully open I don't know where to
-//! go, this indicator doesn't indicate much". It was in the chat of the voice channel he was in, and all that said so were three dots a few points across. So it's the taskbar's very mark
-//! the whole way now: on the server, on the channel, and on the button that opens its chat, with how many are new; a click on any of them goes there; and they light up for a moment as
+//! go, this indicator doesn't indicate much". It was in the chat of the voice channel he was in, and all that said so were three dots a few points across. So it's a speech bubble of the
+//! taskbar's color the whole way now: on the server, on the channel, and on the button that opens its chat, with how many are new; a click on any of them goes there; and they light up for a moment as
 //! Pyr's brought to the front, and as something comes.
 //!
 //! And it's the one sign there is for something waiting to be read (0.17.3). What's to me had one of its own, a plain red pill or disc with a number; Blue: "why do we have two different
 //! symbols?", and "I like the orange one better as far as it's design, if you could make that one orange or red". So it's the same one, red ([`For`]). A number's painted here, and nowhere
-//! else (`no_second_sign` reads the source).
+//! else (`no_second_sign` reads the source); on the taskbar, where there's no room for one beside the bubble, it's in it (`unread::bubble_pixels`).
 
 use eframe::egui::{self, Color32, CornerRadius, Id, Painter, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use pyr_engine::state::ServerView;
@@ -81,7 +81,7 @@ fn lit(ctx: &egui::Context) -> Option<f32> {
     (0.0..LIT).contains(&t).then_some(t)
 }
 
-/// The mark, `d` points across, its middle at `at`: the picture that's on the taskbar's button, made for as many of the screen's own points as it has here.
+/// The mark, `d` points across, its middle at `at`: made for as many of the screen's own points as it has here.
 pub fn mark(p: &Painter, at: Pos2, d: f32, whose: For) {
     let ctx = p.ctx();
     let zoom = ctx.pixels_per_point();
@@ -89,7 +89,7 @@ pub fn mark(p: &Painter, at: Pos2, d: f32, whose: For) {
     let id = Id::new(("news-mark", n, whose));
     let had: Option<egui::TextureHandle> = ctx.data(|d| d.get_temp(id));
     let tex = had.unwrap_or_else(|| {
-        let rgba: Vec<u8> = crate::unread::mark_pixels(n, n, whose, "").chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+        let rgba: Vec<u8> = crate::unread::mark_pixels(n, whose).chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
         let t = ctx.load_texture("news-mark", egui::ColorImage::from_rgba_unmultiplied([n, n], &rgba), egui::TextureOptions::LINEAR);
         ctx.data_mut(|d| d.insert_temp(id, t.clone()));
         t
