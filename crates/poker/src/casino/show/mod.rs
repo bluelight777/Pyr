@@ -120,7 +120,7 @@ pub const MACHINES: [Machine; 10] = [
     Machine {
         id: "fish",
         name: "Fish & Chips",
-        pitch: "Fish carry prices. Gary the Shark eats them all, and the bigger he gets, the more he pays.",
+        pitch: "Fish carry prices and Gary the Shark eats them all. The bigger he gets the more he pays.",
         most: fish::RULES.most / 100,
         wild: 4,
         plays: &fish::PLAYS,
@@ -132,7 +132,7 @@ pub const MACHINES: [Machine; 10] = [
     Machine {
         id: "ronin",
         name: "Neon Ronin",
-        pitch: "Two blades, one reel. The winner's number multiplies every line that goes through it.",
+        pitch: "Two blades meet on one reel. The winner's number multiplies every line that goes through it.",
         most: ronin::RULES.most / 100,
         wild: 5,
         plays: &ronin::PLAYS,
@@ -144,7 +144,7 @@ pub const MACHINES: [Machine; 10] = [
     Machine {
         id: "lives",
         name: "Nine Lives",
-        pitch: "Every spin that pays nothing costs the cat a life. Out of lives, she takes it out on the reels.",
+        pitch: "Every spin that pays nothing costs the cat a life. When they're gone she takes it out on the reels.",
         most: lives::RULES.most / 100,
         wild: 4,
         plays: &lives::PLAYS,
@@ -192,7 +192,7 @@ pub const MACHINES: [Machine; 10] = [
     Machine {
         id: "moon",
         name: "To the Moon",
-        pitch: "A golden rocket in a win lifts off with as much again. Land it, or fly on for twice that.",
+        pitch: "A golden rocket in a win lifts off with as much again. Land it or fly on for twice that.",
         most: moon::RULES.most / 100,
         wild: 5,
         plays: &moon::PLAYS,

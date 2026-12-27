@@ -791,7 +791,11 @@ impl PyrApp {
         let p = ui.painter().with_clip_rect(page);
         let t = (time - since) as f32;
         let over = |from: f32, to: f32| ((t - from) / (to - from)).clamp(0.0, 1.0);
-        p.rect_filled(page, 0.0, Color32::from_rgb(6, 5, 16).gamma_multiply(0.86 * over(0.0, 0.16)));
+        let dark = Color32::from_rgb(6, 5, 16);
+        p.rect_filled(page, 0.0, dark.gamma_multiply(0.86 * over(0.0, 0.16)));
+        // (Behind the words over the cards nothing's to be seen of the machine: names on its reels showed through between them.)
+        let head = Rect::from_min_max(page.min, pos2(page.right(), page.top() + page.height() * 0.32));
+        look::fill(&p, head, 0.0, 1, |_, y| dark.gamma_multiply(0.94 * over(0.0, 0.16) * (1.0 - ((y - 0.68) / 0.32).clamp(0.0, 1.0))));
         let aside = ui.interact(page, ui.id().with("show-buys-aside"), Sense::click());
         let k = (page.width() / 1500.0).min(page.height() / 820.0).max(0.42);
         let c = page.center();
@@ -1099,6 +1103,18 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// (Dec 27) The astronaut's line on her page was "…lifts off with as much again. Land it": where there's no room for all of a line it's cut at its last
+    /// comma or dot, so what comes after any comma of a machine's has to be something that can be left out.
+    #[test]
+    fn a_machines_line_can_end_at_any_of_its_commas() {
+        for m in &rules::MACHINES {
+            for way in super::super::lobby::clauses(m.pitch) {
+                let rest = &m.pitch[way.len()..];
+                assert!(!rest.starts_with(',') || rest.starts_with(", and ") || rest.starts_with(", even "), "{}: \"{way}\"", m.name);
+            }
+        }
     }
 
     fn bet() -> rules::Bet {

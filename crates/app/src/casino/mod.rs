@@ -270,6 +270,8 @@ pub struct CasinoUi {
     /// A slot's Info panel, open on this tab; Game Statistics' own tab; and the statistics last
     /// asked for (whose, when).
     pub info: Option<info::InfoTab>,
+    /// How many times it's been opened: each time it starts at its top.
+    pub info_opens: u32,
     pub info_stats: info::StatsTab,
     pub info_asked: Option<(String, Instant)>,
     /// The game that's open, by its statistics key, and since when; and what I was last at, to be kept after the frame.
@@ -353,6 +355,7 @@ impl Default for CasinoUi {
             voices: false,
             dragon: Default::default(),
             info: None,
+            info_opens: 0,
             info_stats: Default::default(),
             info_asked: None,
             at: None,

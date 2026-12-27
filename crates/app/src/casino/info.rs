@@ -705,6 +705,7 @@ impl PyrApp {
     /// Opens or closes the Info panel (on its Description).
     pub fn info_toggle(&mut self) {
         self.poker.casino.info = if self.poker.casino.info.is_some() { None } else { Some(InfoTab::Description) };
+        self.poker.casino.info_opens += 1;
     }
 
     /// The Info panel, over the game (Esc or a click beside it closes it).
@@ -782,7 +783,7 @@ impl PyrApp {
             let body = Rect::from_min_max(pos2(card.left() + 22.0, card.top() + 78.0), pos2(card.right() - 22.0, card.bottom() - 16.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
             child.set_clip_rect(body);
-            egui::ScrollArea::vertical().id_salt(("casino-info-body", tab as u8)).auto_shrink([false, false]).show(&mut child, |ui| {
+            egui::ScrollArea::vertical().id_salt(("casino-info-body", tab as u8, self.poker.casino.info_opens)).auto_shrink([false, false]).show(&mut child, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 match tab {
                     InfoTab::Description => self.info_description(ui, &ab),

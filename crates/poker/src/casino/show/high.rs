@@ -66,9 +66,22 @@ pub struct Aria {
     pub name: &'static str,
     pub spins: u32,
     pub note: u8,
+    /// So many spins more for every rose beyond the third.
+    pub each: u32,
 }
 
-pub const ARIAS: [Aria; 3] = [Aria { name: "The Lullaby", spins: 12, note: 0 }, Aria { name: "The Love Song", spins: 8, note: 2 }, Aria { name: "The Showstopper", spins: 5, note: 5 }];
+pub const ARIAS: [Aria; 3] = [
+    Aria { name: "The Lullaby", spins: 12, note: 0, each: 3 },
+    Aria { name: "The Love Song", spins: 8, note: 2, each: 2 },
+    Aria { name: "The Showstopper", spins: 5, note: 5, each: 1 },
+];
+
+impl Aria {
+    /// How many spins it is with so many roses.
+    pub fn with(&self, roses: u32) -> u32 {
+        self.spins + self.each * roses.saturating_sub(3)
+    }
+}
 
 /// Everything the game's numbers hang on, in one place.
 #[derive(Clone, Debug)]
@@ -111,15 +124,15 @@ pub const RULES: Rules = Rules {
     falls: [8, 9, 10, 11, 13, 15, 17, 17],
     open: [22, 45, 24, 9],
     house: [10, 40],
-    glasses: [778, 1_801],
+    glasses: [775, 1_818],
     engraved: [30, 24, 18, 12, 8, 5, 3],
     shards: [1, 1, 1, 2, 2, 2, 3],
     roses: [1_450, 900],
     mood: 120,
     lamps: 10,
     encore: 2,
-    encored: 382,
-    gala: [[1_313, 2_603], [1_880, 3_318], [2_318, 4_089]],
+    encored: 378,
+    gala: [[1_314, 2_605], [1_877, 3_315], [2_317, 4_091]],
     finale: 1,
     longest: 40,
     most: 1_000_000,
@@ -434,10 +447,10 @@ fn ends(r: &Rules, paid: u64, kept: u64, tape: &mut impl Tape<Beat>) -> Stand {
     Stand { paid: paid.min(r.most), kept, ..Default::default() }
 }
 
-/// The Gala, this `way`; `paid` is what the round's won before it. (Every rose beyond the third is two spins more.)
+/// The Gala, this `way`; `paid` is what the round's won before it.
 pub fn gala(r: &Rules, way: usize, hot: bool, roses: u32, paid: u64, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> u64 {
     let a = ARIAS[way];
-    let mut left = a.spins + 2 * roses.saturating_sub(3);
+    let mut left = a.with(roses);
     let mut s = Stage { r, grid: [HID; CELLS], open: [0; REELS], note: a.note, step: 1 + u8::from(hot), top: TOP_C, glasses: r.gala[way][usize::from(hot)], roses: r.roses[1], lamps: None };
     tape.add(|| Beat::Aria { way: way as u8, hot, spins: left, note: a.note });
     let (mut won, mut sung) = (0, 0);
@@ -482,7 +495,7 @@ pub(super) fn part(b: &super::Bet, next: Option<(Stand, u8)>, d: &mut impl Draw,
 #[cfg(test)]
 mod tests {
     use super::super::Silent;
-    use super::super::lab::{self, Over, Quick, Sum};
+    use super::super::lab::{self, Over, Proved, Quick, Sum};
     use super::*;
 
     /// The rules, with what `SET` changes of them.
@@ -914,7 +927,7 @@ mod tests {
             let roses = 3 + (n % 4) as u32;
             let paid = gala(&RULES, way, hot, roses, 700, &mut d, &mut tape);
             let Beat::Aria { spins, note, .. } = tape[0] else { panic!("{:?}", tape[0]) };
-            assert_eq!((spins, note), (ARIAS[way].spins + 2 * (roses - 3), ARIAS[way].note));
+            assert_eq!((spins, note), (ARIAS[way].with(roses), ARIAS[way].note));
             let mut is = Seen { grid: [HID; CELLS], open: [2; REELS], note, step: 1 + u8::from(hot), top: TOP_C, lamps: u32::MAX, won: 0, here: 0 };
             let (mut left, mut sung, mut last) = (spins, 0, false);
             for b in &tape {
@@ -944,5 +957,13 @@ mod tests {
             seen[7] = seen[7].max(sung);
         }
         assert!(seen[0] > 5_000 && seen[1] > 50 && seen[2] > 13_000 && seen[3] > 100 && seen[4] > 50 && seen[5] > 1_000 && seen[6] > 100 && seen[7] > 15, "{seen:?}");
+    }
+
+    const PROVED: Proved = Proved("a763401041aa7b68", &[0.99001, 0.99011, 0.99013, 0.98995, 0.98985]);
+
+    #[test]
+    fn it_pays_back_what_it_says() {
+        let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
+        lab::pays_back(&PLAYS, 3, format!("{RULES:?} {ARIAS:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));
     }
 }
