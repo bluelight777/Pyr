@@ -26,7 +26,7 @@ use egui_winit::accesskit_winit;
 use winit_integration::UserEvent;
 
 use crate::{
-    App, AppCreator, CreationContext, NativeOptions, Result, Storage,
+    Again, App, AppCreator, CreationContext, NativeOptions, Result, Storage,
     native::{epi_integration::EpiIntegration, winit_integration::EventResult},
 };
 
@@ -395,6 +395,16 @@ impl WinitApp for WgpuWinitApp<'_> {
         } else {
             Ok(EventResult::Wait)
         }
+    }
+
+    fn windows(&self) -> Vec<WindowId> {
+        let Some(running) = &self.running else {
+            return Vec::new();
+        };
+        let shared = running.shared.borrow();
+        let by_themselves = |v: &&Viewport| v.class != ViewportClass::Immediate;
+        let windows = shared.viewports.values().filter(by_themselves);
+        windows.filter_map(|v| Some(v.window.as_ref()?.id())).collect()
     }
 
     fn paint_again(&mut self, window_id: WindowId) -> Result<bool> {
@@ -798,15 +808,13 @@ impl WgpuWinitRunning<'_> {
                 &textures_delta,
                 screenshot_commands,
             );
-            if viewport_id == ViewportId::ROOT {
-                viewport.painted = epi_integration::Painted::new(
-                    clipped_primitives,
-                    lives,
-                    pixels_per_point,
-                    window.inner_size(),
-                    &textures_delta.free,
-                );
-            }
+            viewport.painted = epi_integration::Painted::new(
+                clipped_primitives,
+                lives,
+                pixels_per_point,
+                window.inner_size(),
+                &textures_delta.free,
+            );
             vsync_secs
         } else {
             painter.update_textures(&textures_delta);
@@ -843,8 +851,12 @@ impl WgpuWinitRunning<'_> {
                 }
             }
 
-            integration.post_rendering(window);
+            // (Pyr, 0.17.3: it's what shows the app's own window, and only that one's.)
+            if viewport_id == ViewportId::ROOT {
+                integration.post_rendering(window);
+            }
         }
+        others_let_go(viewports, viewport_id, &textures_delta);
 
         let active_viewports_ids: ViewportIdSet = viewport_output.keys().copied().collect();
 
@@ -880,18 +892,17 @@ impl WgpuWinitRunning<'_> {
     }
 
     /// (Pyr, 0.16.24) Paints the window again as it was last laid out, with the app's new pictures
-    /// (see `crate::again`). `false`: it can't be (it hasn't been painted, its size is another, there's
-    /// more than one window, or the app says there's something to lay out).
+    /// (see `crate::again`), or not at all if the app has nothing new for it (0.17.3). `false`: it can't be (it
+    /// hasn't been painted, its size is another, or the app says there's something to lay out).
     fn paint_again(&mut self, window_id: WindowId) -> bool {
         profiling::function_scope!();
-        const ROOT: ViewportId = ViewportId::ROOT;
         let Self {
             integration,
             app,
             shared,
             away,
         } = self;
-        {
+        let id = {
             let shared = shared.borrow();
             if away.is() || shared.painter.gone().is_some() {
                 return false;
@@ -901,15 +912,18 @@ impl WgpuWinitRunning<'_> {
                 v.actions_requested.is_empty()
                     && v.painted.as_ref().is_some_and(|p| Some(p.size) == size)
             };
-            if shared.viewport_from_window.get(&window_id) != Some(&ROOT)
-                || shared.viewports.len() != 1
-                || !shared.viewports.get(&ROOT).is_some_and(as_it_was)
-            {
+            let Some(id) = shared.viewport_from_window.get(&window_id).copied() else {
+                return true; // (it's gone)
+            };
+            if !shared.viewports.get(&id).is_some_and(as_it_was) {
                 return false;
             }
-        }
-        if !app.paint_again(&integration.egui_ctx) {
-            return false;
+            id
+        };
+        match app.paint_again(&integration.egui_ctx, id) {
+            Again::LayOut => return false,
+            Again::Rest => return true,
+            Again::Paint => {}
         }
         let textures_delta = integration.egui_ctx.tex_manager().write().take_delta();
         let mut shared = shared.borrow_mut();
@@ -920,7 +934,7 @@ impl WgpuWinitRunning<'_> {
             window: Some(window),
             painted: Some(painted),
             ..
-        }) = viewports.get_mut(&ROOT)
+        }) = viewports.get_mut(&id)
         else {
             integration.keep_textures(textures_delta);
             return false;
@@ -934,7 +948,7 @@ impl WgpuWinitRunning<'_> {
         #[cfg(feature = "glow")]
         crate::video::to_wgpu(painter);
         painter.paint_and_update_textures(
-            ROOT,
+            id,
             painted.pixels_per_point,
             app.clear_color(&integration.egui_ctx.style().visuals),
             &painted.primitives,
@@ -944,6 +958,7 @@ impl WgpuWinitRunning<'_> {
         if painter.gone().is_some() {
             integration.egui_ctx.request_repaint();
         }
+        others_let_go(viewports, id, &textures_delta);
         true
     }
 
@@ -1100,8 +1115,10 @@ impl Viewport {
 
         let viewport_id = self.ids.this;
 
-        match egui_winit::create_window(egui_ctx, event_loop, &self.builder) {
+        let builder = crate::others::unseen(&self.builder);
+        match egui_winit::create_window(egui_ctx, event_loop, &builder) {
             Ok(window) => {
+                crate::others::made(viewport_id, &window, &self.builder);
                 windows_id.insert(window.id(), viewport_id);
 
                 let window = Arc::new(window);
@@ -1284,6 +1301,23 @@ fn render_immediate_viewport(
     );
 }
 
+/// (Pyr, 0.17.3) `painted`'s been painted, and textures changed with it: what another window was painted with and shows one that's gone,
+/// or one that's been made anew (egui's letters, when there's no room for more: they're elsewhere on it now), isn't painted again.
+fn others_let_go(
+    viewports: &mut Viewports,
+    painted: ViewportId,
+    textures: &egui::TexturesDelta,
+) {
+    if viewports.len() > 1 {
+        let changed = epi_integration::changed(textures);
+        for (_, v) in viewports.iter_mut().filter(|(id, _)| **id != painted) {
+            if v.painted.as_ref().is_some_and(|p| p.shows_any(&changed)) {
+                v.painted = None;
+            }
+        }
+    }
+}
+
 pub(crate) fn remove_viewports_not_in(
     viewports: &mut Viewports,
     painter: &mut egui_wgpu::winit::Painter,
@@ -1296,6 +1330,7 @@ pub(crate) fn remove_viewports_not_in(
     viewports.retain(|id, _| active_viewports_ids.contains(id));
     viewport_from_window.retain(|_, id| active_viewports_ids.contains(id));
     painter.gc_viewports(&active_viewports_ids);
+    crate::others::left(|id| active_viewports_ids.contains(&id));
 }
 
 /// Add new viewports, and update existing ones:

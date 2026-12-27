@@ -12,7 +12,7 @@
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, CursorIcon, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
-use pyr_engine::ink;
+use pyr_engine::{Engine, ink};
 use pyr_engine::state::{AppState, ServerView, VideoKey};
 use pyr_proto::control::{SCREEN_DRAW_FEATURE, SessionId};
 use pyr_proto::media::track;
@@ -241,6 +241,17 @@ fn button(ui: &mut egui::Ui, b: Rect, id: egui::Id, look: Look, line: Color32, t
     resp.on_hover_text(tip)
 }
 
+/// The pen, in one of Pyr's windows: its own, or one a share's out in by itself (0.17.3, popped.rs).
+#[derive(Default)]
+pub struct Pens {
+    /// It's in hand on this screen share (0.16.22), and drawing on it now.
+    pub pen: Option<VideoKey>,
+    pub down: Option<VideoKey>,
+    /// Whose share I asked to draw on, and when, until they answer.
+    pub asked: Option<(VideoKey, Instant)>,
+    pub paths: PathCache,
+}
+
 /// What a share shown here needs for its drawings.
 pub(crate) struct ShareInk {
     pub key: VideoKey,
@@ -257,21 +268,29 @@ pub(crate) struct ShareInk {
     pub pointer: bool,
     /// The whole screen.
     pub full: bool,
+    /// Where its button goes, when it isn't by the corner of `area` (0.17.3).
+    pub button: Option<Rect>,
 }
 
 impl PyrApp {
-    /// The drawings on a share, over its picture, and drawing on it: the pen button and, with the
-    /// pen, the toolbar and the drawing itself (or, on my own, the switch for whether people may).
-    /// True while the pen has the picture: a click there draws.
+    /// [`share_ink`] in Pyr's own window.
     pub(crate) fn share_ink(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, i: ShareInk, acts: &mut Vec<Act>) -> bool {
+        share_ink(&mut self.ui.pens, &self.engine, ui, ctx, st, i, acts)
+    }
+}
+
+/// The drawings on a share, over its picture, and drawing on it: the pen button and, with the
+/// pen, the toolbar and the drawing itself (or, on my own, the switch for whether people may).
+/// True while the pen has the picture: a click there draws.
+pub(crate) fn share_ink(pens: &mut Pens, engine: &Engine, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, i: ShareInk, acts: &mut Vec<Act>) -> bool {
+    {
         let id = ui.id().with(("ink", i.key.session, i.full));
-        self.paint_drawings(ui, ctx, st, i.key.session, i.img, i.area);
+        paint_drawings(&mut pens.paths, engine, ui, ctx, st, i.key.session, i.img, i.area);
         let size = if i.full { 42.0 } else { 34.0 };
-        let button_at = if i.full {
-            Rect::from_min_size(i.area.right_bottom() + vec2(-108.0, -58.0), Vec2::splat(size))
-        } else {
-            Rect::from_min_size(i.area.right_bottom() + vec2(-84.0, -44.0), Vec2::splat(size))
-        };
+        let button_at = i.button.unwrap_or_else(|| {
+            let from = if i.full { vec2(-108.0, -58.0) } else { vec2(-84.0, -44.0) };
+            Rect::from_min_size(i.area.right_bottom() + from, Vec2::splat(size))
+        });
         if i.mine {
             let id = id.with("who");
             // (An id of its own: sharing the button's, egui takes the click that opens it for one
@@ -297,39 +316,39 @@ impl PyrApp {
         }
         let may = if i.feature { i.may } else { MayDraw::No };
         let server = st.call.as_ref().and_then(|c| st.server(&c.server_key));
-        let asked = waiting(i.key, self.ui.asked_draw, server.and_then(|s| s.draw_no), Instant::now());
+        let asked = waiting(i.key, pens.asked, server.and_then(|s| s.draw_no), Instant::now());
         if may == MayDraw::Yes && asked {
             // (I asked, and they let me: the pen's in my hand.)
-            self.ui.asked_draw = None;
-            self.ui.pen = Some(i.key);
+            pens.asked = None;
+            pens.pen = Some(i.key);
         }
         let can = may == MayDraw::Yes;
-        let mut pen = self.ui.pen == Some(i.key);
+        let mut pen = pens.pen == Some(i.key);
         if pen && !can {
             // (Its sharer took it back, or it ended.)
-            self.ui.pen = None;
+            pens.pen = None;
             pen = false;
         }
         if may == MayDraw::Ask && (i.pointer || asked) {
             let who = server.and_then(|s| s.voice.get(&i.key.session).map(|p| s.member_name(&p.user_id))).unwrap_or_default();
             let (look, tip) = if asked { (Look::Waiting, format!("Waiting for {who} to say yes")) } else { (Look::Ask, format!("Ask {who} to let you draw on their screen")) };
             if button(ui, button_at, id.with("ask"), look, pen_color(st.settings.pen_color), &tip).clicked() && !asked {
-                self.ui.asked_draw = Some((i.key, Instant::now()));
+                pens.asked = Some((i.key, Instant::now()));
                 acts.push(Act::AskDraw(i.key.session));
             }
         }
         let look = if pen { Look::On } else { Look::Plain };
         if can && (i.pointer || pen) && button(ui, button_at, id.with("pen"), look, pen_color(st.settings.pen_color), if pen { "Stop drawing (Esc)" } else { "Draw on their screen" }).clicked() {
             pen = !pen;
-            self.ui.pen = pen.then_some(i.key);
+            pens.pen = pen.then_some(i.key);
         }
         if pen && ctx.input_mut(|x| x.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.ui.pen = None;
+            pens.pen = None;
             pen = false;
         }
         if !pen {
-            if self.ui.pen_down == Some(i.key) {
-                self.ui.pen_down = None;
+            if pens.down == Some(i.key) {
+                pens.down = None;
                 acts.push(Act::DrawEnd);
             }
             return false;
@@ -339,11 +358,11 @@ impl PyrApp {
         let pressed = ctx.input(|x| x.pointer.primary_pressed());
         if pressed && resp.is_pointer_button_down_on() {
             if let Some(at) = ctx.input(|x| x.pointer.press_origin()) {
-                self.ui.pen_down = Some(i.key);
+                pens.down = Some(i.key);
                 acts.push(Act::DrawStart { on: i.key.session, color: st.settings.pen_color, width: st.settings.pen_width, at: spot(i.img, at) });
             }
         }
-        if self.ui.pen_down == Some(i.key) {
+        if pens.down == Some(i.key) {
             // (Every place the pointer went since the last frame, not only where it is now: a
             // quick line stays round.)
             let (moves, down) = ctx.input(|x| {
@@ -354,7 +373,7 @@ impl PyrApp {
                 acts.push(Act::DrawTo(moves.into_iter().map(|p| spot(i.img, p)).collect()));
             }
             if !down {
-                self.ui.pen_down = None;
+                pens.down = None;
                 acts.push(Act::DrawEnd);
             }
             ctx.request_repaint();
@@ -364,28 +383,32 @@ impl PyrApp {
             // (How thick it draws, round the pointer.)
             if let Some(at) = ctx.input(|x| x.pointer.latest_pos()) {
                 let half = ink::WIDTHS[(st.settings.pen_width as usize).min(ink::WIDTHS.len() - 1)].0 * i.img.height() / 2.0;
-                if half > 3.0 && self.ui.pen_down.is_none() {
+                if half > 3.0 && pens.down.is_none() {
                     ui.painter().circle_stroke(at, half + 1.0, Stroke::new(1.0f32, Color32::from_black_alpha(140)));
                     ui.painter().circle_stroke(at, half, Stroke::new(1.0f32, Color32::from_white_alpha(210)));
                 }
             }
         }
         // (Out of the way while a line's being drawn: nothing's hidden under it.)
-        if self.ui.pen_down == Some(i.key) {
+        if pens.down == Some(i.key) {
             return true;
         }
         match toolbar(ui, i.area, i.full, st.settings.pen_color, st.settings.pen_width, id) {
             Some(Pick::Color(c)) => acts.push(Act::Settings(pyr_engine::config::Settings { pen_color: c, ..st.settings.clone() })),
             Some(Pick::Width(w)) => acts.push(Act::Settings(pyr_engine::config::Settings { pen_width: w, ..st.settings.clone() })),
-            Some(Pick::Stop) => self.ui.pen = None,
+            Some(Pick::Stop) => pens.pen = None,
             None => {}
         }
         true
     }
 
-    /// The lines drawn on `on`'s share, over its picture at `img` (what of it is in `area`), and who's
-    /// drawing.
-    fn paint_drawings(&mut self, ui: &egui::Ui, ctx: &egui::Context, st: &AppState, on: SessionId, img: Rect, area: Rect) {
+}
+
+/// The lines drawn on `on`'s share, over its picture at `img` (what of it is in `area`), and who's
+/// drawing.
+#[allow(clippy::too_many_arguments)]
+fn paint_drawings(cache: &mut PathCache, engine: &Engine, ui: &egui::Ui, ctx: &egui::Context, st: &AppState, on: SessionId, img: Rect, area: Rect) {
+    {
         let shows = img.intersect(area);
         let p = ui.painter().with_clip_rect(shows.intersect(ui.clip_rect()));
         let now = Instant::now();
@@ -393,8 +416,7 @@ impl PyrApp {
         // (Each drawer's last line, for their name by it while they draw.)
         let mut drawing: Vec<(SessionId, Pos2, Color32)> = Vec::new();
         let mut seen = Vec::new();
-        let cache = &mut self.ui.ink_paths;
-        let any = self.engine.each_line(on, |l, k| {
+        let any = engine.each_line(on, |l, k| {
             seen.push((l.from, l.id));
             let (half, edge) = ink::thickness(l, k, img.height());
             paint_line(&p, &cache.points(on, l, img.size()), img.min, half, edge, pen_color(l.color));
@@ -406,7 +428,7 @@ impl PyrApp {
                 }
             }
         });
-        self.ui.ink_paths.keep(on, &seen);
+        cache.keep(on, &seen);
         let my = st.call.as_ref().map(|c| c.session);
         let server = st.call.as_ref().and_then(|c| st.server(&c.server_key));
         for (from, at, c) in drawing.into_iter().filter(|(f, ..)| Some(*f) != my) {

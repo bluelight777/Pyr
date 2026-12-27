@@ -588,12 +588,8 @@ pub struct UiState {
     /// A stream filling the whole screen, and whether the window is in full screen for it.
     pub fullscreen: Option<VideoKey>,
     pub fullscreen_on: bool,
-    /// The pen's in hand on this screen share (0.16.22; see `draw`), and drawing on it now.
-    pub pen: Option<VideoKey>,
-    pub pen_down: Option<VideoKey>,
-    /// Whose share I asked to draw on, and when, until they answer.
-    pub asked_draw: Option<(VideoKey, Instant)>,
-    pub ink_paths: crate::draw::PathCache,
+    /// Drawing on the screen shares in this window (0.16.22; see `draw`).
+    pub pens: crate::draw::Pens,
     /// How far in I've gone on each screen share I'm watching (0.16.24; see `zoom`).
     pub(crate) zooms: HashMap<VideoKey, crate::zoom::Zoom>,
     /// Streamer mode, as the settings have it (read each frame), and a change asked for, to
@@ -923,6 +919,9 @@ pub struct PyrApp {
     meter_style: crate::meter::Style,
     /// The videos in the window, as it was last laid out (see `paint_again`).
     videos_shown: Vec<VideoKey>,
+    /// Whether anything in it was moving when it was last painted, and how many frames its videos had had by then.
+    was_moving: bool,
+    puts_painted: u64,
     /// What short invite links (pyr.gg/<code>) open.
     pub invite_lookups: crate::invites::Lookups,
     /// The poker room and table (when one's open).
@@ -990,6 +989,8 @@ impl PyrApp {
             noise_shows: false,
             meter_style: crate::meter::Style::Off,
             videos_shown: Vec::new(),
+            was_moving: false,
+            puts_painted: 0,
             casino_recent: Vec::new(),
             casino_size: 100,
             films: Default::default(),
@@ -1726,31 +1727,40 @@ impl PyrApp {
 
     /// Voice meters: how everyone in my call sounds, eased for drawing; and the window painted again
     /// while any of them moves. (Not while the state's held: it takes the call's lock, see
-    /// Engine::state.)
-    fn move_meters(&mut self) {
+    /// Engine::state.) Whether they do.
+    fn move_meters(&mut self) -> bool {
         let readings = if self.meter_style == crate::meter::Style::Off { Vec::new() } else { self.engine.voice_meters() };
-        if self.meters.update(readings, crate::images::clock()) {
+        let moving = self.meters.update(readings, crate::images::clock());
+        if moving {
             eframe::again::at(crate::images::next_beat(Duration::from_millis(12)));
         }
+        moving
     }
 
     /// And the noise card's fire.
-    fn move_noise(&self) {
-        if self.noise_moves() {
+    fn move_noise(&self) -> bool {
+        let moving = self.noise_moves();
+        if moving {
             eframe::again::at(crate::images::next_beat(Duration::from_millis(12)));
         }
+        moving
     }
 
     /// Moves the pictures that play in the window on (`pass`: when it was last laid out), and has it
-    /// painted again when the next of them has another frame.
-    fn play_pictures(&mut self, pass: u64) {
-        if let Some(left) = self.images.play_on(pass) {
+    /// painted again when the next of them has another frame. Whether any has another now.
+    fn play_pictures(&mut self, pass: u64) -> bool {
+        let (left, mut gone_on) = self.images.play_on(pass);
+        if let Some(left) = left {
             eframe::again::at(crate::images::next_beat(left));
         }
-        // (The casino's emotes have another on every beat. With another window in front they go by the page's own thirty a second: a game that's played has better use for the rest.)
-        if self.ui.anim_on && crate::casino::emotes::shown(pass) {
-            eframe::again::at(crate::images::next_beat(Duration::from_millis(1)));
+        if crate::casino::emotes::shown(pass) {
+            gone_on = true;
+            // (The casino's emotes have another on every beat. With another window in front they go by the page's own thirty a second: a game that's played has better use for the rest.)
+            if self.ui.anim_on {
+                eframe::again::at(crate::images::next_beat(Duration::from_millis(1)));
+            }
         }
+        gone_on
     }
 }
 
@@ -1758,29 +1768,42 @@ impl eframe::App for PyrApp {
     /// (0.16.24) The window's painted again with what's new in the pictures it shows (videos' frames,
     /// moving pictures') and in its voice meters, and nothing's laid out: see `eframe::again`. Before,
     /// each of those had the whole window laid out twice.
-    fn paint_again(&mut self, ctx: &egui::Context) -> bool {
-        #[cfg(debug_assertions)]
-        crate::dev_times::count("painted again");
-        #[cfg(debug_assertions)]
-        crate::dev_times::beat("painted again");
+    ///
+    /// (0.17.3) And every share that's out in a window of its own is (popped.rs), by itself: with nothing new in Pyr's own, that
+    /// one's left as it is.
+    fn paint_again(&mut self, ctx: &egui::Context, window: egui::ViewportId) -> eframe::Again {
+        use eframe::Again;
+        if window != egui::ViewportId::ROOT {
+            return Again::LayOut;
+        }
         if self.updating.is_some() {
-            return false;
+            return Again::LayOut;
         }
         for i in 0..self.videos_shown.len() {
             let key = self.videos_shown[i];
             // (Gone, or another size than its place was made for: laid out.)
-            let Some(frame) = self.engine.video_frame(key) else { return false };
+            let Some(frame) = self.engine.video_frame(key) else { return Again::LayOut };
             if self.textures.get(&key).is_none_or(|on| on.size != (frame.width, frame.height)) {
-                return false;
+                return Again::LayOut;
             }
             self.new_picture(key, &frame);
         }
-        self.move_meters();
-        self.move_noise();
+        let moving = self.move_meters() | self.move_noise();
         let laid_out = ctx.cumulative_pass_nr().wrapping_sub(1);
         crate::casino::emotes::play_on(laid_out);
-        self.play_pictures(laid_out);
-        true
+        let playing = self.play_pictures(laid_out);
+        // (What moved the last time as well: it's to be seen come to rest. And any video's new frame, YouTube's and the apps' too.)
+        let puts = eframe::video::puts();
+        let new = moving || playing || self.was_moving || puts != self.puts_painted;
+        (self.was_moving, self.puts_painted) = (moving, puts);
+        if !new {
+            return Again::Rest;
+        }
+        #[cfg(debug_assertions)]
+        crate::dev_times::count("painted again");
+        #[cfg(debug_assertions)]
+        crate::dev_times::beat("painted again");
+        Again::Paint
     }
 
     /// (0.16.24) The graphics card went away under the window: its driver was restarted, Windows took it
@@ -1834,18 +1857,22 @@ impl eframe::App for PyrApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        #[cfg(all(feature = "shots", not(target_os = "linux")))]
-        self.ui.shots.click(raw_input);
-        // (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
-        // them there on X11 and Windows (see `images::wayland_drops`).
-        #[cfg(target_os = "linux")]
-        crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
         // Development builds only (`PYR_DEV_KEEP_MOUSE`): the mouse is never said to have left the window. On a desktop nobody
         // sees it's posted to the window, and Windows, which knows better, says so after every move: nothing could be dragged.
         #[cfg(all(windows, debug_assertions, not(feature = "shots")))]
         if pyr_proto::env_set("DEV_KEEP_MOUSE") {
             raw_input.events.retain(|e| !matches!(e, egui::Event::PointerGone));
         }
+        // (0.17.3) The rest is about Pyr's own window: a share that's out in one of its own comes by here as well.
+        if raw_input.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
+        #[cfg(all(feature = "shots", not(target_os = "linux")))]
+        self.ui.shots.click(raw_input);
+        // (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
+        // them there on X11 and Windows (see `images::wayland_drops`).
+        #[cfg(target_os = "linux")]
+        crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
         // (0.16.29) What ends a middle-click scroll ends that, and does nothing else.
         self.ui.glide.hear(ctx.cumulative_pass_nr(), raw_input);
     }
@@ -2300,7 +2327,7 @@ impl eframe::App for PyrApp {
             }
         }
         self.meter_style = crate::meter::Style::now(&engine.state().settings);
-        self.move_meters();
+        self.was_moving = self.move_meters();
         self.videos_shown.clear();
         self.scenes_keep();
         crate::watchdog::step("waiting to read the shared state");
@@ -3046,7 +3073,7 @@ impl PyrApp {
             None => {}
         }
         self.compact_light(ctx);
-        self.move_noise();
+        self.was_moving |= self.move_noise();
         // (Whichever page it was: a film that isn't on it waits. Till 0.16.26 went out, one played on unseen
         // with Friends, another conversation of Home's or Apps open.)
         self.films_after(ctx);
