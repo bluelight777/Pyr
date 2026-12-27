@@ -32,7 +32,7 @@ use egui::{
 use egui_winit::accesskit_winit;
 
 use crate::{
-    App, AppCreator, CreationContext, NativeOptions, Result, Storage,
+    Again, App, AppCreator, CreationContext, NativeOptions, Result, Storage,
     native::epi_integration::EpiIntegration,
 };
 
@@ -123,7 +123,7 @@ struct Viewport {
     window: Option<Arc<Window>>,
     egui_winit: Option<egui_winit::State>,
 
-    /// (Pyr, 0.16.24) What it was last painted with (the root window's alone).
+    /// (Pyr, 0.16.24) What it was last painted with.
     painted: Option<epi_integration::Painted>,
 }
 
@@ -406,6 +406,16 @@ impl WinitApp for GlowWinitApp<'_> {
         }
     }
 
+    fn windows(&self) -> Vec<WindowId> {
+        let Some(running) = &self.running else {
+            return Vec::new();
+        };
+        let glutin = running.glutin.borrow();
+        let by_themselves = |v: &&Viewport| v.class != ViewportClass::Immediate;
+        let windows = glutin.viewports.values().filter(by_themselves);
+        windows.filter_map(|v| Some(v.window.as_ref()?.id())).collect()
+    }
+
     fn paint_again(&mut self, window_id: WindowId) -> Result<bool> {
         match &mut self.running {
             Some(running) => running.paint_again(window_id),
@@ -667,6 +677,7 @@ impl GlowWinitRunning<'_> {
             for &id in &textures_delta.free {
                 painter.free_texture(id);
             }
+            others_let_go(viewports, viewport_id, &textures_delta);
             glutin.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output);
             integration.report_frame_time(frame_timer.total_time_sec());
             integration.maybe_autosave(app.as_mut(), Some(&window));
@@ -741,19 +752,20 @@ impl GlowWinitRunning<'_> {
                 }
             }
 
-            integration.post_rendering(&window);
+            // (Pyr, 0.17.3: it's what shows the app's own window, and only that one's.)
+            if viewport_id == ViewportId::ROOT {
+                integration.post_rendering(&window);
+            }
         }
 
         // (Pyr, 0.16.24) Kept, to be painted with again.
-        if viewport_id == ViewportId::ROOT {
-            viewport.painted = epi_integration::Painted::new(
-                clipped_primitives,
-                lives,
-                pixels_per_point,
-                screen_size_in_pixels.into(),
-                &textures_delta.free,
-            );
-        }
+        viewport.painted = epi_integration::Painted::new(
+            clipped_primitives,
+            lives,
+            pixels_per_point,
+            screen_size_in_pixels.into(),
+            &textures_delta.free,
+        );
 
         {
             // vsync - don't count as frame-time:
@@ -781,6 +793,7 @@ impl GlowWinitRunning<'_> {
             save_screenshot_and_exit(&path, &painter, screen_size_in_pixels);
         }
 
+        others_let_go(&mut glutin.viewports, viewport_id, &textures_delta);
         glutin.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output);
 
         integration.report_frame_time(frame_timer.total_time_sec()); // don't count auto-save time as part of regular frame time
@@ -797,28 +810,30 @@ impl GlowWinitRunning<'_> {
     }
 
     /// (Pyr, 0.16.24) Paints the window again as it was last laid out, with the app's new pictures
-    /// (see `crate::again`). `false`: it can't be (it hasn't been painted, its size is another, there's
-    /// more than one window, or the app says there's something to lay out).
+    /// (see `crate::again`), or not at all if the app has nothing new for it (0.17.3). `false`: it can't be (it
+    /// hasn't been painted, its size is another, or the app says there's something to lay out).
     fn paint_again(&mut self, window_id: WindowId) -> Result<bool> {
         profiling::function_scope!();
-        const ROOT: ViewportId = ViewportId::ROOT;
-        {
+        let id = {
             let glutin = self.glutin.borrow();
             let as_it_was = |v: &Viewport| {
                 let size = v.window.as_ref().map(|w| w.inner_size());
                 v.actions_requested.is_empty()
                     && v.painted.as_ref().is_some_and(|p| Some(p.size) == size)
             };
-            if glutin.viewport_from_window.get(&window_id) != Some(&ROOT)
-                || glutin.viewports.len() != 1
-                || !glutin.viewports.get(&ROOT).is_some_and(as_it_was)
-            {
+            let Some(id) = glutin.viewport_from_window.get(&window_id).copied() else {
+                return Ok(true); // (it's gone)
+            };
+            if !glutin.viewports.get(&id).is_some_and(as_it_was) {
                 return Ok(false);
             }
-        }
+            id
+        };
         let egui_ctx = self.integration.egui_ctx.clone();
-        if !self.app.paint_again(&egui_ctx) {
-            return Ok(false);
+        match self.app.paint_again(&egui_ctx, id) {
+            Again::LayOut => return Ok(false),
+            Again::Rest => return Ok(true),
+            Again::Paint => {}
         }
         let textures_delta = egui_ctx.tex_manager().write().take_delta();
         let mut glutin = self.glutin.borrow_mut();
@@ -833,7 +848,7 @@ impl GlowWinitRunning<'_> {
             window: Some(window),
             painted: Some(painted),
             ..
-        }) = viewports.get_mut(&ROOT)
+        }) = viewports.get_mut(&id)
         else {
             self.integration.keep_textures(textures_delta);
             return Ok(false);
@@ -862,6 +877,7 @@ impl GlowWinitRunning<'_> {
             ))?;
         window.pre_present_notify();
         gl_surface.swap_buffers(context)?;
+        others_let_go(viewports, id, &textures_delta);
         Ok(true)
     }
 
@@ -1019,6 +1035,23 @@ fn change_gl_context(
 
     profiling::scope!("make_current");
     *current_gl_context = Some(not_current.make_current(gl_surface).unwrap());
+}
+
+/// (Pyr, 0.17.3) `painted`'s been painted, and textures changed with it: what another window was painted with and shows one that's gone, or
+/// one that's been made anew (egui's letters, when there's no room for more: they're elsewhere on it now), isn't painted again.
+fn others_let_go(
+    viewports: &mut OrderedViewportIdMap<Viewport>,
+    painted: ViewportId,
+    textures: &egui::TexturesDelta,
+) {
+    if viewports.len() > 1 {
+        let changed = epi_integration::changed(textures);
+        for (_, v) in viewports.iter_mut().filter(|(id, _)| **id != painted) {
+            if v.painted.as_ref().is_some_and(|p| p.shows_any(&changed)) {
+                v.painted = None;
+            }
+        }
+    }
 }
 
 impl GlutinWindowContext {
@@ -1254,7 +1287,7 @@ impl GlutinWindowContext {
             log::debug!("Creating a window for viewport {viewport_id:?}");
             let window_attributes = egui_winit::create_winit_window_attributes(
                 &self.egui_ctx,
-                viewport.builder.clone(),
+                crate::others::unseen(&viewport.builder),
             );
             if window_attributes.transparent()
                 && self.gl_config.supports_transparency() == Some(false)
@@ -1269,6 +1302,7 @@ impl GlutinWindowContext {
                 &viewport.builder,
             );
 
+            crate::others::made(viewport_id, &window, &viewport.builder);
             egui_winit::update_viewport_info(&mut viewport.info, &self.egui_ctx, &window, true);
             viewport.window.insert(Arc::new(window))
         };
@@ -1414,6 +1448,7 @@ impl GlutinWindowContext {
             .retain(|_, id| viewport_output.contains_key(id));
         self.window_from_viewport
             .retain(|id, _| viewport_output.contains_key(id));
+        crate::others::left(|id| viewport_output.contains_key(&id));
     }
 
     fn handle_viewport_output(

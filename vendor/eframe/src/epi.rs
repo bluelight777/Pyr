@@ -249,12 +249,12 @@ pub trait App {
     /// asked for that (see [`crate::again`]): put the new pictures there are on the textures it shows,
     /// and ask for the next that's due (`again::at`).
     ///
-    /// `false`: something has to be laid out (a picture of another size, one that's gone): [`Self::update`]
-    /// is run instead.
+    /// (0.17.3) Every window the app has is asked, `window` being which: its own, and each it shows with
+    /// [`egui::Context::show_viewport_deferred`].
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg(any(feature = "glow", feature = "wgpu"))]
-    fn paint_again(&mut self, _ctx: &egui::Context) -> bool {
-        false
+    fn paint_again(&mut self, _ctx: &egui::Context, _window: egui::ViewportId) -> Again {
+        Again::LayOut
     }
 
     /// (Pyr, 0.16.24) The graphics card went away under the window (its driver was restarted, Windows
@@ -271,6 +271,17 @@ pub trait App {
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg(feature = "wgpu")]
     fn card_back(&mut self, _ctx: &egui::Context, _card: &egui_wgpu::RenderState) {}
+}
+
+/// (Pyr, 0.17.3) What a window's to have done that was asked to be painted again (see [`App::paint_again`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// Something in it has to be laid out (a picture of another size, one that's gone): the app's run, and it's painted.
+    LayOut,
+    /// Its new pictures are on their textures: it's painted as it was.
+    Paint,
+    /// There's nothing new in this one: it's left as it is, not painted at all.
+    Rest,
 }
 
 /// Selects the level of hardware graphics acceleration.

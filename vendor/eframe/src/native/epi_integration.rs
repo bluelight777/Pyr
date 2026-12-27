@@ -419,6 +419,12 @@ impl Painted {
     }
 }
 
+/// (Pyr, 0.17.3) The textures that are gone, or that are another picture altogether.
+pub fn changed(textures: &egui::TexturesDelta) -> Vec<egui::TextureId> {
+    let anew = textures.set.iter().filter(|(_, d)| d.is_whole());
+    anew.map(|(id, _)| *id).chain(textures.free.iter().copied()).collect()
+}
+
 fn load_default_egui_icon() -> egui::IconData {
     profiling::function_scope!();
     crate::icon_data::from_png_bytes(&include_bytes!("../../data/icon.png")[..]).unwrap()

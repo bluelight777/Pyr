@@ -123,8 +123,11 @@ pub trait WinitApp {
     ) -> crate::Result<EventResult>;
 
     /// (Pyr, 0.16.24) Paints the window again as it was last laid out, with the app's new pictures
-    /// (see `crate::again`). `false`: it can't be, the app has to be run.
+    /// (see `crate::again`), or leaves it as it is if it has none. `false`: it can't be, the app has to be run.
     fn paint_again(&mut self, window_id: WindowId) -> crate::Result<bool>;
+
+    /// (Pyr, 0.17.3) The windows that are painted by themselves: the app's own and its deferred ones.
+    fn windows(&self) -> Vec<WindowId>;
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult>;
 

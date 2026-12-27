@@ -1191,7 +1191,7 @@ impl PyrApp {
                             }
                         });
                     });
-                if pressed_outside(ui, &area.response, tools) || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if pressed_outside(ui, &area.response, tools) || crate::esc::pressed(ui.ctx()) {
                     self.ui.react_picker = None;
                 }
             }
@@ -1220,7 +1220,7 @@ impl PyrApp {
                 }
                 let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
                 ui.label(RichText::new("escape to cancel • enter to save").size(11.0).color(theme::DIM()));
-                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                if crate::esc::pressed(ui.ctx()) {
                     self.ui.editing = None;
                 } else if enter {
                     if text.trim() != m.content.trim() && !text.trim().is_empty() {
@@ -1968,8 +1968,10 @@ impl PyrApp {
                 } else if sb.clicked() {
                     resp.request_focus();
                 }
-                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                // (The box has lost the focus by the time Escape's heard of: it's had back, to go on typing without the reply.)
+                if self.ui.reply.is_some() && (resp.has_focus() || resp.lost_focus()) && crate::esc::pressed(ui.ctx()) {
                     self.ui.reply = None;
+                    resp.request_focus();
                 }
                 if self.ui.gif_picker {
                     let id = egui::Id::new(("composer-gif", &key, ch.id));
@@ -1993,7 +1995,7 @@ impl PyrApp {
                         self.ui.gif_picker = false;
                         ui.ctx().memory_mut(|m| m.request_focus(composer_id));
                     }
-                    if pressed_outside(ui, &area.response, gb.rect) || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    if pressed_outside(ui, &area.response, gb.rect) || crate::esc::pressed(ui.ctx()) {
                         self.ui.gif_picker = false;
                         ui.ctx().memory_mut(|m| m.request_focus(composer_id));
                     }
@@ -2022,12 +2024,15 @@ impl PyrApp {
                         }
                         ui.ctx().memory_mut(|m| m.request_focus(composer_id));
                     }
-                    if pressed_outside(ui, &area.response, eb.rect) || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    if pressed_outside(ui, &area.response, eb.rect) || crate::esc::pressed(ui.ctx()) {
                         self.ui.composer_emoji = false;
                     }
                 }
             });
         });
+        if draft.is_empty() {
+            self.ui.esc.nothing_in(egui::Id::new(("composer", &key, ch.id)));
+        }
         if draft != before {
             if !draft.is_empty() && self.ui.last_typing.map(|t| t.elapsed() > Duration::from_secs(3)).unwrap_or(true) {
                 self.ui.last_typing = Some(Instant::now());
@@ -2565,7 +2570,7 @@ impl PyrApp {
         let Some((key, a)) = self.ui.viewer.clone() else { return };
         // Who keeps the server's GIFs can make this one of them.
         let gifs_of = st.server(&key).filter(|s| crate::server_gifs::can_manage(s)).map(|s| s.name.clone());
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut close = crate::esc::pressed(ctx);
         let state = self.engine.file(&key, &a.id);
         let bytes = match &state {
             pyr_engine::files::FileState::Ready(b) => Some(b.clone()),

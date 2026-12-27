@@ -211,7 +211,7 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
         let share = pyr_engine::state::VideoKey { session, track: pyr_proto::media::track::SCREEN };
         engine.watch(share.session, share.track, true);
         engine.ask_draw(share.session);
-        app.ui.asked_draw = Some((share, Instant::now()));
+        app.ui.pens.asked = Some((share, Instant::now()));
         app.ui.fullscreen = v["full"].as_bool().and_then(|on| on.then_some(share));
     }
     // `dm` (someone's conversation), `files` (sent there), and `play`: a song there, by the end of its name.

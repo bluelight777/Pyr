@@ -167,7 +167,7 @@ impl PyrApp {
                     });
                 });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if crate::esc::pressed(ctx) {
             keep = false;
         }
         if keep {

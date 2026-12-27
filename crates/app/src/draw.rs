@@ -15,6 +15,7 @@
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, CursorIcon, Key, Modifiers, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::Engine;
 use pyr_engine::ink::{self, Nib};
 use pyr_engine::ink_text;
 use pyr_engine::state::{AppState, ServerView, VideoKey};
@@ -700,6 +701,18 @@ fn button(ui: &mut egui::Ui, b: Rect, id: egui::Id, look: Look, line: Color32, t
     resp.on_hover_text(tip)
 }
 
+/// The pen, in one of Pyr's windows: its own, or one a share's out in by itself (0.17.3, popped.rs).
+#[derive(Default)]
+pub struct Pens {
+    /// It's in hand on this screen share (0.16.22), and drawing on it now.
+    pub pen: Option<VideoKey>,
+    pub down: Option<VideoKey>,
+    /// Whose share I asked to draw on, and when, until they answer.
+    pub asked: Option<(VideoKey, Instant)>,
+    pub paths: PathCache,
+    pub(crate) hand: Hand,
+}
+
 /// What a share shown here needs for its drawings.
 pub(crate) struct ShareInk {
     pub key: VideoKey,
@@ -716,317 +729,324 @@ pub(crate) struct ShareInk {
     pub pointer: bool,
     /// The whole screen.
     pub full: bool,
+    /// Where its button goes, when it isn't by the corner of `area` (0.17.3).
+    pub button: Option<Rect>,
 }
 
 impl PyrApp {
-    /// The drawings on a share, over its picture, and drawing on it: the pen button and, with the
-    /// pen, the toolbar and the drawing itself (or, on my own, the switch for whether people may).
-    /// True while the pen has the picture: a click there draws.
+    /// [`share_ink`] in Pyr's own window.
     pub(crate) fn share_ink(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, i: ShareInk, acts: &mut Vec<Act>) -> bool {
-        let id = ui.id().with(("ink", i.key.session, i.full));
-        self.paint_drawings(ui, ctx, st, i.key.session, i.img, i.area);
-        let size = if i.full { 42.0 } else { 34.0 };
-        let button_at = if i.full {
-            Rect::from_min_size(i.area.right_bottom() + vec2(-108.0, -58.0), Vec2::splat(size))
+        share_ink(&mut self.ui.pens, &self.engine, ui, ctx, st, i, acts)
+    }
+}
+
+/// The drawings on a share, over its picture, and drawing on it: the pen button and, with the
+/// pen, the toolbar and the drawing itself (or, on my own, the switch for whether people may).
+/// True while the pen has the picture: a click there draws.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn share_ink(pens: &mut Pens, engine: &Engine, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, i: ShareInk, acts: &mut Vec<Act>) -> bool {
+    let id = ui.id().with(("ink", i.key.session, i.full));
+    paint_drawings(&mut pens.paths, engine, ui, ctx, st, i.key.session, i.img, i.area);
+    let size = if i.full { 42.0 } else { 34.0 };
+    let button_at = i.button.unwrap_or_else(|| {
+        let from = if i.full { vec2(-108.0, -58.0) } else { vec2(-84.0, -44.0) };
+        Rect::from_min_size(i.area.right_bottom() + from, Vec2::splat(size))
+    });
+    if i.mine {
+        let id = id.with("who");
+        // (An id of its own: sharing the button's, egui takes the click that opens it for one
+        // on a menu open already, and closes it.)
+        let menu = id.with("menu");
+        // (Open, it stays with the pointer on its menu.)
+        if i.feature && (i.pointer || egui::Popup::is_id_open(ctx, menu)) {
+            let let_in = st.call.as_ref().and_then(|c| st.server(&c.server_key)).map_or(0, |s| s.voice.get(&i.key.session).map_or(0, |p| p.tracks.iter().map(|t| t.draw_by.len()).sum::<usize>()));
+            let (look, tip) = match (st.settings.share_draw, let_in) {
+                (false, _) => (Look::Off, "Nobody can ask to draw on your screen. Click to change that.".to_string()),
+                (true, 0) => (Look::Plain, "People watching can ask to draw on your screen. Click to see who can.".to_string()),
+                (true, 1) => (Look::On, "One person can draw on your screen. Click to see who.".to_string()),
+                (true, n) => (Look::On, format!("{n} people can draw on your screen. Click to see who.")),
+            };
+            let resp = button(ui, button_at, id, look, pen_color(0), &tip);
+            egui::Popup::menu(&resp).id(menu).show(|ui| {
+                if let Some(call) = st.call.as_ref() {
+                    crate::app::share_menu_items(ui, st, call, acts);
+                }
+            });
+        }
+        return false;
+    }
+    let may = if i.feature { i.may } else { MayDraw::No };
+    let server = st.call.as_ref().and_then(|c| st.server(&c.server_key));
+    let asked = waiting(i.key, pens.asked, server.and_then(|s| s.draw_no), Instant::now());
+    if may == MayDraw::Yes && asked {
+        // (I asked, and they let me: the pen's in my hand.)
+        pens.asked = None;
+        pens.pen = Some(i.key);
+    }
+    let can = may == MayDraw::Yes;
+    let mut pen = pens.pen == Some(i.key);
+    if pen && !can {
+        // (Its sharer took it back, or it ended.)
+        pens.pen = None;
+        pen = false;
+    }
+    if may == MayDraw::Ask && (i.pointer || asked) {
+        let who = server.and_then(|s| s.voice.get(&i.key.session).map(|p| s.member_name(&p.user_id))).unwrap_or_default();
+        let (look, tip) = if asked { (Look::Waiting, format!("Waiting for {who} to say yes")) } else { (Look::Ask, format!("Ask {who} to let you draw on their screen")) };
+        if button(ui, button_at, id.with("ask"), look, color(nib_of(&st.settings).rgb), &tip).clicked() && !asked {
+            pens.asked = Some((i.key, Instant::now()));
+            acts.push(Act::AskDraw(i.key.session));
+        }
+    }
+    // (On a small tile the pen waits: no room for its tools, and a click there makes the tile big.)
+    let small = !i.full && too_small(i.area);
+    if small && pens.down != Some(i.key) && pens.hand.words.is_none() {
+        return false;
+    }
+    let look = if pen { Look::On } else { Look::Plain };
+    if can && (i.pointer || pen) && button(ui, button_at, id.with("pen"), look, color(nib_of(&st.settings).rgb), if pen { "Stop drawing (Esc)" } else { "Draw on their screen" }).clicked() {
+        pen = !pen;
+        pens.pen = pen.then_some(i.key);
+    }
+    if pen && ctx.input_mut(|x| x.consume_key(Modifiers::NONE, Key::Escape)) {
+        // (What's in hand goes first, then the pen.)
+        if pens.hand.words.take().is_some() || pens.hand.pull.take().is_some() {
+            pens.down = None;
+            acts.push(Act::DrawDrop);
         } else {
-            Rect::from_min_size(i.area.right_bottom() + vec2(-84.0, -44.0), Vec2::splat(size))
-        };
-        if i.mine {
-            let id = id.with("who");
-            // (An id of its own: sharing the button's, egui takes the click that opens it for one
-            // on a menu open already, and closes it.)
-            let menu = id.with("menu");
-            // (Open, it stays with the pointer on its menu.)
-            if i.feature && (i.pointer || egui::Popup::is_id_open(ctx, menu)) {
-                let let_in = st.call.as_ref().and_then(|c| st.server(&c.server_key)).map_or(0, |s| s.voice.get(&i.key.session).map_or(0, |p| p.tracks.iter().map(|t| t.draw_by.len()).sum::<usize>()));
-                let (look, tip) = match (st.settings.share_draw, let_in) {
-                    (false, _) => (Look::Off, "Nobody can ask to draw on your screen. Click to change that.".to_string()),
-                    (true, 0) => (Look::Plain, "People watching can ask to draw on your screen. Click to see who can.".to_string()),
-                    (true, 1) => (Look::On, "One person can draw on your screen. Click to see who.".to_string()),
-                    (true, n) => (Look::On, format!("{n} people can draw on your screen. Click to see who.")),
-                };
-                let resp = button(ui, button_at, id, look, pen_color(0), &tip);
-                egui::Popup::menu(&resp).id(menu).show(|ui| {
-                    if let Some(call) = st.call.as_ref() {
-                        crate::app::share_menu_items(ui, st, call, acts);
-                    }
-                });
-            }
-            return false;
-        }
-        let may = if i.feature { i.may } else { MayDraw::No };
-        let server = st.call.as_ref().and_then(|c| st.server(&c.server_key));
-        let asked = waiting(i.key, self.ui.asked_draw, server.and_then(|s| s.draw_no), Instant::now());
-        if may == MayDraw::Yes && asked {
-            // (I asked, and they let me: the pen's in my hand.)
-            self.ui.asked_draw = None;
-            self.ui.pen = Some(i.key);
-        }
-        let can = may == MayDraw::Yes;
-        let mut pen = self.ui.pen == Some(i.key);
-        if pen && !can {
-            // (Its sharer took it back, or it ended.)
-            self.ui.pen = None;
+            pens.pen = None;
             pen = false;
         }
-        if may == MayDraw::Ask && (i.pointer || asked) {
-            let who = server.and_then(|s| s.voice.get(&i.key.session).map(|p| s.member_name(&p.user_id))).unwrap_or_default();
-            let (look, tip) = if asked { (Look::Waiting, format!("Waiting for {who} to say yes")) } else { (Look::Ask, format!("Ask {who} to let you draw on their screen")) };
-            if button(ui, button_at, id.with("ask"), look, color(nib_of(&st.settings).rgb), &tip).clicked() && !asked {
-                self.ui.asked_draw = Some((i.key, Instant::now()));
-                acts.push(Act::AskDraw(i.key.session));
-            }
+    }
+    if pens.hand.words.as_ref().is_some_and(|w| w.on == i.key) && !pen || pens.hand.words.as_ref().is_some_and(|w| pen && w.on != i.key) {
+        put_down_words(&mut pens.hand, acts);
+    }
+    if !pen {
+        if pens.down == Some(i.key) {
+            pens.down = None;
+            acts.push(if pens.hand.pull.take().is_some() { Act::DrawDrop } else { Act::DrawEnd });
         }
-        // (On a small tile the pen waits: no room for its tools, and a click there makes the tile big.)
-        let small = !i.full && too_small(i.area);
-        if small && self.ui.pen_down != Some(i.key) && self.ui.hand.words.is_none() {
-            return false;
-        }
-        let look = if pen { Look::On } else { Look::Plain };
-        if can && (i.pointer || pen) && button(ui, button_at, id.with("pen"), look, color(nib_of(&st.settings).rgb), if pen { "Stop drawing (Esc)" } else { "Draw on their screen" }).clicked() {
-            pen = !pen;
-            self.ui.pen = pen.then_some(i.key);
-        }
-        if pen && ctx.input_mut(|x| x.consume_key(Modifiers::NONE, Key::Escape)) {
-            // (What's in hand goes first, then the pen.)
-            if self.ui.hand.words.take().is_some() || self.ui.hand.pull.take().is_some() {
-                self.ui.pen_down = None;
-                acts.push(Act::DrawDrop);
+        return false;
+    }
+    let set = &st.settings;
+    let mut nib = nib_of(set);
+    let own = pens.hand.mix.unwrap_or_else(|| to_hsv(set.pen_rgb));
+    if pens.hand.mix.is_some() && set.pen_color >= OWN {
+        nib.rgb = from_hsv(own);
+    }
+    nib.size = pens.hand.size.unwrap_or(nib.size);
+    let tool = Tool::of(set.pen_tool, &Tool::ALL);
+    let on = i.key.session;
+    // The picture takes the pointer: pressed on it, it draws. (With the colours open, a press only closes
+    // those.)
+    let resp = ui.interact(i.img.intersect(i.area), id.with("paper"), Sense::click_and_drag());
+    let pressed = ctx.input(|x| x.pointer.primary_pressed());
+    if pressed && resp.is_pointer_button_down_on() && !egui::Popup::is_id_open(ctx, id.with("mix")) {
+        if let Some(at) = ctx.input(|x| x.pointer.press_origin()) {
+            let spot_at = spot(i.img, at);
+            put_down_words(&mut pens.hand, acts);
+            if tool == Tool::Text {
+                // (Typed from where I clicked: the click's the middle of the line's height.)
+                let up = ink::letters(ink::thick(nib.size)) * 0.55;
+                pens.hand.words = Some(Writing { on: i.key, at: (spot_at.0, (spot_at.1 - up).max(0.0)), text: String::new(), sent: None });
             } else {
-                self.ui.pen = None;
-                pen = false;
-            }
-        }
-        if self.ui.hand.words.as_ref().is_some_and(|w| w.on == i.key) && !pen || self.ui.hand.words.as_ref().is_some_and(|w| pen && w.on != i.key) {
-            self.put_down_words(acts);
-        }
-        if !pen {
-            if self.ui.pen_down == Some(i.key) {
-                self.ui.pen_down = None;
-                acts.push(if self.ui.hand.pull.take().is_some() { Act::DrawDrop } else { Act::DrawEnd });
-            }
-            return false;
-        }
-        let set = &st.settings;
-        let mut nib = nib_of(set);
-        let own = self.ui.hand.mix.unwrap_or_else(|| to_hsv(set.pen_rgb));
-        if self.ui.hand.mix.is_some() && set.pen_color >= OWN {
-            nib.rgb = from_hsv(own);
-        }
-        nib.size = self.ui.hand.size.unwrap_or(nib.size);
-        let tool = Tool::of(set.pen_tool, &Tool::ALL);
-        let on = i.key.session;
-        // The picture takes the pointer: pressed on it, it draws. (With the colours open, a press only closes
-        // those.)
-        let resp = ui.interact(i.img.intersect(i.area), id.with("paper"), Sense::click_and_drag());
-        let pressed = ctx.input(|x| x.pointer.primary_pressed());
-        if pressed && resp.is_pointer_button_down_on() && !egui::Popup::is_id_open(ctx, id.with("mix")) {
-            if let Some(at) = ctx.input(|x| x.pointer.press_origin()) {
-                let spot_at = spot(i.img, at);
-                self.put_down_words(acts);
-                if tool == Tool::Text {
-                    // (Typed from where I clicked: the click's the middle of the line's height.)
-                    let up = ink::letters(ink::thick(nib.size)) * 0.55;
-                    self.ui.hand.words = Some(Writing { on: i.key, at: (spot_at.0, (spot_at.1 - up).max(0.0)), text: String::new(), sent: None });
+                pens.down = Some(i.key);
+                if tool == Tool::Pen {
+                    acts.push(Act::DrawStart { on, nib, at: spot_at });
                 } else {
-                    self.ui.pen_down = Some(i.key);
-                    if tool == Tool::Pen {
-                        acts.push(Act::DrawStart { on, nib, at: spot_at });
-                    } else {
-                        self.ui.hand.pull = Some((spot_at, None));
-                    }
+                    pens.hand.pull = Some((spot_at, None));
                 }
             }
-        }
-        if self.ui.pen_down == Some(i.key) {
-            // (Every place the pointer went since the last frame, not only where it is now: a
-            // quick line stays round.)
-            let (moves, down, now_at, even) = ctx.input(|x| {
-                let m: Vec<Pos2> = x.events.iter().filter_map(|e| if let egui::Event::PointerMoved(p) = e { Some(*p) } else { None }).collect();
-                (m, x.pointer.primary_down(), x.pointer.latest_pos(), x.modifiers.shift)
-            });
-            if let (Some((from, sent)), Some(shape)) = (&mut self.ui.hand.pull, tool.shape()) {
-                let to = now_at.or(sent.map(|s| s.0)).unwrap_or(i.img.min);
-                let points = shape.points(*from, spot(i.img, to), i.img.aspect_ratio(), ink::thick(nib.size), even);
-                let started = i.img.min + vec2(from.0, from.1) * i.img.size();
-                // (Hardly pulled at all: a click, and no shape.)
-                let far = started.distance(to) > 5.0;
-                let same = sent.is_some_and(|(p, e, at)| (p, e) == (to, even) && at.elapsed().as_secs_f32() < STILL_HERE);
-                if !down {
-                    acts.push(if far { Act::DrawWhole { on, nib, points, text: None, done: true } } else { Act::DrawDrop });
-                    (self.ui.pen_down, self.ui.hand.pull) = (None, None);
-                } else if far && !same {
-                    *sent = Some((to, even, Instant::now()));
-                    acts.push(Act::DrawWhole { on, nib, points, text: None, done: false });
-                }
-            } else {
-                if !moves.is_empty() && !pressed {
-                    acts.push(Act::DrawTo(moves.into_iter().map(|p| spot(i.img, p)).collect()));
-                }
-                if !down {
-                    self.ui.pen_down = None;
-                    acts.push(Act::DrawEnd);
-                }
-            }
-            ctx.request_repaint();
-        }
-        if resp.hovered() {
-            ctx.set_cursor_icon(if tool == Tool::Text { CursorIcon::Text } else { CursorIcon::Crosshair });
-            // (How thick it draws, round the pointer.)
-            if let Some(at) = ctx.input(|x| x.pointer.latest_pos()).filter(|_| tool != Tool::Text) {
-                let half = ink::thick(nib.size) * i.img.height() / 2.0;
-                if half > 3.0 && self.ui.pen_down.is_none() {
-                    ui.painter().circle_stroke(at, half + 1.0, Stroke::new(1.0f32, Color32::from_black_alpha(140)));
-                    ui.painter().circle_stroke(at, half, Stroke::new(1.0f32, Color32::from_white_alpha(210)));
-                }
-            }
-        }
-        self.write_on(ui, ctx, &i, nib, id, acts);
-        // (Out of the way while a line's being drawn: nothing's hidden under it.)
-        if self.ui.pen_down == Some(i.key) {
-            return true;
-        }
-        let mut pick = toolbar(ui, bar_rect(i.area, i.full), &rows(i.area), Bar { tool, colors: &ink::COLORS, picked: set.pen_color, nib, own, high: i.img.height() }, id);
-        // (By the keyboard too, unless something's being typed.)
-        if pick.is_none() && !ctx.wants_keyboard_input() {
-            const NUMBERS: [Key; 6] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
-            pick = ctx.input_mut(|x| {
-                if x.consume_key(Modifiers::COMMAND, Key::Z) {
-                    return Some(Pick::Undo);
-                }
-                for (by, key) in [(-20i32, Key::OpenBracket), (20, Key::CloseBracket)] {
-                    if x.consume_key(Modifiers::NONE, key) {
-                        return Some(Pick::Size((nib.size as i32 + by).clamp(0, 255) as u8, true));
-                    }
-                }
-                NUMBERS.iter().zip(Tool::ALL).find(|(k, _)| x.consume_key(Modifiers::NONE, **k)).map(|(_, t)| Pick::Tool(t))
-            });
-        }
-        let mut new = None;
-        match pick {
-            Some(Pick::Tool(t)) => {
-                self.put_down_words(acts);
-                new = Some(pyr_engine::config::Settings { pen_tool: t as u8, ..set.clone() });
-            }
-            Some(Pick::Color(c)) => new = Some(pyr_engine::config::Settings { pen_color: c, ..set.clone() }),
-            Some(Pick::Mix(hsv, settled)) => {
-                // (Kept as it was picked: a grey's hue isn't in the colour itself.)
-                self.ui.hand.mix = Some(hsv);
-                if settled {
-                    new = Some(pyr_engine::config::Settings { pen_color: OWN, pen_rgb: from_hsv(hsv), ..set.clone() });
-                }
-            }
-            Some(Pick::Size(n, settled)) => {
-                self.ui.hand.size = (!settled).then_some(n);
-                if settled {
-                    new = Some(pyr_engine::config::Settings { pen_size: n, ..set.clone() });
-                }
-            }
-            Some(Pick::Undo) => {
-                // (Words being typed are the last thing I did.)
-                acts.push(if self.ui.hand.words.take().is_some() { Act::DrawDrop } else { Act::DrawUndo { on, all: false } });
-            }
-            Some(Pick::Clear) => {
-                self.ui.hand.words = None;
-                acts.push(Act::DrawUndo { on, all: true });
-            }
-            Some(Pick::Stop) => self.ui.pen = None,
-            Some(Pick::Picture | Pick::Redo) | None => {}
-        }
-        if let Some(s) = new {
-            acts.push(Act::Settings(s));
-        }
-        true
-    }
-
-    /// The words being typed on this share: a box with nothing to see of it but where I am in it, over the
-    /// words themselves as everyone sees them.
-    fn write_on(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, i: &ShareInk, nib: Nib, id: egui::Id, acts: &mut Vec<Act>) {
-        let Some(w) = self.ui.hand.words.as_mut().filter(|w| w.on == i.key) else { return };
-        let enter = ctx.input_mut(|x| !x.modifiers.shift && x.consume_key(Modifiers::NONE, Key::Enter));
-        let px = ink::letters(ink::thick(nib.size)) * i.img.height();
-        let at = i.img.min + vec2(w.at.0, w.at.1) * i.img.size();
-        let clip = i.img.intersect(i.area);
-        // (Typed somewhere else, the chat say: done here. Clicked on the toolbar: still typing.)
-        let elsewhere = type_at(ui, ctx, &mut w.text, at, px, nib.rgb, clip, id.with("words"), w.sent.is_some());
-        let same = w.sent.as_ref().is_some_and(|(t, n, at)| (t, *n) == (&w.text, nib) && at.elapsed().as_secs_f32() < STILL_HERE);
-        if !same {
-            let had = w.sent.as_ref().is_some_and(|s| !s.0.is_empty());
-            w.sent = Some((w.text.clone(), nib, Instant::now()));
-            if !w.text.is_empty() {
-                acts.push(Act::DrawWhole { on: i.key.session, nib, points: vec![w.at], text: Some(w.text.clone()), done: false });
-            } else if had {
-                acts.push(Act::DrawDrop);
-            }
-            ctx.request_repaint();
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(STILL_HERE));
-        if enter || elsewhere {
-            self.put_down_words(acts);
         }
     }
-
-    /// The words being typed are as they should be.
-    fn put_down_words(&mut self, acts: &mut Vec<Act>) {
-        let Some(w) = self.ui.hand.words.take() else { return };
-        match w.sent {
-            Some((_, nib, _)) if !w.text.trim().is_empty() => acts.push(Act::DrawWhole { on: w.on.session, nib, points: vec![w.at], text: Some(w.text), done: true }),
-            _ => acts.push(Act::DrawDrop),
-        }
-    }
-
-    /// The lines drawn on `on`'s share, over its picture at `img` (what of it is in `area`), and who's
-    /// drawing.
-    fn paint_drawings(&mut self, ui: &egui::Ui, ctx: &egui::Context, st: &AppState, on: SessionId, img: Rect, area: Rect) {
-        let shows = img.intersect(area);
-        let p = ui.painter().with_clip_rect(shows.intersect(ui.clip_rect()));
-        let now = Instant::now();
-        let mut thinning = false;
-        // (Each drawer's last line, for their name by it while they draw.)
-        let mut drawing: Vec<(SessionId, Pos2, Color32)> = Vec::new();
-        let mut seen = Vec::new();
-        let cache = &mut self.ui.ink_paths;
-        // (Lines of one colour, until one of another or words come.)
-        let mut alike: (Vec<(Vec<Pos2>, f32, f32)>, [u8; 3]) = Default::default();
-        let any = self.engine.each_line(on, |l, k| {
-            seen.push((l.from, l.id));
-            if l.text.is_some() || l.color != alike.1 {
-                paint_lines(&p, &std::mem::take(&mut alike.0), alike.1);
-                alike.1 = l.color;
-            }
-            if let (Some(t), Some(&(x, y))) = (&l.text, l.points.first()) {
-                paint_words(&p, t, img.min + vec2(x, y) * img.size(), ink::letters(l.thick) * img.height(), l.color, k);
-            } else {
-                let (half, edge) = ink::thickness(l, k, img.height());
-                let pts = cache.points(on, l, img.size()).into_iter().map(|q| img.min + q.to_vec2()).collect();
-                alike.0.push((pts, half, edge));
-            }
-            thinning |= k < 1.0;
-            if !l.done || now.saturating_duration_since(l.at).as_secs_f32() < NAME_STAYS {
-                drawing.retain(|(f, ..)| *f != l.from);
-                if let Some(&(x, y)) = l.points.last() {
-                    drawing.push((l.from, img.min + vec2(x * img.width(), y * img.height()), color(l.color)));
-                }
-            }
+    if pens.down == Some(i.key) {
+        // (Every place the pointer went since the last frame, not only where it is now: a
+        // quick line stays round.)
+        let (moves, down, now_at, even) = ctx.input(|x| {
+            let m: Vec<Pos2> = x.events.iter().filter_map(|e| if let egui::Event::PointerMoved(p) = e { Some(*p) } else { None }).collect();
+            (m, x.pointer.primary_down(), x.pointer.latest_pos(), x.modifiers.shift)
         });
-        paint_lines(&p, &alike.0, alike.1);
-        self.ui.ink_paths.keep(on, &seen);
-        let my = st.call.as_ref().map(|c| c.session);
-        let server = st.call.as_ref().and_then(|c| st.server(&c.server_key));
-        for (from, at, c) in drawing.into_iter().filter(|(f, ..)| Some(*f) != my) {
-            // (Drawing where I'm not looking, gone in: their name isn't by it.)
-            if !shows.expand(24.0).contains(at) {
-                continue;
+        if let (Some((from, sent)), Some(shape)) = (&mut pens.hand.pull, tool.shape()) {
+            let to = now_at.or(sent.map(|s| s.0)).unwrap_or(i.img.min);
+            let points = shape.points(*from, spot(i.img, to), i.img.aspect_ratio(), ink::thick(nib.size), even);
+            let started = i.img.min + vec2(from.0, from.1) * i.img.size();
+            // (Hardly pulled at all: a click, and no shape.)
+            let far = started.distance(to) > 5.0;
+            let same = sent.is_some_and(|(p, e, at)| (p, e) == (to, even) && at.elapsed().as_secs_f32() < STILL_HERE);
+            if !down {
+                acts.push(if far { Act::DrawWhole { on, nib, points, text: None, done: true } } else { Act::DrawDrop });
+                (pens.down, pens.hand.pull) = (None, None);
+            } else if far && !same {
+                *sent = Some((to, even, Instant::now()));
+                acts.push(Act::DrawWhole { on, nib, points, text: None, done: false });
             }
-            let Some(name) = server.and_then(|s| s.voice.get(&from).map(|v| s.member_name(&v.user_id))) else { continue };
-            name_by(&p, shows, at, name, c);
+        } else {
+            if !moves.is_empty() && !pressed {
+                acts.push(Act::DrawTo(moves.into_iter().map(|p| spot(i.img, p)).collect()));
+            }
+            if !down {
+                pens.down = None;
+                acts.push(Act::DrawEnd);
+            }
         }
-        if thinning {
-            ctx.request_repaint();
-        } else if any {
-            // (So they start to go on time, even on a still picture.)
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        ctx.request_repaint();
+    }
+    if resp.hovered() {
+        ctx.set_cursor_icon(if tool == Tool::Text { CursorIcon::Text } else { CursorIcon::Crosshair });
+        // (How thick it draws, round the pointer.)
+        if let Some(at) = ctx.input(|x| x.pointer.latest_pos()).filter(|_| tool != Tool::Text) {
+            let half = ink::thick(nib.size) * i.img.height() / 2.0;
+            if half > 3.0 && pens.down.is_none() {
+                ui.painter().circle_stroke(at, half + 1.0, Stroke::new(1.0f32, Color32::from_black_alpha(140)));
+                ui.painter().circle_stroke(at, half, Stroke::new(1.0f32, Color32::from_white_alpha(210)));
+            }
         }
+    }
+    write_on(&mut pens.hand, ui, ctx, &i, nib, id, acts);
+    // (Out of the way while a line's being drawn: nothing's hidden under it.)
+    if pens.down == Some(i.key) {
+        return true;
+    }
+    let mut pick = toolbar(ui, bar_rect(i.area, i.full), &rows(i.area), Bar { tool, colors: &ink::COLORS, picked: set.pen_color, nib, own, high: i.img.height() }, id);
+    // (By the keyboard too, unless something's being typed.)
+    if pick.is_none() && !ctx.wants_keyboard_input() {
+        const NUMBERS: [Key; 6] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
+        pick = ctx.input_mut(|x| {
+            if x.consume_key(Modifiers::COMMAND, Key::Z) {
+                return Some(Pick::Undo);
+            }
+            for (by, key) in [(-20i32, Key::OpenBracket), (20, Key::CloseBracket)] {
+                if x.consume_key(Modifiers::NONE, key) {
+                    return Some(Pick::Size((nib.size as i32 + by).clamp(0, 255) as u8, true));
+                }
+            }
+            NUMBERS.iter().zip(Tool::ALL).find(|(k, _)| x.consume_key(Modifiers::NONE, **k)).map(|(_, t)| Pick::Tool(t))
+        });
+    }
+    let mut new = None;
+    match pick {
+        Some(Pick::Tool(t)) => {
+            put_down_words(&mut pens.hand, acts);
+            new = Some(pyr_engine::config::Settings { pen_tool: t as u8, ..set.clone() });
+        }
+        Some(Pick::Color(c)) => new = Some(pyr_engine::config::Settings { pen_color: c, ..set.clone() }),
+        Some(Pick::Mix(hsv, settled)) => {
+            // (Kept as it was picked: a grey's hue isn't in the colour itself.)
+            pens.hand.mix = Some(hsv);
+            if settled {
+                new = Some(pyr_engine::config::Settings { pen_color: OWN, pen_rgb: from_hsv(hsv), ..set.clone() });
+            }
+        }
+        Some(Pick::Size(n, settled)) => {
+            pens.hand.size = (!settled).then_some(n);
+            if settled {
+                new = Some(pyr_engine::config::Settings { pen_size: n, ..set.clone() });
+            }
+        }
+        Some(Pick::Undo) => {
+            // (Words being typed are the last thing I did.)
+            acts.push(if pens.hand.words.take().is_some() { Act::DrawDrop } else { Act::DrawUndo { on, all: false } });
+        }
+        Some(Pick::Clear) => {
+            pens.hand.words = None;
+            acts.push(Act::DrawUndo { on, all: true });
+        }
+        Some(Pick::Stop) => pens.pen = None,
+        Some(Pick::Picture | Pick::Redo) | None => {}
+    }
+    if let Some(s) = new {
+        acts.push(Act::Settings(s));
+    }
+    true
+}
+
+/// The words being typed on this share: a box with nothing to see of it but where I am in it, over the
+/// words themselves as everyone sees them.
+fn write_on(hand: &mut Hand, ui: &mut egui::Ui, ctx: &egui::Context, i: &ShareInk, nib: Nib, id: egui::Id, acts: &mut Vec<Act>) {
+    let Some(w) = hand.words.as_mut().filter(|w| w.on == i.key) else { return };
+    let enter = ctx.input_mut(|x| !x.modifiers.shift && x.consume_key(Modifiers::NONE, Key::Enter));
+    let px = ink::letters(ink::thick(nib.size)) * i.img.height();
+    let at = i.img.min + vec2(w.at.0, w.at.1) * i.img.size();
+    let clip = i.img.intersect(i.area);
+    // (Typed somewhere else, the chat say: done here. Clicked on the toolbar: still typing.)
+    let elsewhere = type_at(ui, ctx, &mut w.text, at, px, nib.rgb, clip, id.with("words"), w.sent.is_some());
+    let same = w.sent.as_ref().is_some_and(|(t, n, at)| (t, *n) == (&w.text, nib) && at.elapsed().as_secs_f32() < STILL_HERE);
+    if !same {
+        let had = w.sent.as_ref().is_some_and(|s| !s.0.is_empty());
+        w.sent = Some((w.text.clone(), nib, Instant::now()));
+        if !w.text.is_empty() {
+            acts.push(Act::DrawWhole { on: i.key.session, nib, points: vec![w.at], text: Some(w.text.clone()), done: false });
+        } else if had {
+            acts.push(Act::DrawDrop);
+        }
+        ctx.request_repaint();
+    }
+    ctx.request_repaint_after(std::time::Duration::from_secs_f32(STILL_HERE));
+    if enter || elsewhere {
+        put_down_words(hand, acts);
+    }
+}
+
+/// The words being typed are as they should be.
+fn put_down_words(hand: &mut Hand, acts: &mut Vec<Act>) {
+    let Some(w) = hand.words.take() else { return };
+    match w.sent {
+        Some((_, nib, _)) if !w.text.trim().is_empty() => acts.push(Act::DrawWhole { on: w.on.session, nib, points: vec![w.at], text: Some(w.text), done: true }),
+        _ => acts.push(Act::DrawDrop),
+    }
+}
+
+/// The lines drawn on `on`'s share, over its picture at `img` (what of it is in `area`), and who's
+/// drawing.
+#[allow(clippy::too_many_arguments)]
+fn paint_drawings(cache: &mut PathCache, engine: &Engine, ui: &egui::Ui, ctx: &egui::Context, st: &AppState, on: SessionId, img: Rect, area: Rect) {
+    let shows = img.intersect(area);
+    let p = ui.painter().with_clip_rect(shows.intersect(ui.clip_rect()));
+    let now = Instant::now();
+    let mut thinning = false;
+    // (Each drawer's last line, for their name by it while they draw.)
+    let mut drawing: Vec<(SessionId, Pos2, Color32)> = Vec::new();
+    let mut seen = Vec::new();
+    // (Lines of one colour, until one of another or words come.)
+    let mut alike: (Vec<(Vec<Pos2>, f32, f32)>, [u8; 3]) = Default::default();
+    let any = engine.each_line(on, |l, k| {
+        seen.push((l.from, l.id));
+        if l.text.is_some() || l.color != alike.1 {
+            paint_lines(&p, &std::mem::take(&mut alike.0), alike.1);
+            alike.1 = l.color;
+        }
+        if let (Some(t), Some(&(x, y))) = (&l.text, l.points.first()) {
+            paint_words(&p, t, img.min + vec2(x, y) * img.size(), ink::letters(l.thick) * img.height(), l.color, k);
+        } else {
+            let (half, edge) = ink::thickness(l, k, img.height());
+            let pts = cache.points(on, l, img.size()).into_iter().map(|q| img.min + q.to_vec2()).collect();
+            alike.0.push((pts, half, edge));
+        }
+        thinning |= k < 1.0;
+        if !l.done || now.saturating_duration_since(l.at).as_secs_f32() < NAME_STAYS {
+            drawing.retain(|(f, ..)| *f != l.from);
+            if let Some(&(x, y)) = l.points.last() {
+                drawing.push((l.from, img.min + vec2(x * img.width(), y * img.height()), color(l.color)));
+            }
+        }
+    });
+    paint_lines(&p, &alike.0, alike.1);
+    cache.keep(on, &seen);
+    let my = st.call.as_ref().map(|c| c.session);
+    let server = st.call.as_ref().and_then(|c| st.server(&c.server_key));
+    for (from, at, c) in drawing.into_iter().filter(|(f, ..)| Some(*f) != my) {
+        // (Drawing where I'm not looking, gone in: their name isn't by it.)
+        if !shows.expand(24.0).contains(at) {
+            continue;
+        }
+        let Some(name) = server.and_then(|s| s.voice.get(&from).map(|v| s.member_name(&v.user_id))) else { continue };
+        name_by(&p, shows, at, name, c);
+    }
+    if thinning {
+        ctx.request_repaint();
+    } else if any {
+        // (So they start to go on time, even on a still picture.)
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 

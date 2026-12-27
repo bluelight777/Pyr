@@ -410,7 +410,7 @@ impl PyrApp {
         }
     }
 
-    fn close_board(&mut self) {
+    pub(crate) fn close_board(&mut self) {
         let b = &mut self.ui.board;
         if let Some((_, whose)) = b.open.take() {
             if self.ui.focus == Some(key(whose)) {
@@ -443,6 +443,8 @@ impl PyrApp {
             return;
         }
         ui.painter().rect_filled(rect, theme::r(12), theme::TILE());
+        // (With nothing in hand Escape closes it, as it gets out of a share.)
+        self.ui.esc.shows(t.key, rect);
         let asked = self.board_view(ui, ctx, st, t.key.session, rect, false, acts);
         if asked.close {
             self.close_board();
@@ -462,7 +464,7 @@ impl PyrApp {
                 self.ui.fullscreen_on = true;
             }
             let busy = self.ui.board.words.is_some() || self.ui.board.doing.is_some() || !self.ui.board.picked.is_empty();
-            leave = !busy && ctx.input(|i| i.key_pressed(Key::Escape));
+            leave = !busy && crate::esc::pressed(ctx);
             egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::STAGE())).show(ctx, |ui| {
                 let asked = self.board_view(ui, ctx, st, whose, ui.max_rect(), true, acts);
                 leave |= asked.full || asked.close;

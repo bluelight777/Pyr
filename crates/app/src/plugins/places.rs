@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Key, Rect, RichText, Stroke, pos2, vec2};
+use eframe::egui::{self, Align2, Rect, RichText, Stroke, pos2, vec2};
 use pyr_engine::Engine;
 use pyr_engine::notes::Note;
 use pyr_engine::state::{AppState, ServerView};
@@ -177,7 +177,7 @@ impl PyrApp {
         let r = shown.response.rect;
         // (Not at the press it was opened with, and a list that's open from it goes over its edge.)
         let elsewhere = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.expand(6.0).contains(p))) && !egui::Popup::is_any_open(ctx);
-        if elsewhere || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if elsewhere || crate::esc::pressed(ctx) {
             self.plugins.scripts.open = None;
             return;
         }

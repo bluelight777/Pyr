@@ -332,12 +332,12 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                     }
                 }
                 UserEvent::PaintAgain => {
-                    // (Pyr, 0.16.24, see `crate::again`)
-                    let root = self
-                        .winit_app
-                        .window_id_from_viewport_id(egui::ViewportId::ROOT);
-                    if let (Some(when), Some(window_id)) = (crate::again::take(), root) {
-                        self.redraws.again_at(window_id, when);
+                    // (Pyr, 0.16.24, see `crate::again`. 0.17.3: each window's asked, and the app says which of
+                    // them has something new.)
+                    if let Some(when) = crate::again::take() {
+                        for window_id in self.winit_app.windows() {
+                            self.redraws.again_at(window_id, when);
+                        }
                     }
                     Ok(EventResult::Wait)
                 }

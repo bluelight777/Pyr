@@ -412,47 +412,13 @@ impl PyrApp {
 
     /// `p`'s tile in the call: theirs, or (`screen`) their screen's.
     pub(crate) fn call_tile(&mut self, ctx: &egui::Context, st: &AppState, s: &ServerView, call: &pyr_engine::state::CallView, p: &pyr_proto::control::VoiceParticipant, screen: bool) -> Tile {
+        if screen {
+            return screen_tile(st, s, call, p);
+        }
         let me = p.session == call.session;
         let name = s.member_name(&p.user_id);
         let trust = crate::trust::shown(st, &p.user_id, &name).map(|(t, _)| t).unwrap_or(Trust::Unknown);
         let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&p.user_id);
-        if screen {
-            let key = VideoKey { session: p.session, track: track::SCREEN };
-            return Tile {
-                key,
-                user_id: p.user_id.clone(),
-                name,
-                speaking: false,
-                muted: false,
-                quiet: false,
-                deaf: false,
-                is_me: me,
-                screen: true,
-                watching: me || call.watching.contains(&key),
-                has_camera: false,
-                volume: st.user_volumes.get(&p.user_id).copied().unwrap_or(1.0),
-                has_sound: p.tracks.iter().any(|t| t.id == track::SCREEN_AUDIO),
-                streaming: false,
-                stream_volume: st.stream_volumes.get(&p.user_id).copied().unwrap_or(1.0),
-                face: None,
-                tint: None,
-                viewers: p
-                    .tracks
-                    .iter()
-                    .find(|t| t.id == track::SCREEN)
-                    .map(|t| t.viewers.iter().filter_map(|v| s.voice.get(v)).map(|v| s.member_name(&v.user_id)).collect())
-                    .unwrap_or_default(),
-                sb_muted: false,
-                moderate: None,
-                server: s.key.clone(),
-                can_dm,
-                pop: None,
-                trust,
-                draw: crate::draw::may_draw(s, p.session, call.session),
-                draw_feature: s.has(pyr_proto::control::SCREEN_DRAW_FEATURE),
-                afk: false,
-            };
-        }
         let has_cam = p.tracks.iter().any(|t| t.id == track::CAMERA);
         // (A moving picture moves while they talk.)
         let face = self.face_moving(ctx, s, &p.user_id, call.speaking.contains(&p.session));
@@ -524,6 +490,10 @@ impl PyrApp {
         let zooms = t.screen && rect.height() >= crate::zoom::LEAST;
         let gone_in = zooms && self.ui.zooms.get(&t.key).is_some_and(|z| z.on());
         let resp = on_the_page(ui, t.key, rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
+        // (0.17.3: Escape gets out of it.)
+        if t.screen && t.watching && !t.is_me {
+            self.ui.esc.shows(t.key, rect);
+        }
         // Their voice meter, in `style` (not on a screen share's tile: theirs is on their own).
         let style = if t.screen { crate::meter::Style::Off } else { style };
         let p = ui.painter_at(rect);
@@ -551,7 +521,7 @@ impl PyrApp {
                 }
                 let over = ui.rect_contains_pointer(rect);
                 // Where all of the picture is, and what of it shows: everything, or the part gone in on.
-                let img = if zooms { self.ui.zooms.entry(t.key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pen == Some(t.key)) } else { whole };
+                let img = if zooms { self.ui.zooms.entry(t.key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pens.pen == Some(t.key)) } else { whole };
                 let (r, uv) = if zooms { crate::zoom::shown(rect, img) } else { (whole, uv) };
                 // The picture itself rounded like the tile (whatever's behind shows round it).
                 let radius = crate::theme::rf(12.0).min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
@@ -581,6 +551,7 @@ impl PyrApp {
                         mine: t.is_me,
                         pointer: over,
                         full: false,
+                        button: None,
                     };
                     pen = self.share_ink(ui, ctx, st, ink, acts);
                 }
@@ -891,7 +862,7 @@ impl PyrApp {
                 }
                 ui.separator();
             }
-            if screen && watching && !is_me && crate::menu::item(ui, crate::icons::stop, "Stop watching").clicked() {
+            if screen && watching && !is_me && crate::menu::item_keys(ui, crate::icons::stop, "Stop watching", "Esc").clicked() {
                 acts.push(Act::Watch { session: key.session, track: track::SCREEN, on: false });
                 ui.close();
             }
@@ -1328,7 +1299,7 @@ impl PyrApp {
         }
         let texture = st.call.as_ref().and_then(|_| self.texture(key));
         // (With the pen in hand, Esc puts it down first: `share_ink` takes it.)
-        let exit_key = self.ui.pen != Some(key) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let exit_key = self.ui.pens.pen != Some(key) && crate::esc::pressed(ctx);
         let Some((id, size)) = texture.filter(|_| !exit_key) else {
             self.ui.fullscreen = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -1355,7 +1326,7 @@ impl PyrApp {
             let resp = ui.allocate_rect(rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
             let (whole, uv) = fit(rect, size, false);
             let over = ui.rect_contains_pointer(rect);
-            let img = if screen { self.ui.zooms.entry(key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pen == Some(key)) } else { whole };
+            let img = if screen { self.ui.zooms.entry(key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pens.pen == Some(key)) } else { whole };
             let (r, uv) = if screen { crate::zoom::shown(rect, img) } else { (whole, uv) };
             let mut mesh = egui::Mesh::with_texture(id);
             mesh.add_rect_with_uv(r, uv, Color32::WHITE);
@@ -1371,7 +1342,7 @@ impl PyrApp {
                     .and_then(|c| st.server(&c.server_key).map(|s| (crate::draw::may_draw(s, key.session, c.session), s.has(pyr_proto::control::SCREEN_DRAW_FEATURE), c.session == key.session)))
                     .unwrap_or_default();
                 pens = feature && (mine || may != crate::draw::MayDraw::No);
-                self.share_ink(ui, ctx, st, crate::draw::ShareInk { key, img, area: rect, may, feature, mine, pointer: moving, full: true }, acts)
+                self.share_ink(ui, ctx, st, crate::draw::ShareInk { key, img, area: rect, may, feature, mine, pointer: moving, full: true, button: None }, acts)
             };
             if moving {
                 let bar = Rect::from_min_size(rect.left_top(), vec2(rect.width(), 52.0));
@@ -1418,6 +1389,47 @@ impl PyrApp {
             self.ui.fullscreen_on = false;
         }
         true
+    }
+}
+
+/// The tile of what `p`'s sharing: their screen. (Of the state alone, so a share that's out in a window of its own has it too: popped.rs.)
+pub(crate) fn screen_tile(st: &AppState, s: &ServerView, call: &pyr_engine::state::CallView, p: &pyr_proto::control::VoiceParticipant) -> Tile {
+    let me = p.session == call.session;
+    let name = s.member_name(&p.user_id);
+    let key = VideoKey { session: p.session, track: track::SCREEN };
+    Tile {
+        key,
+        user_id: p.user_id.clone(),
+        trust: crate::trust::shown(st, &p.user_id, &name).map(|(t, _)| t).unwrap_or(Trust::Unknown),
+        name,
+        speaking: false,
+        muted: false,
+        quiet: false,
+        deaf: false,
+        is_me: me,
+        screen: true,
+        watching: me || call.watching.contains(&key),
+        has_camera: false,
+        volume: st.user_volumes.get(&p.user_id).copied().unwrap_or(1.0),
+        has_sound: p.tracks.iter().any(|t| t.id == track::SCREEN_AUDIO),
+        streaming: false,
+        stream_volume: st.stream_volumes.get(&p.user_id).copied().unwrap_or(1.0),
+        face: None,
+        tint: None,
+        viewers: p
+            .tracks
+            .iter()
+            .find(|t| t.id == track::SCREEN)
+            .map(|t| t.viewers.iter().filter_map(|v| s.voice.get(v)).map(|v| s.member_name(&v.user_id)).collect())
+            .unwrap_or_default(),
+        sb_muted: false,
+        moderate: None,
+        server: s.key.clone(),
+        can_dm: !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&p.user_id),
+        pop: None,
+        draw: crate::draw::may_draw(s, p.session, call.session),
+        draw_feature: s.has(pyr_proto::control::SCREEN_DRAW_FEATURE),
+        afk: false,
     }
 }
 

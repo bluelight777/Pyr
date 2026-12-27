@@ -52,24 +52,27 @@ impl Unseen {
         use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
         let RawWindowHandle::Win32(h) = window.window_handle().ok()?.as_raw() else { return None };
         let unseen = Unseen(h.hwnd.get() as _);
-        unseen.cloak(1);
+        cloak(unseen.0, true);
         Some(unseen)
-    }
-
-    #[expect(unsafe_code)]
-    fn cloak(&self, on: i32) {
-        use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
-        // SAFETY: the window's this thread's own and still open; Windows reads the four bytes it's told of.
-        unsafe {
-            DwmSetWindowAttribute(self.0, DWMWA_CLOAK as u32, (&raw const on).cast(), 4);
-        }
     }
 }
 
 #[cfg(windows)]
 impl Drop for Unseen {
     fn drop(&mut self) {
-        self.cloak(0);
+        cloak(self.0, false);
+    }
+}
+
+/// A window of this program's is there and painted, and nobody sees it, or they do again.
+#[cfg(windows)]
+#[expect(unsafe_code)]
+pub(crate) fn cloak(window: windows_sys::Win32::Foundation::HWND, on: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    let on = i32::from(on);
+    // SAFETY: Windows reads the four bytes it's told of, and does nothing about a window that's gone.
+    unsafe {
+        DwmSetWindowAttribute(window, DWMWA_CLOAK as u32, (&raw const on).cast(), 4);
     }
 }
 

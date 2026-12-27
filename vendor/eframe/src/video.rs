@@ -24,17 +24,31 @@ pub trait Frame: Send + Sync {
 }
 
 /// A video's texture: a picture like any other to egui. It goes when this is dropped.
-pub struct Texture(TextureId);
+pub struct Texture(TextureId, bool);
 
 impl Default for Texture {
     fn default() -> Self {
         // (Apart from the ones the painters number themselves, from 0.)
         static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
-        Self(TextureId::User(NEXT.fetch_add(1, Ordering::Relaxed)))
+        Self(TextureId::User(NEXT.fetch_add(1, Ordering::Relaxed)), false)
     }
 }
 
+/// How many frames there have been for the app's own window (see [`puts`]).
+static PUTS: AtomicU64 = AtomicU64::new(0);
+
+/// How many frames have been given to the videos in the app's own window, ever: another than the last time it was painted, and
+/// there's something new in it. (0.17.3)
+pub fn puts() -> u64 {
+    PUTS.load(Ordering::Relaxed)
+}
+
 impl Texture {
+    /// One for a video that's in a window of its own, beside the app's (0.17.3): its frames are nothing new to the app's.
+    pub fn aside() -> Self {
+        Self(Self::default().0, true)
+    }
+
     /// To draw it with.
     pub fn id(&self) -> TextureId {
         self.0
@@ -42,6 +56,9 @@ impl Texture {
 
     /// The video's next frame.
     pub fn put(&self, frame: Arc<dyn Frame>) {
+        if !self.1 {
+            PUTS.fetch_add(1, Ordering::Relaxed);
+        }
         let mut w = WAITING.lock();
         w.frames.retain(|f| f.0 != self.0);
         w.frames.push((self.0, frame));
