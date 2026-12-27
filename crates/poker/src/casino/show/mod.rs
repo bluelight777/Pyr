@@ -8,6 +8,7 @@ pub mod candy;
 pub mod double;
 pub mod fish;
 pub mod frost;
+pub mod high;
 #[cfg(test)]
 mod lab;
 pub mod light;
