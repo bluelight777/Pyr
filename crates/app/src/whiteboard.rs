@@ -642,12 +642,8 @@ impl PyrApp {
             self.copy_board(whose, paper);
         }
         if mine {
-            let next = (paper + 1) % PAPERS;
             if top(ui, 4, &icons::palette_mono, false, "Change the board") {
-                acts.push(Act::Board(whose, vec![Do::Paper(next)]));
-            }
-            if ctx.read_response(id.with(("top", 4))).is_some_and(|r| r.hovered()) {
-                board_art::soon(ui.painter(), page, dark(next));
+                acts.push(Act::Board(whose, vec![Do::Paper((paper + 1) % PAPERS)]));
             }
             let tip = if open { "Everyone in the call can draw here. Click to keep it to yourself." } else { "Only you can draw here. Click to let everyone." };
             if top(ui, 5, &|p, r, c| if open { icons::unlock(p, r, c) } else { icons::lock(p, r, c) }, !open, tip) {
@@ -1176,11 +1172,9 @@ mod tests {
             assert!(!too_small(area));
             let (page, bar, rows) = laid(area);
             assert!(area.contains_rect(page) && area.contains_rect(bar) && page.top() >= area.top() + 44.0 && page.bottom() < bar.top(), "{w}x{h}: {page:?} {bar:?}");
-            // (Its frame too, whichever board it is, clear of the buttons over it and the toolbar under it.)
-            for dark in [false, true] {
-                let all = board_art::frame(page, dark);
-                assert!(area.contains_rect(all) && all.top() >= area.top() + 43.9 && all.bottom() <= bar.top() - 7.9, "{w}x{h}: {all:?} {bar:?}");
-            }
+            // (Its frame too, clear of the buttons over it and the toolbar under it.)
+            let all = board_art::frame(page);
+            assert!(area.expand(0.1).contains_rect(all) && all.top() >= area.top() + 43.9 && all.bottom() <= bar.top() - 7.9, "{w}x{h}: {all:?} {bar:?}");
             draw::the_paints_fit(&rows, bar);
             assert!((page.aspect_ratio() - ASPECT).abs() < 0.01 && page.height() > 100.0, "{w}x{h}: {page:?}");
             let (items, _) = draw::laid_out(&rows, bar);

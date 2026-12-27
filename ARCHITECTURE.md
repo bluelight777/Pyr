@@ -636,16 +636,15 @@ Everyone in a call has a page the others can look at and draw on (`pyr_engine::w
 - **How long.** Leaving the call clears mine, and someone gone takes theirs. A lost connection that comes back
   to the same call keeps it.
 - **Back and forth** is each person's own: steps (`Do::Step` begins one) of how things were before.
-- **What it's made of** (`board_art.rs`; its pictures by `tools/make-board-art.py`). The page is the opening of a
-  board on the wall: white in a black frame (papers 0 and 1), or a blackboard in a wooden one (2 and 3), the same
-  four papers as before on the wire. `page_in` leaves room for the wider of the two frames, so another board isn't
-  another page. The pictures are made at the size they're shown, off the window's thread (`casino::sharp`), and it's
-  flat paper till they're there; a thumbnail stays flat. On the blackboard a line's chalk: the same line as ever with
-  a grain in it that goes by the place on the board, so what's drawn costs what it did.
-- **The toolbar** is the pen's on shares too. A colour is a square pan in a tin and a thickness a round drop of ink in
-  another, so neither's taken for the other and the two are a set, dark as the bar they're on; ink as dark as the tin has
-  a bright edge there. Each drop's line is twice as thick as the last's (`board_art::STOPS`); pulled along them it's any
-  size there is, and the line itself is shown over it on a piece of the board's paper.
+- **What it's made of** (`board_art.rs`). The page is in a slim frame with a ledge under it, both drawn: a white one's
+  dark (papers 0 and 1), a blackboard's wooden (2 and 3), the same four papers as before on the wire. What lies on the
+  ledge and an empty board's words are pictures (`tools/make-board-art.py`), made at the size they're shown, off the
+  window's thread (`casino::sharp`). On the blackboard a line's chalk: the same line as ever with a grain in it that goes
+  by the place on the board, so what's drawn costs what it did.
+- **The toolbar** is the pen's on shares too, and it's plain: a colour is a flat square, all of them in one lighter box,
+  and a thickness a flat round drop of ink, so neither's taken for the other. Ink as dark as the bar has a fine bright
+  edge there. Each drop's line is twice as thick as the last's (`board_art::STOPS`); pulled along them it's any size
+  there is, and the line itself is shown over it on a piece of the board's paper.
 
 ## Drawing on a screen share (0.16.22)
 
