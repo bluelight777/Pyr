@@ -276,7 +276,7 @@ impl PyrApp {
             if c.big_wins.is_empty() {
                 clip.text(line.left_center(), Align2::LEFT_CENTER, "No big wins yet tonight. Be the first on the board.", theme::font(15.0), col::MUTED);
             } else {
-                let items: Vec<String> = c.big_wins.iter().take(12).map(|b| format!("{} won {} on {} ({})", b.name, chips_text(b.paid), b.game.name(), b.what)).collect();
+                let items: Vec<String> = c.big_wins.iter().take(12).map(|b| format!("{} won {} {}", b.name, chips_text(b.paid), super::cheer::where_and_what(b))).collect();
                 // (A star after each, the last too: where the line comes round again looks like
                 // anywhere else.)
                 const SEP: &str = "      ★      ";

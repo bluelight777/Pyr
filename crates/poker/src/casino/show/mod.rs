@@ -5,6 +5,7 @@
 //! beat; the parts to come can't be told from it, and the round's own seed, which all of them follow from, is shown when it's over, as every round's is.
 
 pub mod asgard;
+pub mod bluff;
 pub mod candy;
 pub mod double;
 pub mod ember;

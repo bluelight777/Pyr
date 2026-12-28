@@ -249,6 +249,37 @@ pub(super) struct Quick {
     opens: Opens,
 }
 
+/// One of the slots that were made anew (0.18), by its statistics key.
+pub(super) fn machine_of(key: &str) -> Option<&'static pyr_poker::casino::show::Machine> {
+    pyr_poker::casino::show::machine(key.strip_prefix(Game::Reels.id())?.strip_prefix(':')?.parse().ok()?)
+}
+
+/// What somebody may not know yet, in another order each day: one of the slots there are here (`slots`, by their keys), then something else, and so on. (Dec 28: it still offered the old Ember Dragon where
+/// the new one is. A game that's been made anew isn't one to begin with.)
+fn new_ones(slots: &[String], day: u64) -> Vec<String> {
+    const REST: [&str; 10] = ["blackjack", "slots", "plinko", "roulette", "craps", "ember_dragon", "baccarat", "domino", "dice", "keno"];
+    let rest: Vec<String> = REST.iter().filter(|k| anew(slots, k).is_none()).map(|k| k.to_string()).collect();
+    let turned = |all: &[String]| -> Vec<String> { (0..all.len()).map(|i| all[(i + day as usize) % all.len()].clone()).collect() };
+    let (mut a, mut b) = (turned(slots).into_iter(), turned(&rest).into_iter());
+    std::iter::from_fn(|| match (a.next(), b.next()) {
+        (None, None) => None,
+        both => Some([both.0, both.1]),
+    })
+    .flatten()
+    .flatten()
+    .collect()
+}
+
+/// The one of those slots that an older game has been made into, if it has.
+fn anew<'a>(slots: &'a [String], old: &str) -> Option<&'a String> {
+    let was = match old {
+        "ember_dragon" => "dragon",
+        "slots" => "sevens",
+        _ => return None,
+    };
+    slots.iter().find(|k| machine_of(k).is_some_and(|m| m.was == Some(was)))
+}
+
 /// A game by its statistics key: its name, its poster, its kind's colour, and where it is.
 fn place(key: &str) -> Option<(String, &'static str, Color32, Opens)> {
     if let Some(m) = key.strip_prefix(Game::Reels.id()).and_then(|k| k.strip_prefix(':')) {
@@ -321,6 +352,27 @@ impl Company {
 
 /// What a game's like in a few words, for somebody who's never been at it (short enough to be read whole on its card).
 fn in_a_few_words(key: &str) -> &'static str {
+    if let Some(m) = machine_of(key) {
+        return match m.id {
+            "zeus" => "Win, and he gets angry",
+            "candy" => "The ground heats up",
+            "mole" => "Dig down to the chests",
+            "fish" => "Gary eats the money",
+            "ronin" => "Two blades, one reel",
+            "lives" => "A cat with nine lives",
+            "frost" => "What freezes stays",
+            "light" => "Losing lights a candle",
+            "double" => "Full jars double it",
+            "moon" => "Land it, or fly on",
+            "high" => "Each win's a note up",
+            "grind" => "Small cups grow up",
+            "sticky" => "What he grabs sticks",
+            "asgard" => "Three jackpots to win",
+            "garden" => "Old stones walk home",
+            "ember" => "He's learning to count",
+            _ => "A game of its own",
+        };
+    }
     match key {
         "blackjack" => "Beat the dealer to 21",
         "slots" => "A spin can win it all",
@@ -337,8 +389,8 @@ fn in_a_few_words(key: &str) -> &'static str {
 }
 
 /// What I'd most likely want next (`n` of them): the last two games I was at, always in those two places; then where the
-/// others are, tables of poker first; and with room left, something I've never tried. (Never "nobody's here".)
-pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String, Vec<String>>, tables: &[pyr_poker::net::TableSummary], tried: impl Fn(&str) -> bool, me: &str, name: impl Fn(&str) -> String, day: u64, n: usize) -> Vec<Quick> {
+/// others are, tables of poker first; and with room left, something I've never tried (`slots`: the keys of those there are here). (Never "nobody's here".)
+pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String, Vec<String>>, tables: &[pyr_poker::net::TableSummary], tried: impl Fn(&str) -> bool, me: &str, name: impl Fn(&str) -> String, day: u64, n: usize, slots: &[String]) -> Vec<Quick> {
     let others = |key: &str| -> Vec<String> { here.get(key).map(|w| w.iter().filter(|u| *u != me).cloned().collect()).unwrap_or_default() };
     let mut out: Vec<Quick> = Vec::new();
     let mut had: Vec<String> = Vec::new();
@@ -381,10 +433,8 @@ pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String,
     }
     // Something new to me: another each day; at the very first, what's easiest to begin with.
     const FIRST: [&str; 4] = ["blackjack", "slots", "plinko", "roulette"];
-    const REST: [&str; 10] = ["blackjack", "slots", "plinko", "roulette", "craps", "ember_dragon", "baccarat", "domino", "dice", "keno"];
-    let fresh: Vec<&str> = if recent.is_empty() { FIRST.to_vec() } else { (0..REST.len()).map(|i| REST[(i + day as usize) % REST.len()]).collect() };
-    let untried: Vec<&str> = fresh.iter().copied().filter(|k| !tried(k) && !had.iter().any(|h| h == k)).collect();
-    for key in untried {
+    let fresh: Vec<String> = if recent.is_empty() { FIRST.iter().map(|k| anew(slots, k).cloned().unwrap_or(k.to_string())).collect() } else { new_ones(slots, day) };
+    for key in fresh.iter().filter(|k| !tried(k) && !had.contains(k)) {
         if out.len() >= n {
             break;
         }
@@ -692,7 +742,8 @@ impl PyrApp {
         let tables = s.poker.lobby.clone().unwrap_or_default();
         let stats = &s.poker.casino.stats;
         let recent: Vec<String> = self.casino_recent.iter().filter(|k| super::show::has(&s.features, k)).cloned().collect();
-        let cards = quick(&recent, &s.poker.casino.here, &tables, |k| stats.contains_key(k), &me, |u| s.member_name(u), day, if cols == 1 { 2 } else { 4 });
+        let slots: Vec<String> = super::show::here(s).map(|(m, _)| pyr_poker::casino::reels_key(m)).collect();
+        let cards = quick(&recent, &s.poker.casino.here, &tables, |k| stats.contains_key(k), &me, |u| s.member_name(u), day, if cols == 1 { 2 } else { 4 }, &slots);
         if cards.is_empty() {
             return;
         }
@@ -1073,33 +1124,44 @@ mod tests {
         let here: std::collections::BTreeMap<String, Vec<String>> = [("ember_dragon".to_string(), vec!["me".into(), "u1".into()]), (pyr_poker::casino::reels_key(3), vec!["u2".into(), "u1".into()]), ("keno".to_string(), vec!["me".into()])].into();
         let name = |u: &str| match u { "u1" => "Mara", "u2" => "Theo", _ => "Blue" }.to_string();
         let recent = ["ember_dragon".to_string(), "blackjack".to_string(), "craps".to_string()];
-        let got = quick(&recent, &here, &[], |_| true, "me", name, 5, 4);
+        let got = quick(&recent, &here, &[], |_| true, "me", name, 5, 4, &[]);
         assert_eq!((got[0].label, got[0].name.as_str(), got[0].opens), ("CARRY ON", "Ember Dragon", Opens::Game(Game::Dragon)));
         assert_eq!((got[0].line.as_str(), got[0].who.len()), ("With Mara", 1), "not me");
         assert_eq!((got[1].name.as_str(), got[1].line.as_str()), ("Blackjack", "Where you left off"));
         assert_eq!((got[2].label, got[2].opens, got[2].line.as_str()), ("PLAYING NOW", Opens::Machine(3), "With Theo and Mara"));
         assert!(!got.iter().any(|q| q.name == "Keno"), "there's only me at it");
         // Somebody new, with nobody about: where to begin, and poker with bots.
-        let first = quick(&[], &Default::default(), &[], |_| false, "me", name, 5, 4);
+        let first = quick(&[], &Default::default(), &[], |_| false, "me", name, 5, 4, &[]);
         assert_eq!(first.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["Blackjack", "Pyr Sevens", "Plinko", "Roulette"]);
         assert!(first.iter().all(|q| q.label == "GOOD TO START WITH"));
         // A table with somebody at it and a seat to spare comes before the machines; a full one, or one with only bots, doesn't.
         let t = |players, bots| TableSummary { id: 9, name: "Mara's table".into(), rules: pyr_poker::game::Rules::holdem(5, 10, 6), buy_in: Default::default(), players, bots, seats: 6, average_pot: 0, hands_per_hour: 0, names: vec!["Mara".into(), "Ivy".into(), "Pike".into(), "Jinx".into()], people: vec!["u1".into()], owner: String::new() };
-        let got = quick(&recent[..1], &here, &[t(1, 3)], |_| true, "me", name, 5, 4);
+        let got = quick(&recent[..1], &here, &[t(1, 3)], |_| true, "me", name, 5, 4, &[]);
         assert_eq!((got[1].opens, got[1].line.as_str()), (Opens::Table(9), "Mara · 2 seats open"), "the bots aren't anybody");
         // One I'm at myself is my seat to go back to, first of all, with whoever else is there; it isn't somebody playing.
         let mine = TableSummary { people: vec!["me".into()], ..t(1, 3) };
-        let got = quick(&recent[..1], &here, std::slice::from_ref(&mine), |_| true, "me", name, 5, 4);
+        let got = quick(&recent[..1], &here, std::slice::from_ref(&mine), |_| true, "me", name, 5, 4, &[]);
         assert_eq!((got[0].label, got[0].opens, got[0].line.as_str(), got[1].label), ("BACK TO YOUR SEAT", Opens::Table(9), "Your seat's still yours", "CARRY ON"));
         assert!(got.iter().skip(1).all(|q| !matches!(q.opens, Opens::Table(_))));
         let both = TableSummary { people: vec!["u2".into(), "me".into()], ..t(2, 2) };
-        assert_eq!(quick(&[], &here, &[both.clone()], |_| true, "me", name, 5, 4)[0].line, "With Theo");
+        assert_eq!(quick(&[], &here, &[both.clone()], |_| true, "me", name, 5, 4, &[])[0].line, "With Theo");
         // And how it's said in the tables' list; an older server's, which doesn't say who the bots are.
         let said = |t: &TableSummary| Company::at(t, "me", name).said();
         assert_eq!([said(&t(1, 3)), said(&mine), said(&both), said(&TableSummary { people: vec![], names: vec![], ..t(0, 3) }), said(&TableSummary { people: vec![], ..t(1, 3) }), said(&TableSummary { people: vec![], names: vec!["Mara".into(), "Theo".into()], ..t(2, 0) })], ["Mara and 3 bots", "You and 3 bots", "You, Theo and 2 bots", "3 bots", "1 person and 3 bots", "Mara and Theo"].map(String::from));
-        assert!(!quick(&recent, &here, &[t(2, 4), t(0, 3)], |_| true, "me", name, 5, 4).iter().any(|q| matches!(q.opens, Opens::Table(_))));
+        assert!(!quick(&recent, &here, &[t(2, 4), t(0, 3)], |_| true, "me", name, 5, 4, &[]).iter().any(|q| matches!(q.opens, Opens::Table(_))));
         for q in &got {
             assert!(!q.line.is_empty() && !q.line.contains("0 ") && !q.line.contains("nobody"), "{q:?}");
+        }
+        // (Dec 28) Where the slots made anew are, they're what's new, by turns with everything else, and the old game that one of them was isn't offered beside it.
+        let slots: Vec<String> = (0..pyr_poker::casino::show::MACHINES.len()).map(|i| pyr_poker::casino::reels_key(pyr_poker::casino::show::FIRST + i as u8)).collect();
+        for day in 0..40 {
+            assert!(!new_ones(&slots, day).contains(&"ember_dragon".to_string()) && new_ones(&[], day).contains(&"ember_dragon".to_string()));
+            let got = quick(&recent[1..2], &Default::default(), &[], |_| false, "me", name, day, 4, &slots);
+            assert_eq!((got.len(), got.iter().filter(|q| q.label == "NEW TO YOU").count()), (4, 3));
+            // (In that order, but for where I've just been; and there's always something among them that isn't a slot.)
+            let want: Vec<String> = new_ones(&slots, day).iter().filter(|k| *k != "blackjack").take(3).map(|k| place(k).unwrap().0).collect();
+            assert_eq!(got[1..].iter().map(|q| q.name.clone()).collect::<Vec<_>>(), want);
+            assert!(machine_of(&slots[day as usize % slots.len()]).is_some_and(|m| m.name == got[1].name) && got[1..].iter().any(|q| !matches!(q.opens, Opens::Machine(_))), "{got:?}");
         }
     }
 
@@ -1109,6 +1171,12 @@ mod tests {
         // (What fits under a name on the narrowest of the four cards, 1,120 across.)
         for k in ["blackjack", "slots", "plinko", "roulette", "craps", "baccarat", "domino", "dice", "keno", "ember_dragon", &pyr_poker::casino::reels_key(3)] {
             assert!(in_a_few_words(k).chars().count() <= 22, "{k}: {}", in_a_few_words(k));
+        }
+        // (The slots made anew each have some of their own.)
+        let mut said = std::collections::BTreeSet::new();
+        for (i, m) in pyr_poker::casino::show::MACHINES.iter().enumerate() {
+            let words = in_a_few_words(&pyr_poker::casino::reels_key(pyr_poker::casino::show::FIRST + i as u8));
+            assert!(words.chars().count() <= 22 && words != "A game of its own" && said.insert(words), "{}: {words}", m.name);
         }
         let mut posters = std::collections::BTreeSet::new();
         for g in Game::ALL {

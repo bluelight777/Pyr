@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use pyr_engine::state::ServerView;
-use pyr_poker::net::{CHEER_DRINK_CHIPS, CasinoReq, ToServer};
+use pyr_poker::net::{BigWin, CHEER_DRINK_CHIPS, CasinoReq, ToServer};
 
 use super::news::{Kind, News};
 use super::{col, ease_out};
@@ -33,6 +33,17 @@ const BUTTON_LEAD: f32 = 4.0;
 const BUTTON: Color32 = Color32::from_rgb(214, 169, 70);
 const BUTTON_DONE: Color32 = Color32::from_rgba_premultiplied(18, 18, 18, 18);
 
+/// Where somebody won, and what with: "on Dice (49.5x)", "on Fortune of Asgard (the Grand)", "on Zeus on Tilt". (Dec 28: the new slots were all "on Reel Row", with their own name in the brackets.)
+pub(crate) fn where_and_what(w: &BigWin) -> String {
+    if let Some(m) = super::lobby::machine_of(&w.key) {
+        // (What came of a new slot's spin says which one it was: `Outcome::headline`.)
+        let on = format!("on {}", m.name);
+        let with = w.what.strip_suffix(&on).unwrap_or(&w.what).trim_end();
+        return if with.is_empty() || with == "a spin" { on } else { format!("{on} ({with})") };
+    }
+    format!("on {} ({})", w.game.name(), w.what)
+}
+
 /// The banner on now: since when, its words, and its moment (`BigWin::cheer`, 0 for none).
 #[derive(Clone, Debug)]
 pub struct WinBanner {
@@ -57,7 +68,7 @@ impl PyrApp {
             if let Some(w) = c.big_wins.first()
                 && Some(&w.name) != mine.as_ref()
             {
-                let text = format!("{} just won {} on {} ({})", w.name, chips_text(w.paid), w.game.name(), w.what);
+                let text = format!("{} just won {} {}", w.name, chips_text(w.paid), where_and_what(w));
                 self.poker.casino.win_banner = Some(WinBanner { since: Instant::now(), text, cheer: w.cheer });
             }
         }
@@ -134,5 +145,34 @@ impl PyrApp {
             let news = if *drink { News::new(Kind::Drink, "For your big win", format!("{from} bought you a drink")).paid(*chips, "chips") } else { News::new(Kind::Cheer, "For your big win", format!("{from}: Congrats!")) };
             self.poker.news.tell(news, std::time::Duration::ZERO);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyr_poker::casino::{Game, reels_key, show};
+
+    /// The new slots go by their own names, with what it was only where that says something; everything else as it always did.
+    #[test]
+    fn a_win_says_where_it_was() {
+        let win = |game: Game, key: &str, what: String| where_and_what(&BigWin { name: "Mara".into(), game, wagered: 100, paid: 12_000, what, at_ms: 0, key: key.into(), cheer: 0, extra: Default::default() });
+        for (i, m) in show::MACHINES.iter().enumerate() {
+            let key = reels_key(show::FIRST + i as u8);
+            let of = |with: &str| win(Game::Reels, &key, format!("{with} on {}", m.name));
+            assert_eq!(of("a spin"), format!("on {}", m.name), "nobody needs telling that a slot was spun");
+            assert_eq!(of(m.bonus), format!("on {} ({})", m.name, m.bonus));
+            for tale in m.tales.iter().filter(|t| **t != "a spin") {
+                assert_eq!(of(tale), format!("on {} ({tale})", m.name));
+            }
+        }
+        // A real one, from the house's own mouth.
+        let grand = show::Outcome { bet: show::Bet { machine: show::ASGARD, bet: 100, play: 0, kept: 0 }, said: vec![0], paid: 1, keeps: 0, tale: 3, pot: 1 };
+        assert_eq!(win(Game::Reels, &reels_key(show::ASGARD), grand.headline()), "on Fortune of Asgard (the Grand)");
+        // What was there before is as it was: a machine of the old row, the other games, and a slot this Pyr's never heard of.
+        assert_eq!(win(Game::Reels, &reels_key(3), "Neon Nights 250x".into()), "on Reel Row (Neon Nights 250x)");
+        assert_eq!(win(Game::Dice, "dice", "49.5x".into()), "on Dice (49.5x)");
+        assert_eq!(win(Game::Reels, &reels_key(200), "a spin on Tomorrow".into()), "on Reel Row (a spin on Tomorrow)");
+        assert_eq!(win(Game::Reels, "", String::new()), "on Reel Row ()");
     }
 }
