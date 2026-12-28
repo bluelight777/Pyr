@@ -211,7 +211,7 @@ pub const NAMES: &[&str] = &[
     "pen", "scribble", "chevron", "trash", "smile", "crown", "cloud", "server", "server-lamp", "link", "send", "refresh", "arrow-down", "tray", "leave", "alert",
     "puzzle", "tick", "disc", "disc-tick", "disc-cross", "fullscreen", "fullscreen-exit", "star", "star-line", "palette", "dab-0", "dab-1", "dab-2", "dab-3",
     "stop", "soundboard", "mixer", "clock", "gif", "eye", "monitor", "window", "play", "shield", "shield-tick", "shield-line", "shield-warn", "page", "page-line",
-    "copy", "paste", "cut", "select", "more", "block", "pop-out", "compact", "expand", "pin", "keyboard", "book", "globe", "remove-person", "image", "waveform",
+    "copy", "paste", "cut", "select", "more", "block", "pop-out", "pop-in", "compact", "expand", "pin", "keyboard", "book", "globe", "remove-person", "image", "waveform",
     "trophy", "gift", "glass", "chest", "moon", "dice", "calendar",
     "tool-line", "tool-arrow", "tool-box", "tool-ring", "tool-text", "undo",
     "tool-hand", "tool-rubber", "whiteboard", "redo", "unlock",
@@ -549,6 +549,11 @@ pub fn draw(a: &mut Art, name: &str, w: f32) {
         "pop-out" => {
             a.line("M11 4 H6.4 C4.5 4 3.2 5.3 3.2 7.2 V17.6 C3.2 19.5 4.5 20.8 6.4 20.8 H16.8 C18.7 20.8 20 19.5 20 17.6 V13", 2.2);
             a.line("M14.6 3.2 H20.8 V9.4 M20.4 3.6 L11.6 12.4", 2.3);
+        }
+        // (And back in again: the arrow the other way.)
+        "pop-in" => {
+            a.line("M11 4 H6.4 C4.5 4 3.2 5.3 3.2 7.2 V17.6 C3.2 19.5 4.5 20.8 6.4 20.8 H16.8 C18.7 20.8 20 19.5 20 17.6 V13", 2.2);
+            a.line("M12 5.8 V12 H18.2 M12.4 11.6 L20.8 3.2", 2.3);
         }
         // (A window, and the slim one it folds to in its corner.)
         "compact" => {

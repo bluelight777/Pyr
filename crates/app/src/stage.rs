@@ -22,7 +22,7 @@ fn stats_room(width: f32, n: f32) -> f32 {
 #[derive(Clone)]
 pub(crate) struct Tile {
     pub key: VideoKey,
-    user_id: String,
+    pub(crate) user_id: String,
     pub name: String,
     speaking: bool,
     muted: bool,
@@ -36,16 +36,16 @@ pub(crate) struct Tile {
     has_camera: bool,
     volume: f32,
     /// Screen share that carries sound (on a person's own tile: theirs, while they share).
-    has_sound: bool,
+    pub(crate) has_sound: bool,
     /// A person's own tile, while they're sharing their screen (its volume is in their menu
     /// too).
     streaming: bool,
-    stream_volume: f32,
+    pub(crate) stream_volume: f32,
     face: Option<egui::TextureId>,
     /// Their colors (top, bottom), from their picture (see `PyrApp::tile_tint`).
     tint: Option<(Color32, Color32)>,
     /// Who's watching this screen share (names).
-    viewers: Vec<String>,
+    pub(crate) viewers: Vec<String>,
     /// I've muted their soundboard sounds.
     sb_muted: bool,
     /// I can server mute or deafen them (a moderator): the server, and whether they are now
@@ -62,8 +62,8 @@ pub(crate) struct Tile {
     trust: Trust,
     /// (0.16.22) What I can do on a screen share ([`crate::draw::may_draw`]), and whether its
     /// server passes drawings on at all.
-    draw: crate::draw::MayDraw,
-    draw_feature: bool,
+    pub(crate) draw: crate::draw::MayDraw,
+    pub(crate) draw_feature: bool,
     /// They walked away (their AFK key, 0.16.22).
     pub afk: bool,
 }
@@ -151,6 +151,17 @@ fn focus_layout(tiles: &[Tile], focus: VideoKey, area: Rect, gap: f32) -> Vec<(u
         v.push((i, Rect::from_min_size(pos2(x0 + j as f32 * (tw + gap), area.bottom() - strip_h), vec2(tw, strip_h))));
     }
     v
+}
+
+/// Someone in my call, for what's said of a share's road ("your", "Mara's").
+pub(crate) fn whose(st: &AppState, session: u32) -> Option<String> {
+    let call = st.call.as_ref()?;
+    if session == call.session {
+        return Some("your".to_string());
+    }
+    let s = st.server(&call.server_key)?;
+    let p = s.voice_in(call.channel_id).into_iter().find(|p| p.session == session)?;
+    Some(format!("{}'s", s.member_name(&p.user_id)))
 }
 
 /// Fit (contain) or fill (cover) an image of `size` into `rect`; returns (draw rect, uv rect).
@@ -522,15 +533,7 @@ impl PyrApp {
                 if t.screen && !t.is_me {
                     let fps = self.fps.get(&t.key).map(|f| f.2).unwrap_or(0.0);
                     // (0.16.24: and what's holding it back, if something is: its sender says.)
-                    let whose = |session: u32| {
-                        let call = st.call.as_ref()?;
-                        if session == call.session {
-                            return Some("your".to_string());
-                        }
-                        let s = st.server(&call.server_key)?;
-                        let p = s.voice_in(call.channel_id).into_iter().find(|p| p.session == session)?;
-                        Some(format!("{}'s", s.member_name(&p.user_id)))
-                    };
+                    let whose = |session: u32| whose(st, session);
                     let note = self.engine.video_note(t.key);
                     quality = Some(crate::share_note::said(&t.name, size.y as u32, fps, note.as_ref(), rect.width() >= 520.0, whose));
                 }
@@ -870,6 +873,11 @@ impl PyrApp {
             }
             if can_full && crate::menu::item(ui, |p, r, c| crate::icons::fullscreen(p, r, c, false), "Full screen").clicked() {
                 self.ui.fullscreen = Some(key);
+                ui.close();
+            }
+            // (0.17.3: in the slim window, into one of its own.)
+            if can_full && self.compact.on() && screen && watching && !is_me && crate::menu::item(ui, crate::icons::pop_out, "Pop out").clicked() {
+                acts.push(Act::Popped { key, on: true });
                 ui.close();
             }
             if can_full && zooms {

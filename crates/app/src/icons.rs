@@ -345,6 +345,11 @@ pub fn pop_out(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "pop-out", c);
 }
 
+/// An arrow back into the box: in Pyr's window again.
+pub fn pop_in(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "pop-in", c);
+}
+
 /// A keyboard (a key of its own).
 pub fn keyboard(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "keyboard", c);

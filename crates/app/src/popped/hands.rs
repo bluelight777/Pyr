@@ -10,6 +10,7 @@
 //! Elsewhere than on Windows a program can't put its windows where it likes, or can't tell where the mouse is: there it's the desktop's own
 //! dragging (popped.rs asks for it), and nothing in here is of use but what's drawn.
 
+#[cfg(windows)]
 use std::time::Duration;
 
 use eframe::egui::{Pos2, Rect, Vec2};
@@ -48,7 +49,7 @@ const GOES: f32 = 0.055;
 pub(crate) struct Light {
     /// How bright it is, 0 to 1, and how bright it's getting to be.
     pub how: f32,
-    to: f32,
+    pub(super) to: f32,
     /// What's left of the flare as it was caught (1: just now).
     pub flare: f32,
     /// From where to where along the side it touches (0 to 1).
@@ -80,6 +81,8 @@ impl Light {
 /// How bright a side is that something holds, and one that something's about to.
 const HELD: f32 = 0.72;
 const PULLED: f32 = 0.5;
+/// And all of them, for one that's asked for.
+const FLASH: f32 = 0.9;
 
 /// The windows' lights: whose, its four sides' (as `Side::ALL` has them), and how often they've changed.
 static LIGHTS: Mutex<Vec<(Who, [Light; 4], u64)>> = Mutex::new(Vec::new());
@@ -153,6 +156,22 @@ fn light(now: &[Lit], caught: &[(Who, Side)]) {
         (l.to, l.along) = (*how, *along);
         if caught.contains(&(*who, *s)) {
             l.flare = 1.0;
+        }
+    }
+}
+
+/// All four of `who`'s sides flare up at once, and go out again.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn flash(who: Who) {
+    let mut all = LIGHTS.lock();
+    let i = all.iter().position(|l| l.0 == who).unwrap_or_else(|| {
+        all.push((who, Default::default(), 0));
+        all.len() - 1
+    });
+    for l in &mut all[i].1 {
+        (l.how, l.flare) = (l.how.max(FLASH), 1.0);
+        if l.to <= 0.0 {
+            l.along = (0.0, 1.0);
         }
     }
 }
@@ -237,6 +256,25 @@ impl Job {
         self.glide.shown(self.at)
     }
 
+    /// Whether its window's to be another size now than it was taken with: the hand only moves it, and it's come to a screen where everything's
+    /// drawn bigger, or smaller.
+    pub fn other(&self, now: Vec2) -> bool {
+        self.what == What::Move && !self.let_go && now != self.from.size()
+    }
+
+    /// It goes on from there: `now` is where its window is, held by the same spot of it (`grab`: where the hand took it), and `with` where those
+    /// stuck to it are.
+    pub fn goes_on(&mut self, grab: Pos2, now: Rect, with: Vec<(Who, Rect)>) {
+        let times = now.size() / self.from.size().max(Vec2::splat(1.0));
+        let corner = grab - (grab - self.from.min) * times;
+        self.from = Rect::from_min_size(corner.round(), now.size());
+        let gone = now.min - self.from.min;
+        self.with = with.into_iter().map(|(w, r)| (w, r.translate(-gone))).collect();
+        self.around.k *= times.y;
+        self.at = now;
+        self.glide = Glide::default();
+    }
+
     /// Where its windows are, itself first.
     fn windows(&self) -> Vec<(Who, Rect)> {
         let by = self.at.min - self.from.min;
@@ -294,7 +332,7 @@ fn along(path: &[(f32, Vec2)], secs: f32) -> (Vec2, bool) {
 // ---- On Windows ----
 
 #[cfg(windows)]
-pub(crate) use there::{active, back_in_front, dress, full, gone, hold, put, rect, rested, room, send, slim, stick, stuck, take};
+pub(crate) use there::*;
 
 #[cfg(windows)]
 mod there {
@@ -313,9 +351,9 @@ mod there {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MA_NOACTIVATE, SM_SWAPBUTTON,
-        SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SIZING,
-        WM_WINDOWPOSCHANGED,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MA_NOACTIVATE,
+        SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WM_DPICHANGED,
+        WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SIZING, WM_WINDOWPOSCHANGED,
     };
     use windows::core::BOOL;
 
@@ -334,6 +372,9 @@ mod there {
         /// A click on it leaves whatever's in front there.
         quiet: bool,
     }
+
+    /// It's this program that moves its windows here.
+    pub(crate) const MOVES: bool = true;
 
     /// Whose windows there are, and what's to be done with them.
     struct Board {
@@ -443,6 +484,11 @@ mod there {
         window_of(who).filter(|w| there(*w)).and_then(rect_of)
     }
 
+    /// What Windows calls that window of the app's, once it's been made.
+    pub(crate) fn window(view: ViewportId) -> Option<isize> {
+        eframe::others::handle(view)
+    }
+
     /// What there is round a window of `who`'s, for where one opens (see `Around::beside`).
     pub(crate) fn room(who: Who, k: f32) -> Around {
         round(who, k).0
@@ -527,13 +573,22 @@ mod there {
     }
 
     /// Whether it has the keyboard.
-    pub(crate) fn active(id: u64) -> bool {
+    fn active(id: u64) -> bool {
         // SAFETY: a plain question.
         window_of(Who::Share(id)).is_some_and(|w| unsafe { GetForegroundWindow() }.0 as isize == w)
     }
 
+    /// Over the other windows of its kind, and lit for a moment: it was asked for. (The keyboard stays where it is.)
+    pub(crate) fn front(id: u64) {
+        if let Some(window) = window_of(Who::Share(id)) {
+            // SAFETY: it's this program's own window, or it's gone, and nothing happens.
+            let _ = unsafe { SetWindowPos(handle(window), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
+            flare(Who::Share(id));
+        }
+    }
+
     /// If it's in front, whatever was before it is again.
-    pub(crate) fn back_in_front(id: u64) {
+    fn back_in_front(id: u64) {
         let before = std::mem::take(&mut BOARD.lock().before);
         // SAFETY: plain calls, with a window that may be gone (nothing happens then).
         if before != 0 && active(id) && unsafe { IsWindow(Some(handle(before))) }.as_bool() {
@@ -547,7 +602,7 @@ mod there {
     }
 
     /// It's up against Pyr's own window if that's where it is, and goes with it from now on.
-    pub(crate) fn stick(id: u64) {
+    fn stick(id: u64) {
         let (one, pyr) = {
             let b = BOARD.lock();
             (b.out.iter().find(|o| o.id == id).copied(), b.pyr)
@@ -560,6 +615,26 @@ mod there {
     /// How often one of them's come to rest since Pyr began: when that's another number, it's worth keeping where they are.
     pub(crate) fn rested() -> u64 {
         RESTED.load(Ordering::Relaxed)
+    }
+
+    /// Whether it's being moved.
+    pub(crate) fn busy(who: Who) -> bool {
+        BOARD.lock().busy.contains(&who)
+    }
+
+    /// Lit all round for a moment: here it is.
+    fn flare(who: Who) {
+        super::flash(who);
+        start(&mut BOARD.lock());
+        NEWS.notify_one();
+    }
+
+    /// The thread, the first time there's anything for it.
+    fn start(b: &mut Board) {
+        if !std::mem::replace(&mut b.begun, true) {
+            let made = std::thread::Builder::new().name("pyr-hands".into()).spawn(work);
+            b.begun = made.is_ok();
+        }
     }
 
     /// Puts it there at once. (From the main thread.)
@@ -599,10 +674,7 @@ mod there {
             b.busy.push(job.who);
         }
         b.jobs.push(job);
-        if !std::mem::replace(&mut b.begun, true) {
-            let made = std::thread::Builder::new().name("pyr-hands".into()).spawn(work);
-            b.begun = made.is_ok();
-        }
+        start(&mut b);
         drop(b);
         NEWS.notify_one();
     }
@@ -668,7 +740,18 @@ mod there {
             let secs = last.elapsed().as_secs_f32().min(0.05);
             last = Instant::now();
             for j in &mut jobs {
-                let (by, down) = HAND.lock().as_ref().map_or((Vec2::ZERO, false), Hand::now);
+                let (by, down, grab) = HAND.lock().as_ref().map_or((Vec2::ZERO, false, Pos2::ZERO), |h| {
+                    let (by, down) = h.now();
+                    (by, down, h.grab)
+                });
+                // (Pyr's own stays as big for the eye on a screen of another scale: that's another number of pixels. A share stays the pixels it is.)
+                if j.who == Who::Pyr
+                    && let Some(now) = window_of(j.who).and_then(rect_of)
+                    && j.other(now.size())
+                {
+                    let with = j.with.iter().filter_map(|(w, _)| Some((*w, window_of(*w).and_then(rect_of)?))).collect();
+                    j.goes_on(grab, now, with);
+                }
                 let to = j.step(by, down, secs);
                 if let Some(window) = window_of(j.who) {
                     if rect_of(window) != Some(to) {
@@ -678,8 +761,9 @@ mod there {
                     j.let_go = true;
                 }
             }
-            lit = glow(secs);
-            if lit || !jobs.is_empty() {
+            // (The last of a light going out is something to see too.)
+            let was = std::mem::replace(&mut lit, glow(secs));
+            if lit || was || !jobs.is_empty() {
                 eframe::again::now();
             }
             let (done, on): (Vec<Job>, Vec<Job>) = jobs.into_iter().partition(Job::done);
@@ -826,6 +910,50 @@ mod there {
     }
 }
 
+/// Elsewhere a program's windows go where the desktop has them, and nobody tells it where that is.
+#[cfg(not(windows))]
+pub(crate) use elsewhere::*;
+
+#[cfg(not(windows))]
+mod elsewhere {
+    use eframe::egui::{self, Rect, Vec2, ViewportId};
+
+    use super::super::magnet::{Around, Stuck};
+    use super::{What, Who};
+
+    pub(crate) const MOVES: bool = false;
+
+    pub(crate) fn busy(_: Who) -> bool {
+        false
+    }
+    pub(crate) fn dress(_: u64, _: isize, _: bool, _: egui::Color32) {}
+    pub(crate) fn front(_: u64) {}
+    pub(crate) fn full(_: u64, _: bool) {}
+    pub(crate) fn gone(_: u64) {}
+    pub(crate) fn hold(_: u64, _: bool) {}
+    pub(crate) fn put(_: Who, _: Rect) {}
+    pub(crate) fn rect(_: Who) -> Option<Rect> {
+        None
+    }
+    pub(crate) fn rested() -> u64 {
+        0
+    }
+    pub(crate) fn room(_: Who, k: f32) -> Around {
+        Around { k, ..Default::default() }
+    }
+    pub(crate) fn send(_: Who, _: Rect, _: f32) {}
+    pub(crate) fn slim(_: &egui::Context, _: bool) {}
+    pub(crate) fn stuck(_: u64) -> Option<Stuck> {
+        None
+    }
+    pub(crate) fn take(_: Who, _: What, _: Vec2, _: f32) -> bool {
+        false
+    }
+    pub(crate) fn window(_: ViewportId) -> Option<isize> {
+        None
+    }
+}
+
 /// Whether anything's lit, or about to be.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn anything_lit() -> bool {
@@ -937,6 +1065,54 @@ mod tests {
         assert_eq!(job.at.min, pos2(960.0, 400.0));
         assert!(lit.0 > 0.6 && lit.1 < 0.05, "{lit:?}");
         assert!(!anything_lit(), "{:?} {:?}", lights(Who::Share(4)), lights(Who::Pyr));
+    }
+
+    /// Dragged onto a screen where everything's drawn smaller, Pyr's own window's fewer pixels there: it goes on from there under the same spot of
+    /// it, and what's stuck to it beside it.
+    #[test]
+    fn it_goes_on_under_the_hand_on_a_screen_of_another_scale() {
+        let _one = alone();
+        let around = || {
+            let whole = Rect::from_min_size(pos2(3840.0, 0.0), vec2(1920.0, 1080.0));
+            let mut a = screen();
+            a.screens.push((whole, whole));
+            a
+        };
+        let strip = Rect::from_min_size(pos2(3000.0, 300.0), vec2(510.0, 990.0));
+        let share = Rect::from_min_size(pos2(2040.0, 300.0), vec2(960.0, 540.0));
+        let mut job = Job::new(Who::Pyr, What::Move, strip, vec![(Who::Share(4), share)], around(), Vec::new());
+        // Taken by a spot 300 across and 18 down on it.
+        let grab = strip.min + vec2(300.0, 18.0);
+        let by = vec2(1500.0, -120.0);
+        job.step(by, true, FRAME);
+        assert_eq!(job.at, strip.translate(by));
+        assert!(!job.other(vec2(510.0, 990.0)) && job.other(vec2(340.0, 660.0)));
+        // (Windows has made it two thirds as big, somewhere there; the share's beside it as ever, no other size.)
+        let now = Rect::from_min_size(pos2(4600.0, 190.0), vec2(340.0, 660.0));
+        let beside = Rect::from_min_size(pos2(4600.0 - 960.0, 190.0), share.size());
+        job.goes_on(grab, now, vec![(Who::Share(4), beside)]);
+        assert!(!job.other(now.size()) && job.around.k == 1.0, "{}", job.around.k);
+        let at = job.step(by, true, FRAME);
+        assert_eq!(at.size(), now.size());
+        assert!((at.min + vec2(200.0, 12.0) - (grab + by)).length() <= 1.0, "{at:?}");
+        assert_eq!(job.windows()[1].1, Rect::from_min_size(at.min - vec2(960.0, 0.0), share.size()));
+        // And on from there, wherever the hand goes.
+        let to = job.step(by + vec2(-130.0, 77.0), true, FRAME);
+        assert_eq!(to, at.translate(vec2(-130.0, 77.0)));
+    }
+
+    /// One that's asked for is lit all round, and it goes out by itself.
+    #[test]
+    fn it_shows_where_it_is() {
+        let _one = alone();
+        flash(Who::Share(9));
+        assert!(lights(Who::Share(9)).0.iter().all(|l| l.how > 0.8 && l.flare == 1.0 && l.along == (0.0, 1.0)));
+        let mut frames = 0;
+        while glow(FRAME) {
+            frames += 1;
+        }
+        assert!((60..240).contains(&frames), "{frames} frames");
+        assert!(!anything_lit());
     }
 
     /// Up against another window, both sides are lit, as far as they touch.

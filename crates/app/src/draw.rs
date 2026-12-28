@@ -364,7 +364,7 @@ pub(crate) fn bar_rect(area: Rect, full: bool) -> Rect {
 }
 
 /// Whether a tile's too small to draw on.
-fn too_small(area: Rect) -> bool {
+pub(crate) fn too_small(area: Rect) -> bool {
     area.width() < 300.0 || area.height() < 170.0
 }
 

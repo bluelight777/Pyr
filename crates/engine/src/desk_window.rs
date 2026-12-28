@@ -8,6 +8,9 @@
 #[cfg(target_os = "linux")]
 pub use hyprland::Desk;
 
+/// How the title ends of a window that has a share in it, beside Pyr's own (0.17.3): it isn't the one that's asked for here.
+pub const ASIDE: &str = "screen - Pyr";
+
 /// Elsewhere a window's as big as it says and where it says.
 #[cfg(not(target_os = "linux"))]
 pub enum Desk {}
@@ -87,7 +90,8 @@ mod hyprland {
         /// Pyr's window, while it's there (not hidden to the tray).
         pub fn window(&self) -> Option<Win> {
             let all = self.list("j/clients");
-            let mine = || all.iter().filter(|c| c["pid"].as_i64() == Some(self.pid) && c["mapped"] != false && c["xwayland"] != true);
+            let aside = |c: &Value| c["title"].as_str().is_some_and(|t| t.ends_with(super::ASIDE));
+            let mine = || all.iter().filter(|c| c["pid"].as_i64() == Some(self.pid) && c["mapped"] != false && c["xwayland"] != true && !aside(c));
             let c = mine().find(|c| c["title"] == "Pyr").or_else(|| mine().next())?;
             let two = |k: &str| Some((c[k][0].as_i64()? as i32, c[k][1].as_i64()? as i32));
             // (A number since 0.42, of how; before that, yes or no.)

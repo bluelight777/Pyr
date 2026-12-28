@@ -298,7 +298,8 @@ fn main() -> eframe::Result<()> {
         let w = window.clone();
         Arc::new(move || {
             if let Some(c) = w.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                c.request_repaint();
+                // (Pyr's own window, by name: egui takes it for the one that's being laid out just then, and that may be a share's: popped.rs.)
+                c.request_repaint_of(egui::ViewportId::ROOT);
             }
         })
     };

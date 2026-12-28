@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Rect, RichText, S
 use pyr_engine::Engine;
 use pyr_engine::config::Settings;
 use pyr_engine::files::Kept;
-use pyr_engine::state::{AppState, ConnStatus, ServerView, VideoKey};
+use pyr_engine::state::{AppState, ConnStatus, ServerView, SharedFrame, VideoKey};
 use pyr_proto::control::{Attachment, ChannelId, ChannelKind, MessageId, Role, RoleId, SessionId, perm};
 use pyr_proto::media::track;
 
@@ -125,6 +125,10 @@ pub enum Act {
     /// Compact mode on or off, and its window kept over the others (kept in the settings: compact.rs).
     Compact(bool),
     CompactOnTop(bool),
+    /// Someone's screen in a window of its own, or back in Pyr's (watched from now on, if it wasn't); and those windows kept over the others
+    /// (kept in the settings: popped.rs).
+    Popped { key: VideoKey, on: bool },
+    PoppedOnTop(bool),
     /// My status: Online (idle worked out from the keyboard and mouse), Idle by my own say-so,
     /// Do Not Disturb, or Invisible.
     SetStatus(pyr_engine::idle::Status),
@@ -834,13 +838,39 @@ pub struct UiState {
 
 /// A video that's shown.
 pub struct OnScreen {
-    texture: eframe::video::Texture,
-    generation: u64,
-    size: (u32, u32),
+    pub(crate) texture: eframe::video::Texture,
+    pub(crate) generation: u64,
+    pub(crate) size: (u32, u32),
+}
+
+impl OnScreen {
+    /// One that's shown in a window of its own, beside Pyr's (0.17.3).
+    pub(crate) fn aside() -> OnScreen {
+        OnScreen { texture: eframe::video::Texture::aside(), generation: 0, size: (0, 0) }
+    }
+
+    /// The video's newest frame on it, if that isn't there yet. Whether it's a new one.
+    pub(crate) fn put(&mut self, frame: &SharedFrame) -> bool {
+        if self.generation == frame.generation {
+            return false;
+        }
+        self.texture.put(Arc::new(ForCard(frame.clone())));
+        (self.generation, self.size) = (frame.generation, (frame.width, frame.height));
+        true
+    }
+}
+
+/// Another frame of a video's shown: `fps` has when it was last counted, how many since, and how many a second there were.
+pub(crate) fn count(fps: &mut (Instant, u32, f32)) {
+    fps.1 += 1;
+    let dt = fps.0.elapsed().as_secs_f32();
+    if dt >= 1.0 {
+        *fps = (Instant::now(), 0, fps.1 as f32 / dt);
+    }
 }
 
 /// A video's frame, for the graphics card to make its picture of (see `eframe::video`).
-struct ForCard(pyr_engine::state::SharedFrame);
+struct ForCard(SharedFrame);
 
 impl eframe::video::Frame for ForCard {
     fn picture(&self) -> eframe::video::Picture<'_> {
@@ -941,6 +971,8 @@ pub struct PyrApp {
     pub(crate) split: crate::casino::split::Split,
     /// Compact mode: the slim window, and what's open in it.
     pub(crate) compact: crate::compact::Compact,
+    /// The shares that are out in windows of their own.
+    pub(crate) popped: crate::popped::Popped,
     /// Where the window was left (see `place.rs`).
     pub(crate) place: crate::place::Keeper,
 }
@@ -1011,11 +1043,12 @@ impl PyrApp {
             poker: Default::default(),
             split: Default::default(),
             compact: Default::default(),
+            popped: Default::default(),
             place,
         }
     }
 
-    fn apply(&mut self, a: Act, ctx: &egui::Context) {
+    pub(crate) fn apply(&mut self, a: Act, ctx: &egui::Context) {
         let e = &self.engine;
         match a {
             // A short link (pyr.gg/<code>): the dialog looks it up, then offers to join.
@@ -1135,14 +1168,10 @@ impl PyrApp {
             }
             Act::SetAfk { key, channel, minutes, does } => e.set_afk(&key, channel, minutes, does),
             Act::StreamMuted(m) => e.set_stream_muted(m),
-            Act::DrawStart { on, nib, at } => e.draw_start(on, nib, at),
-            Act::DrawTo(points) => points.into_iter().for_each(|at| e.draw_to(at)),
-            Act::DrawEnd => e.draw_end(),
-            Act::DrawWhole { on, nib, points, text, done } => e.draw_whole(on, nib, points, text, done),
-            Act::DrawDrop => e.draw_drop(),
-            Act::DrawUndo { on, all } => e.draw_undo(on, all),
+            a @ (Act::DrawStart { .. } | Act::DrawTo(_) | Act::DrawEnd | Act::DrawWhole { .. } | Act::DrawDrop | Act::DrawUndo { .. } | Act::AskDraw(_) | Act::PersonVolume { .. }) => {
+                to_engine(e, a);
+            }
             Act::Board(on, all) => e.board_do(on, all),
-            Act::AskDraw(on) => e.ask_draw(on),
             Act::AnswerDraw { to, allow } => e.answer_draw(to, allow),
             Act::ForgetDrawAsk { key, from } => e.forget_draw_ask(&key, from),
             Act::SuggestIdea { title, body } => e.suggest_idea(&title, &body),
@@ -1233,7 +1262,6 @@ impl PyrApp {
             }
             Act::Volume { uid, volume } => e.set_user_volume(&uid, volume),
             Act::StreamVolume { uid, volume } => e.set_stream_volume(&uid, volume),
-            Act::PersonVolume { uid, volume, stream, save } => e.person_volume(&uid, volume, stream, save),
             Act::OutputVolume { volume, save } => e.set_output_volume(volume, save),
             Act::InputGain { gain, save } => e.set_input_gain(gain, save),
             Act::BoardVolume { volume, save } => e.set_soundboard_volume(volume, save),
@@ -1425,6 +1453,22 @@ impl PyrApp {
             Act::CompactOnTop(compact_on_top) => {
                 let settings = e.state().settings.clone();
                 e.update_settings(pyr_engine::config::Settings { compact_on_top, ..settings });
+            }
+            Act::Popped { key, on } => {
+                let there = e.state().call.as_ref().is_some_and(|c| c.watching.contains(&key));
+                if on && !there {
+                    e.watch(key.session, key.track, true);
+                    self.ui.focus = Some(key);
+                }
+                self.popped.wishes(key, on);
+                let settings = e.state().settings.clone();
+                if settings.compact_popped != on {
+                    e.update_settings(pyr_engine::config::Settings { compact_popped: on, ..settings });
+                }
+            }
+            Act::PoppedOnTop(popped_on_top) => {
+                let settings = e.state().settings.clone();
+                e.update_settings(pyr_engine::config::Settings { popped_on_top, ..settings });
             }
             Act::CursorSize(cursor_size) => {
                 let settings = e.state().settings.clone();
@@ -1724,20 +1768,10 @@ impl PyrApp {
     }
 
     /// Puts a video's new frame on its texture, if it isn't on it yet.
-    fn new_picture(&mut self, key: VideoKey, frame: &pyr_engine::state::SharedFrame) {
+    fn new_picture(&mut self, key: VideoKey, frame: &SharedFrame) {
         let new = || OnScreen { texture: Default::default(), generation: 0, size: (0, 0) };
-        let on = self.textures.entry(key).or_insert_with(new);
-        if on.generation == frame.generation {
-            return;
-        }
-        on.texture.put(Arc::new(ForCard(frame.clone())));
-        (on.generation, on.size) = (frame.generation, (frame.width, frame.height));
-        let e = self.fps.entry(key).or_insert((Instant::now(), 0, 0.0));
-        e.1 += 1;
-        let dt = e.0.elapsed().as_secs_f32();
-        if dt >= 1.0 {
-            e.2 = e.1 as f32 / dt;
-            *e = (Instant::now(), 0, e.2);
+        if self.textures.entry(key).or_insert_with(new).put(frame) {
+            count(self.fps.entry(key).or_insert((Instant::now(), 0, 0.0)));
         }
     }
 
@@ -1780,6 +1814,22 @@ impl PyrApp {
     }
 }
 
+/// What the engine does by itself, whichever window it was asked in: done. The rest is given back.
+pub(crate) fn to_engine(e: &Engine, a: Act) -> Option<Act> {
+    match a {
+        Act::DrawStart { on, nib, at } => e.draw_start(on, nib, at),
+        Act::DrawTo(points) => points.into_iter().for_each(|at| e.draw_to(at)),
+        Act::DrawEnd => e.draw_end(),
+        Act::DrawWhole { on, nib, points, text, done } => e.draw_whole(on, nib, points, text, done),
+        Act::DrawDrop => e.draw_drop(),
+        Act::DrawUndo { on, all } => e.draw_undo(on, all),
+        Act::AskDraw(on) => e.ask_draw(on),
+        Act::PersonVolume { uid, volume, stream, save } => e.person_volume(&uid, volume, stream, save),
+        a => return Some(a),
+    }
+    None
+}
+
 impl eframe::App for PyrApp {
     /// (0.16.24) The window's painted again with what's new in the pictures it shows (videos' frames,
     /// moving pictures') and in its voice meters, and nothing's laid out: see `eframe::again`. Before,
@@ -1790,7 +1840,7 @@ impl eframe::App for PyrApp {
     fn paint_again(&mut self, ctx: &egui::Context, window: egui::ViewportId) -> eframe::Again {
         use eframe::Again;
         if window != egui::ViewportId::ROOT {
-            return Again::LayOut;
+            return self.popped_again(ctx, window);
         }
         if self.updating.is_some() {
             return Again::LayOut;
@@ -1810,7 +1860,8 @@ impl eframe::App for PyrApp {
         let playing = self.play_pictures(laid_out);
         // (What moved the last time as well: it's to be seen come to rest. And any video's new frame, YouTube's and the apps' too.)
         let puts = eframe::video::puts();
-        let new = moving || playing || self.was_moving || puts != self.puts_painted;
+        // (And the light along its edges, as something catches it: popped.rs.)
+        let new = self.popped.lit() | moving | playing | self.was_moving | (puts != self.puts_painted);
         (self.was_moving, self.puts_painted) = (moving, puts);
         if !new {
             return Again::Rest;
@@ -1842,6 +1893,7 @@ impl eframe::App for PyrApp {
         self.looks.wear_again();
         self.images.forget_all();
         self.textures.clear();
+        self.popped.card_back();
         if let Some(t) = &self.tube {
             t.again();
         }
@@ -2383,6 +2435,8 @@ impl eframe::App for PyrApp {
         // window stopped responding seconds after Pyropoly opened, a call going on, Nov 17).
         crate::watchdog::step("placing programs");
         self.place_programs(ctx);
+        crate::watchdog::step("seeing to the shares that are out");
+        self.popped_step(ctx);
         crate::watchdog::step("playing sounds");
         // Only now that the state is let go (see Engine::state).
         for c in chimes {
@@ -2398,7 +2452,7 @@ impl eframe::App for PyrApp {
                 let st = engine.state();
                 (st.settings.input_mode == pyr_engine::config::InputMode::PushToTalk).then(|| st.settings.ptt_key.clone())
             };
-            let held = focused && key.is_some_and(|k| ctx.input(|i| ptt_held_here(i, &k)));
+            let held = focused && key.is_some_and(|k| ctx.input(|i| ptt_held_here(i, &k))) || self.popped.talks();
             engine.set_window_ptt(held);
         }
         // (A shortcut that's a key on its own just types in Pyr's own boxes, 0.13.22.)
@@ -5564,7 +5618,7 @@ mod combos_pressed_tests {
 /// Push to talk's key (`hotkey::KEY_CHOICES`' names) held, as Pyr's own window has it. egui knows
 /// Ctrl, Alt and Shift but not which side, and not Caps Lock.
 #[cfg(target_os = "linux")]
-fn ptt_held_here(i: &egui::InputState, key: &str) -> bool {
+pub(crate) fn ptt_held_here(i: &egui::InputState, key: &str) -> bool {
     use egui::{Key, PointerButton};
     let k = |k: Key| i.key_down(k);
     match key {

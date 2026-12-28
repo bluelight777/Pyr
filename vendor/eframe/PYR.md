@@ -23,6 +23,14 @@ with its next frame, and one that's on another workspace may have none.
 integrations put it there once it's made, before it's first shown (`place::put`). Windows shows a window as it's maximized, to be seen yet
 or not, so it's cloaked meanwhile. The app's side: `crates/app/src/place.rs`.
 
+## The app's other windows (0.17.3)
+
+A share can be in a window of its own beside Pyr's (`crates/app/src/popped.rs`): one of egui's deferred viewports. `src/others.rs`:
+
+- on Windows one's made in the middle of the screen, as big as that has it, with nothing on it, so it's kept unseen from the start (cloaked,
+  as the first one is while it's put where it goes) till the app has it where it's to be, with something on it, and says so (`others::seen`);
+- `others::handle` is what Windows calls it, for what egui has no word for: its corners and its edge, and moving it (`popped/hands.rs`).
+
 ## A page at a size of its own (0.16.29)
 
 `src/inner.rs`: the casino can be drawn bigger than the rest of the window (Blue, Dec 24: "Make an option to scale Pyr Casino's UI"). A
@@ -68,6 +76,9 @@ show it, all the time. Now:
   window was last painted with is kept (`epi_integration::Painted`). When all that's new is a picture
   on a texture it shows (a video's next frame, a GIF's), the app puts it there and the window's painted
   with the same triangles. The app isn't run.
+  (0.17.3: every window there is is asked, each by itself, and there are three answers: lay it out, paint it
+  as it was, or nothing's new in this one and it rests. A share's in a window of its own then without Pyr's
+  being painted for each of its pictures: `video::Texture::aside`, whose pictures `video::puts` doesn't count.)
 - **Whether a picture's been painted** (`video::Texture::waits`, 0.16.27): it isn't while the window's out of
   sight, which on Wayland nothing else says. The browser that plays YouTube there stops drawing by it.
 - **Live shapes** (`again::live`): shapes drawn afresh each time the window's painted, either way, in

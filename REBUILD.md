@@ -721,6 +721,19 @@ only the first time, and adds to the Keeper's list after.
   - A timer of Windows' own has the window look at what's due meanwhile, and what a menu's told goes by a listener first that keeps the talk key from it. The same under the window's own menu
     (Alt + Space, Shift + right-click on the taskbar). The taskbar button's own menu is the taskbar's: Pyr went on under that already.
   - Nothing of the call was touched. `the_talk_key_is_nothing_to_a_menu`, `pyr_goes_on_under_each_of_them` (on Windows).
+- **In compact mode a share comes out into a window of its own** (`popped.rs`; Blue, Dec 27: "In compact mode when someone is screen sharing I want it to have a popout mode with magnetic
+  snapping and the ability to resize the screen being shared, make it look amazing"). "Pop out" in the middle of the picture (or by Watch, or in its menu) lifts it off, right where it is, and it
+  goes to where the last one was: beside Pyr's window, the first time. It's nothing but the picture, in the share's own shape, till it's pointed at (`popped/look.rs`): whose it is and how it's
+  going, its sound, on top or not, back into Pyr, the whole screen, stop; the pen and the zoom are there as they are in Pyr. A line in Pyr's own window stands for it meanwhile. The next share I
+  watch comes out too, till I put one back.
+  - **It's magnetic** (`popped/magnet.rs`: sums alone, in the screens' own pixels; `popped/hands.rs`: who moves the windows): 20 points from an edge of the screen (or of the taskbar), from
+    Pyr's own window or another share it's caught, 30 and it's let go, with a light along the side that has it, and one that comes up as it's drawn near. Up against Pyr's window it's stuck
+    there and goes where that goes, on its other side where there's no room for it. Pulled by its edges it's caught the same way, and stays in its shape.
+  - **And so is Pyr's own window in compact mode** ("Pyr compact mode should be magnetic too"): by the same hand, with what's stuck to it. The full window is Windows' to drag, as ever.
+  - Windows' own dragging has a window be half the screen at its edges, so a thread of Pyr's moves these, once for each time the screen's drawn. On Linux a program can't put its windows where it
+    likes: the desktop drags them there, and there's no magnet.
+  - A click on it leaves the game in front (it takes the keyboard only for the pen, and over the whole screen). It isn't on the taskbar.
+  - Pyr's own window isn't painted for its pictures, nor it for Pyr's: `App::paint_again` is asked for each window by itself (`vendor/eframe/PYR.md`).
 - Development builds: `PYR_DEV_HEARS=<file>` writes down how loud the call is (twice a second, nothing's played), and `PYR_DEV_SHARE=test:pattern` shares that picture as soon as the picker's
   asked for, which never opens: a trial has no business with the PC's real screens. With `RUST_LOG=…,pyr_engine=debug` the log says when push to talk's key is held and let go.
 

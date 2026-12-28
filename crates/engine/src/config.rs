@@ -397,6 +397,13 @@ pub struct Settings {
     pub compact_at: Option<[i32; 2]>,
     /// My own visualizer over the call's buttons in the slim window, as the full one has it (0.16.29).
     pub compact_visualizer: bool,
+    /// Shares I watch in compact mode open in a window of their own (0.17.3): as I last had one. Where that was and how big, in the screens' own
+    /// pixels (left, top, width, height); which side of Pyr's own window it was up against (0 to 3: its left, top, right, bottom), how far along
+    /// that, and whether that's from its far end; and whether those windows stay over other programs'.
+    pub compact_popped: bool,
+    pub popped_at: Option<[i32; 4]>,
+    pub popped_on: Option<[i32; 3]>,
+    pub popped_on_top: bool,
     /// The mini player, as I left it (none: as it comes): how wide its video is, and how far it is from the window's
     /// left and top; below zero, from its right and bottom (-1 is right at the edge).
     pub mini_player: Option<[i32; 3]>,
@@ -585,6 +592,10 @@ impl Default for Settings {
             compact_size: None,
             compact_at: None,
             compact_visualizer: true,
+            compact_popped: false,
+            popped_at: None,
+            popped_on: None,
+            popped_on_top: true,
             mini_player: None,
             video_width: None,
             extra: Default::default(),
@@ -1192,6 +1203,8 @@ mod from_0_13_28 {
         assert!(cfg.settings.youtube_previews && Settings::default().youtube_previews);
         // My visualizer in the compact window (0.16.29): the same.
         assert!(cfg.settings.compact_visualizer && Settings::default().compact_visualizer);
+        // A share in a window of its own (0.17.3): over the others, and only once I've asked for one.
+        assert!(cfg.settings.popped_on_top && !cfg.settings.compact_popped && cfg.settings.popped_at.is_none());
         // (As written to the file: an f32 as it was typed, 0.7 not 0.699999988.)
         let back: serde_json::Value = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
         let old: serde_json::Value = serde_json::from_str(old).unwrap();
