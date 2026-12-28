@@ -582,6 +582,10 @@ impl Poker {
             pots.2.iter_mut().for_each(|n| *n += 1);
             Self::set_pots(hub, pots);
         }
+        // (And every spin of Pyr Sevens is in the Phoenix Jackpot.)
+        if bet.machine == show::BLUFF && bet.bought() == 0 {
+            Self::set_jackpot(hub, Self::jackpot(hub) + show::bluff::feeds(bet.bet));
+        }
         self.shown(hub, st, uid, rec, round)
     }
 
@@ -610,6 +614,14 @@ impl Poker {
                 }
                 if won > Some(0) {
                     info!(chips = o.paid, jackpot = show::asgard::TALES[won.unwrap_or(0)], "casino: a jackpot on Fortune of Asgard was won");
+                    Self::note_jackpot(hub);
+                }
+                if o.phoenix() {
+                    let pool = Self::jackpot(hub);
+                    o = o.with(show::chips(round.bet.bet, show::bluff::phoenix_wins(pool)));
+                    // (The house puts the seed back in once it's won.)
+                    Self::set_jackpot(hub, pool.saturating_sub(o.pot).max(slots::JACKPOT_SEED));
+                    info!(chips = o.pot, "casino: the Phoenix Jackpot was won");
                     Self::note_jackpot(hub);
                 }
                 if p.shows.remove(&round.bet.machine).is_some() {
@@ -814,7 +826,7 @@ impl Poker {
             _ => o.paid(),
         });
         // (Asgard's Mini is one for every day; its Major and its Grand are what everybody hears of.)
-        let jackpot = matches!(o, Outcome::Slots(s) if s.jackpot_won > 0) || matches!(o, Outcome::Dragon(d) if !d.jackpots().is_empty()) || matches!(o, Outcome::Show(s) if s.jackpot() > Some(0));
+        let jackpot = matches!(o, Outcome::Slots(s) if s.jackpot_won > 0) || matches!(o, Outcome::Dragon(d) if !d.jackpots().is_empty()) || matches!(o, Outcome::Show(s) if s.jackpot() > Some(0) || s.phoenix());
         let key = o.stats_key();
         // Embers on the Bonfire, and its cut of the bet.
         Self::bonfire_add(hub, st, uid, wagered, &mut SysRandom);
@@ -849,7 +861,13 @@ impl Poker {
         hub.send_poker(uid, ToApp::Record { me: Self::view(hub, uid, &rec, held), gains });
         Self::round_counted(hub, st, uid, &o);
         let jackpot_pool = Self::jackpot(hub);
-        if o.game() == Game::Slots && wall().saturating_sub(st.casino.jackpot_told) >= JACKPOT_TELL_MS {
+        // (The pool's fed on Pyr Sevens, the old one and the new; it's told at once when it's been won.)
+        let (feeds, won) = match &o {
+            Outcome::Slots(s) => (true, s.jackpot_won > 0),
+            Outcome::Show(s) => (s.bet.machine == show::BLUFF, s.phoenix()),
+            _ => (false, false),
+        };
+        if feeds && (won || wall().saturating_sub(st.casino.jackpot_told) >= JACKPOT_TELL_MS) {
             st.casino.jackpot_told = wall();
             Self::tell_casino(hub, st, CasinoRes::Jackpot { pool: jackpot_pool, pots: Vec::new() });
         }
@@ -982,6 +1000,74 @@ mod tests {
         ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST, way: 0 }).unwrap();
         assert_eq!(open(&hub, "alice").kept, v.kept);
         assert!(v.stats.get("reel_row:12").is_some_and(|s| s.rounds >= 200), "{:?}", v.stats);
+    }
+
+    /// The Phoenix Jackpot on Pyr Sevens: every spin's in it, whoever makes it, and nothing that's bought; three phoenixes win what it's worth at that bet, and the house puts its seed back in.
+    #[test]
+    fn the_phoenix_is_taken() {
+        use pyr_poker::casino::show::{self, bluff};
+        let hub = hub();
+        let ask = |uid: &str, req: CasinoReq| match hub.poker.handle_from(&hub, uid, false, pyr_poker::net::CASINO_SHOW, ToServer::Casino { req })? {
+            Some(ToApp::Casino { res }) => Ok(res),
+            other => Err(format!("unexpected {other:?}")),
+        };
+        for uid in ["alice", "bob"] {
+            seasoned(&hub, uid);
+            let mut rec = hub.db.poker_record(uid).0;
+            rec.chips = 100_000_000;
+            hub.db.set_poker_record(uid, &rec, 0).unwrap();
+        }
+        // A round of somebody's, with that seed of theirs, to its end.
+        let plays = |uid: &str, bet: u64, play: u8, seed: [u8; 32]| {
+            let v = open(&hub, uid);
+            let at = show::Bet { machine: show::BLUFF, bet, play, kept: 0 };
+            let kept = v.kept.iter().find(|k| (k.0, k.1, k.2) == at.keeps_at()).map_or(0, |k| k.3);
+            let mut res = ask(uid, CasinoReq::Play { commit: v.commit, seed, bet: Bet::Show(show::Bet { kept, ..at }) }).unwrap();
+            while let CasinoRes::Show { .. } = res {
+                res = ask(uid, CasinoReq::Say { machine: show::BLUFF, way: 0 }).unwrap();
+            }
+            let CasinoRes::Round { round } = res else { panic!("{res:?}") };
+            casino::verify(&v.commit, &round.server_seed, &round.client_seed, round.nonce, &round.outcome).unwrap();
+            round
+        };
+        // The seed of theirs with which the phoenixes come, or don't (the test sees the house's).
+        let finds = |uid: &str, bet: u64, comes: bool| {
+            open(&hub, uid);
+            let (house, nonce) = { let st = hub.poker.state.lock(); let p = &st.casino.players[uid]; (p.seed, p.nonce) };
+            let kept = open(&hub, uid).kept.iter().find(|k| (k.0, k.1, k.2) == (show::BLUFF, bet, 0)).map_or(0, |k| k.3);
+            let b = show::Bet { machine: show::BLUFF, bet, play: 0, kept };
+            (0u64..1_000_000)
+                .map(|n| { let mut s = [0; 32]; s[..8].copy_from_slice(&n.to_le_bytes()); s })
+                .find(|s| show::round(&b, &casino::round_seed(&house, s, Game::Reels, nonce), &[]).is_ok_and(|r| (r.asks == 0 && r.tale == 1) == comes))
+                .expect("three phoenixes, sooner or later")
+        };
+        let seed = slots::JACKPOT_SEED;
+        assert_eq!(Poker::jackpot(&hub), seed);
+        for (uid, bet, play, fed) in [("alice", 100, 0, 1), ("bob", 5_000, 0, 51), ("alice", 100, 1, 52), ("bob", 100, 2, 52), ("bob", 100, 3, 52)] {
+            let s = finds(uid, bet, false);
+            // (What's kept goes by the bet and the way; with that seed there's no phoenix either way.)
+            let r = plays(uid, bet, play, s);
+            let Outcome::Show(o) = &r.outcome else { panic!() };
+            assert!(!o.phoenix() && o.pot == 0);
+            assert_eq!((Poker::jackpot(&hub), r.jackpot), (seed + fed, seed + fed), "{uid} {bet} {play}");
+        }
+        // It's won at a thousandth of the top bet: a thousandth of what there is, with the spin's own chip in it.
+        Poker::set_jackpot(&hub, 34_567_890);
+        let s = finds("alice", 100, true);
+        let r = plays("alice", 100, 0, s);
+        let Outcome::Show(o) = &r.outcome else { panic!() };
+        assert_eq!((o.phoenix(), o.pot, o.paid), (true, 34_567, 34_567 + show::chips(100, bluff::RULES.phoenix.into())));
+        assert_eq!((Poker::jackpot(&hub), r.jackpot), (34_567_891 - 34_567, 34_567_891 - 34_567));
+        let win = Poker::big_wins(&hub).into_iter().find(|w| w.what == "the Phoenix Jackpot on Pyr Sevens").expect("everybody hears of it");
+        assert!(win.paid == o.paid && win.cheer > 0);
+        // At the top bet it's all of it (but for the odd chips under a thousand), and the seed's put back in.
+        let s = finds("bob", 100_000, true);
+        let r = plays("bob", 100_000, 0, s);
+        let Outcome::Show(top) = &r.outcome else { panic!() };
+        assert_eq!((top.pot, Poker::jackpot(&hub)), (34_534_000, seed));
+        // Nobody can say it came when it didn't, nor that there was something in it on another machine.
+        let no = Outcome::Show(show::Outcome { pot: 5, paid: o.paid + 5, tale: 0, ..o.clone() });
+        assert!(casino::verify(&r.commit, &r.server_seed, &r.client_seed, r.nonce, &no).is_err());
     }
 
     /// Fortune of Asgard's jackpots: everybody's spins at a bet are in them, and nobody's at another; what's mine is what there was as I set out over the bridge, however long I stand there;

@@ -9,6 +9,7 @@ use pyr_poker::casino::show::Beats;
 pub mod actor;
 pub mod art;
 pub mod asgard;
+pub mod bluff;
 pub mod brush;
 pub mod candy;
 pub mod crossing;
@@ -122,6 +123,10 @@ pub trait Game {
     fn calls(&mut self) -> Option<u8> {
         None
     }
+    /// Its lever's just been pulled, once: that's as good as the button.
+    fn pulled(&mut self) -> bool {
+        false
+    }
 }
 
 /// Machine `n` (as the rules number them), on its stage.
@@ -143,6 +148,7 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
         ASGARD => Some(Box::new(kit::Show::<asgard::Asgard>::new())),
         GARDEN => Some(Box::new(kit::Show::<garden::Garden>::new())),
         EMBER => Some(Box::new(kit::Show::<ember::Ember>::new())),
+        BLUFF => Some(Box::new(kit::Show::<bluff::Bluff>::new())),
         _ => None,
     }
 }
@@ -166,6 +172,7 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
         ASGARD => asgard::film(name),
         GARDEN => garden::film(name),
         EMBER => ember::film(name),
+        BLUFF => bluff::film(name),
         _ => None,
     }
 }
@@ -189,6 +196,7 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         ASGARD => asgard::SOUNDS,
         GARDEN => garden::SOUNDS,
         EMBER => ember::SOUNDS,
+        BLUFF => bluff::SOUNDS,
         _ => return None,
     };
     all.iter().chain(SHARED).filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
@@ -217,6 +225,7 @@ const STICKY: u8 = ZEUS + 12;
 const ASGARD: u8 = ZEUS + 13;
 const GARDEN: u8 = ZEUS + 14;
 const EMBER: u8 = ZEUS + 15;
+const BLUFF: u8 = ZEUS + 16;
 
 #[cfg(test)]
 mod tests {
@@ -256,6 +265,7 @@ mod tests {
             (ASGARD, include_str!("../assets/asgard/him.json")),
             (GARDEN, include_str!("../assets/garden/him.json")),
             (EMBER, include_str!("../assets/ember/him.json")),
+            (BLUFF, include_str!("../assets/bluff/him.json")),
         ];
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
         for (n, pieces) in all {
@@ -302,6 +312,7 @@ mod tests {
             ("garden", include_str!("../assets/garden/him.json")),
             ("ember", include_str!("../assets/ember/him.json")),
             ("the dragon on the reels", include_str!("../assets/ember/baby.json")),
+            ("the phoenix", include_str!("../assets/bluff/him.json")),
         ];
         // (There are two of the dragon: he stands there, and he sits on the reels.)
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len() + 1);
@@ -369,7 +380,7 @@ mod tests {
     #[test]
     fn a_big_win_is_celebrated() {
         use pyr_poker::casino::show::{Bet, Open, Stand, round, to_hex};
-        fn plays<S: kit::Scene>(n: u8, place: &kit::Place) {
+        fn plays<S: kit::Scene>(n: u8) {
             let name = pyr_poker::casino::show::machine(n).unwrap().name;
             let bet = Bet { machine: n, bet: 100, play: 0, kept: 0 };
             // The best of so many spins that are over with it (or the first that's worth a hundred bets), and the first that pays a little.
@@ -399,7 +410,7 @@ mod tests {
                 let (beats, told) = open.told().unwrap();
                 assert_eq!(told, s, "{name}");
                 let (mut g, mut ears) = (kit::Show::<S>::new(), Ears::default());
-                let lay = kit::Lay::of(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1288.0, 813.0)), place);
+                let lay = g.scene.lays(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1288.0, 813.0)));
                 g.spins(&mut ears);
                 beats.into_iter().for_each(|b| g.comes(b));
                 let mut now = 0.0;
@@ -409,27 +420,29 @@ mod tests {
                     assert!(now < 240.0, "{name}: {} hundredths, and it's never over", s.paid);
                 }
                 assert_eq!(g.paid(), s.paid, "{name}");
-                let level = kit::party_level(s.paid);
+                // (Three phoenixes are the Phoenix Jackpot: that's as big as it gets, whatever's in it.)
+                let level = if n == BLUFF && s.tale == 1 { 5 } else { kit::party_level(s.paid) };
                 let heard = (1..6).filter(|l| ears.0.contains(&["", "big1", "big2", "big3", "big4", "big5"][*l])).collect::<Vec<_>>();
                 assert_eq!(heard, if level > 0 { vec![level] } else { Vec::new() }, "{name}: {} hundredths of the bet", s.paid);
                 println!("{name}: {} hundredths, {now:.1} s, celebrated as {heard:?}", s.paid);
             }
         }
-        plays::<candy::Candy>(CANDY, &candy::PLACE);
-        plays::<mole::Mole>(MOLE, &mole::PLACE);
-        plays::<fish::Fish>(FISH, &fish::PLACE);
-        plays::<ronin::Ronin>(RONIN, &ronin::PLACE);
-        plays::<lives::Lives>(LIVES, &lives::PLACE);
-        plays::<frost::Frost>(FROST, &frost::PLACE);
-        plays::<light::LastLight>(LIGHT, &light::PLACE);
-        plays::<double::Double>(DOUBLE, &double::PLACE);
-        plays::<moon::Moon>(MOON, &moon::PLACE);
-        plays::<high::High>(HIGH, &high::PLACE);
-        plays::<grind::Grind>(GRIND, &grind::PLACE);
-        plays::<sticky::Sticky>(STICKY, &sticky::PLACE);
-        plays::<asgard::Asgard>(ASGARD, &asgard::PLACE);
-        plays::<garden::Garden>(GARDEN, &garden::PLACE);
-        plays::<ember::Ember>(EMBER, &ember::PLACE);
+        plays::<candy::Candy>(CANDY);
+        plays::<mole::Mole>(MOLE);
+        plays::<fish::Fish>(FISH);
+        plays::<ronin::Ronin>(RONIN);
+        plays::<lives::Lives>(LIVES);
+        plays::<frost::Frost>(FROST);
+        plays::<light::LastLight>(LIGHT);
+        plays::<double::Double>(DOUBLE);
+        plays::<moon::Moon>(MOON);
+        plays::<high::High>(HIGH);
+        plays::<grind::Grind>(GRIND);
+        plays::<sticky::Sticky>(STICKY);
+        plays::<asgard::Asgard>(ASGARD);
+        plays::<garden::Garden>(GARDEN);
+        plays::<ember::Ember>(EMBER);
+        plays::<bluff::Bluff>(BLUFF);
     }
 
     /// Whoever stands beside a frame is there whole or not at all, and there on any page as wide as Pyr's own is as it's opened; the frame's on the page, with what hangs on it, and it's never much smaller for
@@ -453,7 +466,8 @@ mod tests {
             ("garden", &garden::PLACE),
             ("ember", &ember::PLACE),
         ];
-        assert_eq!(all.len() + 1, pyr_poker::casino::show::MACHINES.len(), "a machine isn't looked at here");
+        // (Zeus has a page of his own, and so has the one whose face is the machine: `bluff::tests` looks at that.)
+        assert_eq!(all.len() + 2, pyr_poker::casino::show::MACHINES.len(), "a machine isn't looked at here");
         for (name, s) in all {
             for (w, h) in [(1288.0, 813.0), (1269.0, 768.0), (866.0, 506.0), (1100.0, 620.0), (1900.0, 900.0), (2560.0, 1300.0), (1200.0, 900.0), (640.0, 700.0), (500.0, 400.0)] {
                 let l = kit::Lay::of(egui::Rect::from_min_size(egui::pos2(30.0, 20.0), egui::vec2(w, h)), s);
@@ -474,10 +488,10 @@ mod tests {
     #[test]
     fn what_a_machine_plays_is_there() {
         let kit = include_str!("kit.rs");
-        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit), (MOON, include_str!("moon.rs"), kit), (HIGH, include_str!("high.rs"), kit), (GRIND, include_str!("grind.rs"), kit), (STICKY, include_str!("sticky.rs"), kit), (ASGARD, concat!(include_str!("asgard.rs"), include_str!("crossing.rs")), kit), (GARDEN, include_str!("garden.rs"), kit), (EMBER, include_str!("ember.rs"), kit)] {
+        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit), (MOON, include_str!("moon.rs"), kit), (HIGH, include_str!("high.rs"), kit), (GRIND, include_str!("grind.rs"), kit), (STICKY, include_str!("sticky.rs"), kit), (ASGARD, concat!(include_str!("asgard.rs"), include_str!("crossing.rs")), kit), (GARDEN, include_str!("garden.rs"), kit), (EMBER, include_str!("ember.rs"), kit), (BLUFF, include_str!("bluff.rs"), kit)] {
             let mut seen = 0;
-            // (Some come a little later than what they come of: those are written down as `Plays("...`.)
-            for name in code.split("Sound { name: \"").skip(1).chain(code.split("Plays(\"").skip(1)).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {
+            // (Some come a little later than what they come of: those are written down as `Plays("...`; what somebody says, as `Says("...`.)
+            for name in code.split("Sound { name: \"").skip(1).chain(code.split("Plays(\"").skip(1)).chain(code.split("Says(\"").skip(1)).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {
                 assert!(heard(n, name, 0).is_some(), "{name}");
                 seen += 1;
             }

@@ -508,6 +508,10 @@ pub struct Kit {
     pub pots: [u64; 3],
     /// Which of the ways to spin was picked on the machine itself, till the page has heard of it.
     pub calls: Option<u8>,
+    /// It's been set going on the machine itself, till the page has heard of it: as good as the button. And how much what there is to pull at is pointed at.
+    pub pulled: bool,
+    pub grip: f32,
+    held: bool,
     /// What this round's won has a name of its own (one of the signs), and is celebrated as at least that.
     pub crowned: Option<(usize, usize)>,
     /// The spins go by themselves: what's asked in the middle of them may be answered by itself, too ([`Scene::alone`]).
@@ -553,6 +557,9 @@ impl Kit {
             hot: [0.0; WAYS],
             pots: [0; 3],
             calls: None,
+            pulled: false,
+            grip: 0.0,
+            held: false,
             crowned: None,
             alone: false,
             still: true,
@@ -1105,6 +1112,11 @@ pub trait Scene: Sized + 'static {
     }
     /// One of those is pressed.
     fn pressed(&mut self, _k: &mut Kit, _i: usize, _now: f64, _lay: &Lay, _house: &mut dyn House) {}
+    /// Something on it to take hold of and pull at while nothing's asked, and where that is; and what comes of it. (If it's as good as the button: [`Kit::pulled`].)
+    fn grips(&self, _k: &Kit, _lay: &Lay) -> Option<Rect> {
+        None
+    }
+    fn gripped(&mut self, _k: &mut Kit, _how: Grip, _now: f64, _lay: &Lay, _house: &mut dyn House) {}
     /// The bonus is on.
     fn seated(&self) -> bool;
     fn music(&self) -> &'static str;
@@ -1120,6 +1132,14 @@ pub trait Scene: Sized + 'static {
     fn badge(&self, way: u8) -> usize;
     /// What there is to say with nothing going on.
     fn quips(&self) -> &'static [&'static str];
+}
+
+/// How what there is to take hold of is held: that far from where it was taken; let go of, after that; or no more than pressed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Grip {
+    Held(Vec2),
+    Goes,
+    Tapped,
 }
 
 pub struct Show<S: Scene> {
@@ -1230,6 +1250,33 @@ impl<S: Scene> Show<S> {
         if let Some(i) = pressed {
             self.scene.pressed(&mut self.kit, i, now, lay, house);
         }
+        let grips = self.scene.grips(&self.kit, lay);
+        let mut hot = false;
+        if let Some(r) = grips {
+            let resp = ui.interact(r, ui.id().with("stage-grip"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Grab);
+            hot = resp.hovered() || resp.is_pointer_button_down_on();
+            let way = ui.input(|i| Some(i.pointer.latest_pos()? - i.pointer.press_origin()?));
+            let how = match way {
+                _ if resp.clicked() => Some(Grip::Tapped),
+                _ if resp.drag_stopped() => Some(Grip::Goes),
+                Some(by) if resp.is_pointer_button_down_on() => Some(Grip::Held(by)),
+                _ => None,
+            };
+            if let Some(how) = how {
+                if matches!(how, Grip::Held(_)) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                self.scene.gripped(&mut self.kit, how, now, lay, house);
+            } else if self.kit.held {
+                // (Let go of where nobody saw it: that isn't a pull.)
+                self.scene.gripped(&mut self.kit, Grip::Goes, now, lay, house);
+                self.kit.pulled = false;
+            }
+            self.kit.held = matches!(how, Some(Grip::Held(_)));
+        } else {
+            self.kit.held = false;
+        }
+        self.kit.grip = ui.ctx().animate_bool_with_time(ui.id().with("stage-grip-hot"), hot, 0.12);
     }
 
     /// The cards that ask how it goes on.
@@ -1345,6 +1392,10 @@ impl<S: Scene> Game for Show<S> {
 
     fn calls(&mut self) -> Option<u8> {
         self.kit.calls.take()
+    }
+
+    fn pulled(&mut self) -> bool {
+        std::mem::take(&mut self.kit.pulled)
     }
 
     fn button(&self) -> Option<(&'static str, usize)> {

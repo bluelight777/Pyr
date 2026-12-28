@@ -364,8 +364,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
     Achievement { id: "streak_7", name: "Every Day", about: "Take the daily chips seven days in a row.", xp: 300 },
     // Pyr Casino.
     Achievement { id: "casino_first", name: "Bright Lights", about: "Play your first game in Pyr Casino.", xp: 50 },
-    Achievement { id: "free_spins", name: "Rising Phoenix", about: "Start free spins on Pyr Sevens.", xp: 150 },
-    Achievement { id: "jackpot", name: "Phoenix Jackpot", about: "Win the Phoenix Jackpot: five flames on a line.", xp: 2500 },
+    Achievement { id: "free_spins", name: "Rising Phoenix", about: "Start the bonus on Pyr Sevens.", xp: 150 },
+    Achievement { id: "jackpot", name: "Phoenix Jackpot", about: "Win the Phoenix Jackpot on Pyr Sevens.", xp: 2500 },
     Achievement { id: "natural", name: "Natural", about: "Get a blackjack.", xp: 100 },
     Achievement { id: "split_sweep", name: "Double Trouble", about: "Split at blackjack and win every hand.", xp: 200 },
     Achievement { id: "straight_up", name: "Straight Up", about: "Hit a single number at roulette.", xp: 200 },
@@ -754,8 +754,15 @@ pub fn apply_casino(rec: &mut Record, o: &crate::casino::Outcome, today: u64) ->
                 earn("clean_sweep", rec, &mut g);
             }
         }
-        // (What they've to be earned for of their own comes with the last of them.)
-        Outcome::Show(_) => {}
+        // (Pyr Sevens as it is now has the same two as the one before: its bonus is the party, which is all that's ever asked about there.)
+        Outcome::Show(s) => {
+            if s.bet.machine == crate::casino::show::BLUFF && !s.said.is_empty() {
+                earn("free_spins", rec, &mut g);
+            }
+            if s.phoenix() {
+                earn("jackpot", rec, &mut g);
+            }
+        }
         Outcome::Dragon(d) => {
             use crate::casino::dragon;
             if dragon::age(d.growth_after) == dragon::AGES.len() - 1 || dragon::age(d.growth) == dragon::AGES.len() - 1 {

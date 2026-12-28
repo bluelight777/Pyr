@@ -172,6 +172,8 @@ pub struct ShowUi {
     /// machine till it's all been seen, whatever they stand at by then.
     since: Option<rules::Since>,
     mine: rules::Since,
+    /// What the Phoenix Jackpot stood at as three phoenixes of mine won it: that's what's on the machine till it's all been seen. (At the house it's been paid by then, and it starts again.)
+    pool: Option<u64>,
     pub stake: StakeUi,
     /// The panel with what's bought is up, since then; and the one that's been pressed once.
     buys: Option<f64>,
@@ -202,6 +204,7 @@ impl Default for ShowUi {
             paid: 0,
             since: None,
             mine: [0; 3],
+            pool: None,
             stake: StakeUi::default(),
             buys: None,
             sure: None,
@@ -297,7 +300,11 @@ pub(super) fn has(features: &[String], key: &str) -> bool {
 
 /// What's to be had of one, for a badge: its jackpots, or how far a round can go.
 pub(super) fn badge(m: &rules::Machine) -> &'static str {
-    if m.id == "asgard" { "3 JACKPOTS" } else { reach(m) }
+    match m.id {
+        "asgard" => "3 JACKPOTS",
+        "bluff" => "JACKPOT",
+        _ => reach(m),
+    }
 }
 
 /// How far a round can go.
@@ -342,6 +349,7 @@ impl PyrApp {
         if let Some(j) = o.jackpot().filter(|j| rules::chips(o.bet.bet, rules::asgard::grown(c.show.mine)[*j]) != o.pot) {
             c.show.mine = rules::asgard::since_for(o.bet.bet, j, o.pot);
         }
+        c.show.pool = o.phoenix().then(|| rules::bluff::pool_of(o.bet.bet, o.pot));
         c.show.tells(&whole(r, o));
         (c.show.ends, c.show.paid) = (true, o.paid);
         // (The balance waits as long as the bonus goes on: that can be minutes.)
@@ -376,7 +384,7 @@ impl PyrApp {
         on.sets(u.bet, seen, u.play, u.quick);
         if way.spins { on.spins(&mut u.here) } else { on.buys(way.price, &mut u.here) }
         (u.waiting, u.ends, u.paid, u.next_at, u.buys, u.sure) = (Some(Instant::now()), false, 0, None, None, None);
-        u.since = None;
+        (u.since, u.pool) = (None, None);
         u.turn.1 = 13.0;
         c.end_celebration();
         c.pending = Some(Instant::now());
@@ -398,8 +406,8 @@ impl PyrApp {
         let high = (area.height() * 0.115).clamp(66.0, 108.0).min(area.width() * 0.115).max(52.0);
         let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high);
         let u = &mut self.poker.casino.show;
-        let jackpots = u.jackpots(s.poker.casino.pots.get(&(n, u.bet)).copied().unwrap_or_default());
-        let mut said = None;
+        let jackpots = if n == rules::BLUFF { [u.pool.unwrap_or(s.poker.casino.jackpot), 0, 0] } else { u.jackpots(s.poker.casino.pots.get(&(n, u.bet)).copied().unwrap_or_default()) };
+        let (mut said, mut pulled) = (None, false);
         if let Some(on) = u.on.as_mut() {
             on.sets(u.bet, kept(s, n, u.bet, u.play), u.play, u.quick || u.rushing);
             on.alone(u.auto.on());
@@ -413,7 +421,13 @@ impl PyrApp {
             if let Some(way) = on.calls().filter(|w| m.plays.get(*w as usize).is_some_and(|p| p.spins)) {
                 u.play = way;
             }
+            pulled = on.pulled();
         }
+        // (A machine with a lever: that's as good as the button. While they go by themselves it pulls it itself.)
+        if pulled && u.is() == Is::Still && !u.auto.on() {
+            self.show_pressed(s);
+        }
+        let u = &mut self.poker.casino.show;
         if let Some(way) = said {
             u.waiting = Some(now);
             self.poker.casino.pending = Some(now);
@@ -422,7 +436,7 @@ impl PyrApp {
         // It's been seen: it's on my chips, and the next one goes, if they go by themselves.
         let u = &mut self.poker.casino.show;
         if u.ends && u.is() == Is::Still {
-            (u.ends, u.since) = (false, None);
+            (u.ends, u.since, u.pool) = (false, None, None);
             let (paid, big) = (u.paid, u.paid >= u.bet * 15);
             if big {
                 u.lets_go();
@@ -1138,8 +1152,8 @@ mod tests {
     #[test]
     fn a_badge_promises_only_what_there_is() {
         for (i, m) in rules::MACHINES.iter().enumerate() {
-            let won = rules::Outcome { bet: rules::Bet { machine: rules::FIRST + i as u8, bet: 100, play: 0, kept: 0 }, said: vec![0], paid: 1_000, keeps: 0, tale: 1, pot: 0 }.jackpot().is_some();
-            assert_eq!(badge(m).contains("JACKPOT"), won, "{}", m.name);
+            let o = rules::Outcome { bet: rules::Bet { machine: rules::FIRST + i as u8, bet: 100, play: 0, kept: 0 }, said: vec![0], paid: 1_000, keeps: 0, tale: 1, pot: 0 };
+            assert_eq!(badge(m).contains("JACKPOT"), o.jackpot().is_some() || o.phoenix(), "{}", m.name);
         }
     }
 

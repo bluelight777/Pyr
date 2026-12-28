@@ -580,7 +580,7 @@ fn replay(v: &VerifyForm, key: &str) -> Result<String, String> {
         // (With what I said in it, each time I was asked.)
         Outcome::Show(o) => match casino::show::Outcome::of(&o.bet, &casino::round_seed(&server, &client, Game::Reels, nonce), &o.said)? {
             // (What a jackpot had grown by isn't in the seeds: that's everybody's spins before it.)
-            Ok(again) => Outcome::Show(if again.jackpot().is_some() { again.with(o.pot) } else { again }),
+            Ok(again) => Outcome::Show(if again.jackpot().is_some() || again.phoenix() { again.with(o.pot) } else { again }),
             Err(_) => return Err("✗ From these seeds the round isn't over where it was: that isn't how it went.".into()),
         },
         _ => return Err("not a slot round".into()),
@@ -633,3 +633,39 @@ pub fn all_in_dial(p: &egui::Painter, r: Rect, accent: Color32, font: &str, luck
     k >= 1.0
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyr_poker::casino::show;
+
+    /// (Dec 28) Whatever it was, a round can be played again from its seeds and comes out as it did: one that won a jackpot too, though what that had grown by isn't in them. (Three phoenixes on Pyr Sevens,
+    /// looked for in what I might have typed.)
+    #[test]
+    fn a_jackpot_can_be_played_again() {
+        let hex = |b: &[u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let (house, n) = ([7; 32], 3);
+        let key = casino::reels_key(show::BLUFF);
+        let bet = show::Bet { machine: show::BLUFF, bet: 200, play: 0, kept: 0 };
+        let (words, o) = (0..1_000_000)
+            .find_map(|i| {
+                let words = format!("three phoenixes {i}");
+                let o = show::Outcome::of(&bet, &casino::round_seed(&house, &casino::client_seed(&words, &key, n), Game::Reels, n), &[]).ok()?.ok()?;
+                o.phoenix().then_some((words, o))
+            })
+            .expect("sooner or later they come");
+        let round = |o: show::Outcome| {
+            let r: RoundView = serde_json::from_value(serde_json::json!({
+                "nonce": n, "commit": hex(&casino::commit(&house)), "server_seed": hex(&house), "client_seed": hex(&casino::client_seed(&words, &key, n)), "chips": 0, "jackpot": 0, "outcome": Outcome::Show(o),
+                "next_commit": "00".repeat(32), "next_nonce": n + 1
+            }))
+            .expect("a round");
+            replay(&VerifyForm { server: hex(&house), client: words.clone(), nonce: n.to_string(), round: Some(r), result: None }, &key)
+        };
+        let took = o.with(34_567);
+        assert_eq!(took.paid, 34_567 + show::chips(200, show::bluff::RULES.phoenix.into()));
+        let said = round(took.clone()).expect("it's as the house said");
+        assert!(said.contains("the Phoenix Jackpot on Pyr Sevens") && said.contains(&chips_text(took.paid)), "{said}");
+        // Whatever else is wrong with it is still found.
+        assert!(round(show::Outcome { paid: took.paid + 1, ..took }).is_err());
+    }
+}

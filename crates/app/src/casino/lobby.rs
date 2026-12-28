@@ -370,6 +370,7 @@ fn in_a_few_words(key: &str) -> &'static str {
             "asgard" => "Three jackpots to win",
             "garden" => "Old stones walk home",
             "ember" => "He's learning to count",
+            "bluff" => "Sevens bring guests",
             _ => "A game of its own",
         };
     }
@@ -717,7 +718,9 @@ impl PyrApp {
         if wide > most {
             size *= most / wide;
         }
-        let about = "Five wild flames on one line of Pyr Sevens take it all. Every spin makes it bigger.";
+        // (Which Pyr Sevens there is here: where it was made anew it's three phoenixes, and what they win goes by the bet.)
+        let anew = super::show::here(s).find(|(_, m)| m.was == Some("sevens")).map(|(n, _)| n);
+        let about = if anew.is_some() { "Three phoenixes on Pyr Sevens win it: all of it at the top bet, your share below that. Every spin feeds it." } else { "Five wild flames on one line of Pyr Sevens take it all. Every spin makes it bigger." };
         let high = if small { 42.0 } else { 46.0 };
         let b = Rect::from_min_size(pos2(x, r.bottom() - if small { 20.0 } else { 22.0 } - high), vec2(if small { 150.0 } else { 168.0 }, high));
         // (In the middle of what's between its name and the way to it, or under its name with what it is after it.)
@@ -730,7 +733,10 @@ impl PyrApp {
         let resp = if small { resp.on_hover_text(about) } else { resp };
         let spin = look::gold_button(ui, b, "spin-for-it", "Spin for it  ›", if small { 16.0 } else { 17.0 });
         if spin.clicked() || resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.poker.casino.game = Some(Game::Slots);
+            match anew {
+                Some(n) => self.show_open(n),
+                None => self.poker.casino.game = Some(Game::Slots),
+            }
         }
     }
 

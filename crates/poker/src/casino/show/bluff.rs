@@ -107,12 +107,12 @@ pub const RULES: Rules = Rules {
     phoenix: 50_000,
     nudge: 2_000,
     hold: [2_500, 4_000],
-    bluff: [150, 735],
+    bluff: [150, 745],
     caught: [1, 8, 10, 14, 18, 18, 18, 13],
     sure: [3, 31, 19, 21, 13, 13, 0, 0],
     stacks: [50, 75, 100, 150, 200, 300, 500, 1_000],
     often: [22, 22, 18, 14, 10, 7, 5, 2],
-    scale: [[16_104, 7_878, 3_275], [74_765, 36_540, 15_388], [202_350, 78_046, 23_583]],
+    scale: [[16_120, 7_910, 3_247], [74_780, 36_606, 15_388], [202_526, 78_238, 23_812]],
     face: [8, 8, 8],
     siren: 3,
     again: [0, 0, 1],
@@ -151,6 +151,23 @@ pub fn pack(t: Table) -> u64 {
 pub fn unpack(kept: u64) -> Table {
     std::array::from_fn(|i| ((kept >> (2 * i) & 3) as u8).min(GUESTS[i]))
 }
+
+/// How much of a spin's bet goes into the Phoenix Jackpot, in chips; and how much of what's in it three phoenixes win, in hundredths of the bet they were spun with: all of it at the top bet, and in
+/// proportion below that. (The same pool as the one of the Pyr Sevens there was before.)
+pub fn feeds(bet: u64) -> u64 {
+    bet.div_ceil(100)
+}
+pub fn phoenix_wins(pool: u64) -> u64 {
+    pool / PER_HUNDREDTH
+}
+
+/// A pool of which `won` chips are won at that bet (what there was, but for the odd chips that nobody wins).
+pub fn pool_of(bet: u64, won: u64) -> u64 {
+    (won * 100 + bet / 2) / bet.max(1) * PER_HUNDREDTH
+}
+
+/// A pool of so many chips is worth a hundredth of the bet: at the top bet that's a chip for every chip in it.
+const PER_HUNDREDTH: u64 = super::super::reels::BETS[super::super::reels::BETS.len() - 1] / 100;
 
 /// The picture `off` places under that stop of a drum (over it: less than none).
 pub fn picture(reel: usize, stop: u8, off: i32) -> u8 {
@@ -466,9 +483,21 @@ mod tests {
         r
     }
 
-    /// What the Phoenix Jackpot pays in the long run, in hundredths of the bet: one of every hundred chips that are spun goes into it, and three phoenixes stop once in every 32,768 spins.
-    fn pool(play: usize) -> u64 {
-        (STOPS * STOPS * STOPS) as u64 * PLAYS[play].price as u64 / 100
+    /// What the Phoenix Jackpot pays in the long run, in hundredths of the bet: a hundredth of the bet goes into it with every spin (however it's played: what comes out of it goes by the bet, too), and
+    /// three phoenixes stop once in every 32,768 of them.
+    const POOL: u64 = (STOPS * STOPS * STOPS) as u64;
+
+    /// What the jackpot was can be told from what was won of it, so the machine shows that till it's been seen; and nobody ever wins more than there is.
+    #[test]
+    fn the_pool_can_be_told_from_what_was_won() {
+        for bet in crate::casino::reels::BETS {
+            for pool in [10_000_000, 10_009_000, 10_234_567, 34_567_891, 412_999_999] {
+                let won = super::super::chips(bet, phoenix_wins(pool));
+                assert_eq!(super::super::chips(bet, phoenix_wins(pool_of(bet, won))), won, "{bet} {pool}");
+                assert!(won <= pool && pool_of(bet, won).abs_diff(pool) <= PER_HUNDREDTH * 5, "{bet} {pool} {}", pool_of(bet, won));
+            }
+        }
+        assert_eq!((feeds(20), feeds(100), feeds(101), feeds(100_000)), (1, 1, 2, 1_000));
     }
 
     /// A round, with that in it when the phoenixes come.
@@ -478,7 +507,7 @@ mod tests {
         if bonus {
             s = goes_on(r, s, way as u8, d, &mut Silent);
         }
-        Over { paid: s.paid + if s.tale == 1 { pool(play) } else { 0 }, kept: s.kept, bonus }
+        Over { paid: s.paid + if s.tale == 1 { POOL } else { 0 }, kept: s.kept, bonus }
     }
 
     /// Every way the three drums can stop, and all that can come of each: what it's all worth, exactly.
@@ -651,7 +680,7 @@ mod tests {
             println!("{}: the line {:.4} (1 in {:.2}), a notch {:.4} (1 in {:.1}), held {:.4} (1 in {:.1} of 1 in {:.1}), the siren {:.4} (1 in {:.1}); any win 1 in {:.2}", PLAYS[play].name, e.pays[0] / 100.0, 1.0 / e.often[0], e.pays[1] / 100.0, 1.0 / e.often[1], e.pays[2] / 100.0, 1.0 / e.often[2], 1.0 / e.holds, e.pays[3] / 100.0, 1.0 / e.often[3], 1.0 / e.often.iter().sum::<f64>());
             println!("    by kind {}", e.kinds.map(|k| format!("{:.3} (1 in {:.0})", k[0] / 100.0, 1.0 / k[1])).join("  "));
             println!("    somebody comes 1 in {:.2}; a party 1 in {:.1}, worth {:.4}; with three sevens 1 in {:.0}, worth {:.4}", 1.0 / e.sevens[1..].iter().sum::<f64>(), 1.0 / small, small * at(0), 1.0 / sevens, sevens * at(1));
-            println!("    ALTOGETHER {:.5}, with what goes into the pool", (base + e.jackpot * pool(play) as f64 + (small * at(0) + sevens * at(1)) * 100.0) / price);
+            println!("    ALTOGETHER {:.5}, with what goes into the pool", (base + e.jackpot * POOL as f64 + (small * at(0) + sevens * at(1)) * 100.0) / price);
         }
     }
 
@@ -679,7 +708,7 @@ mod tests {
         let without = |r: &Rules, play: usize| {
             let e = exactly(r, play);
             let [small, sevens] = parties(&e, play);
-            ((e.pays.iter().sum::<f64>() + e.jackpot * pool(play) as f64) / 100.0 + sevens * 49.5, small)
+            ((e.pays.iter().sum::<f64>() + e.jackpot * POOL as f64) / 100.0 + sevens * 49.5, small)
         };
         let (rest, small) = without(&r, 0);
         let want = (0.99 - rest) / small;

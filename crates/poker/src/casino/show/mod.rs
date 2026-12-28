@@ -52,6 +52,8 @@ impl<B> Tape<B> for Vec<B> {
 pub const FIRST: u8 = 12;
 /// The one with jackpots that grow: Fortune of Asgard.
 pub const ASGARD: u8 = FIRST + 13;
+/// The one the Phoenix Jackpot's won on: Pyr Sevens.
+pub const BLUFF: u8 = FIRST + 16;
 /// How many spins have been made since each of its three jackpots was last taken, at a bet: what they've grown by follows from that ([`asgard::grown`]).
 pub type Since = [u64; 3];
 
@@ -92,7 +94,7 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 16] = [
+pub const MACHINES: [Machine; 17] = [
     Machine {
         id: "zeus",
         name: "Zeus on Tilt",
@@ -301,6 +303,19 @@ pub const MACHINES: [Machine; 16] = [
         tales: &[],
         was: Some("dragon"),
     },
+    Machine {
+        id: "bluff",
+        name: "Pyr Sevens",
+        pitch: "Every seven brings a guest to his party. When all seven have come they fold to him one by one.",
+        most: bluff::RULES.most / 100,
+        wild: 4,
+        plays: &bluff::PLAYS,
+        bonus: "the party",
+        ground: true,
+        one: false,
+        tales: &["the Phoenix Jackpot"],
+        was: Some("sevens"),
+    },
 ];
 
 pub fn machine(n: u8) -> Option<&'static Machine> {
@@ -409,7 +424,7 @@ macro_rules! machines {
         }
     };
 }
-machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon, 10 High high, 11 Grind grind, 12 Sticky sticky, 13 Asgard asgard, 14 Garden garden, 15 Ember ember);
+machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon, 10 High high, 11 Grind grind, 12 Sticky sticky, 13 Asgard asgard, 14 Garden garden, 15 Ember ember, 16 Bluff bluff);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {
@@ -466,6 +481,11 @@ impl Outcome {
     /// The jackpot it won, if it's one of those that grow (Asgard's: 0 the Mini, 1 the Major, 2 the Grand).
     pub fn jackpot(&self) -> Option<usize> {
         (self.bet.machine == ASGARD && (1..=3).contains(&self.tale)).then(|| self.tale as usize - 1)
+    }
+
+    /// Whether the three phoenixes came: what the Phoenix Jackpot's worth at that bet ([`bluff::phoenix_wins`]) comes on top of what they pay.
+    pub fn phoenix(&self) -> bool {
+        self.bet.machine == BLUFF && self.tale == 1
     }
 
     /// The same with what the jackpot had grown by.

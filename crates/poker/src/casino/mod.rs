@@ -617,7 +617,7 @@ pub fn verify(commit_shown: &[u8; 32], server_seed: &[u8; 32], client_seed: &[u8
         Outcome::Show(o) => {
             let seed = round_seed(server_seed, client_seed, Game::Reels, nonce);
             // (What a jackpot had grown by is the house's word: only a round that won one has any of it.)
-            show::Outcome::of(&o.bet, &seed, &o.said).is_ok_and(|r| r.is_ok_and(|r| (o.pot == 0 || r.jackpot().is_some()) && r.with(o.pot) == *o))
+            show::Outcome::of(&o.bet, &seed, &o.said).is_ok_and(|r| r.is_ok_and(|r| (o.pot == 0 || r.jackpot().is_some() || r.phoenix()) && r.with(o.pot) == *o))
         }
         Outcome::Blackjack(o) => blackjack::replay(o.base, s, &o.actions).is_ok_and(|again| again == *o),
         // (A table's hand: checked from its record, `domroom::check`.)

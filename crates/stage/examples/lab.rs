@@ -19,12 +19,14 @@
 //!        on Fortune of Asgard  ways:<n> (a win, and so many ways through the reels) | strikes:<n> | steps:<n> | rides:<n> (reels) | stone | spare (stones:5,…) | tease (two horns) | horns | bridge (stones:5,5,4 god:2)
 //!        on Rock Garden  has:<n> (of a kind) | kinds:<n> (together) | stone:<1-3> (grey, mossy, golden; it's over once it's home) | joins (another comes on the way) | waters | flower (nothing but flowers) | spring (kept:11) | party:<n>
 //!        on Ember Dragon  counts:<n> (so many numbers, one after another) | finds:<n> (that number: kept:<n-1>) | nine (kept:<8 or less>) | tease (two bells) | bells | four (bells) | coals (nothing but embers) | party:<n>
+//!        on Pyr Sevens  nudge | hold | siren | sevens:<n> (that many on the line) | comes:<n> (so many come: guests:<n>) | everybody (three of them) | phoenix | tease (two sevens) | party (guests:6) | party:<n>
 //!   buy[:<which>]    the bonus, paid for
 //!   way:<0-2>[:less | :more | :dawn]   how it goes on, once it's asked (and that it comes to less than was paid, or more; on Last Light, that day breaks on its last spin;
 //!        on Sticky Fingers  wall (he cleans one out);  on To the Moon  there | lost  for a flight, and  line | full | gold | times5 | nothing  for what floats;  on Rock Garden  flower | suns | most;  on Ember Dragon  nine | two (nines) | none (no number found) | most)
 //!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
 //!        on Fortune of Asgard's bridge  way:0 takes it, way:<1-3>:holds | breaks  is a shield)
 //!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>   press (the mouse, there)
+//!   guests:<n> (Pyr Sevens: so many are at the table already)
 //!   god:<0-2>   stones:<red>,<green>,<blue>   pots:<mini>,<major>,<grand> (Fortune of Asgard: who's called, what's in the shields, and how many spins since each jackpot was taken)
 //!   candles:<n> (Last Light: so many are lit already)   jars:<a>,<b>,<c>,<d> (Double Trouble: so much in each)
 //!   glass | dark (from here on its spins are played the second way, or not)
@@ -37,7 +39,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::{Beats, FIRST, MACHINES, asgard, candy, double, ember, fish, frost, garden, grind, high, light, lives, mole, moon, ronin, sticky, zeus, Stand};
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, asgard, bluff, candy, double, ember, fish, frost, garden, grind, high, light, lives, mole, moon, ronin, sticky, zeus, Stand};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -236,6 +238,7 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool, god: u8) ->
             "asgard" => of_asgard(kind, n, kept, god, &mut d),
             "garden" => of_garden(kind, n, kept, glass, &mut d),
             "ember" => of_ember(kind, n, kept, glass, &mut d),
+            "bluff" => of_bluff(kind, n, kept, glass, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
         if let Some(r) = r {
@@ -682,6 +685,39 @@ fn of_ember(kind: &str, n: u32, kept: u64, laid: bool, d: &mut Quick) -> Option<
     ok.then(|| Round { beats: Beats::Ember(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
 }
 
+fn of_bluff(kind: &str, n: u32, kept: u64, plus: bool, d: &mut Quick) -> Option<Round> {
+    use bluff::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let s = bluff::starts(&bluff::RULES, usize::from(plus), kept, d, &mut tape);
+    let count = |f: fn(&Beat) -> bool| tape.iter().filter(|b| f(b)).count() as u32;
+    let (nudged, held, caught, won, came) = (
+        count(|b| matches!(b, Beat::Nudge { .. })),
+        count(|b| matches!(b, Beat::Hold { .. })),
+        count(|b| matches!(b, Beat::Bluff { .. })),
+        count(|b| matches!(b, Beat::Pays { .. })),
+        count(|b| matches!(b, Beat::Comes { .. })),
+    );
+    let first = tape.iter().find_map(|b| if let Beat::Reels { stops } = b { Some(bluff::on_line(*stops)) } else { None })?;
+    let sevens = first.iter().filter(|k| **k == bluff::SEVEN).count() as u32;
+    let (as_it_is, plain) = (nudged + held + caught == 0, s.asks == 0);
+    let ok = match kind {
+        "none" => as_it_is && won == 0 && came == 0,
+        "win" => as_it_is && won == 1 && came == 0 && plain,
+        "nudge" => nudged > 0 && came == 0,
+        "hold" => held >= n.max(1) && nudged + caught == 0 && came == 0,
+        "siren" => caught > 0 && plain,
+        "sevens" => sevens == n && as_it_is && plain,
+        "tease" => first[0] == bluff::SEVEN && first[1] == bluff::SEVEN && first[2] != bluff::SEVEN && plain,
+        "comes" => came == n && plain,
+        "everybody" => sevens == 3,
+        "phoenix" => s.tale == 1,
+        "party" if n == 0 => !plain && sevens < 3,
+        "party" => pyr_stage::kit::party_level(s.paid) as u32 == n && plain,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Bluff(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
+}
+
 fn moon_goes(what: &str, tape: &[moon::Beat]) -> bool {
     use moon::Beat;
     let has = |f: fn(&Beat) -> bool| tape.iter().any(f);
@@ -746,6 +782,11 @@ fn goes_on(on: &str, way: usize, with: u32, kept: u64, paid: u64, d: &mut Quick)
         let mut tape = Vec::new();
         let s = ember::goes_on(&ember::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
         return (Beats::Ember(tape), s.paid);
+    }
+    if on == "bluff" {
+        let mut tape = Vec::new();
+        let s = bluff::goes_on(&bluff::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
+        return (Beats::Bluff(tape), s.paid);
     }
     if on == "sticky" {
         let mut tape = Vec::new();
@@ -901,6 +942,11 @@ fn main() {
                         let n: Vec<u64> = rest.split(',').map(|x| x.parse().unwrap()).collect();
                         pots = std::array::from_fn(|i| n[i]);
                     }
+                    "guests" => {
+                        // (Whoever they are, from the first seat on.)
+                        let n: usize = rest.parse().unwrap();
+                        kept = bluff::pack(std::array::from_fn(|i| if i < n { 1 + (i * 2 + n) as u8 % bluff::GUESTS[i] } else { 0 }));
+                    }
                     "press" => button = 2,
                     "glass" => glass = true,
                     "dark" => glass = false,
@@ -985,6 +1031,19 @@ fn main() {
                         game.sets(bet, kept, u8::from(glass), quick);
                         game.buys(price, &mut lab);
                         game.comes(Beats::Ember(tape));
+                        after = None;
+                    }
+                    "buy" if free && on == "bluff" => {
+                        // (Caught bluffing is a spin; the parties ask.)
+                        let which = 2 + rest.parse().unwrap_or(0usize).min(2);
+                        let mut tape = Vec::new();
+                        let s = bluff::starts(&bluff::RULES, which, kept, &mut Quick(seed), &mut tape);
+                        println!("bought: {:.2} times the bet so far", s.paid as f64 / 100.0);
+                        (seed, price, with) = (seed + 1_000_003, bluff::PLAYS[which].price, s.with);
+                        numbers = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                        game.sets(bet, kept, u8::from(glass), quick);
+                        game.buys(price, &mut lab);
+                        game.comes(Beats::Bluff(tape));
                         after = None;
                     }
                     "buy" if free && on == "asgard" => {
@@ -1073,7 +1132,17 @@ fn main() {
                                     _ => b.iter().any(|b| matches!(b, ember::Beat::Most)),
                                 }
                             };
-                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, "dawn" => paid > price && dawns(), "wall" => cleans(), "flower" | "suns" | "most" if on == "garden" => grows(what), "nine" | "two" | "none" | "most" if on == "ember" => feeds(what), _ => true } {
+                            let folds = |what: &str| {
+                                let Beats::Bluff(b) = &beats else { return false };
+                                b.iter().any(|b| match b {
+                                    bluff::Beat::Whole { .. } => what == "whole",
+                                    bluff::Beat::Again { .. } => what == "again",
+                                    bluff::Beat::Folds { caught, .. } => what == "siren" && *caught,
+                                    bluff::Beat::Most => what == "most",
+                                    _ => false,
+                                })
+                            };
+                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, "dawn" => paid > price && dawns(), "wall" => cleans(), "flower" | "suns" | "most" if on == "garden" => grows(what), "nine" | "two" | "none" | "most" if on == "ember" => feeds(what), "whole" | "again" | "siren" | "most" if on == "bluff" => folds(what), _ => true } {
                                 break;
                             }
                         }
@@ -1087,7 +1156,7 @@ fn main() {
                     _ => break,
                 }
                 // (As the page does it, all the time: what's kept is seen before the first spin, too.)
-                if ["bet", "kept", "desk", "candles", "jars", "glass", "dark", "quick", "slow", "god", "stones", "pots"].contains(&c) {
+                if ["bet", "kept", "guests", "desk", "candles", "jars", "glass", "dark", "quick", "slow", "god", "stones", "pots"].contains(&c) {
                     game.sets(bet, kept, if on == "asgard" { god } else { u8::from(glass) }, quick);
                 }
                 todo.pop_front();

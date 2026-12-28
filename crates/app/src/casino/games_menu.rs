@@ -117,7 +117,9 @@ fn columns(s: &ServerView) -> [(Chapter, Vec<Entry>); 4] {
     let reel_row = s.has(pyr_proto::control::CASINO_012_FEATURE);
     let new = |(m, th): (u8, &'static pyr_poker::casino::show::Machine)| Entry { name: th.name, art: format!("tile-{}", th.id), focus: 0.5, sub: "Play now", pill: Some(("NEW", col::GREEN)), opens: Opens::Machine(m) };
     let mut slots: Vec<Entry> = super::show::here(s).map(new).collect();
-    slots.push(entry(Game::Slots, "tile-sevens", Some(("JACKPOT", col::EMBER))));
+    if !super::show::made_anew(s, "sevens") {
+        slots.push(entry(Game::Slots, "tile-sevens", Some(("JACKPOT", col::EMBER))));
+    }
     if reel_row {
         if !super::show::made_anew(s, "dragon") {
             slots.push(entry(Game::Dragon, "tile-dragon", None));
@@ -452,7 +454,7 @@ mod tests {
             assert_eq!(names.len(), all, "{n} of them here: {names:?}");
             for (i, m) in MACHINES.iter().enumerate() {
                 let Some(was) = m.was else { continue };
-                let art = if was == "dragon" { "tile-dragon".to_string() } else { format!("reels-{was}-tile") };
+                let art = if ["dragon", "sevens"].contains(&was) { format!("tile-{was}") } else { format!("reels-{was}-tile") };
                 assert_eq!(slots.iter().any(|e| e.art == art), i >= n, "{}, where there are {n} of them", m.name);
             }
         }
