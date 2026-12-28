@@ -119,7 +119,9 @@ fn columns(s: &ServerView) -> [(Chapter, Vec<Entry>); 4] {
     let mut slots: Vec<Entry> = super::show::here(s).map(new).collect();
     slots.push(entry(Game::Slots, "tile-sevens", Some(("JACKPOT", col::EMBER))));
     if reel_row {
-        slots.push(entry(Game::Dragon, "tile-dragon", None));
+        if !super::show::made_anew(s, "dragon") {
+            slots.push(entry(Game::Dragon, "tile-dragon", None));
+        }
         for (m, th) in THEMES.iter().enumerate().filter(|(_, th)| !super::show::made_anew(s, th.id)) {
             let focus = if th.id == "goldrush" { 0.3 } else { 0.5 };
             slots.push(Entry { name: th.name, art: format!("reels-{}-tile", th.id), focus, sub: "Play now", pill: None, opens: Opens::Machine(m as u8) });
@@ -434,6 +436,27 @@ pub(super) fn heading_icon(p: &egui::Painter, chapter: Chapter, l: f32, y: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a machine's been made anew the older one isn't offered beside it, and on a server from before that one's still there. (Dec 28: there'd have been two Ember Dragons, one over the other.)
+    #[test]
+    fn there_is_one_of_each() {
+        use pyr_poker::casino::show::MACHINES;
+        for n in 0..=MACHINES.len() {
+            let mut s = ServerView::new("k".into(), "S".into(), String::new());
+            s.features = vec![pyr_proto::control::CASINO_012_FEATURE.into(), format!("{}{n}", pyr_proto::control::SHOW_FEATURE)];
+            let slots = &columns(&s)[0].1;
+            let mut names: Vec<&str> = slots.iter().map(|e| e.name).collect();
+            let all = names.len();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), all, "{n} of them here: {names:?}");
+            for (i, m) in MACHINES.iter().enumerate() {
+                let Some(was) = m.was else { continue };
+                let art = if was == "dragon" { "tile-dragon".to_string() } else { format!("reels-{was}-tile") };
+                assert_eq!(slots.iter().any(|e| e.art == art), i >= n, "{}, where there are {n} of them", m.name);
+            }
+        }
+    }
 
     /// Every name in the menu is all there, in a menu of any width there is one of, and no heading's under its "See all"; each chapter is in it once.
     #[test]

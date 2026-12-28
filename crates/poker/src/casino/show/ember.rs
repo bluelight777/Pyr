@@ -255,7 +255,7 @@ pub fn sits(at: usize, big: usize) -> Places {
 }
 
 /// Where he sits, as big as that, with that place in his middle: as far as the hearth's walls let him.
-fn over(place: usize, big: usize) -> usize {
+pub fn over(place: usize, big: usize) -> usize {
     let (reel, row) = (place / ROWS, place % ROWS);
     reel.saturating_sub((big - 1) / 2).min(REELS - big) * ROWS + row.saturating_sub((big - 1) / 2).min(ROWS - big)
 }

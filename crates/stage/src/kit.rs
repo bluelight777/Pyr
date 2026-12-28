@@ -434,6 +434,15 @@ pub fn clear_of(there: &[(Pos2, Vec2)], over: &[Pos2], mid: Pos2, half: Vec2, ro
     best.1
 }
 
+/// The sum under the reels: what it says (`more`: how many times over), how wide and how high that is, and the plate it's on.
+pub struct Summed {
+    pub text: String,
+    pub more: Option<String>,
+    pub wide: f32,
+    pub high: f32,
+    pub plate: Rect,
+}
+
 /// What a sum takes up, with what's written under it (`hang`, in heights of its own): the middle of it all, and half as much.
 fn hung(at: Pos2, half: Vec2, hang: f32) -> (Pos2, Vec2) {
     (at + vec2(0.0, half.y * hang), half * vec2(1.0, 1.0 + hang))
@@ -706,6 +715,26 @@ impl Kit {
         self.glyphs.draw(p, &n, text, at, high, ink(Color32::WHITE, a), |_| (1.0, Vec2::ZERO, 1.0));
     }
 
+    /// The sum as it's shown just now, and its plate, if there's anything to show.
+    pub fn summed(&self, lay: &Lay) -> Option<Summed> {
+        let shown = self.chips(self.counted());
+        if shown == 0 {
+            return None;
+        }
+        // (Under the reels, and not over what lies on them: as big as there's room for there, but never small.)
+        let edge = 4.0 * lay.k;
+        let under = lay.sum.y > lay.reels.center().y;
+        let room = if under { (lay.area.bottom() - edge - lay.reels.bottom()) / SUM } else { f32::INFINITY };
+        let (at, high) = (lay.sum, (128.0 * lay.k).min(room.max(92.0 * lay.k)));
+        let text = commas(shown);
+        let more = (self.mult > 1 && self.won > 0).then(|| format!("{}x", self.mult));
+        let wide = self.glyphs.wide(&text, high) + more.as_ref().map_or(0.0, |m| self.glyphs.wide(m, high * 0.92) + high * 0.5);
+        // (All of it on the page, however low the frame's edge is.)
+        let tall = high * SUM;
+        let at = pos2(at.x, if under { at.y.max(lay.reels.bottom() + tall / 2.0) } else { at.y }.min(lay.area.bottom() - tall / 2.0 - edge));
+        Some(Summed { text, more, wide, high, plate: Rect::from_center_size(at, vec2(wide + high * 1.3, tall)) })
+    }
+
     /// What flies, and the sum on its plate.
     pub fn sum(&self, p: &Painter, lay: &Lay, own: impl Fn(&Kit, &Painter, Rect) -> bool) {
         let Some(fx) = self.art.here("fx", How::AsItIs) else { return };
@@ -728,22 +757,8 @@ impl Kit {
                 Flies::Times(n) => self.number(p, &format!("{n}x"), mid, side * 0.62, 1.0),
             }
         }
-        let shown = self.chips(self.counted());
-        if shown == 0 {
-            return;
-        }
-        // (Under the reels, and not over what lies on them: as big as there's room for there, but never small.)
-        let edge = 4.0 * lay.k;
-        let under = lay.sum.y > lay.reels.center().y;
-        let room = if under { (lay.area.bottom() - edge - lay.reels.bottom()) / SUM } else { f32::INFINITY };
-        let (at, high) = (lay.sum, (128.0 * lay.k).min(room.max(92.0 * lay.k)));
-        let text = commas(shown);
-        let more = (self.mult > 1 && self.won > 0).then(|| format!("{}x", self.mult));
-        let wide = self.glyphs.wide(&text, high) + more.as_ref().map_or(0.0, |m| self.glyphs.wide(m, high * 0.92) + high * 0.5);
-        // (All of it on the page, however low the frame's edge is.)
-        let tall = high * SUM;
-        let at = pos2(at.x, if under { at.y.max(lay.reels.bottom() + tall / 2.0) } else { at.y }.min(lay.area.bottom() - tall / 2.0 - edge));
-        let plate = Rect::from_center_size(at, vec2(wide + high * 1.3, tall));
+        let Some(Summed { text, more, wide, high, plate }) = self.summed(lay) else { return };
+        let at = plate.center();
         let round = CornerRadius::same((plate.height() / 2.0).min(120.0) as u8);
         if !own(self, p, plate) {
             p.rect_filled(plate, round, ink(self.look.night, 0.90));
@@ -1097,6 +1112,10 @@ pub trait Scene: Sized + 'static {
     fn plaque(&self, _k: &Kit, _p: &Painter, _r: Rect) -> bool {
         false
     }
+    /// The sign over the three cards that ask how it goes on.
+    fn sign(&self, k: &Kit) -> usize {
+        k.look.sign
+    }
     /// The picture that goes with one of its ways to play: which of the sheet's sixteen.
     fn badge(&self, way: u8) -> usize;
     /// What there is to say with nothing going on.
@@ -1226,7 +1245,7 @@ impl<S: Scene> Show<S> {
         let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
         let t = (k.clock - since) as f32;
         p.rect_filled(area, 0.0, ink(k.look.night, 0.82 * k.dark));
-        k.sign(p, k.look.sign, pos2(area.center().x, area.top() + area.height() * 0.105), vec2(area.width() * 0.62, area.height() * 0.15), back(over(t, 0.0, 0.3)), 1.0);
+        k.sign(p, self.scene.sign(k), pos2(area.center().x, area.top() + area.height() * 0.105), vec2(area.width() * 0.62, area.height() * 0.15), back(over(t, 0.0, 0.3)), 1.0);
         let s = (area.width() / 1500.0).min(area.height() / 860.0);
         p.text(pos2(area.center().x, area.top() + area.height() * 0.205), Align2::CENTER_CENTER, k.look.asks, house.font(24.0 * s.max(0.55), false), ink(Color32::from_rgb(232, 228, 246), over(t, 0.15, 0.4)));
         let gap = 34.0 * s;

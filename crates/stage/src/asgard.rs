@@ -876,7 +876,7 @@ impl Asgard {
                 let at = pos2(left + size * (0.7 + 1.35 * j as f32), y);
                 let there = j < self.stones[god] as usize;
                 p.circle_filled(at, size * 0.56, ink(Color32::BLACK, 0.5 * a));
-                p.circle_stroke(at, size * 0.56, Stroke::new(1.0, ink(GOLD, 0.6 * a)));
+                p.circle_stroke(at, size * 0.56, Stroke::new(1.0_f32, ink(GOLD, 0.6 * a)));
                 if there {
                     pic(p, syms.id(), sixteenth(STONE + god), at, Vec2::splat(size * 1.05), 0.0, ink(Color32::WHITE, a));
                 }

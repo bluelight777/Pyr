@@ -15,6 +15,7 @@ pub mod crossing;
 pub mod double;
 pub mod fish;
 pub mod frost;
+pub mod ember;
 pub mod fx;
 pub mod garden;
 pub mod grind;
@@ -141,6 +142,7 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
         STICKY => Some(Box::new(kit::Show::<sticky::Sticky>::new())),
         ASGARD => Some(Box::new(kit::Show::<asgard::Asgard>::new())),
         GARDEN => Some(Box::new(kit::Show::<garden::Garden>::new())),
+        EMBER => Some(Box::new(kit::Show::<ember::Ember>::new())),
         _ => None,
     }
 }
@@ -163,6 +165,7 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
         STICKY => sticky::film(name),
         ASGARD => asgard::film(name),
         GARDEN => garden::film(name),
+        EMBER => ember::film(name),
         _ => None,
     }
 }
@@ -185,6 +188,7 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         STICKY => sticky::SOUNDS,
         ASGARD => asgard::SOUNDS,
         GARDEN => garden::SOUNDS,
+        EMBER => ember::SOUNDS,
         _ => return None,
     };
     all.iter().chain(SHARED).filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
@@ -212,6 +216,7 @@ const GRIND: u8 = ZEUS + 11;
 const STICKY: u8 = ZEUS + 12;
 const ASGARD: u8 = ZEUS + 13;
 const GARDEN: u8 = ZEUS + 14;
+const EMBER: u8 = ZEUS + 15;
 
 #[cfg(test)]
 mod tests {
@@ -250,6 +255,7 @@ mod tests {
             (STICKY, include_str!("../assets/sticky/him.json")),
             (ASGARD, include_str!("../assets/asgard/him.json")),
             (GARDEN, include_str!("../assets/garden/him.json")),
+            (EMBER, include_str!("../assets/ember/him.json")),
         ];
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
         for (n, pieces) in all {
@@ -294,8 +300,11 @@ mod tests {
             ("sticky", include_str!("../assets/sticky/him.json")),
             ("asgard", include_str!("../assets/asgard/him.json")),
             ("garden", include_str!("../assets/garden/him.json")),
+            ("ember", include_str!("../assets/ember/him.json")),
+            ("the dragon on the reels", include_str!("../assets/ember/baby.json")),
         ];
-        assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
+        // (There are two of the dragon: he stands there, and he sits on the reels.)
+        assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len() + 1);
         let mut left = Vec::new();
         for (n, pieces) in all {
             let v: serde_json::Value = serde_json::from_str(pieces).unwrap();
@@ -420,6 +429,7 @@ mod tests {
         plays::<sticky::Sticky>(STICKY, &sticky::PLACE);
         plays::<asgard::Asgard>(ASGARD, &asgard::PLACE);
         plays::<garden::Garden>(GARDEN, &garden::PLACE);
+        plays::<ember::Ember>(EMBER, &ember::PLACE);
     }
 
     /// Whoever stands beside a frame is there whole or not at all, and there on any page as wide as Pyr's own is as it's opened; the frame's on the page, with what hangs on it, and it's never much smaller for
@@ -441,6 +451,7 @@ mod tests {
             ("sticky", &sticky::PLACE),
             ("asgard", &asgard::PLACE),
             ("garden", &garden::PLACE),
+            ("ember", &ember::PLACE),
         ];
         assert_eq!(all.len() + 1, pyr_poker::casino::show::MACHINES.len(), "a machine isn't looked at here");
         for (name, s) in all {
@@ -452,7 +463,9 @@ mod tests {
                 let Some(him) = l.him else { continue };
                 let (from, to) = (him.left() + him.width() * 0.165, him.left() + him.width() * s.ends);
                 assert!(from >= page.left() && to <= page.right(), "{name} {w}x{h}: from {from} to {to}");
-                assert!(page.x_range().contains(l.meter.left()) && l.frame.height() > h * 0.60, "{name} {w}x{h}: {:?} {:?}", l.meter, l.frame);
+                // (On a page that's higher than it's wide, as high as a frame of that width can be.)
+                let most = (h * 0.99).min(w * s.frame.y / s.frame.x);
+                assert!(page.x_range().contains(l.meter.left()) && l.frame.height() > (h * 0.60).min(most * 0.75), "{name} {w}x{h}: {:?} {:?}", l.meter, l.frame);
             }
         }
     }
@@ -461,7 +474,7 @@ mod tests {
     #[test]
     fn what_a_machine_plays_is_there() {
         let kit = include_str!("kit.rs");
-        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit), (MOON, include_str!("moon.rs"), kit), (HIGH, include_str!("high.rs"), kit), (GRIND, include_str!("grind.rs"), kit), (STICKY, include_str!("sticky.rs"), kit), (ASGARD, concat!(include_str!("asgard.rs"), include_str!("crossing.rs")), kit), (GARDEN, include_str!("garden.rs"), kit)] {
+        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit), (MOON, include_str!("moon.rs"), kit), (HIGH, include_str!("high.rs"), kit), (GRIND, include_str!("grind.rs"), kit), (STICKY, include_str!("sticky.rs"), kit), (ASGARD, concat!(include_str!("asgard.rs"), include_str!("crossing.rs")), kit), (GARDEN, include_str!("garden.rs"), kit), (EMBER, include_str!("ember.rs"), kit)] {
             let mut seen = 0;
             // (Some come a little later than what they come of: those are written down as `Plays("...`.)
             for name in code.split("Sound { name: \"").skip(1).chain(code.split("Plays(\"").skip(1)).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {

@@ -345,6 +345,10 @@ impl Actor {
 
     /// Has the picture of them made that's wanted.
     pub fn films(&mut self, ctx: &Context, now: f64, house: &mut dyn House) {
+        // (Nobody's seen them yet: they begin at the beginning. A film that's opened anywhere else has to be read up to there first, a good third of a second in which nobody stood there.)
+        if self.film.is_none() && matches!(self.on, On::Stands) {
+            self.since = now;
+        }
         let n = self.picture(now);
         let Some(f) = self.film.get_or_insert_with(|| house.film(self.cast.film)) else { return };
         f.want(n);

@@ -18,9 +18,10 @@
 //!        on To the Moon  lines:<n> | fuel:<n> | lifts:<n> | red (kept:19) | both (kept:19) | tease (two moons) | moons:<n> | moonlift (a flight, and three moons)
 //!        on Fortune of Asgard  ways:<n> (a win, and so many ways through the reels) | strikes:<n> | steps:<n> | rides:<n> (reels) | stone | spare (stones:5,…) | tease (two horns) | horns | bridge (stones:5,5,4 god:2)
 //!        on Rock Garden  has:<n> (of a kind) | kinds:<n> (together) | stone:<1-3> (grey, mossy, golden; it's over once it's home) | joins (another comes on the way) | waters | flower (nothing but flowers) | spring (kept:11) | party:<n>
+//!        on Ember Dragon  counts:<n> (so many numbers, one after another) | finds:<n> (that number: kept:<n-1>) | nine (kept:<8 or less>) | tease (two bells) | bells | four (bells) | coals (nothing but embers) | party:<n>
 //!   buy[:<which>]    the bonus, paid for
 //!   way:<0-2>[:less | :more | :dawn]   how it goes on, once it's asked (and that it comes to less than was paid, or more; on Last Light, that day breaks on its last spin;
-//!        on Sticky Fingers  wall (he cleans one out);  on To the Moon  there | lost  for a flight, and  line | full | gold | times5 | nothing  for what floats;  on Rock Garden  flower | suns | most)
+//!        on Sticky Fingers  wall (he cleans one out);  on To the Moon  there | lost  for a flight, and  line | full | gold | times5 | nothing  for what floats;  on Rock Garden  flower | suns | most;  on Ember Dragon  nine | two (nines) | none (no number found) | most)
 //!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
 //!        on Fortune of Asgard's bridge  way:0 takes it, way:<1-3>:holds | breaks  is a shield)
 //!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>   press (the mouse, there)
@@ -36,7 +37,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::{Beats, FIRST, MACHINES, asgard, candy, double, fish, frost, garden, grind, high, light, lives, mole, moon, ronin, sticky, zeus, Stand};
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, asgard, candy, double, ember, fish, frost, garden, grind, high, light, lives, mole, moon, ronin, sticky, zeus, Stand};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -234,6 +235,7 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool, god: u8) ->
             "sticky" => of_sticky(kind, n, kept, glass, &mut d),
             "asgard" => of_asgard(kind, n, kept, god, &mut d),
             "garden" => of_garden(kind, n, kept, glass, &mut d),
+            "ember" => of_ember(kind, n, kept, glass, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
         if let Some(r) = r {
@@ -648,6 +650,38 @@ fn of_garden(kind: &str, n: u32, kept: u64, rain: bool, d: &mut Quick) -> Option
     ok.then(|| Round { beats: Beats::Garden(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
 }
 
+fn of_ember(kind: &str, n: u32, kept: u64, laid: bool, d: &mut Quick) -> Option<Round> {
+    use ember::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let s = ember::starts(&ember::RULES, usize::from(laid), kept, d, &mut tape);
+    let (mut found, mut won, mut bells, mut more) = (Vec::new(), 0u32, 0u32, 0u32);
+    for b in &tape {
+        match b {
+            Beat::Reels { grid } => bells = bells.max(grid.iter().filter(|k| **k == ember::BELL).count() as u32),
+            Beat::Counts { n, .. } => found.push(*n as u32),
+            Beat::Wins { .. } => won += 1,
+            Beat::Bells { more: m, .. } => more = *m,
+            _ => {}
+        }
+    }
+    let coals = tape.iter().any(|b| matches!(b, Beat::Wins { wins, .. } if wins.iter().any(|w| w.kind == ember::EMBER)));
+    let plain = s.asks == 0;
+    let ok = match kind {
+        "none" => s.paid == 0 && found.is_empty() && bells < 2,
+        "win" => won == 1 && found.is_empty() && bells < 2,
+        "counts" => found.len() as u32 >= n.max(1) && plain && bells < 2,
+        "finds" => found.contains(&n) && plain && bells < 2,
+        "nine" => found.contains(&9) && plain,
+        "tease" => bells == 2 && found.is_empty(),
+        "bells" => !plain && found.is_empty(),
+        "four" => !plain && more > 0,
+        "coals" => coals && plain,
+        "party" => pyr_stage::kit::party_level(s.paid) as u32 == n && plain,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Ember(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
+}
+
 fn moon_goes(what: &str, tape: &[moon::Beat]) -> bool {
     use moon::Beat;
     let has = |f: fn(&Beat) -> bool| tape.iter().any(f);
@@ -707,6 +741,11 @@ fn goes_on(on: &str, way: usize, with: u32, kept: u64, paid: u64, d: &mut Quick)
         let mut tape = Vec::new();
         let s = garden::goes_on(&garden::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
         return (Beats::Garden(tape), s.paid);
+    }
+    if on == "ember" {
+        let mut tape = Vec::new();
+        let s = ember::goes_on(&ember::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
+        return (Beats::Ember(tape), s.paid);
     }
     if on == "sticky" {
         let mut tape = Vec::new();
@@ -935,6 +974,19 @@ fn main() {
                         game.comes(Beats::Garden(tape));
                         after = None;
                     }
+                    "buy" if free && on == "ember" => {
+                        // (Nine embers are all of it; feeding time and the middle of the night ask.)
+                        let which = 2 + rest.parse().unwrap_or(0usize).min(2);
+                        let mut tape = Vec::new();
+                        let s = ember::starts(&ember::RULES, which, kept, &mut Quick(seed), &mut tape);
+                        println!("bought: {:.2} times the bet so far", s.paid as f64 / 100.0);
+                        (seed, price, with) = (seed + 1_000_003, ember::PLAYS[which].price, s.with);
+                        numbers = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                        game.sets(bet, kept, u8::from(glass), quick);
+                        game.buys(price, &mut lab);
+                        game.comes(Beats::Ember(tape));
+                        after = None;
+                    }
                     "buy" if free && on == "asgard" => {
                         let which = 3 + rest.parse().unwrap_or(0usize).min(1);
                         let mut tape = Vec::new();
@@ -1011,7 +1063,17 @@ fn main() {
                                 garden::Beat::Most => what == "most",
                                 _ => false,
                             }));
-                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, "dawn" => paid > price && dawns(), "wall" => cleans(), "flower" | "suns" | "most" => grows(what), _ => true } {
+                            let feeds = |what: &str| {
+                                let Beats::Ember(b) = &beats else { return false };
+                                let nines = b.iter().filter(|b| matches!(b, ember::Beat::Fills { .. })).count();
+                                match what {
+                                    "nine" => nines == 1,
+                                    "two" => nines >= 2,
+                                    "none" => !b.iter().any(|b| matches!(b, ember::Beat::Hops { .. })),
+                                    _ => b.iter().any(|b| matches!(b, ember::Beat::Most)),
+                                }
+                            };
+                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, "dawn" => paid > price && dawns(), "wall" => cleans(), "flower" | "suns" | "most" if on == "garden" => grows(what), "nine" | "two" | "none" | "most" if on == "ember" => feeds(what), _ => true } {
                                 break;
                             }
                         }

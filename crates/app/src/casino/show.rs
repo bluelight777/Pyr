@@ -680,7 +680,8 @@ impl PyrApp {
             p.rect_filled(tag, CornerRadius::same((8.0 * k) as u8), Color32::from_black_alpha(190));
             words(&p, tag.center(), much, 12.0 * k, tag.width() - 6.0 * k, col::GOLD2);
         } else {
-            let (from, to) = (r.left() + r.height() * 1.02, r.right() - 12.0 * k);
+            // (From where the picture ends, as big as it gets: "AFTER THE RAIN" touched the watering can's spout.)
+            let (from, to) = (r.left() + r.height() * 1.13, r.right() - 12.0 * k);
             let mid = (from + to) / 2.0;
             words(&p, pos2(mid, r.center().y - 10.0 * k), &name.to_uppercase(), 14.5 * k, to - from, ink);
             words(&p, pos2(mid, r.center().y + 11.0 * k), much, 15.0 * k, to - from, col::GOLD2);

@@ -507,6 +507,34 @@ fn garden_own() -> Own {
     }
 }
 
+fn ember_own() -> Own {
+    use pyr_poker::casino::show::ember as l;
+    const NAMES: [&str; l::KINDS] = ["The bellows", "The abacus", "The ledger", "The kettle", "The teacup", "The sock", "The marshmallows"];
+    let r = &l::RULES;
+    let [hatchling, toddler, schoolboy] = &r.ways;
+    Own {
+        tags: ["He counts to nine", "Embers are wild"],
+        how: vec![
+            "Six reels, five places on each. Three of a kind or more side by side pay, wherever in their row they begin. An ember goes for anything.".into(),
+            "The poker chips have numbers on them, one to nine, and he's learning to count. When the next number he needs turns up, he counts it and spits that many embers: one for a one, five for a five, nine for a nine. The embers stay, everything else falls again for free, and so it goes on for as long as he finds the next number.".into(),
+            "How far he's counted stays on the mantelpiece, from one spin to the next and from one day to the next. (Each bet has a count of its own, and so does each way to spin.) After nine he starts again at one.".into(),
+            format!("A fireplace with nothing in it but embers pays {}.", super::times(r.full as u64)),
+            "Three dinner bells are feeding time: he climbs in himself. He goes for anything, and he grows with every number he finds, till he's five places wide and five high. Wherever he's been stays hot for the rest of that spin, and every number is one more spin. At nine he fills the whole fireplace, and from the next spin on everything pays double. Another nine doubles it again.".into(),
+            format!("How far he's counted when he climbs in is up to you: not at all, with {} spins; to {}, with {}; or to {}, with {}. Each way is worth the same.", hatchling.spins[0], toddler.counted, toddler.spins[0], schoolboy.counted, schoolboy.spins[0]),
+        ],
+        pays_head: "For so many of them side by side: times the bet",
+        pays: (0..l::KINDS).map(|i| (NAMES[i], (3..=l::REELS).map(|n| l::worth(r, i as u8, n) as u32).collect())).collect(),
+        counts: &["6 reels", "5", "4", "3"],
+        specials: vec![
+            (l::EMBER as usize, "The ember", "Goes for anything.".into()),
+            (10, "The chips", "One to nine. The next one he needs is that many embers.".into()),
+            (l::BELL as usize, "The dinner bell", "Three of them are feeding time, and each one beyond that is a spin more. When the table's laid, one's there before every spin.".into()),
+            (15, "Nine!", format!("Nine embers right away, and they burn for {} spins. Your own count stays where it is.", r.burns[0])),
+            (13, "Midnight snack", "Feeding time in the middle of the night, when he eats any chip, whatever's on it. It can only be bought.".into()),
+        ],
+    }
+}
+
 /// One of the slots made anew (0.18).
 fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
     let key = pyr_poker::casino::reels_key(machine);
@@ -525,6 +553,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "sticky" => sticky_own(),
         "asgard" => asgard_own(),
         "garden" => garden_own(),
+        "ember" => ember_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };
@@ -547,6 +576,21 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         challenges: vec!["casino_first", "big_win", "whale"],
         accent: col::GOLD,
     }
+}
+
+/// What a card of the paytable has beside its numbers: the picture, and the room round both.
+const BESIDE: f32 = 86.0;
+
+/// How wide each column of the paytable has to be for what's in it (how many, and what so many of any of them pay), the most first. (With five of them "26 or more" stood on "15", and "52.80×" on "2.46×".)
+fn widths(ctx: &egui::Context, ab: &About) -> Vec<f32> {
+    let wide = |t: &str, f: egui::FontId| ctx.fonts_mut(|x| x.layout_no_wrap(t.to_owned(), f, Color32::WHITE)).size().x;
+    let many = ab.counts.len();
+    (0..many).map(|k| ab.pays.iter().map(|pr| wide(&pr.pays[many - 1 - k], theme::bold_font(13.5))).fold(wide(ab.counts[k], theme::font(11.0)), f32::max) + 9.0).collect()
+}
+
+/// How many cards of the paytable go side by side on `w`, where their numbers need so much.
+fn cards(w: f32, gap: f32, numbers: f32) -> usize {
+    (2..=3).rev().find(|n| (w - gap * (*n - 1) as f32) / *n as f32 >= BESIDE + numbers).unwrap_or(1)
 }
 
 /// The sheet of a row whose picture is the machine's own, on its stage.
@@ -1041,8 +1085,8 @@ impl PyrApp {
         ui.add_space(6.0);
         let gap = 10.0;
         let many = ab.counts.len().max(1);
-        let need = 86.0 + 40.0 * many as f32;
-        let cols = if (w - 2.0 * gap) / 3.0 >= need { 3 } else if (w - gap) / 2.0 >= need { 2 } else { 1 };
+        let wide = widths(&ctx, ab);
+        let cols = cards(w, gap, wide.iter().sum());
         let cw = (w - gap * (cols - 1) as f32) / cols as f32;
         for chunk in ab.pays.chunks(cols) {
             let (r, _) = ui.allocate_exact_size(vec2(w, 84.0), Sense::hover());
@@ -1056,9 +1100,9 @@ impl PyrApp {
                 }
                 let tx = pic.right() + 10.0;
                 p.text(pos2(tx, c.top() + 18.0), Align2::LEFT_CENTER, &pr.name, theme::bold_font(13.5), col::TEXT);
-                let colw = ((c.right() - tx - 8.0) / many as f32).max(40.0);
+                let spare = ((cw - BESIDE - wide.iter().sum::<f32>()) / many as f32).max(0.0);
                 for (k, n) in ab.counts.iter().enumerate() {
-                    let cx = tx + k as f32 * colw;
+                    let cx = tx + wide[..k].iter().sum::<f32>() + k as f32 * spare;
                     p.text(pos2(cx, c.top() + 42.0), Align2::LEFT_CENTER, *n, theme::font(11.0), col::MUTED);
                     p.text(pos2(cx, c.top() + 58.0), Align2::LEFT_CENTER, &pr.pays[many - 1 - k], theme::bold_font(13.5), if k == 0 { col::GOLD2 } else { col::TEXT });
                 }
@@ -1331,6 +1375,25 @@ fn features_line(kind: super::stake::SlotKind) -> String {
 #[cfg(test)]
 mod tests {
     use pyr_poker::casino::show;
+
+    /// What so many of anything pay stands beside the next, never on it: on every machine's page, however wide that is.
+    #[test]
+    fn what_it_pays_can_be_read() {
+        let ctx = eframe::egui::Context::default();
+        crate::theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        for (i, m) in show::MACHINES.iter().enumerate() {
+            let ab = super::anew(show::FIRST + i as u8, m);
+            assert!(ab.pays.iter().all(|p| p.pays.len() == ab.counts.len()), "{}", m.name);
+            let wide = super::widths(&ctx, &ab);
+            let all: f32 = wide.iter().sum();
+            for w in [360.0f32, 480.0, 588.0, 700.0, 860.0, 1_100.0] {
+                let n = super::cards(w, 10.0, all);
+                let card = (w - 10.0 * (n - 1) as f32) / n as f32;
+                assert!(card >= super::BESIDE + all, "{}: {n} cards of {card} on {w}, and its numbers are {all} wide: {wide:?}", m.name);
+            }
+        }
+    }
 
     /// Its name, its tile, what's said of it and of its ways to spin, its page, and what's written on its reels. (Blue, Dec 27, 2026: "rename the Zeus slot, and don't say Don't anywhere on the slot"; then "Zeus on Tilt is perfect".)
     #[test]
