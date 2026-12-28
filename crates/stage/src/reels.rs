@@ -193,6 +193,12 @@ impl Reels {
         if r.stands && u < 0.6 { 0.24 * (-12.0 * u).exp() * (22.0 * u).sin() } else { 0.0 }
     }
 
+    /// How far what a reel comes to is from its place just now, in rows (less than none: over it); nothing as long as it isn't known what that is. For what's too big to be a symbol, and comes down with one.
+    pub fn off(&self, c: usize, clock: f64) -> Option<f32> {
+        let r = &self.runs[c];
+        if r.stands { Some(self.springs(c, clock)) } else { r.far.map(|far| (travel(clock - r.since).min(far as f64) - far as f64) as f32) }
+    }
+
     /// The `p`-th of what runs by on a reel, where it's neither what lay there nor what's to.
     fn runs_by(&self, r: &Run, p: i64) -> (u8, u32) {
         (self.strip)((hash(r.seed * 4_096 + p as u64, r.key + 11) * 1e6) as u64)

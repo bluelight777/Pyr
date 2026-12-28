@@ -62,6 +62,8 @@ const PICS: &[(&str, &[u8])] = pics![
     "poster-sticky",
     "tile-asgard",
     "poster-asgard",
+    "tile-garden",
+    "poster-garden",
     "tile-blackjack",
     "tile-dragon",
     "tile-roulette",

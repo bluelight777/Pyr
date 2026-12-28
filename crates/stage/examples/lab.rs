@@ -17,9 +17,10 @@
 //!        on High Note  chain:<n> | glass:<n> (so many break) | mood | tease (two roses) | gala | encore (kept:9) | house | highc
 //!        on To the Moon  lines:<n> | fuel:<n> | lifts:<n> | red (kept:19) | both (kept:19) | tease (two moons) | moons:<n> | moonlift (a flight, and three moons)
 //!        on Fortune of Asgard  ways:<n> (a win, and so many ways through the reels) | strikes:<n> | steps:<n> | rides:<n> (reels) | stone | spare (stones:5,…) | tease (two horns) | horns | bridge (stones:5,5,4 god:2)
+//!        on Rock Garden  has:<n> (of a kind) | kinds:<n> (together) | stone:<1-3> (grey, mossy, golden; it's over once it's home) | joins (another comes on the way) | waters | flower (nothing but flowers) | spring (kept:11) | party:<n>
 //!   buy[:<which>]    the bonus, paid for
 //!   way:<0-2>[:less | :more | :dawn]   how it goes on, once it's asked (and that it comes to less than was paid, or more; on Last Light, that day breaks on its last spin;
-//!        on Sticky Fingers  wall (he cleans one out);  on To the Moon  there | lost  for a flight, and  line | full | gold | times5 | nothing  for what floats)
+//!        on Sticky Fingers  wall (he cleans one out);  on To the Moon  there | lost  for a flight, and  line | full | gold | times5 | nothing  for what floats;  on Rock Garden  flower | suns | most)
 //!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
 //!        on Fortune of Asgard's bridge  way:0 takes it, way:<1-3>:holds | breaks  is a shield)
 //!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>   press (the mouse, there)
@@ -35,7 +36,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::{Beats, FIRST, MACHINES, asgard, candy, double, fish, frost, grind, high, light, lives, mole, moon, ronin, sticky, zeus, Stand};
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, asgard, candy, double, fish, frost, garden, grind, high, light, lives, mole, moon, ronin, sticky, zeus, Stand};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -232,6 +233,7 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool, god: u8) ->
             "grind" => of_grind(kind, n, kept, glass, &mut d),
             "sticky" => of_sticky(kind, n, kept, glass, &mut d),
             "asgard" => of_asgard(kind, n, kept, god, &mut d),
+            "garden" => of_garden(kind, n, kept, glass, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
         if let Some(r) = r {
@@ -607,6 +609,45 @@ fn of_asgard(kind: &str, n: u32, kept: u64, god: u8, d: &mut Quick) -> Option<Ro
 }
 
 /// What's meant by a word for how a flight goes on, or for what floats.
+fn of_garden(kind: &str, n: u32, kept: u64, rain: bool, d: &mut Quick) -> Option<Round> {
+    use garden::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let s = garden::starts(&garden::RULES, usize::from(rain), kept, d, &mut tape);
+    let (mut first, mut came, mut waters, mut won, mut has, mut kinds, mut flower) = (None, 0u32, false, 0u32, 0u32, 0u32, false);
+    for b in &tape {
+        match b {
+            Beat::Reels { stones, .. } => {
+                let there = stones.iter().filter(|x| **x != 0).count() as u32;
+                first = first.or(Some(stones.iter().copied().max().unwrap_or(0)));
+                came = came.max(there);
+            }
+            Beat::Waters { .. } => waters = true,
+            Beat::Wins { wins, .. } => {
+                won += 1;
+                kinds = kinds.max(wins.len() as u32);
+                has = has.max(wins.iter().map(|w| w.n).max().unwrap_or(0));
+                flower |= wins.iter().any(|w| w.kind == garden::DAISY);
+            }
+            _ => {}
+        }
+    }
+    let (stone, plain) = (first.unwrap_or(0) as u32, s.asks == 0);
+    let ok = match kind {
+        "none" => s.paid == 0 && stone == 0,
+        "win" => won == 1 && kinds == 1 && stone == 0 && !waters,
+        "has" => has >= n && stone == 0 && plain,
+        "kinds" => kinds >= n && stone == 0 && plain,
+        "stone" => stone == n.max(1) && came == 1 && won >= 2 && plain,
+        "joins" => came >= 2 && plain,
+        "waters" => waters && plain,
+        "flower" => flower && plain,
+        "spring" => s.asks > 0,
+        "party" => pyr_stage::kit::party_level(s.paid) as u32 == n && plain,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Garden(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
+}
+
 fn moon_goes(what: &str, tape: &[moon::Beat]) -> bool {
     use moon::Beat;
     let has = |f: fn(&Beat) -> bool| tape.iter().any(f);
@@ -661,6 +702,11 @@ fn goes_on(on: &str, way: usize, with: u32, kept: u64, paid: u64, d: &mut Quick)
         let mut tape = Vec::new();
         let s = high::goes_on(&high::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
         return (Beats::High(tape), s.paid);
+    }
+    if on == "garden" {
+        let mut tape = Vec::new();
+        let s = garden::goes_on(&garden::RULES, Stand { paid, with, kept, asks: 3, ..Default::default() }, way as u8, d, &mut tape);
+        return (Beats::Garden(tape), s.paid);
     }
     if on == "sticky" {
         let mut tape = Vec::new();
@@ -877,6 +923,18 @@ fn main() {
                         game.comes(Beats::Sticky(tape));
                         after = None;
                     }
+                    "buy" if free && on == "garden" => {
+                        // (A stone that's woken is all of it; spring asks.)
+                        let which = 2 + rest.parse().unwrap_or(0usize).min(2);
+                        let mut tape = Vec::new();
+                        let s = garden::starts(&garden::RULES, which, kept, &mut Quick(seed), &mut tape);
+                        (seed, price, with) = (seed + 1_000_003, garden::PLAYS[which].price, s.with);
+                        numbers = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                        game.sets(bet, kept, u8::from(glass), quick);
+                        game.buys(price, &mut lab);
+                        game.comes(Beats::Garden(tape));
+                        after = None;
+                    }
                     "buy" if free && on == "asgard" => {
                         let which = 3 + rest.parse().unwrap_or(0usize).min(1);
                         let mut tape = Vec::new();
@@ -947,7 +1005,13 @@ fn main() {
                             (beats, paid) = goes_on(&on, way, with, kept, game.paid(), &mut d);
                             let dawns = || matches!(&beats, Beats::Light(b) if b.iter().any(|b| matches!(b, light::Beat::Dawn { .. })));
                             let cleans = || matches!(&beats, Beats::Sticky(b) if b.iter().any(|b| matches!(b, sticky::Beat::Cleaned { .. })));
-                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, "dawn" => paid > price && dawns(), "wall" => cleans(), _ => true } {
+                            let grows = |what: &str| matches!(&beats, Beats::Garden(b) if b.iter().any(|b| match b {
+                                garden::Beat::Wins { wins, .. } => what == "flower" && wins.iter().any(|w| w.kind == garden::DAISY),
+                                garden::Beat::Suns { .. } => what == "suns",
+                                garden::Beat::Most => what == "most",
+                                _ => false,
+                            }));
+                            if match what { "less" => paid > 1_500 && paid < price, "more" => paid > price + 1_500, "dawn" => paid > price && dawns(), "wall" => cleans(), "flower" | "suns" | "most" => grows(what), _ => true } {
                                 break;
                             }
                         }

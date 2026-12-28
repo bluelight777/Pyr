@@ -28,6 +28,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "stones" => include_bytes!("../assets/garden/stones.webp"),
         "wall" => include_bytes!("../assets/garden/wall.webp"),
         "plank" => include_bytes!("../assets/garden/plank.webp"),
+        "sign" => include_bytes!("../assets/garden/sign.webp"),
         "grass" => include_bytes!("../assets/garden/grass.webp"),
         "bed" => include_bytes!("../assets/garden/bed.webp"),
         "numbers" => include_bytes!("../assets/garden/numbers.webp"),
@@ -62,6 +63,8 @@ const DUST: Color32 = Color32::from_rgb(196, 180, 158);
 const WATER: Color32 = Color32::from_rgb(150, 218, 255);
 const BRASS: Color32 = Color32::from_rgb(214, 170, 92);
 const BARK: Color32 = Color32::from_rgb(70, 44, 24);
+/// A stone that isn't there yet.
+const LOOMS: Color32 = Color32::from_rgb(96, 128, 132);
 /// The light each kind of stone stands in: a grey one, a mossy one, a golden one.
 const AURAS: [Color32; 3] = [Color32::from_rgb(214, 226, 240), LEAF, Color32::from_rgb(255, 194, 78)];
 
@@ -98,14 +101,14 @@ const WATERS: usize = 2;
 const SIGNS: [&str; 5] = ["A STONE WAKES!", "SPRING!", "HOME AT LAST!", "DAISIES DOUBLE!", "ONE MORE SPIN!"];
 
 /// Where things are in the frame's picture.
-const PLACE: Place = Place {
+pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 2304.0, y: 1542.0 },
     window: Rect { min: Pos2 { x: 690.0, y: 386.0 }, max: Pos2 { x: 2014.0, y: 1296.0 } },
     cols: REELS,
     rows: ROWS,
     sum: Pos2 { x: 1154.5, y: 1446.0 },
     // (The plank that says how many are missing.)
-    meter: Rect { min: Pos2 { x: 304.0, y: 1124.5 }, max: Pos2 { x: 574.0, y: 1275.5 } },
+    meter: Rect { min: Pos2 { x: 294.0, y: 1124.0 }, max: Pos2 { x: 584.0, y: 1280.3 } },
     him: Vec2 { x: 860.0, y: 1000.0 },
     top: 149.0,
     ends: 0.884,
@@ -117,6 +120,8 @@ const PLACE: Place = Place {
 const OLD: Rect = Rect { min: Pos2 { x: 289.0, y: 386.0 }, max: Pos2 { x: 589.0, y: 1296.0 } };
 const LIES: ([f32; 2], f32, f32) = ([364.0, 513.0], 1063.0, 104.0);
 const BLOCK: Vec2 = Vec2 { x: 150.0, y: 112.5 };
+/// The ledge under the reels, with its brass rim.
+const LEDGE: Rect = Rect { min: Pos2 { x: 777.0, y: 1396.0 }, max: Pos2 { x: 1532.0, y: 1495.0 } };
 const HOMES: usize = WALL as usize;
 /// The round stone over the reels that counts: its middle, and how far it goes from there.
 const DIAL: (Pos2, f32) = (Pos2 { x: 1151.0, y: 162.0 }, 144.0);
@@ -124,6 +129,8 @@ const DIAL: (Pos2, f32) = (Pos2 { x: 1151.0, y: 162.0 }, 144.0);
 const TALL: f32 = 0.885;
 const FOOT: f32 = 0.035;
 const SHAPE: f32 = 384.0 / 1024.0;
+/// Something to look at before the first spin, and when spring's over.
+const SHOW: [u8; CELLS] = [3, 2, 5, 7, 0, 6, 1, 4, 7, 6, 3, 2, 5, 7, 1];
 /// How big what grows is, in parts of its place.
 const OWN: f32 = 0.89;
 /// Where his foot comes down, and where the water comes out of his can, in parts of his picture.
@@ -215,6 +222,8 @@ pub struct Garden {
     /// The daisies that stay ([`NONE`] where there's none), and when each came up, or doubled; and those of the round before, on their way out.
     stay: Grid,
     grew: [f64; CELLS],
+    /// When what lies there came up by itself, and not with its reel.
+    comes_up: [f64; CELLS],
     went: Option<(Grid, f64)>,
     rocks: Vec<Rock>,
     born: u64,
@@ -226,9 +235,10 @@ pub struct Garden {
     kept: (u64, u8),
     /// The reel a stone's coming on.
     waits: Option<usize>,
-    /// How often they've stepped in this round, how many daisies have come up in this step, and when his foot last came down.
+    /// How often they've stepped in this round, how many daisies have come up in this step, whether one's doubled yet, and when his foot last came down.
     walked: usize,
     blooms: usize,
+    doubled: bool,
     stamped: f64,
     /// He's on it already: his foot comes down for the step that's next.
     winds: bool,
@@ -243,6 +253,8 @@ pub struct Garden {
     /// How far it is from winter to spring.
     deep: f32,
     leaves: Vec<Leaf>,
+    /// Where the sum stands on the page.
+    ledge: Rect,
     sums: Vec<String>,
     tags: Vec<Tag>,
     due: VecDeque<(f64, Due)>,
@@ -326,6 +338,32 @@ fn dust(k: &mut Kit, now: f64, at: Pos2, wide: f32, many: usize, a: f32) {
         let vel = vec2(to * wide * (0.6 + 1.1 * x), -wide * 0.30 * s);
         k.fx.add(Bit { at: at + vec2(to * wide * 0.34 * x, 0.0), vel, drag: 2.8, size: (wide * 0.26 * s, wide * 0.72 * s), turn: t, spin: 0.7 * to, born: now, life: 0.75 * l, cell, c: DUST, a, light: false, layer: Layer::Over, ..Default::default() });
     }
+}
+
+/// How far the green has come, from his can: in parts of the reels' width, so long after it set out.
+fn green(u: f32) -> f32 {
+    (REELS as f32 + 0.9 - 5.9 * over(u, 0.0, 0.85)) / REELS as f32
+}
+
+/// Rain on the beds: about where, how wide (both in parts of the reels' width), and how many drops there are of it at once.
+fn shower(k: &Kit, p: &Painter, lay: &Lay, now: f64, (mid, wide): (f32, f32), many: u64, a: f32) {
+    let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
+    let own = p.with_clip_rect(lay.reels.intersect(p.clip_rect()));
+    let mut m = Mesh::with_texture(fx.id());
+    for i in 0..many {
+        let n = now * (1.9 + 0.9 * hash(i, 61) as f64) + hash(i, 62) as f64;
+        let (n, v) = (n.floor() as u64, n.fract() as f32);
+        // (Thickest in the middle.)
+        let x = mid + (hash(n, 63 + i) + hash(n, 163 + i) - 1.0) * wide * 0.62 - 0.06 * v;
+        let at = pos2(lay.reels.left() + lay.reels.width() * x, lay.reels.top() + lay.reels.height() * (v * 1.18 - 0.1));
+        quad(&mut m, uv(bit::STREAK), at, vec2(lay.cell.y * 0.44, lay.cell.y * 0.046), 1.72, light(WATER, 0.80 * a));
+        // Where it comes down, it's wet.
+        if v > 0.80 {
+            let u = (v - 0.80) / 0.20;
+            quad(&mut m, uv(bit::HOOP), pos2(at.x, lay.reels.bottom() - lay.cell.y * (0.05 + 0.16 * hash(n, 64 + i))), lay.cell.x * vec2(0.34, 0.11) * (0.3 + u), 0.0, light(WATER, 0.75 * a * (1.0 - u)));
+        }
+    }
+    own.add(Shape::mesh(m));
 }
 
 /// A piece of oak, as it's cut from the plank: its grain, and a brass rim if it has one.
@@ -435,13 +473,22 @@ impl Garden {
             Due::Blooms(i, what) => {
                 let doubled = what == DOUBLE && self.stay[i] == DAISY;
                 (self.stay[i], self.grew[i]) = (what, if doubled { clock - 0.10 } else { clock });
+                if self.reels.stands(i / ROWS) {
+                    self.reels.cells[i].sym = what;
+                }
                 let at = lay.at(i);
                 k.fx.add(Bit { at, size: (side * 0.7, side * 1.9), born: now, life: 0.42, cell: bit::SOFT, c: if what == DOUBLE { SUNNY } else { LEAF }, a: 0.8, layer: Layer::Board, ..Default::default() });
                 k.fx.sparks(now, at, 9, side * 3.6, side * 0.11, if what == DOUBLE { GOLD } else { LEAF }, 0.55, Layer::Over);
                 self.petals(k, now, at, side, if what == DOUBLE { 7 } else { 4 });
                 let pan = (i / ROWS) as f32 / 4.0 * 0.8 - 0.4;
-                house.sound(Sound { name: if doubled { "double" } else { "bloom" }, loud: 0.85, pan, cents: climb(self.blooms) });
+                let cents = climb(self.blooms);
+                house.sound(if doubled { Sound { name: "double", loud: 0.85, pan, cents } } else { Sound { name: "bloom", loud: 0.85, pan, cents } });
                 self.blooms += 1;
+                // (The first time, that's said.)
+                if doubled && !std::mem::replace(&mut self.doubled, true) {
+                    k.hush();
+                    k.say(SIGNS[3], lay.reels.center_top() + vec2(0.0, lay.cell.y * 0.52), 0.85, GOLD);
+                }
             }
             Due::Lies(n) => {
                 let i = n.clamp(1, HOMES) - 1;
@@ -481,7 +528,8 @@ impl Garden {
                 house.sound(Sound { name: "wakes", loud: 1.0, pan: c as f32 / 4.0 * 0.8 - 0.4, cents: -100 * (own % 3) as i32 });
                 if called {
                     k.hush();
-                    k.say(SIGNS[0], lay.reels.center_top() + vec2(0.0, lay.cell.y * 0.52), 0.95, GOLD);
+                    // (Under its face: that's what's to be seen.)
+                    k.say(SIGNS[0], lay.reels.center_bottom() - vec2(0.0, lay.cell.y * 0.52), 0.95, GOLD);
                 }
             }
             Due::Plays(name, loud, pan, cents) => house.sound(Sound { name, loud, pan, cents }),
@@ -515,7 +563,7 @@ impl Garden {
     /// His foot's come down: every stone takes a step, daisies come up where they stood, and whoever's home is home. How long all that takes.
     #[allow(clippy::too_many_arguments)]
     fn treads(&mut self, k: &mut Kit, right: bool, at: Places, stay: &Grid, home: u8, wall: u64, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
-        let (clock, side) = (k.clock, lay.side());
+        let clock = k.clock;
         (self.stamped, self.blooms) = (clock, 0);
         self.walked += 1;
         house.sound(Sound { name: "stamp", loud: 1.0, pan: 0.45, cents: 0 });
@@ -559,7 +607,6 @@ impl Garden {
         for (q, i) in new.iter().enumerate() {
             self.later(clock + 0.20 + q as f64 * 0.09, Due::Blooms(*i, stay[*i]));
         }
-        let _ = side;
         long.max(0.44 + new.len() as f32 * 0.09)
     }
 
@@ -650,7 +697,7 @@ impl Garden {
         // The green that runs along the ground from where he's watered.
         let u = (k.clock - self.ripple) as f32;
         if (0.0..1.1).contains(&u) {
-            let x = lay.reels.right() + lay.cell.x * (0.9 - 5.9 * over(u, 0.0, 0.85));
+            let x = lay.reels.left() + lay.reels.width() * green(u);
             let own = p.with_clip_rect(lay.reels.intersect(p.clip_rect()));
             let a = 1.0 - over(u, 0.7, 1.1);
             pic(&own, fx.id(), uv(bit::SOFT), pos2(x, lay.reels.center().y), vec2(lay.cell.x * 2.2, lay.reels.height() * 1.5), 0.0, light(LEAF, 0.55 * a));
@@ -669,7 +716,11 @@ impl Garden {
             }
             // (A daisy doesn't come down with a reel: it stands there already, on its grass, and what runs by behind it is something else.)
             let sym = if s.i.is_none() && (s.sym == DAISY || s.sym == DOUBLE) { ((s.col * 3 + 4) % KINDS) as u8 } else { s.sym };
-            let (mut big, mut turn, mut bright, mut dim) = (side * OWN, 0.0f32, 0.0f32, 1.0f32);
+            let up = s.i.map_or(1.0, |i| back(over((clock - self.comes_up[i]) as f32, 0.0, 0.36)));
+            if up <= 0.0 {
+                return;
+            }
+            let (mut big, mut turn, mut bright, mut dim) = (side * OWN * up, 0.0f32, 0.0f32, 1.0f32);
             let glow = GLOWS[(sym as usize).min(9)];
             if let Some(c) = &s.cell {
                 if let Some(since) = c.lit {
@@ -824,6 +875,11 @@ impl Garden {
         let p = &p.with_clip_rect(part(lay, OLD).expand(3.0 * lay.k).intersect(p.clip_rect()));
         // (All of them stir as spring comes.)
         let stirs = if self.asked.is_some() { 0.035 * (t * 21.0).sin() } else { 0.0 };
+        // (Where the others will lie: they can be made out in the dark.)
+        for i in self.wall.min(HOMES)..HOMES {
+            let r = block(lay, i);
+            pic(p, wall.id(), block_uv(i), r.center(), r.size() * 0.94, 0.0, ink(LOOMS, 0.34 + 0.05 * (t * 0.9 + i as f32 * 1.3).sin()));
+        }
         for i in 0..self.wall.min(HOMES) {
             let r = block(lay, i);
             let u = (clock - self.set[i]) as f32;
@@ -863,23 +919,34 @@ impl Garden {
 
     /// How many are missing, burnt into the plank under them.
     fn plank(&self, k: &Kit, p: &Painter, lay: &Lay) {
-        let (Some(fx), Some(plank), Some(burnt)) = (k.art.here("fx", How::AsItIs), k.art.here("plank", How::AsItIs), k.art.here("letters", How::AsItIs)) else { return };
+        let (Some(fx), Some(sign), Some(burnt)) = (k.art.here("fx", How::AsItIs), k.art.here("sign", How::AsItIs), k.art.here("letters", How::AsItIs)) else { return };
         let r = lay.meter;
         let jump = 1.0 - out(over((k.clock - self.set.iter().copied().fold(-10.0, f64::max)) as f32, 0.0, 0.4));
         pic(p, fx.id(), uv(bit::SOFT), r.center() + vec2(0.0, r.height() * 0.09), r.size() * vec2(1.12, 1.25), 0.0, ink(Color32::BLACK, 0.55));
-        pic(p, plank.id(), WHOLE, r.center(), r.size() * (1.0 + 0.05 * jump), 0.02 * jump, Color32::WHITE);
-        for (words, (y, high, room)) in self.plank_says().iter().zip(PLANK) {
-            let high = self.burnt.fits(words, high * lay.k, room * r.width());
-            self.burnt.draw(p, &burnt, words, r.center() + vec2(0.0, y * r.height()), high * (1.0 + 0.16 * jump), 0.0, Color32::WHITE);
+        pic(p, sign.id(), WHOLE, r.center(), r.size() * (1.0 + 0.05 * jump), 0.02 * jump, Color32::WHITE);
+        let (says, stone) = self.plank_says();
+        for (i, (words, (y, high, room))) in says.iter().zip(PLANK).enumerate() {
+            let at = r.center() + vec2(0.0, y * r.height());
+            let own = if stone && i == 1 { MISSING * lay.k } else { Vec2::ZERO };
+            let gap = own.x * 0.10;
+            let high = self.burnt.fits(words, high * lay.k, room * r.width() - own.x - gap) * (1.0 + 0.16 * jump);
+            self.burnt.draw(p, &burnt, words, at - vec2((own.x + gap) / 2.0, 0.0), high, 0.0, Color32::WHITE);
+            // (What it counts stands behind the number: one of them, asleep.)
+            if own.x > 0.0 && let Some(wall) = k.art.here("wall", How::AsItIs) {
+                let at = at + vec2((self.burnt.wide(words, high) + gap) / 2.0, 0.0);
+                pic(p, fx.id(), uv(bit::SOFT), at + vec2(0.0, own.y * 0.30), own * vec2(1.05, 0.62), 0.0, ink(BARK, 0.75));
+                pic(p, wall.id(), block_uv(5), at, own * (1.0 + 0.10 * jump), 0.0, Color32::WHITE);
+            }
         }
     }
 
-    fn plank_says(&self) -> [String; 2] {
+    /// What's burnt into the plank, and whether a stone stands behind it: how many are missing till it's spring.
+    fn plank_says(&self) -> ([String; 2], bool) {
         let left = HOMES - self.wall.min(HOMES);
         match self.spring {
-            Some(s) if s.rich => ["FULL".into(), "BLOOM!".into()],
-            _ if self.spring.is_some() || left == 0 => ["IT'S".into(), "SPRING!".into()],
-            _ => ["SPRING IN".into(), if left == 1 { "1 STONE".into() } else { format!("{left} STONES") }],
+            Some(s) if s.rich => (["FULL".into(), "BLOOM!".into()], false),
+            _ if self.spring.is_some() || left == 0 => (["IT'S".into(), "SPRING!".into()], false),
+            _ => (["SPRING".into(), format!("IN {left}")], true),
         }
     }
 
@@ -1025,9 +1092,11 @@ impl Garden {
 }
 
 /// What's burnt into the plank, one line under the other: how far from its middle (in heights of it), how high, and how much of its width there is for it.
-const PLANK: [(f32, f32, f32); 2] = [(-0.205, 40.0, 0.60), (0.155, 58.0, 0.70)];
+const PLANK: [(f32, f32, f32); 2] = [(-0.212, 50.0, 0.80), (0.222, 50.0, 0.80)];
+/// And how big the stone is that stands behind the number.
+const MISSING: Vec2 = Vec2 { x: 84.0, y: 63.0 };
 /// And what's cut into the round stone: from its middle (in halves of it), how high, and how much of it there is across there.
-const CUT: [(f32, f32, f32); 2] = [(-0.15, 158.0, 0.66), (0.50, 44.0, 0.52)];
+const CUT: [(f32, f32, f32); 2] = [(-0.17, 126.0, 0.66), (0.52, 46.0, 0.56)];
 
 /// The places a win's on.
 fn places<'a>(reels: &'a Reels, w: &'a Win) -> impl Iterator<Item = usize> + 'a {
@@ -1056,16 +1125,15 @@ impl Scene for Garden {
         film: "him",
         pieces: include_str!("../assets/garden/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
-        acts: &[Act(&[("cheers1", 37), ("cheers2", 37)]), Act(&[("stamps1", 84), ("stamps2", 84)]), Act(&[("waters1", 42), ("waters2", 42)])],
+        acts: &[Act(&[("cheers1", 44), ("cheers2", 37)]), Act(&[("stamps1", 84), ("stamps2", 84)]), Act(&[("waters1", 42), ("waters2", 42)])],
     };
 
     fn new() -> Garden {
-        // (Something to look at before the first spin.)
-        let show = [3u8, 2, 5, 7, 0, 6, 1, 4, 7, 6, 3, 2, 5, 7, 1];
         Garden {
-            reels: Reels::new(REELS, ROWS, strip, |i| (show[i], 0)),
+            reels: Reels::new(REELS, ROWS, strip, |i| (SHOW[i], 0)),
             stay: [NONE; CELLS],
             grew: [-10.0; CELLS],
+            comes_up: [-10.0; CELLS],
             went: None,
             rocks: Vec::new(),
             born: 0,
@@ -1077,6 +1145,7 @@ impl Scene for Garden {
             waits: None,
             walked: 0,
             blooms: 0,
+            doubled: false,
             stamped: -10.0,
             winds: false,
             rained: -10.0,
@@ -1086,6 +1155,7 @@ impl Scene for Garden {
             counted: -10.0,
             deep: 0.0,
             leaves: Vec::new(),
+            ledge: Rect::NOTHING,
             sums: Vec::new(),
             tags: Vec::new(),
             due: VecDeque::new(),
@@ -1115,6 +1185,7 @@ impl Scene for Garden {
             a.pic(ctx, "stones", How::AsItIs, ((lay.reels.height() * TALL * SHAPE * 3.0 * dots) as u32).clamp(240, 1152)),
             a.pic(ctx, "wall", How::AsItIs, ((BLOCK.x * lay.k * 4.0 * dots) as u32).clamp(160, 1440)),
             a.pic(ctx, "plank", How::AsItIs, ((lay.meter.width() * 1.6 * dots) as u32).clamp(200, 640)),
+            a.pic(ctx, "sign", How::AsItIs, ((lay.meter.width() * 1.1 * dots) as u32).clamp(160, 640)),
             a.pic(ctx, "grass", How::AsItIs, ((lay.cell.x * 1.10 * 2.0 * dots) as u32).clamp(128, 768)),
             a.pic(ctx, "bed", How::AsItIs, ((lay.reels.width() * dots) as u32).min(1600)),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
@@ -1143,8 +1214,9 @@ impl Scene for Garden {
             k.unsay(&s);
         }
         self.tags.clear();
-        (self.asked, self.waits, self.winds, self.walked, self.blooms) = (None, None, false, 0, 0);
+        (self.asked, self.waits, self.winds, self.walked, self.blooms, self.doubled) = (None, None, false, 0, 0, false);
         self.wilts(k.clock);
+        self.comes_up = [-10.0; CELLS];
         // (Whoever's still about is off, and out of the way.)
         for r in &mut self.rocks {
             if r.on != Spot::Away {
@@ -1229,6 +1301,10 @@ impl Scene for Garden {
             }
             Beat::Wins { wins, paid } => {
                 let won = paid.saturating_sub(k.paid + k.won);
+                // (What's been called out in spring makes room for the sums.)
+                if self.spring.is_some() {
+                    k.hush();
+                }
                 let mut reels = 0;
                 for w in wins {
                     reels = reels.max((w.to - w.from) as usize + 1);
@@ -1310,8 +1386,13 @@ impl Scene for Garden {
                 k.cards_down();
                 self.spring = Some(Spring { rich: *rich, left: *spins, last: false });
                 (self.counted, self.walked, self.blooms) = (since, 0, 0);
+                // (Every one's a double one, of what's bought dearest: that's said at once.)
+                self.doubled = *rich;
                 let natural = self.asked.take() == Some(false) && self.wall >= HOMES;
                 self.wilts(since);
+                for c in &mut self.reels.cells {
+                    c.lit = None;
+                }
                 k.actor.feels(1);
                 house.music(Some("spring"));
                 k.fx.flash(now, SUNNY, 0.40, 0.8);
@@ -1327,6 +1408,10 @@ impl Scene for Garden {
                     n += 1;
                 }
                 self.empties = natural;
+                if *rich {
+                    k.hush();
+                    k.say(SIGNS[3], lay.reels.center(), 1.0, GOLD);
+                }
                 0.45 + HOME + n as f32 * 0.22 + 0.45
             }
             Beat::Turn { left } => {
@@ -1360,7 +1445,12 @@ impl Scene for Garden {
                 k.hush();
                 k.say(SIGNS[4], lay.reels.center_top() + vec2(0.0, lay.cell.y * 0.52), 0.85, GOLD);
                 self.later(since + 0.56, Due::Left(*left));
-                0.70 + at.count_ones() as f32 * 0.14
+                let long = 0.70 + at.count_ones() as f32 * 0.14;
+                if walks_on(next) {
+                    self.winds = true;
+                    k.actor.does(STAMPS, real(long + 0.10));
+                }
+                long
             }
             Beat::Most => {
                 banked(k);
@@ -1403,7 +1493,6 @@ impl Scene for Garden {
                     // As the green gets there.
                     let mut last = 0.0f64;
                     for i in each(*at) {
-                        self.reels.cells[i].sym = grid[i];
                         let when = 0.22 + (REELS - 1 - i / ROWS) as f64 * 0.105 + 0.12;
                         last = last.max(when);
                         self.later(clock + when, Due::Blooms(i, grid[i]));
@@ -1434,10 +1523,17 @@ impl Scene for Garden {
         if k.still && self.due.is_empty() && self.spring.take().is_some() {
             house.music(Some("winter"));
             k.actor.feels(0);
-            for r in &mut self.rocks {
-                (r.hop, r.on, r.laughs) = (Some((r.on, clock, HOME)), Spot::Away, (clock, clock + 2.0));
+            // (One after another.)
+            for (j, r) in self.rocks.iter_mut().enumerate() {
+                (r.hop, r.on, r.laughs) = (Some((r.on, clock + 0.14 * j as f64, HOME)), Spot::Away, (clock, clock + 2.0));
             }
             self.wilts(clock);
+            // And in the beds it's as it was before: here a snail, there a clover.
+            for (i, sym) in SHOW.into_iter().enumerate() {
+                let c = &mut self.reels.cells[i];
+                (c.sym, c.lit, c.struck) = (sym, None, None);
+                self.comes_up[i] = clock + 0.34 + 0.055 * (i / ROWS) as f64 + 0.05 * ((i * 7) % 4) as f64;
+            }
         }
         let quiet = self.spring.is_none() && self.asked.is_none();
         if (k.kept, k.play) != self.kept && quiet && self.due.is_empty() && k.still {
@@ -1476,7 +1572,7 @@ impl Scene for Garden {
                 (self.rocks[j].comes, self.rocks[j].down) = (false, clock);
                 let (foot, tall) = stand(lay, Spot::Bed(c));
                 dust(k, now, foot, side * 1.25, 14, 0.60);
-                k.fx.add(Bit { at: foot - vec2(0.0, tall * 0.5), size: (side * 2.2, side * 3.2), born: now, life: 0.40, cell: bit::SOFT, c: EMBER, a: 0.7, layer: Layer::Board, ..Default::default() });
+                k.fx.add(Bit { at: foot - vec2(0.0, tall * 0.5), size: (side * 2.4, side * 3.6), born: now, life: 0.40, cell: bit::SOFT, c: EMBER, a: 0.8, layer: Layer::Under, ..Default::default() });
                 k.fx.shake(now, 11.0, 0.42);
                 house.sound(Sound { name: "stone", loud: 1.0, pan, cents: 0 });
                 self.waits = None;
@@ -1498,20 +1594,16 @@ impl Scene for Garden {
     }
 
     fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+        self.ledge = part(lay, LEDGE);
         self.backdrop(k, p, lay, hall, now);
         self.machine(k, p, lay, now, house);
-        // Rain, over the beds, for as long as it takes a daisy to come up.
-        let u = (k.clock - self.rained) as f32;
-        if let Some(fx) = k.art.here("fx", How::AsItIs).filter(|_| (0.0..1.0).contains(&u)) {
-            let own = p.with_clip_rect(lay.reels.intersect(p.clip_rect()));
-            let a = over(u, 0.0, 0.10) * (1.0 - over(u, 0.45, 1.0));
-            let mut m = Mesh::with_texture(fx.id());
-            for i in 0..46u64 {
-                let v = (now * (1.9 + 0.9 * hash(i, 61) as f64) + hash(i, 62) as f64).fract() as f32;
-                let at = pos2(lay.reels.left() + lay.reels.width() * (hash(i, 63) * 1.1 - 0.02 - 0.08 * v), lay.reels.top() + lay.reels.height() * (v * 1.2 - 0.1));
-                quad(&mut m, uv(bit::STREAK), at, vec2(lay.cell.y * 0.42, lay.cell.y * 0.030), 1.72, light(WATER, 0.75 * a));
-            }
-            own.add(Shape::mesh(m));
+        // Rain: over all the beds, for as long as it takes a daisy to come up; or a shower that goes over them from where he's tipped his can.
+        let (rains, pours) = ((k.clock - self.rained) as f32, (k.clock - self.ripple) as f32);
+        if (0.0..1.0).contains(&rains) {
+            shower(k, p, lay, now, (0.5, 1.1), 46, over(rains, 0.0, 0.10) * (1.0 - over(rains, 0.45, 1.0)));
+        }
+        if (0.0..1.1).contains(&pours) {
+            shower(k, p, lay, now, (green(pours), 1.9 / REELS as f32), 40, over(pours, 0.0, 0.08) * (1.0 - over(pours, 0.80, 1.1)));
         }
         // (What's called out over the reels is to be read: they step back for it.)
         if self.asked.is_some() {
@@ -1568,8 +1660,12 @@ impl Scene for Garden {
 
     fn plaque(&self, k: &Kit, p: &Painter, r: Rect) -> bool {
         let (Some(plank), Some(fx)) = (k.art.here("plank", How::AsItIs), k.art.here("fx", How::AsItIs)) else { return false };
-        // (Never so short that the ledge it stands on is more than it.)
-        let r = Rect::from_center_size(r.center(), vec2(r.width().max(r.height() * 3.3), r.height()));
+        // (Under the beds there's a ledge for it already, with a brass rim: it stands on that.)
+        if self.ledge.contains(r.center()) {
+            pic(p, fx.id(), uv(bit::SOFT), r.center(), vec2(r.width() * 1.25, r.height() * 1.15), 0.0, ink(BARK, 0.80));
+            pic(p, fx.id(), uv(bit::SOFT), r.center(), vec2(r.width() * 1.05, r.height() * 0.95), 0.0, light(EMBER, 0.30));
+            return true;
+        }
         pic(p, fx.id(), uv(bit::SOFT), r.center() + vec2(0.0, r.height() * 0.12), r.size() * vec2(1.22, 1.75), 0.0, ink(Color32::BLACK, 0.60));
         oak(p, &plank, r, r.height() * 0.070, 1.0);
         true
@@ -1719,11 +1815,12 @@ mod tests {
             g.spring = Some(Spring { rich, left: 3, last: false });
             planks.push(g.plank_says());
         }
-        for (words, (y, high, room)) in planks.iter().flat_map(|w| w.iter().zip(PLANK)) {
+        for (words, stone, (y, high, room)) in planks.iter().flat_map(|(w, stone)| w.iter().zip([false, *stone]).zip(PLANK).map(|((w, s), p)| (w, s, p))) {
             assert!(g.burnt.has(words), "not all of {words:?} can be burnt");
-            let high = g.burnt.fits(words, high, room * plank.width());
-            assert!(high >= 34.0, "{words:?} is too small on the plank: {high}");
-            assert!(y.abs() * plank.height() + high * 0.42 < plank.height() * 0.43, "{words:?} runs off the plank");
+            let own = if stone { MISSING } else { Vec2::ZERO };
+            let high = g.burnt.fits(words, high, room * plank.width() - own.x * 1.10);
+            assert!(high >= 42.0, "{words:?} is too small on the plank: {high}");
+            assert!(y.abs() * plank.height() + (high * 0.5).max(own.y * 0.5) < plank.height() * 0.45, "{words:?} runs off the plank");
         }
         // The round stone: every number of steps and spins there is.
         let mut says = vec![("LAST".to_string(), "SPIN")];
@@ -1754,6 +1851,16 @@ mod tests {
         }
         let signs: serde_json::Value = serde_json::from_str(Garden::LOOK.signs).unwrap();
         assert_eq!(signs["rows"].as_array().unwrap().len(), SIGNS.len(), "a sign for each thing that's called out");
+    }
+
+    /// What lies there before the first spin, and when spring's over, looks like nothing's been won: no kind of it is on three reels side by side.
+    #[test]
+    fn it_begins_with_nothing() {
+        for kind in 0..KINDS as u8 {
+            let on: Vec<bool> = (0..REELS).map(|c| (0..ROWS).any(|r| SHOW[c * ROWS + r] == kind)).collect();
+            assert!(!on.windows(3).any(|w| w.iter().all(|x| *x)), "{} on three reels side by side", NAMES[kind as usize]);
+        }
+        assert!(SHOW.iter().all(|s| (*s as usize) < KINDS));
     }
 
     /// A step's a step: from any reel to the next, home from the first, and it's never anywhere but over the garden on the way.

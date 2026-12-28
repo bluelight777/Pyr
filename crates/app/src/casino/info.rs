@@ -476,6 +476,37 @@ fn asgard_own() -> Own {
     }
 }
 
+fn garden_own() -> Own {
+    use pyr_poker::casino::show::garden as l;
+    const NAMES: [&str; l::KINDS] = ["The hedgehog", "The robin", "The bee", "The snail", "The acorn", "The toadstool", "The clover", "The blueberries"];
+    const MANY: [u32; 5] = [3, 6, 9, 15, l::MOST_OF as u32];
+    let r = &l::RULES;
+    let [one, two, three] = [0, 1, 2].map(|i| r.ways[i].spins[0]);
+    let [grey, mossy, golden] = [l::GREY, l::MOSSY, l::GOLDEN];
+    Own {
+        tags: ["Any three reels", "The wall stays"],
+        how: vec![
+            "Five reels, three places on each. Anything that's on three reels side by side pays, wherever it begins, and it's paid for how many of it there are: the more, the better. Several things can pay at once.".into(),
+            format!("A daisy is one more of whatever's around it, a double daisy two. And a garden with nothing in it but flowers pays by itself: {}, and twice as much every time it happens again in the same spin.", super::times(r.bloom)),
+            format!("Now and then an old stone comes, as tall as its reel, and counts as three of anything. It wakes, he stamps, and it takes a step to the left, for free. Where it stood daisies come up, and they stay: {grey} for a gray stone, {mossy} for a mossy one, {golden} for a golden one. Everything else grows anew and pays again, step by step, until the stone is home."),
+            format!("Home is the old wall beside the reels, and it stays there, from one spin to the next and from one day to the next. (Each bet has a wall of its own, and so does each way to spin.) With {} in it, it's spring. A golden stone fills every place that's left, all by itself.", l::WALL),
+            format!("In spring they come out to play, and who comes is up to you: one stone for {one} spins, two for {two}, or three for {three}. They walk up and down the beds, and every bed they leave has a daisy more. A sun is one more spin. Each way is worth the same; three in a row is the wildest."),
+            "When there's no stone about, he sometimes waters the garden himself: a daisy on three reels or more, side by side. That always pays.".into(),
+        ],
+        pays_head: "For so many of them, on reels side by side: times the bet",
+        pays: (0..l::KINDS).map(|i| (NAMES[i], MANY.iter().map(|n| l::worth(r, i as u8, *n) as u32).collect())).collect(),
+        counts: &["26 or more", "15", "9", "6", "3"],
+        specials: vec![
+            (11, "An old stone", "Three of anything. It walks home, and leaves daisies on the way.".into()),
+            (l::DAISY as usize, "The daisy", "One more of whatever's around it. It stays till the stones are home.".into()),
+            (l::DOUBLE as usize, "The double daisy", "Two more. That's what one turns into where a bed's already full of them.".into()),
+            (l::SUN as usize, "The sun", "Only in spring: one more spin.".into()),
+            (12, "After the rain", "A daisy or two are up before every spin.".into()),
+            (14, "Full bloom", "Spring, with every daisy a double one. It can only be bought.".into()),
+        ],
+    }
+}
+
 /// One of the slots made anew (0.18).
 fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
     let key = pyr_poker::casino::reels_key(machine);
@@ -493,6 +524,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "grind" => grind_own(),
         "sticky" => sticky_own(),
         "asgard" => asgard_own(),
+        "garden" => garden_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };
