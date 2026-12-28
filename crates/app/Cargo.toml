@@ -85,6 +85,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     # How big things are on the screen a window's put back on (compact.rs).
     "Win32_UI_HiDpi",
+    # The hand that moves the windows about in compact mode (popped/hands.rs).
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Controls",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     # Opening with Windows (autostart.rs).

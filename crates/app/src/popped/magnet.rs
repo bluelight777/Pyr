@@ -9,7 +9,7 @@
 //! Pyr's own window goes by the same sums in compact mode ("Pyr compact mode should be magnetic too"), with whatever's stuck to it: they're
 //! one body then, and any of them can be what's caught ([`Around::moved_all`]).
 
-use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use eframe::egui::{self, Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 /// How near an edge has to be to catch it (points).
