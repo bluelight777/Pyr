@@ -103,7 +103,7 @@ pub const STREAM_AUDIO_KBPS: u32 = 128;
 pub fn stream_audio_source(source_id: &str) -> Option<audio::stream::StreamAudioSource> {
     use audio::stream::StreamAudioSource;
     // (The test pattern and the synthetic test screens, see video/testsrc.rs.)
-    if source_id == video::capture::TEST_PATTERN_ID || source_id == video::testsrc::MOTION_ID || source_id == video::testsrc::TEXT_ID {
+    if source_id == video::capture::TEST_PATTERN_ID || source_id == video::testsrc::MOTION_ID || source_id == video::testsrc::TEXT_ID || source_id.starts_with(video::testsrc::FILM_ID) {
         return Some(StreamAudioSource::Synthetic);
     }
     #[cfg(windows)]

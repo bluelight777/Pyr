@@ -117,6 +117,8 @@ struct Inside {
     painted: Option<Vec2>,
     /// Nobody sees it yet: Pyr's own window waits for it to be painted.
     unseen: bool,
+    /// It's on its way back into Pyr: its buttons are put away.
+    leaves: bool,
     /// How often its lights had changed when it was last painted.
     lights: u64,
     /// (Linux) push to talk's key is held down in it.
@@ -285,6 +287,18 @@ fn opens(around: &Around, kept: Kept, shape: f32) -> Rect {
     Rect::from_min_size(r.min.round(), r.size())
 }
 
+/// (Development builds, for a film of them: `dev_film`.) Each of Pyr's windows that's to be seen by its name there, and where the mouse is while it
+/// has hold of one.
+#[cfg(debug_assertions)]
+pub(crate) fn seen_now() -> (Vec<(String, Rect)>, Option<egui::Pos2>) {
+    let (all, hand) = hands::seen_now();
+    let name = |who: Who| match who {
+        Who::Pyr => "pyr".to_owned(),
+        Who::Share(id) => format!("share{id}"),
+    };
+    (all.into_iter().map(|(who, r)| (name(who), r)).collect(), hand)
+}
+
 /// Pyr's slim window's strip is held down: once that's gone as far as a share's picture has to, the hand has the window (hands.rs), and has it
 /// till the button's let go of. `false`: it hasn't (yet), or moving it is the desktop's to do.
 pub(crate) fn drag_pyr(ctx: &egui::Context) -> bool {
@@ -390,6 +404,7 @@ impl PyrApp {
             asks: Vec::new(),
             painted: None,
             unseen: true,
+            leaves: false,
             lights: 0,
             talks: false,
             fitted: None,
@@ -423,6 +438,7 @@ impl PyrApp {
                 hands::full(o.id, false);
             }
             self.fps.insert(o.key, i.fps);
+            i.leaves = true;
             o.stage = Stage::Leaving { since: Instant::now(), sent: None };
         }
         match &mut o.stage {
@@ -650,11 +666,15 @@ impl Inside {
     /// The newest picture on its texture, if it isn't there yet.
     fn puts(&mut self, f: &SharedFrame) {
         if self.on.put(f) {
+            #[cfg(debug_assertions)]
+            crate::dev_times::picture(&format!("share{}", self.id));
             crate::app::count(&mut self.fps);
         }
     }
 
     fn lay_out(&mut self, ctx: &egui::Context) {
+        #[cfg(debug_assertions)]
+        crate::dev_film::window(ctx, &format!("share{}", self.id));
         let engine = self.engine.clone();
         let area = ctx.viewport_rect();
         // (A tip's no wider than the window it's in. The style's Pyr's own window's too: as it was, after.)
@@ -760,7 +780,7 @@ impl Inside {
         let Some(t) = its else { return };
 
         // What's over it.
-        let busy = hands::busy(who);
+        let busy = hands::busy(who) || self.leaves;
         let a = self.look.shows(&ctx, pen, busy || self.pens.down.is_some());
         if a > 0.0 {
             // (Its numbers go on.)

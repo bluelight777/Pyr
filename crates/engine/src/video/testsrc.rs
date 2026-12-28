@@ -3,6 +3,9 @@
 //! scrolls now and then) and `test:desk` (0.13.21: a desktop that sits still for 40 s, then a
 //! game). In the share picker under Other with `PYR_TEST_SOURCES` set.
 //!
+//! In development builds a film can be somebody's screen too (0.17.3), over and over: `PYR_DEV_SHARE=test:film=<file>`, an H.264 stream as `ffmpeg -i <film> -an -c:v libx264
+//! -bf 0 -x264-params aud=1 -bsf:v h264_mp4toannexb <file>` writes it.
+//!
 //! Each frame carries the moment it was made in a strip of squares along its top (see
 //! [`write_stamp`] and [`read_stamp`]), so whoever watches can tell how late each picture
 //! arrives, however much it was scaled or compressed on the way.
@@ -12,11 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::capture::{CaptureHandle, FrameSlot};
-use super::codec::{PixelFormat, RawFrame};
+use super::codec::{H264Decoder, PixelFormat, RawFrame};
 
 pub const MOTION_ID: &str = "test:motion";
 pub const TEXT_ID: &str = "test:text";
 pub const DESK_ID: &str = "test:desk";
+/// A film, and its file after that.
+pub const FILM_ID: &str = "test:film=";
 
 /// How long `test:desk` sits still before the game starts (as 0.13.28's does).
 const DESK_STILL_S: f32 = 40.0;
@@ -383,9 +388,54 @@ fn page(w: u32, h: u32, rng: &mut Rng) -> Vec<u8> {
     data
 }
 
+/// A film's frames, over and over: sixty a second, however many of them are shared. They're decoded a few ahead, so that one that takes longer keeps
+/// nobody waiting.
+struct Film {
+    next: std::sync::mpsc::Receiver<(u64, RawFrame)>,
+}
+
+impl Film {
+    fn open(file: &str) -> Option<Film> {
+        let all = std::fs::read(file).ok()?;
+        // (Each has a mark of its own in front of it.)
+        let mut at: Vec<usize> = all.windows(5).enumerate().filter(|(_, w)| *w == [0, 0, 0, 1, 9]).map(|(i, _)| i).collect();
+        at.push(all.len());
+        (at.len() > 1).then_some(())?;
+        let mut dec = H264Decoder::new().ok()?;
+        let (to, next) = std::sync::mpsc::sync_channel(8);
+        std::thread::Builder::new()
+            .name("pyr-testfilm".into())
+            .spawn(move || {
+                for (n, w) in at.windows(2).cycle().enumerate() {
+                    let Ok(d) = dec.decode(&all[w[0]..w[1]], true) else { return };
+                    let Some(d) = d else { continue };
+                    let f = RawFrame { width: d.width, height: d.height, format: PixelFormat::Rgba, data: d.rgba() };
+                    if to.send((n as u64, f)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Film { next })
+    }
+
+    /// Frame number `i`: those before it that nobody asked for are left out.
+    fn frame(&mut self, i: u64) -> Option<RawFrame> {
+        self.next.iter().find(|(n, _)| *n >= i).map(|(_, f)| f)
+    }
+}
+
+enum Made {
+    Scene(Box<Scene>),
+    Film(Box<Film>),
+}
+
 /// Runs a synthetic screen at `fps` into `slot`.
 pub fn start(id: &str, w: u32, h: u32, fps: u32, slot: Arc<FrameSlot>) -> Option<CaptureHandle> {
-    let mut scene = Scene::for_id(id, w, h)?;
+    let mut made = match id.strip_prefix(FILM_ID) {
+        Some(file) => Made::Film(Box::new(Film::open(file)?)),
+        None => Made::Scene(Box::new(Scene::for_id(id, w, h)?)),
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let st = stop.clone();
     let t = std::thread::Builder::new()
@@ -399,17 +449,24 @@ pub fn start(id: &str, w: u32, h: u32, fps: u32, slot: Arc<FrameSlot>) -> Option
             let mut card = slot.on_card().then(|| super::hw::Uploads::new().ok()).flatten();
             while !st.load(Ordering::Relaxed) {
                 #[cfg_attr(not(windows), allow(unused_mut))]
-                let mut f = scene.frame(i, fps, now_ms() as u32);
-                #[cfg(windows)]
-                let on = card.as_mut().and_then(|c| c.put(&mut f.data, f.width, f.height).ok());
-                #[cfg(not(windows))]
-                let on: Option<super::capture::Captured> = None;
-                match on {
+                let f = match &mut made {
+                    Made::Scene(s) => Some(s.frame(i, fps, now_ms() as u32)),
+                    Made::Film(f) => f.frame(i * 60 / fps.max(1) as u64),
+                };
+                if let Some(f) = f {
                     #[cfg(windows)]
-                    Some(c) => slot.put_captured(super::capture::Captured::Card(c)),
+                    let mut f = f;
+                    #[cfg(windows)]
+                    let on = card.as_mut().and_then(|c| c.put(&mut f.data, f.width, f.height).ok());
                     #[cfg(not(windows))]
-                    Some(c) => slot.put_captured(c),
-                    None => slot.put(f),
+                    let on: Option<super::capture::Captured> = None;
+                    match on {
+                        #[cfg(windows)]
+                        Some(c) => slot.put_captured(super::capture::Captured::Card(c)),
+                        #[cfg(not(windows))]
+                        Some(c) => slot.put_captured(c),
+                        None => slot.put(f),
+                    }
                 }
                 i += 1;
                 let next = start + Duration::from_secs_f64(i as f64 / fps.max(1) as f64);
@@ -427,7 +484,7 @@ pub fn start(id: &str, w: u32, h: u32, fps: u32, slot: Arc<FrameSlot>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::video::codec::{H264Decoder, H264Encoder, Scaler, to_i420};
+    use crate::video::codec::{H264Encoder, Scaler, to_i420};
 
     #[test]
     fn the_stamp_survives_scaling_and_compression() {
@@ -454,6 +511,29 @@ mod tests {
         assert!(read >= 5, "read {read}");
         // Not a stamp: nothing.
         assert_eq!(read_stamp(&vec![128u8; 640 * 360 * 4], 640, 360), None);
+    }
+
+    /// A film as somebody's screen: its frames one after another, from the first again after the last, and those left out don't show.
+    #[test]
+    fn a_film_goes_round() {
+        let (mut enc, mut all) = (H264Encoder::new(true, 4_000_000, 30).unwrap(), Vec::new());
+        let bright = |i: u64| 40 + 40 * i as u8;
+        for i in 0..5 {
+            let f = RawFrame { width: 64, height: 48, format: PixelFormat::Rgba, data: [bright(i), bright(i), bright(i), 255].repeat(64 * 48) };
+            all.extend_from_slice(&[0, 0, 0, 1, 9, 0xF0]);
+            all.extend_from_slice(&enc.encode(&to_i420(&f).unwrap()).unwrap().expect("none's left out").data);
+        }
+        let file = std::env::temp_dir().join(format!("pyr-film-{}.h264", std::process::id()));
+        std::fs::write(&file, &all).unwrap();
+        let film = Film::open(&file.to_string_lossy());
+        let _ = std::fs::remove_file(&file);
+        let mut film = film.unwrap();
+        for i in [0, 1, 4, 5, 8] {
+            let f = film.frame(i).unwrap_or_else(|| panic!("no frame {i}"));
+            assert_eq!((f.width, f.height), (64, 48));
+            assert!(f.data[0].abs_diff(bright(i % 5)) < 6, "frame {i}: {} for {}", f.data[0], bright(i % 5));
+        }
+        assert!(Film::open("nothing there").is_none());
     }
 
     #[test]

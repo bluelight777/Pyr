@@ -1597,7 +1597,8 @@ impl PyrApp {
             ui.ctx().request_repaint_after(Duration::from_secs_f32((POINTED - rested).max(0.0) + 0.02));
         }
         let a = ui.ctx().animate_bool_with_time(id.with("shows"), shows, 0.13);
-        if a <= 0.0 || !free {
+        // (The moment it's back it's as it was when it went out, pressed: none of that's to be seen.)
+        if a <= 0.0 || !free || !shows && came.is_some_and(|t| t < 0.25) {
             return;
         }
         let resp = ui.interact(r, id, if a > 0.5 { Sense::click() } else { Sense::hover() }).on_hover_cursor(egui::CursorIcon::PointingHand);

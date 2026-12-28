@@ -617,6 +617,27 @@ mod there {
         RESTED.load(Ordering::Relaxed)
     }
 
+    /// (Development builds, for a film of them: `dev_film`.) Which of these windows are to be seen now, and where; and where the mouse is while
+    /// it has hold of one.
+    #[cfg(debug_assertions)]
+    pub(crate) fn seen_now() -> (Vec<(Who, Rect)>, Option<Pos2>) {
+        use windows::Win32::Graphics::Dwm::{DWM_CLOAKED_APP, DWMWA_CLOAKED, DwmGetWindowAttribute};
+        let (all, busy) = {
+            let b = BOARD.lock();
+            let all: Vec<(Who, isize)> = std::iter::once((Who::Pyr, b.pyr)).chain(b.out.iter().map(|o| (Who::Share(o.id), o.window))).collect();
+            (all, !b.busy.is_empty())
+        };
+        let seen = |window: isize| {
+            let mut cloaked = 0u32;
+            // SAFETY: a plain question, and there's as much room for the answer as is said.
+            let _ = unsafe { DwmGetWindowAttribute(handle(window), DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4) };
+            there(window) && cloaked & DWM_CLOAKED_APP == 0
+        };
+        let at = all.into_iter().filter(|w| seen(w.1)).filter_map(|(who, w)| Some((who, rect_of(w)?))).collect();
+        let hand = HAND.lock().as_ref().filter(|_| busy).map(|h| (h.grab, h.now()));
+        (at, hand.and_then(|(grab, (by, down))| down.then_some(grab + by)))
+    }
+
     /// Whether it's being moved.
     pub(crate) fn busy(who: Who) -> bool {
         BOARD.lock().busy.contains(&who)
@@ -937,6 +958,10 @@ mod elsewhere {
     }
     pub(crate) fn rested() -> u64 {
         0
+    }
+    #[cfg(debug_assertions)]
+    pub(crate) fn seen_now() -> (Vec<(Who, Rect)>, Option<eframe::egui::Pos2>) {
+        (Vec::new(), None)
     }
     pub(crate) fn room(_: Who, k: f32) -> Around {
         Around { k, ..Default::default() }

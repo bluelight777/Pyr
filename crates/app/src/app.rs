@@ -912,6 +912,8 @@ pub struct PyrApp {
     pub(crate) tube: Option<crate::tube::Tube>,
     /// The videos shown: each one's texture, and which of its frames is on it.
     pub textures: HashMap<VideoKey, OnScreen>,
+    /// Those of tiles that are gone, for one more frame.
+    textures_gone: Vec<OnScreen>,
     /// Per video tile: (window start, frames in window, last measured fps)
     pub fps: HashMap<VideoKey, (Instant, u32, f32)>,
     started: Instant,
@@ -1010,6 +1012,7 @@ impl PyrApp {
             engine,
             ui,
             textures: HashMap::new(),
+            textures_gone: Vec::new(),
             fps: HashMap::new(),
             started: Instant::now(),
             handoff,
@@ -1778,6 +1781,8 @@ impl PyrApp {
     fn new_picture(&mut self, key: VideoKey, frame: &SharedFrame) {
         let new = || OnScreen { texture: Default::default(), generation: 0, size: (0, 0), small: None };
         if self.textures.entry(key).or_insert_with(new).put(frame) {
+            #[cfg(debug_assertions)]
+            crate::dev_times::picture(&format!("{:?} in Pyr's own window", key.track));
             count(self.fps.entry(key).or_insert((Instant::now(), 0, 0.0)));
         }
     }
@@ -1900,6 +1905,7 @@ impl eframe::App for PyrApp {
         self.looks.wear_again();
         self.images.forget_all();
         self.textures.clear();
+        self.textures_gone.clear();
         self.popped.card_back();
         if let Some(t) = &self.tube {
             t.again();
@@ -2509,11 +2515,12 @@ impl eframe::App for PyrApp {
         }
         crate::watchdog::step("in a file dialog");
         crate::images::run_wanted_dialog();
-        // Drop textures for tiles that are gone.
+        // Drop textures for tiles that are gone: in the next frame, for this one may have been drawn with them.
+        self.textures_gone.clear();
         let live: Vec<VideoKey> = self.textures.keys().copied().collect();
         for k in live {
             if self.engine.video_frame(k).is_none() {
-                self.textures.remove(&k);
+                self.textures_gone.extend(self.textures.remove(&k));
             }
         }
         self.ui.zooms.retain(|k, _| self.textures.contains_key(k));
