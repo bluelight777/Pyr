@@ -36,6 +36,7 @@ async fn a_request_during_a_restart_goes_through_after() {
     a.add_server(&server.owner_link().unwrap()).unwrap();
     wait_for("connected", 10, || a.state().servers.first().is_some_and(|s| s.status == ConnStatus::Connected)).await;
     let key = a.state().servers[0].key.clone();
+    assert_eq!(a.state().servers[0].logins, 1);
 
     server.shutdown().await;
     wait_for("noticed", 5, || a.state().servers[0].status != ConnStatus::Connected).await;
@@ -53,5 +54,7 @@ async fn a_request_during_a_restart_goes_through_after() {
     wait_for("the channel made", 15, || a.state().servers[0].channels.iter().any(|c| c.name == "made-while-down")).await;
     let toasts: Vec<String> = a.state().toasts.iter().map(|t| t.text.clone()).collect();
     assert!(!toasts.iter().any(|t| t.contains("not connected")), "no 'not connected': {toasts:?}");
+    // (By this a page knows to ask again for what it had asked for once: the casino's state.)
+    assert_eq!(a.state().servers[0].logins, 2);
     server.shutdown().await;
 }
