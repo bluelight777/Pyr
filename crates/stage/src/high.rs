@@ -6,22 +6,26 @@
 use std::collections::VecDeque;
 
 use egui::epaint::Vertex;
-use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
 use pyr_poker::casino::show::high::{ARIAS, Beat, CELLS, CRYSTAL, GLASS, Grid, HID, HIGH_C, NOTES, Open, Places, REELS, ROSE, ROWS, RULES, times, ways};
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
-use crate::num::commas;
+use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/high/plate.webp"),
+        "letters" => include_bytes!("../assets/high/letters.webp"),
+        // (Those on her staff, in red on cream.)
+        "wine" => include_bytes!("../assets/high/wine.webp"),
         "symbols" => include_bytes!("../assets/high/symbols.webp"),
         "bits" => include_bytes!("../assets/high/bits.webp"),
         "numbers" => include_bytes!("../assets/high/numbers.webp"),
@@ -121,6 +125,8 @@ const CHEERS: usize = 1;
 /// Where her mouth is, in her picture.
 const MOUTH: Vec2 = Vec2 { x: 0.437, y: 0.292 };
 
+include!("../assets/high/plate.rs");
+
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 2204.0, y: 1896.0 },
@@ -128,7 +134,7 @@ pub(crate) const PLACE: Place = Place {
     cols: REELS,
     rows: ROWS,
     sum: Pos2 { x: 1110.0, y: 1803.0 },
-    meter: Rect { min: Pos2 { x: 250.0, y: 1748.0 }, max: Pos2 { x: 762.0, y: 1868.0 } },
+    meter: Rect { min: Pos2 { x: 176.0, y: 1730.0 }, max: Pos2 { x: 712.0, y: 1882.0 } },
     him: Vec2 { x: 720.0, y: 1092.0 },
     top: 174.0,
     ends: 0.84,
@@ -139,7 +145,7 @@ pub(crate) const PLACE: Place = Place {
 };
 /// The plaque on the beam, and the plate that says how many ways there are.
 const PLAQUE: Rect = Rect { min: Pos2 { x: 406.0, y: 329.0 }, max: Pos2 { x: 1808.0, y: 457.0 } };
-const WAYS_AT: Rect = Rect { min: Pos2 { x: 1540.0, y: 1748.0 }, max: Pos2 { x: 1970.0, y: 1868.0 } };
+const WAYS_AT: Rect = Rect { min: Pos2 { x: 1508.0, y: 1730.0 }, max: Pos2 { x: 2044.0, y: 1882.0 } };
 
 /// What's said of each aria.
 const SAYS: [&str; 3] = ["Soft and slow.", "Straight from the heart.", "Cover your glasses."];
@@ -228,6 +234,8 @@ enum On {
 }
 
 pub struct High {
+    /// The letters on her staff.
+    wine: Letters,
     board: Board,
     /// How many places of each reel are to be seen, from the bottom up; and its curtains.
     open: Open,
@@ -611,7 +619,7 @@ impl High {
     }
 
     /// The boards, what's on them, and the curtains in front of it.
-    fn reels(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn reels(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(syms), Some(white)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs), k.art.here("symbols", How::White)) else { return };
         let (r, side, clock, t, d) = (lay.reels, lay.side(), k.clock, now as f32, smooth(self.deep, 0.0, 1.0));
         let ground = r.expand2(vec2(14.0, 12.0) * lay.k);
@@ -631,7 +639,6 @@ impl High {
 
         let lit = self.board.lit();
         // What they light up in: the lamps' gold, or the moon's silver.
-        let gleams = mix(Color32::from_rgb(255, 238, 206), Color32::from_rgb(226, 236, 255), d);
         // (Three that burst are white; twenty would be a sheet of it, with what they pay lost in it.)
         let white_ = (5.0 / self.board.cells.iter().filter(|c| c.lit.is_some()).count().max(1) as f32).sqrt().clamp(0.40, 1.0);
         let (mut under, mut all, mut whites) = (Mesh::with_texture(fx.id()), Mesh::with_texture(syms.id()), Mesh::with_texture(white.id()));
@@ -713,13 +720,13 @@ impl High {
                 k_spark(&mut under, on, side * 0.42 * (u * std::f32::consts::PI).sin(), t, dim);
             }
             if bright > 0.0 {
-                quad(&mut whites, sixteenth(look), at, size, turn, light(gleams, bright.min(FLASH)));
+                shines(&mut all, &mut whites, sixteenth(look), at, size, turn, bright);
             }
         }
         let ghosts_ = (4.0 / k.ghosts.len().max(1) as f32).sqrt().clamp(0.30, 1.0);
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.14 + 0.55 * out(u))), 0.0, light(gleams, FLASH * ghosts_ * (1.0 - u)));
+            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.14 + 0.55 * out(u))), 0.0, 0.8 * ghosts_ * (1.0 - u));
         }
         for m in [under, all, whites] {
             if !m.is_empty() {
@@ -730,7 +737,7 @@ impl High {
         for (at, r, n, dim) in medals {
             clip.circle_filled(at, r, mix(Color32::BLACK, tone(n), 0.35 + 0.65 * dim));
             clip.circle_stroke(at, r, Stroke::new((side * 0.018).max(1.0), mix(Color32::BLACK, GOLD, dim)));
-            clip.text(at + vec2(0.0, r * 0.03), Align2::CENTER_CENTER, SHORT[n], house.font(r * if n == 7 { 1.45 } else { 1.18 }, true), mix(Color32::BLACK, Color32::WHITE, 0.4 + 0.6 * dim));
+            self.writes(k, &clip, SHORT[n], at, r * if n == 7 { 1.10 } else { 0.86 }, Some(mix(Color32::BLACK, Color32::WHITE, 0.4 + 0.6 * dim)));
         }
         self.spot(k, &clip, lay, now);
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
@@ -829,7 +836,7 @@ impl High {
     }
 
     /// The scale, and what each of its notes is worth.
-    fn scale(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn scale(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(bits), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("bits", How::AsItIs), k.art.here("symbols", How::AsItIs)) else { return };
         let (t, w) = (now as f32, self.wide());
         let many = if w > 0.0 { 15 } else { 8 };
@@ -900,9 +907,9 @@ impl High {
             }
             let sung = i < self.note as usize;
             if w < 0.5 {
-                p.text(on(lay, x, 352.0), Align2::CENTER_CENTER, SHORT[i], house.font(31.0 * lay.k, true), ink(tone(i), 1.0 - w * 2.0));
+                self.writes(k, p, SHORT[i], on(lay, x, 353.0), 26.0 * lay.k, Some(ink(tone(i), 1.0 - w * 2.0)));
             }
-            p.text(on(lay, x, lerp(411.0, 394.0, w)), Align2::CENTER_CENTER, format!("×{}", times(i as u8)), house.font(lerp(62.0, 47.0, w) * lay.k, true), ink(if sung { mix(WINE, GOLD, 0.35) } else { WINE }, there));
+            self.writes(k, p, &format!("x{}", times(i as u8)), on(lay, x, lerp(410.0, 394.0, w)), lerp(49.0, 38.0, w) * lay.k, if sung { Some(ink(Color32::from_rgb(196, 150, 104), there)) } else { None });
         }
         // And the one that counts.
         let x = self.along(self.sung);
@@ -917,6 +924,13 @@ impl High {
         let text = format!("x{}", times(self.note));
         let high = (100.0 * lay.k * jump).min(r.width() * 0.80 / k.glyphs.wide(&text, 1.0));
         k.number(p, &text, mid, high, 1.0);
+    }
+
+    /// Something on her staff, or on a glass: as it's printed there, or in a colour of its own.
+    fn writes(&self, k: &Kit, p: &Painter, text: &str, at: Pos2, high: f32, c: Option<Color32>) {
+        if let Some(t) = k.art.here("wine", if c.is_some() { How::White } else { How::AsItIs }) {
+            self.wine.draw(p, &t, &text.to_uppercase().replace('X', "x"), at, high, 0.0, c.unwrap_or(Color32::WHITE));
+        }
     }
 
     /// The lamps on the pillars.
@@ -944,33 +958,28 @@ impl High {
     }
 
     /// What's on the boards in front: the lamps or the songs, and how many ways there are.
-    fn lip(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn lip(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         if let Some(g) = &self.gala {
             let words = if g.last { "the last song" } else if g.left == 1 { "song left" } else { "songs left" };
-            k.gauge(p, lay.meter, &if g.last { "1".to_string() } else { g.left.to_string() }, self.counted, if g.last { 1.0 } else { g.left as f32 / g.of.max(1) as f32 }, words, [Color32::from_rgb(38, 52, 140), Color32::from_rgb(104, 88, 214)], now, house);
+            k.gauge(p, lay.meter, &if g.last { "1".to_string() } else { g.left.to_string() }, self.counted, if g.last { 1.0 } else { g.left as f32 / g.of.max(1) as f32 }, words, [Color32::from_rgb(38, 52, 140), Color32::from_rgb(104, 88, 214)], now);
         } else {
             let last = self.lit[(self.lamps as usize).saturating_sub(1).min(LAMPS - 1)];
-            k.gauge(p, lay.meter, &self.lamps.to_string(), last, self.lamps as f32 / RULES.lamps as f32, &format!("of {LAMPS} to an encore"), [Color32::from_rgb(126, 24, 40), Color32::from_rgb(214, 128, 40)], now, house);
+            k.gauge(p, lay.meter, &self.lamps.to_string(), last, self.lamps as f32 / RULES.lamps as f32, &format!("of {LAMPS} to an encore"), [Color32::from_rgb(126, 24, 40), Color32::from_rgb(214, 128, 40)], now);
         }
-        let r = part(lay, WAYS_AT);
-        let h = r.height();
-        let round = CornerRadius::same((h / 2.0).min(120.0) as u8);
-        p.rect_filled(r, round, ink(NIGHT, 0.92));
-        p.rect_stroke(r, round, Stroke::new((h * 0.05).max(1.0), GOLD), StrokeKind::Inside);
-        let n = self.ways.0;
-        let new = 1.0 - over((k.clock - self.ways.1) as f32, 0.0, 0.25);
-        let words = p.layout_no_wrap(if n == 1 { "way" } else { "ways" }.to_string(), house.font((h * 0.42).max(11.0), true), if n == 0 { ink(CREAM, 0.5) } else { CREAM });
+        let (r, n) = (part(lay, WAYS_AT), self.ways.0);
         if n == 0 {
             // (Nobody knows yet: the curtains are down.)
-            p.galley(r.center() - words.size() / 2.0, words, CREAM);
-            return;
+            k.plate(p, r, "how many ways?");
+        } else if let Some(on) = k.slab(p, r, 1.0) {
+            let new = 1.0 - over((k.clock - self.ways.1) as f32, 0.0, 0.25);
+            let (text, word, tall, gap) = (commas(n as u64), if n == 1 { "way" } else { "ways" }, on.height() * 0.44, on.height() * 0.20);
+            let words = k.wide(word, tall);
+            let high = (r.height() * 0.80).min((on.width() - on.height() * 0.3 - gap - words) / k.glyphs.wide(&text, 1.0).max(0.1));
+            let wide = k.glyphs.wide(&text, high);
+            let left = on.center().x - (wide + gap + words) / 2.0;
+            k.number(p, &text, pos2(left + wide / 2.0, on.center().y), high * (1.0 + 0.16 * new), 1.0);
+            k.painted(p, word, Rect::from_min_size(pos2(left + wide + gap, on.top()), vec2(words + 1.0, on.height())), tall, 1.0);
         }
-        let text = commas(n as u64);
-        let high = (h * 0.72).min((r.width() - h * 0.7 - words.size().x) / k.glyphs.wide(&text, 1.0).max(0.1));
-        let (wide, gap) = (k.glyphs.wide(&text, high), h * 0.16);
-        let left = r.center().x - (wide + gap + words.size().x) / 2.0;
-        k.number(p, &text, pos2(left + wide / 2.0, r.center().y), high * (1.0 + 0.16 * new), 1.0);
-        p.galley(pos2(left + wide + gap, r.center().y - words.size().y / 2.0), words, CREAM);
     }
 
     /// What's in the air.
@@ -1094,6 +1103,8 @@ impl Scene for High {
         file,
         numbers: include_str!("../assets/high/numbers.json"),
         titles: include_str!("../assets/high/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/high/letters.json"))),
         signs: include_str!("../assets/high/signs.json"),
         signed: &["HIGH C!", "LAST SONG", "THE GALA", "ENCORE!", "FULL HOUSE!"],
         gold: GOLD,
@@ -1123,6 +1134,7 @@ impl Scene for High {
         let mut board = Board::new(REELS, ROWS, |i| show[i]);
         board.cells.iter_mut().filter(|c| c.sym == HID).for_each(|c| *c = NOTHING);
         High {
+            wine: Letters::read(include_str!("../assets/high/wine.json")),
             board,
             open,
             drapes: std::array::from_fn(|c| Drape { from: ROWS as f32, to: (ROWS - open[c] as usize) as f32, at: -10.0, long: 0.1, swing: 0.0, swings: 0.0 }),
@@ -1171,6 +1183,8 @@ impl Scene for High {
             a.pic(ctx, "bits", How::AsItIs, ((lay.side() * 0.72 * dots * 4.0) as u32).clamp(256, 1024)),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
             a.pic(ctx, "curtain", How::AsItIs, ((lay.cell.x * 2.1 * dots) as u32).min(1100)),
+            a.pic(ctx, "wine", How::AsItIs, ((49.0 / 64.0 * 1_024.0 * lay.k * dots) as u32).clamp(256, 1_024)),
+            a.pic(ctx, "wine", How::White, ((49.0 / 64.0 * 1_024.0 * lay.k * dots) as u32).clamp(256, 1_024)),
             a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.6 * dots) as u32).min(1300)),
             a.pic(ctx, "ways", How::AsItIs, ((area.height() * 1.5 * dots) as u32).min(2280)),
             a.pic(ctx, "back", How::AsItIs, sky),
@@ -1531,23 +1545,17 @@ impl Scene for High {
 
     fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
-        self.reels(k, p, lay, now, house);
+        self.reels(k, p, lay, now);
         self.comes_down(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
             pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(196, 206, 255), smooth(self.deep, 0.0, 1.0)));
         }
         self.lights(k, p, lay, now);
-        self.scale(k, p, lay, now, house);
+        self.scale(k, p, lay, now);
         // Its name, over her.
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 60.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, him.top() + him.height() * (PLACE.top / PLACE.him.y + 0.02)));
-            let size = fits(vec2(1300.0, 921.0), room.size());
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.right() - size.x / 2.0, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
+        k.logo(p, lay, vec2(1_300.0, 921.0), lay.frame.right() - 60.0 * lay.k, PLACE.top / PLACE.him.y + 0.016, now);
         self.herself(k, p, lay, now);
-        self.lip(k, p, lay, now, house);
+        self.lip(k, p, lay, now);
         self.in_the_air(k, p);
         self.snows(k, p, lay.area, now, 30..38, smooth(self.deep, 0.0, 1.0));
     }

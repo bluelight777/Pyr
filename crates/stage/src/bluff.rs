@@ -35,6 +35,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "table" => include_bytes!("../assets/bluff/table.webp"),
         "plate" => include_bytes!("../assets/bluff/plate.webp"),
         "letters" => include_bytes!("../assets/bluff/letters.webp"),
+        "gilt" => include_bytes!("../assets/bluff/gilt.webp"),
         // (The same two once more, for where they're bigger: on his chin, and on the cards.)
         "capitals" => include_bytes!("../assets/bluff/letters.webp"),
         "plaque" => include_bytes!("../assets/bluff/plate.webp"),
@@ -1275,6 +1276,7 @@ impl Bluff {
         self.jackpot(k, p, side.plate, now);
         if let Some(l) = k.art.here("logo", How::AsItIs) {
             let at = side.logo.center() + vec2(0.0, 2.0 * u * (now as f32 * 0.9).sin());
+            crate::put::note("name", Rect::from_center_size(at, side.logo.size()), "");
             pic(p, l.id(), WHOLE, at, side.logo.size(), 0.0, ink(Color32::WHITE, 1.0 - k.dark));
         }
     }
@@ -1863,6 +1865,8 @@ impl Scene for Bluff {
         file,
         numbers: include_str!("../assets/bluff/numbers.json"),
         titles: include_str!("../assets/bluff/titles.json"),
+        plate: None,
+        letters: Some(("gilt", include_str!("../assets/bluff/gilt.json"))),
         signs: include_str!("../assets/bluff/signs.json"),
         signed: &SIGNS,
         gold: GOLD,

@@ -3,10 +3,10 @@
 //! What runs past is one strip, from what lay there, by whatever comes, to what's to lie there: it's moved on by whole symbols in all, so there's never a jump in it, not as it sets off, not as the house has
 //! said what it comes to, and not as it stands. (When it's to stand is put off by a hair for that: a thirtieth of a second at the most.) It runs on over its place a little, and springs back.
 
-use egui::{Color32, Mesh, Painter, Pos2, Shape, Vec2, pos2, vec2};
+use egui::{Color32, Mesh, Painter, Pos2, Shape, TextureId, Vec2, pos2, vec2};
 
 use crate::art::How;
-use crate::brush::{FLASH, back, ink, light, out, over, quad};
+use crate::brush::{back, ink, light, mix, out, over, quad, ribbon, shines, smooth};
 use crate::fx::{bit, uv};
 use crate::kit::{Cell, Kit, Lay, hash, sixteenth};
 
@@ -15,6 +15,10 @@ const RUNS: f64 = 25.0;
 const RAMP: f64 = 0.13;
 /// The least it runs, however soon it's known what it comes to.
 const LEAST: f64 = 0.42;
+/// How long it takes to get dark round what wins, and light again (seconds).
+const DUSK: f32 = 0.12;
+/// How long the light of a line takes from one reel to the next: whoever's on it lights up as it comes by.
+pub const LEAP: f64 = 0.06;
 
 #[derive(Clone, Copy, Debug)]
 struct Run {
@@ -38,6 +42,8 @@ pub struct Reels {
     runs: Vec<Run>,
     /// What runs past: a symbol (and a price on it) from a number.
     strip: fn(u64) -> (u8, u32),
+    /// When it was last seen, how dark it was round what won, and what that was.
+    dusk: std::cell::Cell<(f64, f32, u64)>,
 }
 
 /// One symbol to be seen.
@@ -93,7 +99,7 @@ fn in_sight(since: f64, clock: f64) -> i64 {
 impl Reels {
     pub fn new(cols: usize, rows: usize, strip: fn(u64) -> (u8, u32), first: impl Fn(usize) -> (u8, u32)) -> Reels {
         let cells: Vec<Cell> = (0..cols * rows).map(|i| Cell { worth: first(i).1, ..Cell::of(first(i).0) }).collect();
-        Reels { cols, rows, old: cells.iter().map(|c| (c.sym, c.worth)).collect(), cells, runs: (0..cols as u64).map(|key| Run { since: -10.0, far: None, stands: true, stood: -10.0, seed: 1, key }).collect(), strip }
+        Reels { cols, rows, old: cells.iter().map(|c| (c.sym, c.worth)).collect(), cells, runs: (0..cols as u64).map(|key| Run { since: -10.0, far: None, stands: true, stood: -10.0, seed: 1, key }).collect(), strip, dusk: Default::default() }
     }
 
     /// They set off, from the left; but those that are held (a bit for each).
@@ -186,6 +192,19 @@ impl Reels {
         self.cells.iter().any(|c| c.lit.is_some())
     }
 
+    /// How dark it is round what wins just now (0 to 1), and what that is (a bit for each place): it gets dark as the first of them lights up, and it's light again a moment after the last has gone out.
+    fn dusk(&self, clock: f64) -> (f32, u64) {
+        let (was, dusk, them) = self.dusk.get();
+        let gone = (clock - was) as f32 / DUSK;
+        let lit = self.cells.iter().enumerate().filter(|(_, c)| c.lit.is_some_and(|since| clock >= since)).fold(0, |all, (i, _)| all | 1 << i);
+        let now = if lit != 0 { dusk + gone } else { dusk - gone };
+        // (After a while in which it wasn't drawn it's as it is.)
+        let now = if (0.0..4.0).contains(&gone) { now.clamp(0.0, 1.0) } else if lit != 0 { 1.0 } else { 0.0 };
+        let them = if lit != 0 { lit } else { them };
+        self.dusk.set((clock, now, them));
+        (now, them)
+    }
+
     /// How far off its place a column is as it springs back, in rows.
     pub fn springs(&self, c: usize, clock: f64) -> f32 {
         let r = &self.runs[c];
@@ -245,23 +264,36 @@ impl Reels {
 
     /// Draws them, as they're drawn on every machine; `way`: what's different about one.
     pub fn draw(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, way: impl Fn(&Seen) -> Way) {
+        self.draw_joined(k, p, lay, now, way, |_, _| {});
+    }
+
+    /// The same, and what `joins` draws lies between those that only look on and those that win.
+    pub fn draw_joined(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, way: impl Fn(&Seen) -> Way, joins: impl FnOnce(&Painter, TextureId)) {
         let (Some(fx), Some(syms), Some(white)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs), k.art.here("symbols", How::White)) else { return };
-        let (mut under, mut all, mut whites) = (Mesh::with_texture(fx.id()), Mesh::with_texture(syms.id()), Mesh::with_texture(white.id()));
-        let (side, lit, clock) = (lay.side(), self.lit(), k.clock);
+        let three = || [Mesh::with_texture(fx.id()), Mesh::with_texture(syms.id()), Mesh::with_texture(white.id())];
+        let (mut look_on, mut win) = (three(), three());
+        let (side, clock) = (lay.side(), k.clock);
+        let (dusk, them) = self.dusk(clock);
         self.each(lay, clock, |s| {
             let w = way(&s);
             if w.hide || s.cell.is_some_and(|c| c.gone) {
                 return;
             }
+            // (One the light has yet to come to looks on with the others.)
+            let wins = s.cell.and_then(|c| c.lit).filter(|since| clock >= *since);
+            let [under, all, whites] = if wins.is_some() { &mut win } else { &mut look_on };
             let (mut big, mut turn, mut bright, mut dim) = (side * w.big, w.turn, 0.0f32, 1.0f32);
             if let Some(c) = &s.cell {
-                if let Some(since) = c.lit {
+                if let Some(since) = wins {
                     let t = (clock - since) as f32;
                     big *= 1.0 + 0.15 * back(over(t, 0.0, 0.24)) + 0.035 * (t * 9.0).sin() * over(t, 0.24, 0.4);
                     turn += 0.05 * (t * 9.0).sin();
                     bright = 0.8 * (1.0 - over(t, 0.0, 0.25));
-                } else if lit {
-                    dim = 0.40;
+                } else if s.i.is_some_and(|i| them >> i & 1 == 1) {
+                    // (It has won: it settles as it gets light again.)
+                    big *= 1.0 + 0.15 * dusk;
+                } else {
+                    dim = 1.0 - 0.60 * dusk;
                 }
                 if let Some(since) = c.struck {
                     let t = (clock - since) as f32;
@@ -270,13 +302,13 @@ impl Reels {
                 }
             }
             if s.fast < 0.3 {
-                quad(&mut under, uv(bit::SOFT), s.at + vec2(side * 0.03, side * 0.30), vec2(side * 0.95, side * 0.42), 0.0, ink(Color32::BLACK, 0.45));
+                quad(under, uv(bit::SOFT), s.at + vec2(side * 0.03, side * 0.30), vec2(side * 0.95, side * 0.42), 0.0, ink(Color32::BLACK, 0.45));
             }
             if let Some((c, far)) = w.glow {
-                quad(&mut under, uv(bit::SOFT), s.at, Vec2::splat(side * far), 0.0, light(c, dim));
+                quad(under, uv(bit::SOFT), s.at, Vec2::splat(side * far), 0.0, light(c, dim));
             }
             if let Some(c) = w.rays {
-                quad(&mut under, uv(bit::RAYS), s.at, Vec2::splat(side * 1.8), now as f32 * 0.5 + s.at.x, light(c, dim));
+                quad(under, uv(bit::RAYS), s.at, Vec2::splat(side * 1.8), now as f32 * 0.5 + s.at.x, light(c, dim));
             }
             let tint = if dim < 1.0 { Color32::from_rgb((w.tint.r() as f32 * dim) as u8, (w.tint.g() as f32 * dim) as u8, (w.tint.b() as f32 * dim) as u8) } else { w.tint };
             let cell = sixteenth(w.show.unwrap_or(s.sym) as usize);
@@ -284,40 +316,83 @@ impl Reels {
                 // (Running: drawn out, with itself before it and after it.)
                 let long = vec2(big, big * (1.0 + 0.30 * s.fast));
                 for (dy, a) in [(-0.34f32, 0.26f32), (0.34, 0.26), (0.0, 0.80)] {
-                    quad(&mut all, cell, s.at + vec2(0.0, dy * side * s.fast), long, 0.0, ink(tint, a));
+                    quad(all, cell, s.at + vec2(0.0, dy * side * s.fast), long, 0.0, ink(tint, a));
                 }
             } else {
-                quad(&mut all, cell, s.at, Vec2::splat(big), turn, tint);
+                quad(all, cell, s.at, Vec2::splat(big), turn, tint);
             }
             if bright > 0.0 {
-                quad(&mut whites, cell, s.at, Vec2::splat(big), turn, light(Color32::WHITE, bright.min(FLASH)));
+                shines(all, whites, cell, s.at, Vec2::splat(big), turn, bright);
             }
         });
-        for m in [under, all, whites] {
-            if !m.is_empty() {
-                p.add(Shape::mesh(m));
-            }
-        }
+        let lay_down = |three: [Mesh; 3]| three.into_iter().filter(|m| !m.is_empty()).for_each(|m| drop(p.add(Shape::mesh(m))));
+        lay_down(look_on);
+        joins(p, fx.id());
+        lay_down(win);
     }
 }
 
-/// A line through the places it goes by, as light: how wide, how far along it a gleam is (0 to 1).
-pub fn ray(p: &Painter, fx: egui::TextureId, at: &[Pos2], wide: f32, c: Color32, a: f32, gleam: f32) {
+/// A line that pays: which one it is, over how many reels, since when, and the colour it shines in.
+pub type Pays = (usize, usize, f64, Color32);
+
+/// The lines that pay: each a beam that runs from the first reel to the last of its symbols. `at`: where a line is on a reel.
+pub fn joins(p: &Painter, fx: TextureId, lay: &Lay, lines: &[Pays], clock: f64, at: impl Fn(usize, usize) -> Pos2) {
+    // (One's as bright as it gets; twenty of them would be a sheet of light.)
+    let each = (3.0 / lines.len().max(1) as f32).sqrt().clamp(0.40, 1.0);
+    for (l, reels, since, c) in lines {
+        let t = (clock - since) as f32;
+        if t < 0.0 || *reels < 2 {
+            continue;
+        }
+        let way: Vec<Pos2> = (0..*reels).map(|x| at(*l, x)).collect();
+        let there = LEAP as f32 * (*reels - 1) as f32;
+        let a = each * over(t, 0.0, 0.05) * (1.0 - 0.40 * smooth(t, 0.55, 0.95)) * (0.93 + 0.07 * (t * 9.0).sin());
+        // (A gleam's at its head as it runs, and goes along it now and then after that.)
+        let gleam = if t < there { 1.0 } else { ((t - there) / 0.9).fract() * 2.0 };
+        ray(p, fx, &way, lay.side() * 0.045, *c, a, over(t, 0.0, there), gleam);
+    }
+}
+
+/// A beam of light through the places it goes by, rounded off at its corners and soft at its ends: how wide its heart is, how far along its way it's come (0 to 1), and how far along that a gleam is (over 1: there's none).
+#[allow(clippy::too_many_arguments)]
+pub fn ray(p: &Painter, fx: TextureId, at: &[Pos2], wide: f32, c: Color32, a: f32, far: f32, gleam: f32) {
+    if at.len() < 2 || a <= 0.0 || far <= 0.0 {
+        return;
+    }
+    let mut way = vec![at[0]];
+    for w in at.windows(3) {
+        let (comes, goes) = (w[1] - w[0], w[2] - w[1]);
+        let r = 0.26 * comes.length().min(goes.length());
+        let (from, to) = (w[1] - comes.normalized() * r, w[1] + goes.normalized() * r);
+        way.extend((0..=6).map(|j| {
+            let u = j as f32 / 6.0;
+            let (x, y) = (from + (w[1] - from) * u, w[1] + (to - w[1]) * u);
+            x + (y - x) * u
+        }));
+    }
+    way.push(at[at.len() - 1]);
+    let mut gone = vec![0.0f32];
+    for w in way.windows(2) {
+        gone.push(gone[gone.len() - 1] + (w[1] - w[0]).length());
+    }
+    let end = gone[gone.len() - 1] * far.min(1.0);
+    let on = |s: f32| {
+        let i = gone.partition_point(|g| *g < s).clamp(1, way.len() - 1);
+        way[i - 1] + (way[i] - way[i - 1]) * over(s, gone[i - 1], gone[i])
+    };
+    let soft = (wide * 5.0).min(end * 0.45);
+    let mut knots: Vec<f32> = gone.iter().copied().filter(|s| *s < end).chain([soft, end - soft, end]).collect();
+    knots.sort_by(f32::total_cmp);
     let mut m = Mesh::with_texture(fx);
-    let all: f32 = at.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-    let mut gone = 0.0;
-    for w in at.windows(2) {
-        let d = w[1] - w[0];
-        let (long, turn) = (d.length(), d.angle());
-        let mid = w[0] + d / 2.0;
-        for (k, c, a) in [(2.6f32, c, 0.55 * a), (1.0, Color32::WHITE, 0.85 * a)] {
-            quad(&mut m, uv(bit::DOT).shrink2(uv(bit::DOT).size() * vec2(0.49, 0.10)), mid, vec2(long + wide * 0.6, wide * k), turn, light(c, a));
-        }
-        let g = gleam * all - gone;
-        if (0.0..long).contains(&g) {
-            quad(&mut m, uv(bit::SPARK), w[0] + d / long * g, Vec2::splat(wide * 9.0), 0.0, light(Color32::WHITE, a));
-        }
-        gone += long;
+    // Its glow, its body, and its heart, which is nearly white.
+    for (cell, half, c, a) in [(bit::BAND, 7.0f32, c, 0.30 * a), (bit::BAND, 2.8, c, 0.75 * a), (bit::CORE, 6.0, mix(c, Color32::WHITE, 0.72), a)] {
+        let line: Vec<(Pos2, f32, Color32)> = knots.iter().map(|s| (on(*s), wide * half, light(c, a * over(s.min(end - s), 0.0, soft)))).collect();
+        ribbon(&mut m, uv(cell), &line);
+    }
+    if gleam <= 1.0 {
+        let at = on(end * gleam);
+        quad(&mut m, uv(bit::SOFT), at, Vec2::splat(wide * 13.0), 0.0, light(c, 0.8 * a));
+        quad(&mut m, uv(bit::SPARK), at, Vec2::splat(wide * 13.0), 0.0, light(Color32::WHITE, a));
     }
     p.add(Shape::mesh(m));
 }

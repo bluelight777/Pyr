@@ -1,6 +1,6 @@
 //! Frostbeard (0.18): what freezes stays.
 //!
-//! Five reels of four and ten lines, from the left. The rune crystal goes for anything, and where one lands it freezes: it stays on its reel for three spins more, whatever goes by, and then it's gone. Every win
+//! Five reels of four and ten lines, from the left. The ice crystal goes for anything, and where one lands it freezes: it stays on its reel for three spins more, whatever goes by, and then it's gone. Every win
 //! it's part of makes it bigger, up to three times, and a line through it pays as many times over as it's big (two of them on it are added up). What's frozen is kept from one spin to the next and from one day to the
 //! next (each bet has its own, and each way to spin).
 //!
@@ -33,7 +33,7 @@ pub const MEAD: u8 = 8;
 /// How many of them pay on a line.
 pub const KINDS: usize = 9;
 /// It goes for any of those, and it freezes.
-pub const RUNE: u8 = 9;
+pub const CRYSTAL: u8 = 9;
 const ALL: usize = 10;
 
 /// What three, four and five of each pay on a line, in hundredths of the bet.
@@ -92,9 +92,9 @@ pub struct Rules {
 }
 
 const LIES: [u32; 9] = [4_000, 5_200, 6_400, 7_600, 8_800, 11_000, 11_800, 12_400, 12_800];
-const fn falls(rune: u32) -> [u32; ALL] {
+const fn falls(crystal: u32) -> [u32; ALL] {
     let l = LIES;
-    [l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], l[8], rune]
+    [l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], l[8], crystal]
 }
 
 pub const RULES: Rules = Rules {
@@ -109,9 +109,9 @@ pub const RULES: Rules = Rules {
 /// How it's played, and what each costs.
 pub const PLAYS: [super::Play; 4] = [
     super::Play { name: "Spin", mark: "", says: "A spin.", price: 100, spins: true },
-    super::Play { name: "Cold snap", mark: "", says: "Runes freeze more often: he's over the bridge nearly twice as often.", price: 125, spins: true },
+    super::Play { name: "Cold snap", mark: "", says: "Crystals freeze more often: he's over the bridge nearly twice as often.", price: 125, spins: true },
     super::Play { name: "The great winter", mark: "", says: "The bonus, right away.", price: 4_000, spins: false },
-    super::Play { name: "The great winter, two frozen", mark: "x2", says: "The bonus, with two runes frozen as it begins.", price: 10_000, spins: false },
+    super::Play { name: "The great winter, two frozen", mark: "x2", says: "The bonus, with two crystals frozen as it begins.", price: 10_000, spins: false },
 ];
 
 /// A line that pays: which, what of, on so many reels, how many times over, and what that comes to (hundredths of the bet).
@@ -129,7 +129,7 @@ pub struct Win {
 pub enum Beat {
     /// The reels stop, and that's what's there; and what was frozen already.
     Stops { grid: Grid, ice: Frozen },
-    /// Runes landed on these reels (a bit for each), and freeze: that's all that's frozen now.
+    /// Crystals landed on these reels (a bit for each), and freeze: that's all that's frozen now.
     Freezes { reels: u8, ice: Frozen },
     /// The lines that pay.
     Wins { wins: Vec<Win> },
@@ -162,15 +162,15 @@ fn pick(weights: &[u32], all: u32, d: &mut impl Draw) -> usize {
     weights.len() - 1
 }
 
-/// What a line comes to: of what, on how many reels, how many times over. (A rune goes for anything; runes alone are ships, and pay as such where that's more than what comes after them does.)
+/// What a line comes to: of what, on how many reels, how many times over. (A crystal goes for anything; crystals alone are ships, and pay as such where that's more than what comes after them does.)
 fn line(pays: &[[u32; 3]; KINDS], grid: &Grid, ice: &Frozen, l: &[u8; COLS]) -> Option<(u8, usize, u32)> {
-    let (mut kind, mut reels, mut times, mut runes) = (None, 0, 0u32, (0, 0u32));
+    let (mut kind, mut reels, mut times, mut crystals) = (None, 0, 0u32, (0, 0u32));
     for (c, row) in l.iter().enumerate() {
         let s = grid[c * ROWS + *row as usize];
-        if s == RUNE {
+        if s == CRYSTAL {
             times += ice[c].size as u32;
             if kind.is_none() {
-                runes = (c + 1, times);
+                crystals = (c + 1, times);
             }
         } else if *kind.get_or_insert(s) != s {
             break;
@@ -178,7 +178,7 @@ fn line(pays: &[[u32; 3]; KINDS], grid: &Grid, ice: &Frozen, l: &[u8; COLS]) -> 
         reels = c + 1;
     }
     let worth = |(k, n, t): (u8, usize, u32)| if n >= 3 { pays[k as usize][n - 3] * t.max(1) } else { 0 };
-    let (whole, alone) = ((kind.unwrap_or(SHIP), reels, times), (SHIP, runes.0, runes.1));
+    let (whole, alone) = ((kind.unwrap_or(SHIP), reels, times), (SHIP, crystals.0, crystals.1));
     let best = if worth(alone) > worth(whole) { alone } else { whole };
     (worth(best) > 0).then_some((best.0, best.1, best.2.max(1)))
 }
@@ -200,17 +200,17 @@ fn spin(r: &Rules, half: usize, ice: &mut Frozen, night: Option<u8>, d: &mut imp
     let (was, mut new) = (*ice, 0u8);
     let mut grid = [MEAD; CELLS];
     for c in 0..COLS {
-        // (One rune a reel.)
+        // (One crystal a reel.)
         let mut has = ice[c].size > 0;
         for row in 0..ROWS {
             let i = c * ROWS + row;
             if was[c].size > 0 && was[c].row as usize == row {
-                grid[i] = RUNE;
+                grid[i] = CRYSTAL;
                 continue;
             }
             let s = pick(&weights[..if has { KINDS } else { ALL }], if has { none } else { all }, d) as u8;
             grid[i] = s;
-            if s == RUNE {
+            if s == CRYSTAL {
                 has = true;
                 ice[c] = Ice { row: row as u8, size: night.unwrap_or(1), left: HOLDS };
                 new |= 1 << c;
@@ -354,9 +354,9 @@ mod tests {
         let mut r = RULES;
         for (name, at, v) in lab::set() {
             match name.as_str() {
-                "rune" => r.falls[at[0]][RUNE as usize] = v[0],
-                "night" => (2..5).for_each(|n| r.falls[n][RUNE as usize] = v[n - 2]),
-                "two" => (5..8).for_each(|n| r.falls[n][RUNE as usize] = v[n - 5]),
+                "crystal" => r.falls[at[0]][CRYSTAL as usize] = v[0],
+                "night" => (2..5).for_each(|n| r.falls[n][CRYSTAL as usize] = v[n - 2]),
+                "two" => (5..8).for_each(|n| r.falls[n][CRYSTAL as usize] = v[n - 5]),
                 "pay" => r.pays[at[0]] = v.try_into().unwrap(),
                 "scale" => r.pays.iter_mut().flatten().for_each(|p| *p = (*p * v[0] + 500) / 1_000),
                 "spins" => r.spins = v.try_into().unwrap(),
@@ -436,35 +436,35 @@ mod tests {
         }
     }
 
-    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: the runes in each of the winters, how often he's over the bridge, and the runes where two are frozen already.
+    /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: the crystals in each of the winters, how often he's over the bridge, and the crystals where two are frozen already.
     #[test]
     #[ignore]
     fn tunes() {
         let (n, mut r) = (lab::env("N", 20_000), rules());
-        let runes = |r: &Rules, half: usize, way: usize, with: u32, price: u64| {
+        let crystals = |r: &Rules, half: usize, way: usize, with: u32, price: u64| {
             let was = r.clone();
-            lab::solve(&format!("night {way}, {}, runes", if with == TWO { "two frozen" } else { "none" }), price as f64 * 0.0099, 60.0, 12_000.0, move |x| {
+            lab::solve(&format!("night {way}, {}, crystals", if with == TWO { "two frozen" } else { "none" }), price as f64 * 0.0099, 60.0, 12_000.0, move |x| {
                 let mut r = was.clone();
-                r.falls[half][RUNE as usize] = x as u32;
+                r.falls[half][CRYSTAL as usize] = x as u32;
                 lab::worth(n, move |d| inside(&r, way, with, 0, d, &mut Silent))
             }).round() as u32
         };
         for way in 0..3 {
-            r.falls[2 + way][RUNE as usize] = runes(&r, 2 + way, way, 1, PLAYS[2].price);
+            r.falls[2 + way][CRYSTAL as usize] = crystals(&r, 2 + way, way, 1, PLAYS[2].price);
         }
         for snap in [false, true] {
             let (was, half) = (r.clone(), usize::from(snap));
-            let x = lab::solve(&format!("runes, snap {snap}"), PLAYS[half].price as f64 * 0.0099, 500.0, 9_000.0, move |x| {
+            let x = lab::solve(&format!("crystals, snap {snap}"), PLAYS[half].price as f64 * 0.0099, 500.0, 9_000.0, move |x| {
                 let mut r = was.clone();
-                r.falls[half][RUNE as usize] = x as u32;
+                r.falls[half][CRYSTAL as usize] = x as u32;
                 whole(&r, half, n * 40)
             });
-            r.falls[half][RUNE as usize] = x.round() as u32;
+            r.falls[half][CRYSTAL as usize] = x.round() as u32;
         }
         for way in 0..3 {
-            r.falls[5 + way][RUNE as usize] = runes(&r, 5 + way, way, TWO, PLAYS[3].price);
+            r.falls[5 + way][CRYSTAL as usize] = crystals(&r, 5 + way, way, TWO, PLAYS[3].price);
         }
-        println!("runes {:?}", r.falls.map(|f| f[RUNE as usize]));
+        println!("crystals {:?}", r.falls.map(|f| f[CRYSTAL as usize]));
     }
 
     /// What a spin of that kind comes to, the night and all, by the average of the three.
@@ -501,7 +501,7 @@ mod tests {
         assert!(unpack(1 << 30).is_none() && unpack(u64::MAX).is_none() && unpack(0b01_00_01).is_none() && unpack(0b01_01_00).is_none());
     }
 
-    /// A line pays for so many of a kind from the left, a rune goes for anything, and what's frozen on it multiplies it: two of them are added up. Runes alone are ships.
+    /// A line pays for so many of a kind from the left, a crystal goes for anything, and what's frozen on it multiplies it: two of them are added up. Crystals alone are ships.
     #[test]
     fn along_a_line() {
         let bare: Grid = std::array::from_fn(|i| if i / ROWS % 2 == 0 { [MEAD, HORN, MEAD, HORN][i % ROWS] } else { [SHIELD, MITTENS, SHIELD, MITTENS][i % ROWS] });
@@ -511,17 +511,17 @@ mod tests {
         let mut g = bare;
         (0..3).for_each(|c| g[c * ROWS + 1] = AXE);
         assert_eq!(wins(&PAYS, &g, &none), [Win { line: 0, kind: AXE, reels: 3, times: 1, pays: PAYS[AXE as usize][0] }]);
-        // Two of them runes: one small, one that's big already.
+        // Two of them crystals: one small, one that's big already.
         let mut ice = none;
         (ice[1], ice[3]) = (Ice { row: 1, size: 1, left: 1 }, Ice { row: 1, size: 3, left: 2 });
-        (g[ROWS + 1], g[3 * ROWS + 1]) = (RUNE, RUNE);
+        (g[ROWS + 1], g[3 * ROWS + 1]) = (CRYSTAL, CRYSTAL);
         let w = wins(&PAYS, &g, &ice);
         assert_eq!(w[0], Win { line: 0, kind: AXE, reels: 4, times: 4, pays: 4 * PAYS[AXE as usize][1] });
         assert_eq!(touched(&w[..1], &ice), 0b01010);
         // A bridge of them, one row: ships from end to end; and with something cheap at its end, four ships are more than five of that.
         let ice: Frozen = [Ice { row: 1, size: 2, left: 1 }; COLS];
         let mut g = bare;
-        (0..COLS).for_each(|c| g[c * ROWS + 1] = RUNE);
+        (0..COLS).for_each(|c| g[c * ROWS + 1] = CRYSTAL);
         assert_eq!(wins(&PAYS, &g, &ice)[0], Win { line: 0, kind: SHIP, reels: 5, times: 10, pays: 10 * PAYS[SHIP as usize][2] });
         let mut four = ice;
         four[4] = Ice::default();
@@ -550,13 +550,13 @@ mod tests {
                 match b {
                     Beat::Stops { grid: g, ice: f } => {
                         assert_eq!(*f, ice, "{n}: what's frozen is there");
-                        assert!((0..COLS).all(|c| g[c * ROWS..c * ROWS + ROWS].iter().filter(|s| **s == RUNE).count() < 2 && (f[c].size == 0 || g[c * ROWS + f[c].row as usize] == RUNE)));
+                        assert!((0..COLS).all(|c| g[c * ROWS..c * ROWS + ROWS].iter().filter(|s| **s == CRYSTAL).count() < 2 && (f[c].size == 0 || g[c * ROWS + f[c].row as usize] == CRYSTAL)));
                         (grid, fresh) = (*g, 0);
                     }
                     Beat::Freezes { reels, ice: f } => {
                         for c in 0..COLS {
                             if reels & 1 << c != 0 {
-                                assert!(ice[c].size == 0 && grid[c * ROWS + f[c].row as usize] == RUNE && f[c].left == HOLDS);
+                                assert!(ice[c].size == 0 && grid[c * ROWS + f[c].row as usize] == CRYSTAL && f[c].left == HOLDS);
                             } else {
                                 assert_eq!(ice[c], f[c]);
                             }

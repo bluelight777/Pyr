@@ -5,13 +5,13 @@
 
 use std::collections::VecDeque;
 
-use egui::{Align2, Color32, Context, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use egui::{Color32, Context, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
 use pyr_poker::casino::show::mole::{BLOCK, BLOCKS, Beat, COLS, DRILL, Ground, HATCH, LAMP, NONE, RULES, Shaft, Step, TNT, Yard, unpack};
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Doing, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
@@ -21,10 +21,12 @@ use crate::{House, Sound};
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/mole/plate.webp"),
+        "letters" => include_bytes!("../assets/mole/letters.webp"),
         "symbols" => include_bytes!("../assets/mole/symbols.webp"),
         "blocks" => include_bytes!("../assets/mole/blocks.webp"),
         "cracks" => include_bytes!("../assets/mole/cracks.webp"),
-        "numbers" => include_bytes!("../assets/zeus/numbers.webp"),
+        "numbers" => include_bytes!("../assets/mole/numbers.webp"),
         "titles" => include_bytes!("../assets/mole/titles.webp"),
         "signs" => include_bytes!("../assets/mole/signs.webp"),
         "frame" => include_bytes!("../assets/mole/frame.webp"),
@@ -70,6 +72,8 @@ const OPEN: usize = 12;
 
 /// The hatches, the blocks under them, and the chest.
 const ROWS: usize = HATCH + BLOCKS + 1;
+
+include!("../assets/mole/plate.rs");
 
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
@@ -423,7 +427,7 @@ impl Mole {
             if at.y < r.top() - cell.y {
                 continue;
             }
-            let (sym, mut big, mut turn) = (c.sym as usize, side * 0.92, 0.0f32);
+            let (sym, mut big, mut turn, mut bright) = (c.sym as usize, side * 0.92, 0.0f32, 0.0f32);
             let lamp = c.sym == LAMP;
             if lamp || c.sym == DRILL || c.sym == TNT {
                 let a = 0.45 + 0.15 * (now as f32 * 3.0 + i as f32).sin();
@@ -436,9 +440,12 @@ impl Mole {
             if let Some(since) = c.lit {
                 let t = (clock - since) as f32;
                 big *= 1.0 + 0.35 * back(over(t, 0.0, 0.3));
-                quad(&mut whites, sixteenth(sym), at, Vec2::splat(big), turn, light(Color32::WHITE, FLASH * (1.0 - over(t, 0.0, 0.5))));
+                bright = 0.8 * (1.0 - over(t, 0.0, 0.5));
             }
             quad(&mut all, sixteenth(sym), at, squash * big, turn, Color32::WHITE);
+            if bright > 0.0 {
+                shines(&mut all, &mut whites, sixteenth(sym), at, squash * big, turn, bright);
+            }
         }
         // The tools at work: down the shaft, and then up and down on what's there.
         for c in 0..COLS {
@@ -473,14 +480,14 @@ impl Mole {
     }
 
     /// Down in the deep: a lantern for each spin that's left, and what everything's worth.
-    fn meter(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn meter(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let Some((left, times, since)) = self.deep else { return };
         let (Some(fx), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs)) else { return };
         // (Beside the frame if there's room; else over its top.)
         let room = lay.frame.left() - lay.area.left();
         let on = room < 90.0;
         let big = if on { lay.cell.x * 0.62 } else { (room * 0.62).min(lay.cell.x * 1.1) };
-        let mid = if on { pos2(lay.frame.left() + 60.0 * lay.k, lay.reels.top() + lay.cell.y * 1.4) } else { pos2(lay.area.left() + room * 0.5, lay.reels.center().y - big * 0.4) };
+        let mid = if on { pos2((lay.frame.left() + 60.0 * lay.k).max(lay.area.left() + big * 0.75 + 4.0), lay.reels.top() + lay.cell.y * 1.4) } else { pos2(lay.area.left() + room * 0.5, lay.reels.center().y - big * 0.4) };
         for i in 0..RULES.lives {
             let at = mid + vec2(0.0, (i as f32 - 1.0) * big * 1.02);
             let lit = i < left;
@@ -496,7 +503,8 @@ impl Mole {
         let high = big * 0.72 * (1.0 + 0.7 * (1.0 - back(over(t, 0.0, 0.4))));
         pic(p, fx.id(), uv(bit::SOFT), at, vec2(big * 2.2, big * 1.3), 0.0, ink(Color32::BLACK, 0.6));
         k.number(p, &text, at, high, 1.0);
-        p.text(at + vec2(0.0, big * 0.58), Align2::CENTER_CENTER, "everything", house.font((big * 0.20).max(11.0), true), CREAM);
+        // (All that's won, that is.)
+        k.plate(p, Rect::from_center_size(at + vec2(0.0, big * 0.70), vec2(big * 1.50, big * 0.58)), "wins");
     }
 
     /// The canary, up on the beam. She only sings when there's something in it.
@@ -572,8 +580,10 @@ impl Scene for Mole {
     type Beat = Beat;
     const LOOK: Look = Look {
         file,
-        numbers: include_str!("../assets/zeus/numbers.json"),
+        numbers: include_str!("../assets/mole/numbers.json"),
         titles: include_str!("../assets/mole/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/mole/letters.json"))),
         signs: include_str!("../assets/mole/signs.json"),
         signed: &["BOOM!", "LAST CHANCE", "THE LIFT", "3 MORE SPINS", "CHIRP!"],
         gold: GOLD,
@@ -833,7 +843,7 @@ impl Scene for Mole {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.shafts(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
@@ -845,14 +855,9 @@ impl Scene for Mole {
                 pic(p, fx.id(), uv(bit::SOFT), lay.frame.min + vec2(x, 300.0) * lay.k, Vec2::splat(460.0 * lay.k), 0.0, light(Color32::from_rgb(255, 190, 96), a));
             }
         }
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 20.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, him.top() + him.height() * (PLACE.top / PLACE.him.y) + 4.0));
-            let size = fits(vec2(1_300.0, 784.0), room.size());
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
-        self.meter(k, p, lay, now, house);
+        // Its name, over him.
+        k.logo(p, lay, vec2(1_300.0, 784.0), lay.frame.right() - 20.0 * lay.k, PLACE.top / PLACE.him.y, now);
+        self.meter(k, p, lay, now);
         self.himself(k, p, lay, now);
         self.canary(k, p, lay, now);
     }

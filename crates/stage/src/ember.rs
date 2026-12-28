@@ -1072,6 +1072,7 @@ impl Ember {
         let Some((room, size)) = rooms.into_iter().filter(|r| r.is_positive()).map(|r| (r, fits(vec2(1300.0, 678.0), r.size()))).max_by(|a, b| a.1.x.total_cmp(&b.1.x)) else { return };
         if size.x > 90.0 {
             let at = pos2(room.center().x.min(room.right() - size.x / 2.0), room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin());
+            crate::put::note("name", Rect::from_center_size(at, size), "");
             pic(p, l.id(), WHOLE, at, size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
         }
     }
@@ -1168,6 +1169,8 @@ impl Scene for Ember {
         file,
         numbers: include_str!("../assets/ember/numbers.json"),
         titles: include_str!("../assets/ember/titles.json"),
+        plate: None,
+        letters: Some(("letters", include_str!("../assets/ember/letters.json"))),
         signs: include_str!("../assets/ember/signs.json"),
         signed: &SIGNS,
         gold: GOLD,

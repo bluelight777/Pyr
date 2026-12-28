@@ -12,16 +12,22 @@ use pyr_poker::casino::show::grind::{Beat, CELLS, Desk, GOLDEN, Places, RULES, S
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
-use crate::num::commas;
+use crate::num::{Letters, commas};
+use crate::slab::caps;
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/grind/plate.webp"),
+        "letters" => include_bytes!("../assets/grind/letters.webp"),
+        // (On his blackboard, and in the brass.)
+        "chalk" => include_bytes!("../assets/grind/chalk.webp"),
+        "cut" => include_bytes!("../assets/grind/cut.webp"),
         "symbols" => include_bytes!("../assets/grind/symbols.webp"),
         "bits" => include_bytes!("../assets/grind/bits.webp"),
         "numbers" => include_bytes!("../assets/grind/numbers.webp"),
@@ -99,6 +105,8 @@ const GULPS: usize = 2;
 /// How big a cup's picture is, for its place; and how much smaller than that a coaster is (in dots of the frame's).
 const CUP: f32 = 0.94;
 const GAP: Vec2 = Vec2 { x: 26.0, y: 18.0 };
+
+include!("../assets/grind/plate.rs");
 
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
@@ -194,6 +202,9 @@ struct Love {
 }
 
 pub struct Grind {
+    /// What's on his blackboard, and what's in the brass.
+    chalk: Letters,
+    cut: Letters,
     cups: Vec<Cup>,
     /// How many days of the week are done, and when each of them was crossed out.
     days: u8,
@@ -578,7 +589,7 @@ impl Grind {
                 bright = bright.max(0.13 * (gleam * std::f32::consts::PI).sin());
             }
             if bright > 0.0 {
-                quad(&mut whites, sheet, at, size, turn, light(Color32::WHITE, bright.min(FLASH) * a));
+                shines(&mut all, &mut whites, sheet, at, size, turn, bright * a);
             }
             if let Some((x, y)) = STEAMS[c.size as usize].filter(|_| c.goes.is_none() && u >= 1.0) {
                 for j in 0..2u64 {
@@ -591,7 +602,7 @@ impl Grind {
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(s * (1.10 + 0.45 * out(u))), 0.0, light(Color32::WHITE, FLASH * (1.0 - u)));
+            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(s * (1.10 + 0.45 * out(u))), 0.0, 0.8 * (1.0 - u));
         }
         for m in [under, all, whites, steam] {
             if !m.is_empty() {
@@ -641,7 +652,7 @@ impl Grind {
     }
 
     /// The clock, and what everything's multiplied by at night.
-    fn clock(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn clock(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(bits)) = (k.art.here("fx", How::AsItIs), k.art.here("bits", How::AsItIs)) else { return };
         let (at, big) = (lay.meter.center(), lay.meter.width());
         let t = (k.clock - self.struck) as f32;
@@ -677,10 +688,10 @@ impl Grind {
         // What time that is.
         let half = self.time.round().rem_euclid(48.0) as u32;
         let plate = Rect::from_center_size(at + vec2(0.0, big * if self.night.is_some() { -0.165 } else { 0.185 }), vec2(big * 0.34, big * 0.095));
-        let g = p.layout_no_wrap(says(half), house.font((plate.height() * 0.80).max(8.0), true), CREAM);
-        let plate = Rect::from_center_size(plate.center(), vec2(g.size().x + plate.height() * 0.8, plate.height()));
+        let (text, high) = (says(half), plate.height() * 0.58);
+        let plate = Rect::from_center_size(plate.center(), vec2(k.wide(&text, high) + plate.height() * 0.9, plate.height()));
         p.rect_filled(plate, CornerRadius::same((plate.height() * 0.32) as u8), ink(NIGHT, 0.86));
-        p.galley(plate.center() - g.size() / 2.0, g, CREAM);
+        k.painted(p, &text, plate, high, 1.0);
         if self.night.is_some() && self.hours > 0 && self.deep > 0.2 {
             let text = format!("x{}", self.hours);
             let high = big * if self.hours >= 10 { 0.38 } else { 0.44 } * (1.0 + 0.8 * (1.0 - back(over(t, 0.0, 0.42)))) * over(self.deep, 0.2, 0.8);
@@ -741,19 +752,19 @@ impl Grind {
     }
 
     /// What making one of each pays.
-    fn blackboard(&self, k: &Kit, p: &Painter, lay: &Lay, house: &dyn House) {
+    fn blackboard(&self, k: &Kit, p: &Painter, lay: &Lay) {
         let (Some(fx), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs)) else { return };
         let r = part(lay, SLATE).shrink2(vec2(14.0, 10.0) * lay.k);
         let (w, h) = (r.width(), r.height());
-        let text = |at: Pos2, a: Align2, s: &str, size: f32, room: f32, c: Color32| {
-            let mut g = p.layout_no_wrap(s.to_string(), house.font(size, true), c);
-            if g.size().x > room {
-                g = p.layout_no_wrap(s.to_string(), house.font(size * room / g.size().x, true), c);
-            }
-            p.galley(a.anchor_size(at, g.size()).min, g, c);
+        let Some(chalk) = k.art.here("chalk", How::AsItIs) else { return };
+        // (Its middle there, or its right end.)
+        let text = |at: Pos2, ends: bool, s: &str, high: f32, room: f32, c: Color32| {
+            let s = caps(s);
+            let high = self.chalk.fits(&s, high, room);
+            self.chalk.draw(p, &chalk, &s, at - vec2(if ends { self.chalk.wide(&s, high) / 2.0 } else { 0.0 }, 0.0), high, 0.0, c);
         };
         let head = h * 0.085;
-        text(pos2(r.center().x, r.top() + head * 0.52), Align2::CENTER_CENTER, "MAKE ONE", head * 0.62, w * 0.96, ink(MINT, 0.95));
+        text(pos2(r.center().x, r.top() + head * 0.52), false, "MAKE ONE", head * 0.52, w * 0.92, MINT);
         p.line_segment([pos2(r.left() + w * 0.06, r.top() + head), pos2(r.right() - w * 0.06, r.top() + head * 1.02)], Stroke::new((3.0 * lay.k).max(1.0), ink(CHALK, 0.55)));
         let foot = h * 0.085;
         let row = (h - head - foot) / 8.0;
@@ -775,7 +786,7 @@ impl Grind {
             let c = mix(mix(CHALK, GOLD, if hours > 1 { 0.75 } else { 0.0 }), Color32::WHITE, lit.max(new));
             let x100 = RULES.made[size as usize - 2] as u64 * hours as u64;
             let left = r.left() + row * 1.06;
-            text(pos2(r.right() - w * 0.03, mid), Align2::RIGHT_CENTER, &commas(k.chips(x100)), row * 0.46 * pop * (1.0 + 0.2 * new), r.right() - w * 0.03 - left, c);
+            text(pos2(r.right() - w * 0.03, mid), true, &commas(k.chips(x100)), row * 0.38 * pop * (1.0 + 0.2 * new), r.right() - w * 0.03 - left, c);
         }
         // (What more of them at once are worth lights up when they are.)
         let t = (k.clock - self.triple.0) as f32;
@@ -786,11 +797,11 @@ impl Grind {
             p.rect_filled(Rect::from_center_size(at, vec2(w * 0.98, foot * 0.80)), CornerRadius::same((foot * 0.16) as u8), light(GOLD, 0.30 * lit));
         }
         let pop = 1.0 + 0.24 * lit * (1.0 - over(t, 0.0, 0.35));
-        text(at, Align2::CENTER_CENTER, &format!("{many} at once: x{}", many - 1), foot * 0.46 * pop, w * 0.94, mix(ink(CHALK, 0.80), GOLD, lit));
+        text(at, false, &format!("{many} at once: x{}", many - 1), foot * 0.40 * pop, w * 0.94, mix(CHALK, GOLD, lit));
     }
 
     /// What's written on the brass.
-    fn label(&self, k: &Kit, p: &Painter, lay: &Lay, house: &dyn House) {
+    fn label(&self, k: &Kit, p: &Painter, lay: &Lay) {
         let left = CELLS - self.standing().min(CELLS);
         let places = if left == 1 { "1 place".to_string() } else { format!("{left} places") };
         let words = match (&self.night, left) {
@@ -805,21 +816,11 @@ impl Grind {
             (None, _) if self.days + 1 == WEEK => format!("{places} left till overtime"),
             (None, _) => format!("{places} left till payday"),
         };
-        let r = part(lay, LABEL);
-        let c = Color32::from_rgb(56, 34, 10);
-        let mut size = r.height() * 0.60;
-        let mut g = p.layout_no_wrap(words.clone(), house.font(size, true), c);
         // (There's a screw at each end of it.)
-        let room = r.width() * 0.93;
-        if g.size().x > room {
-            size *= room / g.size().x;
-            g = p.layout_no_wrap(words, house.font(size, true), c);
+        let (r, words) = (part(lay, LABEL), caps(&words));
+        if let Some(cut) = k.art.here("cut", How::AsItIs) {
+            self.cut.draw(p, &cut, &words, r.center(), self.cut.fits(&words, r.height() * 0.50, r.width() * 0.92), 0.0, Color32::WHITE);
         }
-        let at = r.center() - g.size() / 2.0;
-        // (Cut into it: the light's on its lower edge.)
-        p.galley_with_override_text_color(at + vec2(0.0, (r.height() * 0.03).max(0.6)), g.clone(), Color32::from_rgba_unmultiplied(255, 238, 186, 150));
-        p.galley(at, g, c);
-        let _ = k;
     }
 
     fn himself(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
@@ -885,6 +886,8 @@ impl Scene for Grind {
         file,
         numbers: include_str!("../assets/grind/numbers.json"),
         titles: include_str!("../assets/grind/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/grind/letters.json"))),
         signs: include_str!("../assets/grind/signs.json"),
         signed: &["PAYDAY!", "OVERTIME", "MOM'S CALLING!", "LAST CALL!", "TRIPLE SHOT!", "QUAD SHOT!", "BOTTOMLESS!"],
         gold: GOLD,
@@ -904,6 +907,8 @@ impl Scene for Grind {
     fn new() -> Grind {
         // (Something to look at before the first spin's desk is known.)
         Grind {
+            chalk: Letters::read(include_str!("../assets/grind/chalk.json")),
+            cut: Letters::read(include_str!("../assets/grind/cut.json")),
             cups: Vec::new(),
             days: 0,
             crossed: [-100.0; WEEK as usize],
@@ -949,6 +954,8 @@ impl Scene for Grind {
             a.pic(ctx, "symbols", How::White, sheet / 2),
             a.pic(ctx, "bits", How::AsItIs, ((lay.meter.width() * 4.0 * dots) as u32).clamp(256, 2048)),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
+            a.pic(ctx, "chalk", How::AsItIs, ((58.0 / 64.0 * 1_024.0 * lay.k * dots) as u32).clamp(512, 1_024)),
+            a.pic(ctx, "cut", How::AsItIs, ((42.0 / 64.0 * 1_024.0 * lay.k * dots) as u32).clamp(512, 1_024)),
             a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.6 * dots) as u32).min(1300)),
             a.pic(ctx, "ways", How::AsItIs, ((area.height() * 1.5 * dots) as u32).min(2280)),
             a.pic(ctx, "back", How::AsItIs, sky),
@@ -1381,18 +1388,12 @@ impl Scene for Grind {
             pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(166, 172, 222), night * 0.8));
         }
         // Its name, over him.
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            let room = Rect::from_min_max(pos2(lay.frame.right() + 6.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, him.top() + him.height() * (PLACE.top / PLACE.him.y) + 2.0));
-            let size = fits(vec2(1300.0, 776.0), room.size());
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
+        k.logo(p, lay, vec2(1_300.0, 776.0), lay.frame.right() + 6.0 * lay.k, PLACE.top / PLACE.him.y, now);
         self.calendar(k, p, lay, now, house);
-        self.blackboard(k, p, lay, house);
-        self.clock(k, p, lay, now, house);
+        self.blackboard(k, p, lay);
+        self.clock(k, p, lay, now);
         self.telephone(k, p, lay);
-        self.label(k, p, lay, house);
+        self.label(k, p, lay);
         self.himself(k, p, lay, now);
         self.pours(k, p, lay, now);
         self.goes_home(k, p, lay, now);

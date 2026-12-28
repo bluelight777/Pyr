@@ -12,7 +12,7 @@ use pyr_poker::casino::show::sticky::{BOXES, Beat, Boxes, COLS, CROWN, DIAMOND, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::{Letters, commas, short};
@@ -26,7 +26,9 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "doors" => include_bytes!("../assets/sticky/doors.webp"),
         "sacks" => include_bytes!("../assets/sticky/sacks.webp"),
         "numbers" => include_bytes!("../assets/sticky/numbers.webp"),
-        "letters" => include_bytes!("../assets/sticky/letters.webp"),
+        "brass" => include_bytes!("../assets/sticky/letters.webp"),
+        "plate" => include_bytes!("../assets/sticky/plate.webp"),
+        "letters" => include_bytes!("../assets/sticky/gilt.webp"),
         "titles" => include_bytes!("../assets/sticky/titles.webp"),
         "signs" => include_bytes!("../assets/sticky/signs.webp"),
         "frame" => include_bytes!("../assets/sticky/frame.webp"),
@@ -96,6 +98,8 @@ const EMPTY: u8 = 255;
 const CHEERS: usize = 0;
 const SOUPS: usize = 1;
 const GRABS: usize = 2;
+
+include!("../assets/sticky/plate.rs");
 
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
@@ -614,7 +618,7 @@ impl Sticky {
                     bright = bright.max(0.16 * (gleam * std::f32::consts::PI).sin());
                 }
                 if bright > 0.0 {
-                    quad(&mut whites, sheet, at, Vec2::splat(s * big), turn, light(Color32::WHITE, bright.min(FLASH)));
+                    shines(&mut things, &mut whites, sheet, at, Vec2::splat(s * big), turn, bright);
                 }
                 if matches!(what, EMERALD | RUBY | BARS | DIAMOND | CROWN) {
                     let t = (now * 0.37 + hash(i as u64, 41) as f64).fract() as f32;
@@ -721,12 +725,12 @@ impl Sticky {
                     1 => "spin left",
                     _ => "spins left",
                 };
-                k.gauge(p, q, &n.left.to_string(), n.since, n.left as f32 / n.spins.max(1) as f32, words, [Color32::from_rgb(120, 56, 18), Color32::from_rgb(208, 118, 34)], now, house);
+                k.gauge(p, q, &n.left.to_string(), n.since, n.left as f32 / n.spins.max(1) as f32, words, [Color32::from_rgb(120, 56, 18), Color32::from_rgb(208, 118, 34)], now);
             }
             _ => {
                 let holds = if self.full { RULES.sack } else { self.holds };
                 let words = if self.torn.is_some() { "it tore".to_string() } else { format!("of {}", RULES.sack) };
-                k.gauge(p, q, &holds.to_string(), self.hung.max(-100.0), holds as f32 / RULES.sack as f32, &words, [Color32::from_rgb(120, 22, 36), Color32::from_rgb(214, 34, 56)], now, house);
+                k.gauge(p, q, &holds.to_string(), self.hung.max(-100.0), holds as f32 / RULES.sack as f32, &words, [Color32::from_rgb(120, 22, 36), Color32::from_rgb(214, 34, 56)], now);
             }
         }
     }
@@ -760,7 +764,7 @@ impl Sticky {
     }
 
     fn label(&self, k: &Kit, p: &Painter, lay: &Lay) {
-        let Some(t) = k.art.here("letters", How::AsItIs) else { return };
+        let Some(t) = k.art.here("brass", How::AsItIs) else { return };
         let says = self.says(k);
         let alone = says[1].is_empty();
         for (i, words) in says.iter().enumerate().filter(|w| !w.1.is_empty()) {
@@ -817,6 +821,8 @@ impl Scene for Sticky {
         file,
         numbers: include_str!("../assets/sticky/numbers.json"),
         titles: include_str!("../assets/sticky/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/sticky/gilt.json"))),
         signs: include_str!("../assets/sticky/signs.json"),
         signed: &["CLEANED OUT!", "THE HEIST", "SOUP TIME!", "THE SACK TORE!", "ONE MORE NIGHT!"],
         gold: GOLD,
@@ -883,7 +889,7 @@ impl Scene for Sticky {
             a.pic(ctx, "symbols", How::AsItIs, sheet),
             a.pic(ctx, "symbols", How::White, sheet / 2),
             a.pic(ctx, "doors", How::AsItIs, ((lay.side() * BOX * 3.0 * dots) as u32).clamp(256, 1536)),
-            a.pic(ctx, "letters", How::AsItIs, ((LINES[0].1 / 112.0 * 2048.0 * 1.4 * lay.k * dots) as u32).clamp(256, 2048)),
+            a.pic(ctx, "brass", How::AsItIs, ((LINES[0].1 / 112.0 * 2048.0 * 1.4 * lay.k * dots) as u32).clamp(256, 2048)),
             a.pic(ctx, "sacks", How::AsItIs, ((HANGS.width() * lay.k * 3.0 * dots) as u32).clamp(192, 1536)),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
             a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.6 * dots) as u32).min(1300)),
@@ -1327,14 +1333,11 @@ impl Scene for Sticky {
             pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(178, 176, 216), self.deep * 0.8));
         }
         // Its name, over him: somebody's pulling at it from beyond the page's edge.
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 40.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right(), him.top() + him.height() * (PLACE.top / PLACE.him.y) + 2.0));
-            let size = fits(vec2(1300.0, 655.0), room.size());
-            if size.x > 90.0 {
-                let tug = (now as f32 * 0.35).fract();
-                let tug = 3.0 * lay.k * (tug * 40.0).sin() * (1.0 - over(tug, 0.0, 0.16));
-                pic(p, l.id(), WHOLE, pos2(room.right() - size.x / 2.0 + tug.max(0.0), room.top() + size.y / 2.0), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
+        let tug = (now as f32 * 0.35).fract();
+        let tug = 3.0 * lay.k * (tug * 40.0).sin() * (1.0 - over(tug, 0.0, 0.16));
+        if let (Some(r), Some(l)) = (k.name(lay, vec2(1_300.0, 655.0), lay.frame.right() - 40.0 * lay.k, PLACE.top / PLACE.him.y, now), k.art.here("logo", How::AsItIs)) {
+            crate::put::note("name", r, "");
+            pic(p, l.id(), WHOLE, r.center() + vec2(tug.clamp(0.0, 7.0), 0.0), r.size(), 0.0, ink(Color32::WHITE, 1.0 - k.dark));
         }
         self.hangs(k, p, lay, now, house);
         self.label(k, p, lay);

@@ -12,7 +12,7 @@ use pyr_poker::casino::show::light::{BLAZES, Beat, CELLS, HOTTEST, Heat, KINDS, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
@@ -22,8 +22,10 @@ use crate::{House, Sound};
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/light/plate.webp"),
+        "letters" => include_bytes!("../assets/light/letters.webp"),
         "symbols" => include_bytes!("../assets/light/symbols.webp"),
-        "numbers" => include_bytes!("../assets/zeus/numbers.webp"),
+        "numbers" => include_bytes!("../assets/light/numbers.webp"),
         "titles" => include_bytes!("../assets/light/titles.webp"),
         "signs" => include_bytes!("../assets/light/signs.webp"),
         "niches" => include_bytes!("../assets/light/niches.webp"),
@@ -84,6 +86,8 @@ fn sixth(i: usize) -> Rect {
     Rect::from_min_size(pos2((i % 3) as f32 / 3.0, (i / 3) as f32 / 2.0), vec2(1.0 / 3.0, 0.5)).shrink(1.0 / 1344.0)
 }
 
+include!("../assets/light/plate.rs");
+
 /// Where things are in the frame's picture (and there's room under it, for what's won and for how many are lit).
 pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 1582.0, y: 1640.0 },
@@ -91,7 +95,7 @@ pub(crate) const PLACE: Place = Place {
     cols: SIDE,
     rows: SIDE,
     sum: Pos2 { x: 860.0, y: 1534.0 },
-    meter: Rect { min: Pos2 { x: 40.0, y: 1482.0 }, max: Pos2 { x: 474.0, y: 1592.0 } },
+    meter: Rect { min: Pos2 { x: 12.0, y: 1466.0 }, max: Pos2 { x: 456.0, y: 1602.0 } },
     him: Vec2 { x: 736.0, y: 1248.0 },
     top: 269.0,
     ends: 0.96,
@@ -627,12 +631,12 @@ impl LastLight {
                 bright = bright.max(0.15 * (gleam * std::f32::consts::PI).sin());
             }
             if bright > 0.0 {
-                quad(&mut whites, sixteenth(sym), at, size, turn, light(WAX, bright.min(FLASH)));
+                shines(&mut all, &mut whites, sixteenth(sym), at, size, turn, bright);
             }
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(side * LIES[*sym][0] * (1.08 + 0.55 * out(u))), 0.0, light(WAX, FLASH * (1.0 - u)));
+            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(side * LIES[*sym][0] * (1.08 + 0.55 * out(u))), 0.0, 0.8 * (1.0 - u));
         }
         for m in [under, all, whites] {
             if !m.is_empty() {
@@ -921,8 +925,10 @@ impl Scene for LastLight {
     type Beat = Beat;
     const LOOK: Look = Look {
         file,
-        numbers: include_str!("../assets/zeus/numbers.json"),
+        numbers: include_str!("../assets/light/numbers.json"),
         titles: include_str!("../assets/light/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/light/letters.json"))),
         signs: include_str!("../assets/light/signs.json"),
         signed: &["WILDFIRE!", "LAST SPIN", "THE LONG NIGHT", "ALL LIT!", "+3 SPINS", "DAWN!"],
         gold: GOLD,
@@ -1437,26 +1443,20 @@ impl Scene for LastLight {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.wall(k, p, lay, now);
         self.frame(k, p, lay, now);
         // Its name, over whoever stands there.
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 40.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, him.top() + him.height() * (PLACE.top / PLACE.him.y) + 4.0));
-            let size = fits(vec2(1_300.0, 890.0), room.size());
-            if size.x > 90.0 {
-                let at = pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin());
-                if let Some(fx) = k.art.here("fx", How::AsItIs) {
-                    pic(p, fx.id(), uv(bit::SOFT), at, size * vec2(1.5, 1.6), 0.0, light(FLAME, 0.16 * flicker(60, now) * (1.0 - k.dark)));
-                }
-                pic(p, l.id(), WHOLE, at, size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
+        let (size, left, top) = (vec2(1_300.0, 890.0), lay.frame.right() - 40.0 * lay.k, PLACE.top / PLACE.him.y);
+        if let (Some(r), Some(fx)) = (k.name(lay, size, left, top, now), k.art.here("fx", How::AsItIs)) {
+            pic(p, fx.id(), uv(bit::SOFT), r.center(), r.size() * vec2(1.5, 1.6), 0.0, light(FLAME, 0.16 * flicker(60, now) * (1.0 - k.dark)));
         }
+        k.logo(p, lay, size, left, top, now);
         let c = [Color32::from_rgb(120, 52, 24), mix(EMBER, FLAME, 0.6)];
         match self.night {
-            Some((n, of)) => k.gauge(p, lay.meter, &n.max(1).to_string(), self.said.1, n as f32 / of.max(1) as f32, &format!("of {of} spins"), c, now, house),
-            None => k.gauge(p, lay.meter, &self.said.0.to_string(), self.said.1, self.said.0 as f32 / CELLS as f32, &format!("of {CELLS} lit"), c, now, house),
+            Some((n, of)) => k.gauge(p, lay.meter, &n.max(1).to_string(), self.said.1, n as f32 / of.max(1) as f32, &format!("of {of} spins"), c, now),
+            None => k.gauge(p, lay.meter, &self.said.0.to_string(), self.said.1, self.said.0 as f32 / CELLS as f32, &format!("of {CELLS} lit"), c, now),
         }
         self.himself(k, p, lay, now);
         self.tells(k, p, lay);

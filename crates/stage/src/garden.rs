@@ -33,6 +33,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "bed" => include_bytes!("../assets/garden/bed.webp"),
         "numbers" => include_bytes!("../assets/garden/numbers.webp"),
         "letters" => include_bytes!("../assets/garden/letters.webp"),
+        "gilt" => include_bytes!("../assets/garden/gilt.webp"),
         "chisel" => include_bytes!("../assets/garden/chisel.webp"),
         "titles" => include_bytes!("../assets/garden/titles.webp"),
         "signs" => include_bytes!("../assets/garden/signs.webp"),
@@ -1011,6 +1012,7 @@ impl Garden {
         let rooms = [Rect::from_min_max(pos2(lay.frame.right() + 6.0 * lay.k, top), pos2(edge, head)), Rect::from_min_max(pos2(on(lay, DIAL.0.x + DIAL.1 + 20.0, 0.0).x, top), pos2(edge, lay.frame.top() + 84.0 * lay.k))];
         let Some((room, size)) = rooms.into_iter().filter(|r| r.is_positive()).map(|r| (r, fits(vec2(1300.0, 651.0), r.size()))).max_by(|a, b| a.1.x.total_cmp(&b.1.x)) else { return };
         if size.x > 90.0 {
+            crate::put::note("name", Rect::from_center_size(pos2(room.right() - size.x / 2.0, room.top() + size.y / 2.0), size), "");
             pic(p, l.id(), WHOLE, pos2(room.right() - size.x / 2.0, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
         }
     }
@@ -1112,6 +1114,8 @@ impl Scene for Garden {
         file,
         numbers: include_str!("../assets/garden/numbers.json"),
         titles: include_str!("../assets/garden/titles.json"),
+        plate: None,
+        letters: Some(("gilt", include_str!("../assets/garden/gilt.json"))),
         signs: include_str!("../assets/garden/signs.json"),
         signed: &SIGNS,
         gold: GOLD,

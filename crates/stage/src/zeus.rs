@@ -14,7 +14,7 @@ use crate::actor::{Act, Actor, Cast, Mood};
 use crate::art::Art;
 use crate::brush::out;
 use crate::fx::{Bit, Fx, Layer, bit};
-use crate::num::{Glyphs, commas};
+use crate::num::{Glyphs, Letters, commas};
 use crate::{House, Is, Sound};
 
 /// The game's files, by name (the pictures; its films and sounds are the house's to play).
@@ -23,6 +23,9 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "fx" => include_bytes!("../assets/fx.webp"),
         "symbols" => include_bytes!("../assets/zeus/symbols.webp"),
         "numbers" => include_bytes!("../assets/zeus/numbers.webp"),
+        "plate" => include_bytes!("../assets/zeus/plate.webp"),
+        "letters" => include_bytes!("../assets/zeus/letters.webp"),
+        "stone" => include_bytes!("../assets/zeus/stone.webp"),
         "titles" => include_bytes!("../assets/zeus/titles.webp"),
         "signs" => include_bytes!("../assets/zeus/signs.webp"),
         "frame" => include_bytes!("../assets/zeus/frame.webp"),
@@ -340,6 +343,9 @@ pub struct Zeus {
     art: Art,
     fx: Fx,
     glyphs: Glyphs,
+    /// The letters on his plate, and those cut into the tablet.
+    letters: Letters,
+    stone: Letters,
     titles: Vec<Rect>,
     actor: Actor,
     cells: [Cell; CELLS],
@@ -442,6 +448,8 @@ impl Zeus {
             art: Art::new(file),
             fx: Fx::default(),
             glyphs: Glyphs::read(include_str!("../assets/zeus/numbers.json")),
+            letters: Letters::read(include_str!("../assets/zeus/letters.json")),
+            stone: Letters::read(include_str!("../assets/zeus/stone.json")),
             titles,
             actor: Actor::new(&CAST),
             cells: [NOTHING; CELLS],

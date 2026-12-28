@@ -11,7 +11,7 @@ use pyr_poker::casino::show::double::{BAT, BLUE, Beat, CELLS, GREEN, HAT, JARS, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
@@ -21,8 +21,10 @@ use crate::{House, Sound};
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/double/plate.webp"),
+        "letters" => include_bytes!("../assets/double/letters.webp"),
         "symbols" => include_bytes!("../assets/double/symbols.webp"),
-        "numbers" => include_bytes!("../assets/zeus/numbers.webp"),
+        "numbers" => include_bytes!("../assets/double/numbers.webp"),
         "titles" => include_bytes!("../assets/double/titles.webp"),
         "signs" => include_bytes!("../assets/double/signs.webp"),
         "frame" => include_bytes!("../assets/double/frame.webp"),
@@ -79,6 +81,8 @@ const POTIONS: [[Color32; 2]; JARS] = [
 const BOTTLE: usize = 10;
 const STARS: usize = 15;
 
+include!("../assets/double/plate.rs");
+
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 2014.0, y: 1488.0 },
@@ -86,7 +90,7 @@ pub(crate) const PLACE: Place = Place {
     cols: REELS,
     rows: ROWS,
     sum: Pos2 { x: 1007.0, y: 1420.0 },
-    meter: Rect { min: Pos2 { x: 120.0, y: 1384.0 }, max: Pos2 { x: 505.0, y: 1462.0 } },
+    meter: Rect { min: Pos2 { x: 80.0, y: 1372.0 }, max: Pos2 { x: 590.0, y: 1478.0 } },
     him: Vec2 { x: 720.0, y: 1092.0 },
     top: 173.0,
     ends: 0.85,
@@ -487,12 +491,12 @@ impl Double {
                 bright = bright.max(0.16 * (gleam * std::f32::consts::PI).sin());
             }
             if bright > 0.0 {
-                quad(&mut whites, sixteenth(sym), at, size, turn, light(Color32::WHITE, bright.min(FLASH)));
+                shines(&mut all, &mut whites, sixteenth(sym), at, size, turn, bright);
             }
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.08 + 0.42 * out(u))), 0.0, light(mix(Color32::WHITE, GLOWS[(*sym).min(9)][1], 0.55), FLASH * (1.0 - u)));
+            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.08 + 0.42 * out(u))), 0.0, 0.8 * (1.0 - u));
         }
         clip.add(Shape::mesh(under));
         self.threads(k, &clip, lay, now);
@@ -629,7 +633,7 @@ impl Double {
     }
 
     /// The frame, its candles, and the jars on its beam.
-    fn frame(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn frame(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(syms), Some(f)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs), k.art.here("frame", How::AsItIs)) else { return };
         let (d, t) = (smooth(self.deep, 0.0, 1.0), now as f32);
         pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(206, 200, 255), d));
@@ -651,16 +655,14 @@ impl Double {
                 self.jar(k, p, j, (at + vec2(0.0, hop * wide * 0.4), wide * (1.0 + hop), shake * (t * 33.0 + j as f32).sin()), full, near, now);
             }
             // What goes in it, and how much there is, on the beam under it.
-            let (y, high) = (on(lay, 0.0, 353.0).y, 46.0 * lay.k);
-            let said = format!("{}/{holds}", self.count[j].min(holds));
-            let size = (high * 0.92).max(10.0);
-            let g = p.layout_no_wrap(said, house.font(size, true), CREAM);
-            let icon = high * 1.45;
-            let left = foot.x - (icon + 6.0 * lay.k + g.size().x) / 2.0;
-            let plate = Rect::from_min_max(pos2(left - 12.0 * lay.k, y - high * 0.62), pos2(left + icon + 6.0 * lay.k + g.size().x + 16.0 * lay.k, y + high * 0.62));
-            p.rect_filled(plate, plate.height() / 2.0, ink(NIGHT, 0.80));
-            pic(p, syms.id(), sixteenth(SMALL as usize + j), pos2(left + icon / 2.0, y - high * 0.06), Vec2::splat(icon), 0.0, Color32::WHITE);
-            p.galley(pos2(left + icon + 6.0 * lay.k, y - g.size().y / 2.0), g, CREAM);
+            let r = Rect::from_center_size(pos2(foot.x, on(lay, 0.0, 356.0).y), vec2(222.0, 72.0) * lay.k);
+            if let Some(face) = k.slab(p, r, 1.0) {
+                let (said, high) = (format!("{}/{holds}", self.count[j].min(holds)), face.height() * 0.56);
+                let icon = r.height() * 0.98;
+                let left = face.center().x - (icon + k.wide(&said, high)) / 2.0;
+                pic(p, syms.id(), sixteenth(SMALL as usize + j), pos2(left + icon * 0.46, face.center().y - r.height() * 0.05), Vec2::splat(icon), 0.0, Color32::WHITE);
+                k.painted(p, &said, Rect::from_min_max(pos2(left + icon, face.top()), pos2(face.right() + face.height() * 0.2, face.bottom())), high, 1.0);
+            }
         }
     }
 
@@ -776,8 +778,10 @@ impl Scene for Double {
     type Beat = Beat;
     const LOOK: Look = Look {
         file,
-        numbers: include_str!("../assets/zeus/numbers.json"),
+        numbers: include_str!("../assets/double/numbers.json"),
         titles: include_str!("../assets/double/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/double/letters.json"))),
         signs: include_str!("../assets/double/signs.json"),
         signed: &["DOUBLE!", "LAST SPIN", "MIDNIGHT", "+3 SPINS", "TWINS!"],
         gold: GOLD,
@@ -1303,22 +1307,15 @@ impl Scene for Double {
     fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.reels(k, p, lay, now);
-        self.frame(k, p, lay, now, house);
+        self.frame(k, p, lay, now);
         // Its name, over her.
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            let hat = PLACE.top / PLACE.him.y + 0.012;
-            let hat = him.top() + him.height() * (hat + (HAT_AT - hat) * smooth(self.deep, 0.0, 1.0));
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 350.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, hat));
-            let size = fits(vec2(1300.0, 720.0), room.size());
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.right() - size.x / 2.0, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
+        let hat = PLACE.top / PLACE.him.y + 0.008;
+        k.logo(p, lay, vec2(1_300.0, 720.0), lay.frame.right() - 350.0 * lay.k, hat + (HAT_AT - hat) * smooth(self.deep, 0.0, 1.0), now);
         self.herself(k, p, lay, now);
         self.cauldron(k, p, lay, now);
         self.poured(k, p, lay, now);
         if let Some((n, of)) = self.night {
-            k.gauge(p, lay.meter, &n.max(1).to_string(), self.spun, n as f32 / of.max(1) as f32, &format!("of {of} spins"), [Color32::from_rgb(70, 48, 140), VIOLET], now, house);
+            k.gauge(p, lay.meter, &n.max(1).to_string(), self.spun, n as f32 / of.max(1) as f32, &format!("of {of} spins"), [Color32::from_rgb(70, 48, 140), VIOLET], now);
         }
     }
 

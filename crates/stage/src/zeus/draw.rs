@@ -5,8 +5,11 @@ use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, ORB, RULES, ROWS, THRONE,
 
 use super::*;
 use crate::art::How;
-use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{crackle, lightning, uv};
+use crate::slab::caps;
+
+include!("../../assets/zeus/plate.rs");
 
 /// The ground the reels are on, by day and in a storm.
 const DEEP: [Color32; 2] = [Color32::from_rgb(18, 20, 50), Color32::from_rgb(8, 10, 30)];
@@ -22,6 +25,9 @@ struct Pics {
     symbols: TextureHandle,
     white: TextureHandle,
     numbers: TextureHandle,
+    plate: TextureHandle,
+    letters: TextureHandle,
+    stone: TextureHandle,
     titles: TextureHandle,
     signs: TextureHandle,
     frame: TextureHandle,
@@ -59,6 +65,9 @@ impl Zeus {
         let symbols = get("symbols", How::AsItIs, sheet);
         let white = get("symbols", How::White, sheet / 2);
         let numbers = get("numbers", How::AsItIs, 0);
+        let plate = get("plate", How::AsItIs, (182.0 * lay.k * SLAB.size.x / SLAB.size.y * dots) as u32);
+        let letters = get("letters", How::AsItIs, self.letters.dots(area.height() * 0.050 * 0.76 * dots));
+        let stone = get("stone", How::AsItIs, self.stone.dots(lay.tablet().width() * 0.17 * dots));
         let titles = get("titles", How::AsItIs, ((lay.reels.width() * dots) as u32).clamp(500, 1508));
         let signs = get("signs", How::AsItIs, ((lay.reels.width() * dots) as u32).clamp(500, 1508));
         let frame = get("frame", How::AsItIs, (lay.frame.width() * dots) as u32);
@@ -68,7 +77,7 @@ impl Zeus {
         let back = get("back", How::AsItIs, sky);
         let storm = get("storm", How::AsItIs, sky);
         let zeus = get("zeus", How::AsItIs, ((area.height() * 0.7 * dots) as u32).min(1082));
-        Some(Pics { fx: fx?, symbols: symbols?, white: white?, numbers: numbers?, titles: titles?, signs: signs?, frame: frame?, logo: logo?, goats: goats?, clouds: clouds?, back: back?, storm: storm?, zeus: zeus? })
+        Some(Pics { fx: fx?, symbols: symbols?, white: white?, numbers: numbers?, plate: plate?, letters: letters?, stone: stone?, titles: titles?, signs: signs?, frame: frame?, logo: logo?, goats: goats?, clouds: clouds?, back: back?, storm: storm?, zeus: zeus? })
     }
 
     /// Draws it in `area` as it is at `now`, and hears what's clicked. Whether there's something to see yet: its pictures take a moment, the first time.
@@ -86,11 +95,12 @@ impl Zeus {
         self.actor.films(&ctx, now, house);
 
         let (off, hall) = (self.fx.off(now), self.fx.quakes(now));
+        crate::put::note("shakes", Rect::from_min_size(Pos2::ZERO, off.abs()), "");
         self.sky(&all, &pics, &lay, now, hall);
         // (The board shakes, and all that's on it. He goes with the sky: only what's big moves him.)
         let lay = Lay { frame: lay.frame.translate(off), reels: lay.reels.translate(off), him: lay.him.map(|r| r.translate(hall)), ..lay };
         self.reels(&all, &pics, &lay, now);
-        self.front(&all, &pics, &lay, now, house);
+        self.front(&all, &pics, &lay, now);
         self.himself(&all, &pics, &lay, now);
         self.near(&all, &pics, &lay, now);
         self.fx.draw(&all, pics.fx.id(), Layer::Over, now);
@@ -270,12 +280,12 @@ impl Zeus {
                 bright = bright.max(0.16 * (gleam * std::f32::consts::PI).sin());
             }
             if bright > 0.0 {
-                quad(&mut whites, sym_uv(which), at, size, turn, light(Color32::WHITE, bright.min(FLASH)));
+                shines(&mut syms, &mut whites, sym_uv(which), at, size, turn, bright);
             }
         }
         for (at, sym, since) in &self.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sym_uv(*sym), *at, Vec2::splat(side * 1.05 * (1.14 + 0.55 * out(u))), 0.0, light(Color32::WHITE, FLASH * (1.0 - u)));
+            shines(&mut syms, &mut whites, sym_uv(*sym), *at, Vec2::splat(side * 1.05 * (1.14 + 0.55 * out(u))), 0.0, 0.8 * (1.0 - u));
         }
         for m in [under, syms, whites] {
             if !m.is_empty() {
@@ -333,7 +343,7 @@ impl Zeus {
 
     // ------------------------------------------------------------------ the temple's front, and what's on it
 
-    fn front(&self, p: &Painter, pics: &Pics, lay: &Lay, now: f64, house: &mut dyn House) {
+    fn front(&self, p: &Painter, pics: &Pics, lay: &Lay, now: f64) {
         let tint = mix(Color32::WHITE, GLOOM, self.storm * 0.75);
         pic(p, pics.frame.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, tint);
         // How angry he is: five bolts along the lintel, one more alight at each step.
@@ -355,31 +365,34 @@ impl Zeus {
                 pic(p, pics.symbols.id(), sym_uv(14), at, Vec2::splat(big), 0.0, Color32::from_rgba_premultiplied(44, 46, 74, 150));
             }
         }
-        self.tablet(p, pics, lay, now, house);
+        self.tablet(p, pics, lay, now);
         // Its name, over him.
         if let Some(him) = lay.him {
             let room = Rect::from_min_max(pos2(lay.frame.right() + 6.0, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, him.top() + him.height() * (HIM_TOP / HIM.y) + 6.0));
             let size = art_fit(vec2(1400.0, 819.0), room.size());
             if size.x > 90.0 {
                 let at = pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin());
+                crate::put::note("name", Rect::from_center_size(at, size), "");
                 pic(p, pics.logo.id(), WHOLE, at, size, 0.0, Color32::WHITE);
             }
         }
     }
 
     /// On the left column: the thrones he remembers; in his seat, how many spins are left and the pile.
-    fn tablet(&self, p: &Painter, pics: &Pics, lay: &Lay, now: f64, house: &mut dyn House) {
+    fn tablet(&self, p: &Painter, pics: &Pics, lay: &Lay, now: f64) {
         let r = lay.tablet();
+        crate::put::note("plate", r, "");
         let tint = mix(Color32::WHITE, GLOOM, self.storm * 0.6);
         let w = r.width();
         pic(p, pics.fx.id(), uv(bit::SOFT), r.center() + vec2(0.0, w * 0.10), vec2(w * 1.5, w * 1.8), 0.0, ink(Color32::BLACK, 0.45));
         // (The tablet in its sheet is taller than wide: its piece fills the height of its place.)
         pic(p, pics.symbols.id(), sym_uv(15), r.center(), Vec2::splat(r.height()), 0.0, tint);
-        let dark = Color32::from_rgb(62, 46, 30);
         let c = r.center();
+        // (Cut into the stone: how far down from its middle, how high, and how wide at most, in widths of the tablet.)
+        let cut = |text: &str, y: f32, high: f32, room: f32| self.stone.draw(p, &pics.stone, text, c + vec2(0.0, w * y), self.stone.fits(text, w * high, w * room), 0.0, tint);
         if let Some(s) = &self.seat {
-            p.text(c - vec2(0.0, w * 0.36), Align2::CENTER_CENTER, "SPIN", house.font(w * 0.13, true), dark);
-            p.text(c - vec2(0.0, w * 0.19), Align2::CENTER_CENTER, format!("{} / {}", s.n.max(1), s.of), house.font(w * 0.19, true), dark);
+            cut("SPIN", -0.365, 0.088, 0.42);
+            cut(&format!("{} OF {}", s.n.max(1), s.of), -0.215, 0.118, 0.56);
             let grew = ((self.clock - s.grew) as f32).clamp(0.0, 1.0);
             let at = c + vec2(0.0, w * 0.32);
             let big = w * (0.86 + 0.16 * if self.clock < s.grew { 0.0 } else { 1.0 - out(grew) });
@@ -395,18 +408,27 @@ impl Zeus {
         if pop > 0.0 {
             pic(p, pics.fx.id(), uv(bit::SOFT), c, Vec2::splat(w * 2.0), 0.0, light(ROYAL, 0.8 * pop));
         }
-        let at = c - vec2(0.0, w * 0.22);
+        let at = c - vec2(0.0, w * 0.235);
         pic(p, pics.symbols.id(), sym_uv(THRONE as usize), at, Vec2::splat(w * (0.56 + 0.10 * pop)), 0.0, Color32::WHITE);
-        p.text(c + vec2(0.0, w * 0.16), Align2::CENTER_CENTER, self.grudge.to_string(), house.font(w * (0.25 + 0.05 * pop), true), dark);
-        p.text(c + vec2(0.0, w * 0.325), Align2::CENTER_CENTER, format!("of {}", RULES.grudge), house.font(w * 0.105, true), dark);
-        // How far that is, along its foot.
-        let bar = Rect::from_center_size(c + vec2(0.0, w * 0.435), vec2(w * 0.58, w * 0.055));
-        p.rect_filled(bar, bar.height() / 2.0, Color32::from_rgb(92, 78, 66));
+        cut(&self.grudge.to_string(), 0.145, 0.165 + 0.035 * pop, 0.56);
+        cut(&format!("OF {}", RULES.grudge), 0.305, 0.088, 0.56);
+        // How far that is: a groove along its foot, that fills.
+        let bar = Rect::from_center_size(c + vec2(0.0, w * 0.425), vec2(w * 0.56, w * 0.062));
+        p.rect_filled(bar.translate(vec2(0.0, w * 0.012)), bar.height() / 2.0, Color32::from_white_alpha(150));
+        p.rect_filled(bar, bar.height() / 2.0, Color32::from_rgb(58, 48, 82));
         let k = (self.grudge as f32 / RULES.grudge as f32).clamp(0.0, 1.0);
         if k > 0.0 {
             let on = Rect::from_min_size(bar.min, vec2((bar.width() * k).max(bar.height()), bar.height()));
             p.rect_filled(on, bar.height() / 2.0, Color32::from_rgb(150, 70, 226));
+            p.rect_filled(Rect::from_min_max(on.min + vec2(on.height() * 0.4, on.height() * 0.18), pos2(on.right() - on.height() * 0.4, on.top() + on.height() * 0.42)), on.height() * 0.12, Color32::from_rgb(206, 152, 255));
         }
+    }
+
+    /// Words in his gold letters, their middle at `mid`: their capitals `high`, or less, so that they're no wider than `room`.
+    #[allow(clippy::too_many_arguments)]
+    fn painted(&self, p: &Painter, pics: &Pics, text: &str, mid: Pos2, high: f32, room: f32, a: f32) {
+        let text = caps(text);
+        self.letters.draw(p, &pics.letters, &text, mid, self.letters.fits(&text, high, room), 0.0, ink(Color32::WHITE, a));
     }
 
     // ------------------------------------------------------------------ himself
@@ -471,13 +493,14 @@ impl Zeus {
         }
         let at = lay.sum();
         let high = 128.0 * lay.k;
-        // (Something dark behind it: the steps are white.)
+        // (On a slab of his own marble: the steps are white.)
         let text = commas(shown);
         let more = if self.mult > 1 && self.won > 0 { Some(format!("{}x", self.mult)) } else { None };
         let wide = self.glyphs.wide(&text, high) + more.as_ref().map_or(0.0, |m| self.glyphs.wide(m, high * 0.92) + high * 0.5);
-        let plate = Rect::from_center_size(at, vec2(wide + high * 1.3, high * 1.42));
-        p.rect_filled(plate, CornerRadius::same((plate.height() / 2.0).min(120.0) as u8), Color32::from_rgba_premultiplied(12, 12, 32, 226));
-        p.rect_stroke(plate, CornerRadius::same((plate.height() / 2.0).min(120.0) as u8), Stroke::new((3.0 * lay.k).max(1.0), GOLD), StrokeKind::Inside);
+        let plate = Rect::from_center_size(at, vec2(SLAB.around(wide + high * 0.45, high * 1.42), high * 1.42));
+        pic(p, pics.fx.id(), uv(bit::SOFT), plate.center() + vec2(0.0, plate.height() * 0.14), plate.size() * vec2(1.14, 1.55), 0.0, ink(Color32::BLACK, 0.55));
+        crate::put::note("plate", plate, "");
+        SLAB.draw(p, pics.plate.id(), plate, Color32::WHITE);
         // It jumps as it grows.
         let t = (self.clock - self.count.2) as f32;
         let jump = if self.count.1 > self.count.0 { 0.16 * (1.0 - over(t, 0.0, 0.28)) } else { 0.0 };
@@ -626,7 +649,7 @@ impl Zeus {
             let way = self.sat.min(2) as f32;
             pic(p, pics.goats.id(), Rect::from_min_size(pos2(way / 3.0, 0.0), vec2(1.0 / 3.0, 1.0)), c - vec2(0.0, area.height() * 0.20), size, 0.03 * (now as f32 * 1.7).sin(), ink(Color32::WHITE, a));
             let big = (area.height() * 0.050).min(area.width() * 0.045);
-            p.text(c + vec2(0.0, area.height() * 0.055), Align2::CENTER_CENTER, "Your goat got away with", house.font(big, true), ink(Color32::from_rgb(232, 228, 250), a * over(t, 0.1, 0.4)));
+            self.painted(p, pics, "Your goat got away with", c + vec2(0.0, area.height() * 0.055), big * 0.76, area.width() * 0.90, a * over(t, 0.1, 0.4));
         }
         let text = commas(self.chips(shown));
         let high = (area.height() * 0.17).min(area.width() * 0.80 / (self.glyphs.wide(&commas(self.chips(party.to)), 1.0)).max(1.0));

@@ -274,19 +274,19 @@ fn lives_own() -> Own {
 fn frost_own() -> Own {
     use pyr_poker::casino::show::frost as f;
     const NAMES: [&str; f::KINDS] = ["The golden ship", "The axe", "The raven", "The wolf", "The helmet", "The shield", "The horn", "The mittens", "The mead"];
-    let night = |w: usize, name: &str| format!("{name}: {} spins, and runes freeze {}", f::RULES.spins[w], ["as they are", "twice as big", "three times as big"][f::RULES.sizes[w] as usize - 1]);
+    let night = |w: usize, name: &str| format!("{name}: {} spins, and crystals freeze {}", f::RULES.spins[w], ["as they are", "twice as big", "three times as big"][f::RULES.sizes[w] as usize - 1]);
     Own {
         tags: ["10 lines", "Frozen wilds"],
         earns: &[],
         how: vec![
-            "Five reels of four and ten lines, from the left. The rune goes for anything.".into(),
-            format!("Where a rune lands it freezes. It stays there for {} spins more, whatever goes by behind it, and then it thaws: the lights on its ice say how many it has yet. Every time a line pays by it, it gets bigger, up to {}×, and a line through it pays that many times over. Go through two of them, and they're added up. What's frozen is kept from one spin to the next and from one day to the next. Each bet has ice of its own, and so does each way to spin.", f::HOLDS, f::BIGGEST[0]),
-            format!("With one frozen on every reel there's a bridge, and Frostbeard walks over it into the great winter. Nothing thaws there, and they grow up to {}×. What he takes with him is up to you. {}. {}. {}. Each is worth the same. A bridge out there holds: it's {} spins longer then, and every rune's one bigger.", f::BIGGEST[1], night(0, "The mead"), night(1, "The old wolf"), night(2, "The golden ship"), f::RULES.again),
+            "Five reels of four and ten lines, from the left. The ice crystal goes for anything.".into(),
+            format!("Where a crystal lands it freezes. It stays there for {} spins more, whatever goes by behind it, and then it thaws: the small ones on its ice say how many it has yet. Every time a line pays by it, it gets bigger, up to {}×, and a line through it pays that many times over. Go through two of them, and they're added up. What's frozen is kept from one spin to the next and from one day to the next. Each bet has ice of its own, and so does each way to spin.", f::HOLDS, f::BIGGEST[0]),
+            format!("With one frozen on every reel there's a bridge, and Frostbeard walks over it into the great winter. Nothing thaws there, and they grow up to {}×. What he takes with him is up to you. {}. {}. {}. Each is worth the same. A bridge out there holds: it's {} spins longer then, and every crystal's one bigger.", f::BIGGEST[1], night(0, "The mead"), night(1, "The old wolf"), night(2, "The golden ship"), f::RULES.again),
         ],
         pays_head: "So many of a kind on a line, from the left, pay times the bet",
         pays: (0..f::KINDS).map(|i| (NAMES[i], f::PAYS[i].to_vec())).collect(),
         counts: FIVES,
-        specials: vec![(f::RUNE as usize, "The rune", format!("It goes for anything, one to a reel, and it freezes. Runes alone on a line pay as ships do. In a cold snap ({} the bet) they freeze more often.", super::times(f::PLAYS[1].price)))],
+        specials: vec![(f::CRYSTAL as usize, "The ice crystal", format!("It goes for anything, one to a reel, and it freezes. Crystals alone on a line pay as ships do. In a cold snap ({} the bet) they freeze more often.", super::times(f::PLAYS[1].price)))],
     }
 }
 

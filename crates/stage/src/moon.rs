@@ -17,13 +17,15 @@ use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, qu
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::{commas, short};
-use crate::reels::{Reels, Way, ray};
+use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/moon/plate.webp"),
+        "letters" => include_bytes!("../assets/moon/letters.webp"),
         "symbols" => include_bytes!("../assets/moon/symbols.webp"),
         "sky" => include_bytes!("../assets/moon/sky.webp"),
         "numbers" => include_bytes!("../assets/moon/numbers.webp"),
@@ -85,6 +87,8 @@ const THERE: [(usize, Color32); STOPS.len()] = [
 const FLOATING: [usize; 8] = [3, 2, 1, 6, 4, 5, 7, 8];
 /// The stops' names where there's little room.
 const NAMES: [&str; 8] = ["Earth", "Venus", "Mars", "Jupiter", "Saturn", "Neptune", "Nine", "Sun"];
+
+include!("../assets/moon/plate.rs");
 
 /// Where things are in the frame's picture. (Over its beam it's empty: that's where the pad is, the tank, and the map.)
 pub(crate) const PLACE: Place = Place {
@@ -170,12 +174,8 @@ fn turned(v: Vec2, by: f32) -> Vec2 {
 
 /// Words about a place: as big as that, and no wider than there's room for.
 #[allow(clippy::too_many_arguments)]
-fn says(p: &Painter, at: Pos2, text: &str, size: f32, bold: bool, room: f32, c: Color32, house: &dyn House) {
-    let mut g = p.layout_no_wrap(text.to_string(), house.font(size, bold), c);
-    if g.size().x > room {
-        g = p.layout_no_wrap(text.to_string(), house.font(size * room / g.size().x, bold), c);
-    }
-    p.galley(at - g.size() / 2.0, g, c);
+fn says(k: &Kit, p: &Painter, at: Pos2, text: &str, size: f32, room: f32, c: Color32) {
+    k.tinted(p, text, Rect::from_center_size(at, vec2(room, size)), size * 0.70, c);
 }
 
 /// A flat one of the little pictures: for anything that's one colour.
@@ -409,7 +409,7 @@ struct Loose {
 pub struct Moon {
     reels: Reels,
     /// Lines that pay: which, how far along it, since when, what colour.
-    lines: Vec<(usize, usize, f64, Color32)>,
+    lines: Vec<Pays>,
     /// How much is in the red one's tank, as it's said; how full it looks; what's on its way there; and when some last ran in.
     tank: u32,
     level: f32,
@@ -573,29 +573,30 @@ impl Moon {
         }
         self.tease(k, clip, lay, now);
         k.fx.draw(clip, fx.id(), Layer::Under, now);
-        self.reels.draw(k, clip, lay, now, |s| {
-            let mut w = Way { hide: s.sym == EMPTY, ..Way::default() };
-            let breath = (t * 2.0 + s.at.x * 0.01).sin();
-            match s.sym {
-                ROCKET => {
-                    (w.big, w.glow, w.rays) = (0.98, Some((ORANGE, 1.75 + 0.10 * breath)), Some(mix(GOLD, Color32::BLACK, 0.55)));
-                    // (It can hardly wait.)
-                    if s.cell.is_some() {
-                        w.turn = 0.018 * (t * 13.0 + s.at.x).sin() * (0.5 + 0.5 * breath);
+        self.reels.draw_joined(
+            k,
+            clip,
+            lay,
+            now,
+            |s| {
+                let mut w = Way { hide: s.sym == EMPTY, ..Way::default() };
+                let breath = (t * 2.0 + s.at.x * 0.01).sin();
+                match s.sym {
+                    ROCKET => {
+                        (w.big, w.glow, w.rays) = (0.98, Some((ORANGE, 1.75 + 0.10 * breath)), Some(mix(GOLD, Color32::BLACK, 0.55)));
+                        // (It can hardly wait.)
+                        if s.cell.is_some() {
+                            w.turn = 0.018 * (t * 13.0 + s.at.x).sin() * (0.5 + 0.5 * breath);
+                        }
                     }
+                    MOON => (w.big, w.glow, w.rays) = (0.97, Some((mix(VIOLET, PALE, 0.35), 1.80 + 0.10 * breath)), Some(mix(VIOLET, Color32::BLACK, 0.45))),
+                    _ => {}
                 }
-                MOON => (w.big, w.glow, w.rays) = (0.97, Some((mix(VIOLET, PALE, 0.35), 1.80 + 0.10 * breath)), Some(mix(VIOLET, Color32::BLACK, 0.45))),
-                _ => {}
-            }
-            w
-        });
+                w
+            },
+            |p, fx| joins(p, fx, lay, &self.lines, k.clock, |l, x| lay.at(x * ROWS + LINES[l][x] as usize)),
+        );
         k.fx.draw(clip, fx.id(), Layer::Board, now);
-        for (l, reels, since, c) in &self.lines {
-            let t = (k.clock - since) as f32;
-            let at: Vec<Pos2> = (0..*reels).map(|x| lay.at(x * ROWS + LINES[*l][x] as usize)).collect();
-            let far = over(t, 0.0, 0.16);
-            ray(clip, fx.id(), &at, side * 0.045, *c, far * (1.0 - 0.72 * smooth(t, 0.35, 0.7)), t / 0.45);
-        }
     }
 
     /// The reel that could bring the third moon: it's dark in there, and the moon's light comes up in it.
@@ -804,14 +805,13 @@ impl Moon {
             let a = over(t, 0.0, 0.18) * (1.0 - over(t, long - 0.25, *long));
             let big = 50.0 * lay.k;
             let room = r.width() * 0.90;
-            let g = p.layout_no_wrap(text.clone(), house.font(big, true), Color32::WHITE);
             let high = big * if more.is_empty() { 1.9 } else { 2.9 };
-            let q = Rect::from_center_size(at(0.5, 0.86), vec2((g.size().x + big * 1.8).min(room), high));
+            let q = Rect::from_center_size(at(0.5, 0.86), vec2((k.wide(text, big * 0.70) + big * 1.8).min(room), high));
             p.rect_filled(q, CornerRadius::same((big * 0.6) as u8), ink(NIGHT, 0.86 * a));
             p.rect_stroke(q, CornerRadius::same((big * 0.6) as u8), Stroke::new((2.0 * lay.k).max(1.0), ink(CYAN, 0.7 * a)), StrokeKind::Inside);
-            says(p, q.center() - vec2(0.0, if more.is_empty() { 0.0 } else { big * 0.46 }), text, big, true, room * 0.94, ink(Color32::WHITE, a), house);
+            says(k, p, q.center() - vec2(0.0, if more.is_empty() { 0.0 } else { big * 0.46 }), text, big, room * 0.94, ink(Color32::WHITE, a));
             if !more.is_empty() {
-                says(p, q.center() + vec2(0.0, big * 0.66), more, big * 0.72, false, room * 0.94, ink(PALE, a), house);
+                says(k, p, q.center() + vec2(0.0, big * 0.66), more, big * 0.78, room * 0.94, ink(PALE, a));
             }
         }
     }
@@ -851,7 +851,7 @@ impl Moon {
                 _ => {
                     pic(p, fx.id(), uv(bit::SOFT), mid, vec2(one * high * 1.5, high * 2.4), 0.0, ink(NIGHT, 0.55 * there));
                     k.number(p, &text, mid, high * (1.0 + jump), there);
-                    says(p, mid - vec2(0.0, high * 0.62 + 16.0 * lay.k), "Aboard", 34.0 * lay.k, true, r.width() * 0.4, ink(PALE, 0.9 * there * (1.0 - asks)), house);
+                    says(k, p, mid - vec2(0.0, high * 0.62 + 16.0 * lay.k), "Aboard", 36.0 * lay.k, r.width() * 0.4, ink(PALE, 0.9 * there * (1.0 - asks)));
                 }
             }
         }
@@ -900,13 +900,11 @@ impl Moon {
             }
             let (one, two) = match leg {
                 None => (if a.stop == 0 { "Land now".to_string() } else { "Land here".to_string() }, "It's yours".to_string()),
-                Some(l) => (format!("{} to {}", if i == 1 { "Fly" } else { "Jump" }, STOPS[(a.stop + l.stops) as usize]), format!("x{}  ·  {}% chance", l.times, 100 / l.one_in)),
+                Some(l) => (format!("{} to {}", if i == 1 { "Fly" } else { "Jump" }, STOPS[(a.stop + l.stops) as usize]), format!("x{}, 1 in {}", l.times, l.one_in)),
             };
             let room = q.width() * 0.90;
-            for (y, text, size, bold) in [(-0.17, &one, 56.0, true), (0.23, &two, 40.0, true)] {
-                let at = q.center() + vec2(0.0, q.height() * y);
-                says(p, at + vec2(0.0, 2.0 * k_), text, size * k_, bold, room, ink(Color32::BLACK, 0.45 * there), house);
-                says(p, at, text, size * k_, bold, room, ink(Color32::WHITE, there), house);
+            for (y, text, size) in [(-0.17, &one, 60.0), (0.23, &two, 46.0)] {
+                says(k, p, q.center() + vec2(0.0, q.height() * y), text, size * k_, room, ink(Color32::WHITE, there));
             }
         }
     }
@@ -1132,7 +1130,7 @@ impl Moon {
             }
         }
         let _ = syms;
-        self.screen(p, lay, now, house);
+        self.screen(k, p, lay, now);
     }
 
     /// The red one's fuel: how much there is, and how much it takes.
@@ -1174,11 +1172,7 @@ impl Moon {
         }
         let r = on_r(lay, TUBE);
         pic(p, tube.id(), WHOLE, r.center(), r.size(), 0.0, Color32::WHITE);
-        let size = (46.0 * lay.k * 0.90).max(10.0);
-        let q = Rect::from_center_size(on(lay, pos2(405.0, 336.0)), vec2(size * 3.3, size * 1.32) * (1.0 + 0.12 * new));
-        p.rect_filled(q, CornerRadius::same((q.height() / 2.0) as u8), ink(NIGHT, 0.92));
-        p.rect_stroke(q, CornerRadius::same((q.height() / 2.0) as u8), Stroke::new((2.5 * lay.k).max(1.0), mix(ORANGE, Color32::WHITE, 0.6 * new)), StrokeKind::Inside);
-        says(p, q.center(), &format!("{}/{}", self.tank.min(RULES.tank), RULES.tank), size, true, q.width() * 0.86, Color32::from_rgb(255, 236, 206), house);
+        k.plate(p, Rect::from_center_size(on(lay, pos2(405.0, 340.0)), vec2(208.0, 84.0) * lay.k * (1.0 + 0.10 * new)), &format!("{}/{}", self.tank.min(RULES.tank), RULES.tank));
     }
 
     /// Where there is to go, where we are, and where we've been.
@@ -1201,7 +1195,7 @@ impl Moon {
             quad(&mut m, uv(bit::SOFT), at(i as f32), Vec2::splat(170.0 * lay.k), 0.0, light(THERE[i + 1].1, 0.32 * lit * a));
         }
         p.add(Shape::mesh(m));
-        let size = 31.0 * lay.k;
+        let size = (34.0 * lay.k).min(NAMES.iter().map(|n| 34.0 * lay.k * (at(1.0).x - at(0.0).x) * 0.95 / k.wide(n, 34.0 * lay.k * 0.70).max(1.0)).fold(f32::INFINITY, f32::min));
         for i in 0..8 {
             let q = at(i as f32);
             let here = flies.is_some_and(|v| v.stop as usize == i + 1);
@@ -1211,7 +1205,7 @@ impl Moon {
                 pic(p, syms.id(), sixteenth(FLAG), q + vec2(26.0, -40.0) * lay.k, Vec2::splat(52.0 * lay.k), 0.12, ink(Color32::WHITE, a));
             }
             if size >= 10.5 {
-                says(p, q + vec2(0.0, 66.0 * lay.k), NAMES[i], size, true, 128.0 * lay.k, ink(if here { GOLD } else { PALE }, (0.55 + 0.45 * lit) * a), house);
+                says(k, p, q + vec2(0.0, 67.0 * lay.k), NAMES[i], size, 160.0 * lay.k, ink(if here { GOLD } else { PALE }, (0.55 + 0.45 * lit) * a));
             }
         }
         if let Some(v) = flies {
@@ -1230,7 +1224,7 @@ impl Moon {
     }
 
     /// What the screen on the beam says.
-    fn screen(&self, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn screen(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let r = lay.meter.expand2(vec2(6.0, 2.0) * lay.k);
         p.rect_filled(r, CornerRadius::same((12.0 * lay.k) as u8), Color32::from_rgb(8, 18, 34));
         p.rect_stroke(r, CornerRadius::same((12.0 * lay.k) as u8), Stroke::new((2.0 * lay.k).max(1.0), Color32::from_rgb(70, 92, 116)), StrokeKind::Inside);
@@ -1264,7 +1258,7 @@ impl Moon {
             (lines[(now / 6.0) as usize % lines.len()].clone(), CYAN)
         };
         let clip = p.with_clip_rect(r.intersect(p.clip_rect()));
-        says(&clip, r.center(), &text, (r.height() * 0.62).max(10.0), true, r.width() * 0.93, c, house);
+        says(k, &clip, r.center(), &text, r.height() * 0.68, r.width() * 0.93, c);
     }
 
     /// Whatever's just leaving: out of its place on the reels, or off its pad, and off the page.
@@ -1347,6 +1341,8 @@ impl Scene for Moon {
         file,
         numbers: include_str!("../assets/moon/numbers.json"),
         titles: include_str!("../assets/moon/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/moon/letters.json"))),
         signs: include_str!("../assets/moon/signs.json"),
         signed: &["LIFTOFF!", "LAST SPIN", "ZERO GRAVITY", "TOUCHDOWN!", "FULL SKY!"],
         gold: GOLD,
@@ -1470,7 +1466,7 @@ impl Scene for Moon {
                 k.chain += 1;
                 let most = wins.iter().map(|w| w.reels as usize).max().unwrap_or(3);
                 house.sound(Sound { name: "win", loud: 0.9, pan: 0.0, cents: climb((most - 3) * 2 + (wins.len() / 3).min(5)) });
-                0.95 + 0.085 * (wins.len() - 1) as f32
+                0.95 + 0.04 * (most - 1) as f32 + 0.085 * (wins.len() - 1) as f32
             }
             Beat::Fuel { at, tank } => {
                 self.drops.clear();
@@ -1716,8 +1712,10 @@ impl Scene for Moon {
                     self.lines.push((w.line as usize, w.reels as usize, clock, c));
                     for i in each(w.at()) {
                         if self.reels.cells[i].lit.is_none() {
-                            self.reels.cells[i].lit = Some(clock);
-                            k.fx.sparks(now, lay.at(i), 4, side * 3.4, side * 0.14, c, 0.6, Layer::Board);
+                            // (As the light comes by.)
+                            let then = (i / ROWS) as f64 * LEAP;
+                            self.reels.cells[i].lit = Some(clock + then);
+                            k.fx.sparks(now + then / k.pace() as f64, lay.at(i), 4, side * 3.4, side * 0.14, c, 0.6, Layer::Board);
                         }
                     }
                     k.won += w.pays as u64;
@@ -1725,6 +1723,7 @@ impl Scene for Moon {
                     if wins.len() <= 4 {
                         let over: Vec<Pos2> = (0..w.reels as usize).map(|x| lay.at(x * ROWS + LINES[w.line as usize][x] as usize)).collect();
                         k.tells(w.pays as u64, &over, over[(over.len() - 1) / 2], 0.46, 0.0, lay);
+                        k.later((w.reels - 1) as f64 * LEAP);
                     }
                     if d.step > 0 {
                         house.sound(Sound { name: "line", loud: 0.5, pan: 0.0, cents: climb(d.step as usize) });
@@ -2095,14 +2094,7 @@ impl Scene for Moon {
         self.window(k, p, lay, now, house);
         self.frame(k, p, lay, now, house);
         // Its name, over her.
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            let hair = him.top() + him.height() * (PLACE.top / PLACE.him.y + 0.004);
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 316.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, hair));
-            let size = fits(vec2(1_300.0, 622.0), room.size());
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.right() - size.x / 2.0, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
+        k.logo(p, lay, vec2(1_300.0, 622.0), lay.frame.right() - 316.0 * lay.k, PLACE.top / PLACE.him.y, now);
         self.herself(k, p, lay, now);
         self.lifting(k, p, lay, now);
     }

@@ -27,8 +27,10 @@ pub mod lives;
 pub mod mole;
 pub mod moon;
 pub mod num;
+mod put;
 pub mod reels;
 pub mod ronin;
+pub mod slab;
 pub mod sticky;
 pub mod zeus;
 
@@ -458,6 +460,120 @@ mod tests {
         plays::<garden::Garden>(GARDEN);
         plays::<ember::Ember>(EMBER);
         plays::<bluff::Bluff>(BLUFF);
+    }
+
+    /// (Dec 28) What's to be read on a machine's page can be read, on any page and all through a round: its name and its plates are whole on it, out from under the app's round button, and none lies on another;
+    /// there's a letter for all that's written; and on Pyr's own page as it's opened nothing's written smaller than can be read. (Three names were cut off at the page's edge, and two plates were half
+    /// under the button.)
+    #[test]
+    fn whats_read_can_be_read() {
+        use pyr_poker::casino::show::{Bet, FIRST, MACHINES, part, part_seed};
+        const PAGES: [(f32, f32); 9] = [(1288.0, 813.0), (1269.0, 768.0), (866.0, 506.0), (1100.0, 620.0), (1900.0, 900.0), (2560.0, 1300.0), (1200.0, 900.0), (640.0, 700.0), (500.0, 400.0)];
+        let only = std::env::var("ONLY").ok();
+        let look = |i: usize| -> Vec<String> {
+            let (n, m) = (FIRST + i as u8, &MACHINES[i]);
+            let (ctx, mut g, mut ears, mut now) = (egui::Context::default(), open(n).unwrap(), Ears::default(), 0.0f64);
+            let mut wrong = std::collections::BTreeMap::<(usize, String), String>::new();
+            for (page, (w, h)) in PAGES.into_iter().enumerate() {
+                let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+                let (at, round) = button(area);
+                // How high each of them gets that's written (some grow as they come).
+                let mut high = std::collections::BTreeMap::<String, f32>::new();
+                let mut before: Vec<put::Put> = Vec::new();
+                let mut frame = |g: &mut Box<dyn Game>, now: f64, ears: &mut Ears, doing: &str| -> bool {
+                    let mut there = false;
+                    put::all();
+                    let _ = ctx.run(egui::RawInput { screen_rect: Some(area), time: Some(now), max_texture_side: Some(8192), ..Default::default() }, |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| there = g.show(ui, area, now, ears));
+                    });
+                    let all = put::all();
+                    let shakes = all.iter().filter(|p| p.what == "shakes").map(|p| p.at.size().max_elem()).fold(0.0, f32::max) + 1.0;
+                    let mut no = |what: String, p: &put::Put| {
+                        let by = format!("{} at {w}x{h}, {doing}: {what}: {:?} {:?}", m.name, p.at, p.says);
+                        wrong.entry((page, what)).or_insert(by);
+                    };
+                    for (j, p) in all.iter().enumerate().filter(|(_, p)| p.what != "shakes") {
+                        if p.what == "lacks" {
+                            no(format!("there's no letter for all of {:?}", p.says), p);
+                        }
+                        // (What's on its way in comes from somewhere else, and the cards that ask for a way wait under the page for theirs: only where a thing stands counts.)
+                        if p.what == "words" && p.at.top() >= area.bottom() || !before.iter().any(|q| q.what == p.what && q.says == p.says && (q.at.center() - p.at.center()).length() < shakes) {
+                            continue;
+                        }
+                        if !area.expand(shakes).contains_rect(p.at) {
+                            no(format!("the {} isn't whole on the page", p.what), p);
+                        }
+                        if (p.at.clamp(at) - at).length() < round - shakes {
+                            no(format!("the {} is under the button", p.what), p);
+                        }
+                        if p.what == "words" {
+                            let h = high.entry(p.says.clone()).or_default();
+                            *h = h.max(p.at.height());
+                        } else if let Some(q) = all[..j].iter().find(|q| q.what != "words" && q.what != "shakes" && q.at.shrink(1.0).intersects(p.at.shrink(1.0))) {
+                            no(format!("the {} lies on the {}", p.what, q.what), p);
+                        }
+                    }
+                    before = all;
+                    there
+                };
+                // (Its pictures are read as they're asked for.)
+                let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while !frame(&mut g, now, &mut ears, "still") {
+                    assert!(std::time::Instant::now() < by, "{}: its pictures don't come", m.name);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                // A spin that pays a little, and a bonus that's been bought: another of them on each page, and another way to go on.
+                let bought: Vec<u8> = (0..m.plays.len() as u8).filter(|p| m.plays[*p as usize].price >= 1_000).collect();
+                let mut kept = 0;
+                for play in [0, bought[page % bought.len()]] {
+                    let price = m.plays[play as usize].price;
+                    let bet = Bet { machine: n, bet: 100, play, kept };
+                    let seed = |i: u32| part_seed(&[n; 32], page as u32 * 100_000 + i);
+                    let first = (0..20_000).find(|i| play > 0 || matches!(part(&bet, &seed(*i), None).0, s if s.asks == 0 && (20..1_400).contains(&s.paid))).unwrap();
+                    let (mut stand, beats) = part(&bet, &seed(first), None);
+                    g.sets(100, kept, play, true);
+                    if play > 0 { g.buys(price as u64, &mut ears) } else { g.spins(&mut ears) }
+                    g.comes(beats);
+                    let (mut parts, began) = (0, now);
+                    while g.is() != Is::Still {
+                        now += 1.0 / 12.0;
+                        frame(&mut g, now, &mut ears, m.plays[play as usize].name);
+                        if g.is() == Is::Asks {
+                            let way = (page as u8 + parts) % stand.asks;
+                            g.picks(way as usize, &mut ears);
+                            let _ = g.said();
+                            parts += 1;
+                            let (next, beats) = part(&bet, &seed(first + 50_000 + parts as u32), Some((stand, way)));
+                            stand = next;
+                            g.comes(beats);
+                        }
+                        assert!(now - began < 900.0, "{} at {w}x{h}: it's never over", m.name);
+                    }
+                    kept = stand.kept;
+                }
+                let (least, what) = high.iter().map(|(t, h)| (*h, t)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_else(|| panic!("{} at {w}x{h}: nothing's written", m.name));
+                println!("{} at {w}x{h}: the smallest that's written is {least:.1} high ({what:?})", m.name);
+                if page == 0 && least < 8.0 {
+                    wrong.insert((page, "small".into()), format!("{} at {w}x{h}: {what:?} is written {least:.1} high", m.name));
+                }
+            }
+            wrong.into_values().collect()
+        };
+        let mine: Vec<usize> = (0..MACHINES.len()).filter(|i| only.as_ref().is_none_or(|o| o.split(',').any(|o| o == MACHINES[*i].id))).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let wrong = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..5 {
+                s.spawn(|| {
+                    while let Some(i) = mine.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let w = look(*i);
+                        wrong.lock().unwrap().extend(w);
+                    }
+                });
+            }
+        });
+        let wrong = wrong.into_inner().unwrap();
+        assert!(wrong.is_empty(), "{} things:\n{}", wrong.len(), wrong.join("\n"));
     }
 
     /// Whoever stands beside a frame is there whole or not at all, and there on any page as wide as Pyr's own is as it's opened; the frame's on the page, with what hangs on it, and it's never much smaller for

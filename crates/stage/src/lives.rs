@@ -15,15 +15,17 @@ use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, qu
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Cell, Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
-use crate::reels::{Reels, Way, ray};
+use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/lives/plate.webp"),
+        "letters" => include_bytes!("../assets/lives/letters.webp"),
         "symbols" => include_bytes!("../assets/lives/symbols.webp"),
-        "numbers" => include_bytes!("../assets/zeus/numbers.webp"),
+        "numbers" => include_bytes!("../assets/lives/numbers.webp"),
         "titles" => include_bytes!("../assets/lives/titles.webp"),
         "signs" => include_bytes!("../assets/lives/signs.webp"),
         "frame" => include_bytes!("../assets/lives/frame.webp"),
@@ -53,6 +55,8 @@ const PAW: usize = 10;
 const MILK: usize = 11;
 const STONE: usize = 12;
 
+include!("../assets/lives/plate.rs");
+
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
     frame: Vec2 { x: 2281.0, y: 1630.0 },
@@ -60,12 +64,12 @@ pub(crate) const PLACE: Place = Place {
     cols: COLS,
     rows: ROWS,
     sum: Pos2 { x: 1140.0, y: 1556.0 },
-    meter: Rect { min: Pos2 { x: 262.0, y: 1512.0 }, max: Pos2 { x: 700.0, y: 1622.0 } },
+    meter: Rect { min: Pos2 { x: 236.0, y: 1500.0 }, max: Pos2 { x: 752.0, y: 1628.0 } },
     him: Vec2 { x: 720.0, y: 1094.0 },
     top: 127.0,
     ends: 0.82,
     lap: 170.0,
-    tall: 0.84,
+    tall: 0.78,
     left: false,
 };
 
@@ -104,7 +108,7 @@ pub struct Lives {
     /// Reels that fill from what lies there already: which of them, what with, since when.
     fills: Vec<(usize, u8, f64)>,
     /// Lines that pay: which, how far along it, since when, what colour.
-    lines: Vec<(usize, usize, f64, Color32)>,
+    lines: Vec<Pays>,
     /// They're in the tomb; which spin it is; and how far in it is, as it's seen.
     tomb: bool,
     spin: u32,
@@ -160,7 +164,7 @@ impl Lives {
 
     fn window(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
-        let (r, side, d) = (lay.reels, lay.side(), smooth(self.inside, 0.0, 1.0));
+        let (r, d) = (lay.reels, smooth(self.inside, 0.0, 1.0));
         let in_it = r.expand2(vec2(12.0, 8.0) * lay.k);
         let clip = p.with_clip_rect(in_it.intersect(p.clip_rect()));
         let (hi, lo) = (mix(Color32::from_rgb(58, 38, 40), Color32::from_rgb(46, 30, 92), d), mix(Color32::from_rgb(24, 14, 20), Color32::from_rgb(16, 9, 40), d));
@@ -180,30 +184,29 @@ impl Lives {
             pic4(&clip, fx.id(), Rect::from_center_size(uv(bit::DOT).center(), Vec2::ZERO), q, [light(GOLD, a), light(GOLD, a), light(TURQUOISE, a * 0.5), light(TURQUOISE, a * 0.5)]);
         }
         k.fx.draw(&clip, fx.id(), Layer::Under, now);
-        self.reels.draw(k, &clip, lay, now, |s| {
-            let mut w = Way { big: if s.sym == SUN { 0.98 } else { 0.90 }, ..Way::default() };
-            // (Where a reel's filled, it's what fills it.)
-            w.hide = s.i.is_some_and(|i| self.fills.iter().any(|(c, ..)| *c == i / ROWS));
-            match s.sym {
-                BOOK => (w.big, w.glow, w.rays, w.turn) = (1.02, Some((GOLD, 2.0)), Some(GOLD.gamma_multiply(0.6)), 0.04 * (now as f32 * 1.9).sin()),
-                CAT => w.glow = Some((GOLD.gamma_multiply(0.45), 1.6)),
-                x if self.chosen.contains(&x) => (w.glow, w.rays) = (Some((SHINES[x as usize], 1.8)), Some(SHINES[x as usize].gamma_multiply(0.45))),
-                _ => {}
-            }
-            w
-        });
+        self.reels.draw_joined(
+            k,
+            &clip,
+            lay,
+            now,
+            |s| {
+                let mut w = Way { big: if s.sym == SUN { 0.98 } else { 0.90 }, ..Way::default() };
+                // (Where a reel's filled, it's what fills it.)
+                w.hide = s.i.is_some_and(|i| self.fills.iter().any(|(c, ..)| *c == i / ROWS));
+                match s.sym {
+                    BOOK => (w.big, w.glow, w.rays, w.turn) = (1.02, Some((GOLD, 2.0)), Some(GOLD.gamma_multiply(0.6)), 0.04 * (now as f32 * 1.9).sin()),
+                    CAT => w.glow = Some((GOLD.gamma_multiply(0.45), 1.6)),
+                    x if self.chosen.contains(&x) => (w.glow, w.rays) = (Some((SHINES[x as usize], 1.8)), Some(SHINES[x as usize].gamma_multiply(0.45))),
+                    _ => {}
+                }
+                w
+            },
+            |p, fx| joins(p, fx, lay, &self.lines, k.clock, |l, x| lay.at(x * ROWS + LINES[l][x] as usize)),
+        );
         for (c, kind, since) in &self.fills {
             self.slab(k, &clip, lay, *c, *kind, (k.clock - since) as f32, now);
         }
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
-        for (l, reels, since, c) in &self.lines {
-            let t = (k.clock - since) as f32;
-            if t < 0.0 {
-                continue;
-            }
-            let at: Vec<Pos2> = (0..*reels).map(|x| lay.at(x * ROWS + LINES[*l][x] as usize)).collect();
-            ray(&clip, fx.id(), &at, side * 0.038, *c, over(t, 0.0, 0.16) * (1.0 - 0.72 * smooth(t, 0.35, 0.7)), t / 0.45);
-        }
         self.stone(k, &clip, lay, now);
     }
 
@@ -362,8 +365,10 @@ impl Scene for Lives {
     type Beat = Beat;
     const LOOK: Look = Look {
         file,
-        numbers: include_str!("../assets/zeus/numbers.json"),
+        numbers: include_str!("../assets/lives/numbers.json"),
         titles: include_str!("../assets/lives/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/lives/letters.json"))),
         signs: include_str!("../assets/lives/signs.json"),
         signed: &["MEOW!", "LAST LIFE", "THE TOMB IS OPEN", "9 MORE LIVES", "CHOSEN!"],
         gold: GOLD,
@@ -455,7 +460,7 @@ impl Scene for Lives {
                 k.chain += 1;
                 let most = wins.iter().map(|w| w.reels).max().unwrap_or(3) as usize;
                 house.sound(Sound { name: "win", loud: 0.85, pan: 0.0, cents: climb((most - 3) * 2 + (wins.len() - 1).min(4)) });
-                0.90 + 0.11 * (wins.len() - 1) as f32
+                0.90 + 0.04 * (most - 1) as f32 + 0.11 * (wins.len() - 1) as f32
             }
             Beat::Spreads { .. } => {
                 house.sound(Sound { name: "spreads", loud: 1.0, pan: 0.0, cents: 0 });
@@ -567,8 +572,10 @@ impl Scene for Lives {
                     for x in 0..w.reels as usize {
                         let i = x * ROWS + LINES[w.line as usize][x] as usize;
                         if self.reels.cells[i].lit.is_none() {
-                            self.reels.cells[i].lit = Some(k.clock);
-                            k.fx.sparks(now, lay.at(i), 5, side * 3.2, side * 0.13, c, 0.6, Layer::Board);
+                            // (As the light comes by.)
+                            let then = x as f64 * LEAP;
+                            self.reels.cells[i].lit = Some(k.clock + then);
+                            k.fx.sparks(now + then / k.pace() as f64, lay.at(i), 5, side * 3.2, side * 0.13, c, 0.6, Layer::Board);
                         }
                     }
                     k.won += w.pays as u64;
@@ -576,6 +583,7 @@ impl Scene for Lives {
                     if wins.len() <= 3 {
                         let over: Vec<Pos2> = (0..w.reels as usize).map(|x| lay.at(x * ROWS + LINES[w.line as usize][x] as usize)).collect();
                         k.tells(w.pays as u64, &over, over[(over.len() - 1) / 2], 0.42, 0.0, lay);
+                        k.later((w.reels - 1) as f64 * LEAP);
                     }
                     if d.step > 0 {
                         house.sound(Sound { name: "line", loud: 0.5, pan: 0.0, cents: climb(d.step as usize) });
@@ -716,7 +724,7 @@ impl Scene for Lives {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.window(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
@@ -729,15 +737,8 @@ impl Scene for Lives {
             pic(p, fx.id(), uv(bit::RAYS), at, Vec2::splat(520.0 * lay.k), now as f32 * 0.2, light(GOLD, 0.16 + 0.24 * self.inside));
         }
         self.cats(k, p, lay, now);
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            // (Over him if there's room; else he stands in front of it.)
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 150.0 * lay.k, lay.area.top() + 4.0), pos2(lay.area.right() - 6.0, lay.area.top() + lay.area.height() * 0.30));
-            let size = fits(vec2(1_300.0, 1_040.0), room.size());
-            let down = (him.top() + him.height() * 0.11 - room.top() - size.y).min(0.0);
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + down * 0.2 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
+        // Its name, over his head.
+        k.logo(p, lay, vec2(1_300.0, 1_040.0), lay.frame.right() - 150.0 * lay.k, PLACE.top / PLACE.him.y, now);
         self.himself(k, p, lay, now);
         self.book(k, p, lay, now);
         // How many she has, in words.
@@ -747,10 +748,10 @@ impl Scene for Lives {
             (1, _) => "Her last life".to_string(),
             (n, _) => format!("{n} lives left"),
         };
-        k.plate(p, lay.meter, &words, house);
+        k.plate(p, lay.meter, &words);
         if self.tomb && self.spin > 0 {
-            let r = Rect::from_min_max(lay.frame.min + vec2(1_582.0, 1_512.0) * lay.k, lay.frame.min + vec2(2_020.0, 1_622.0) * lay.k);
-            k.plate(p, r, &format!("Spin {}", self.spin), house);
+            let r = Rect::from_min_max(lay.frame.min + vec2(1_528.0, 1_500.0) * lay.k, lay.frame.min + vec2(2_044.0, 1_628.0) * lay.k);
+            k.plate(p, r, &format!("Spin {}", self.spin));
         }
     }
 

@@ -976,6 +976,7 @@ impl Asgard {
         let rooms = [Rect::from_min_max(pos2(lay.frame.right() - 40.0 * lay.k, top), pos2(edge, head)), Rect::from_min_max(pos2(lay.frame.left() + 1560.0 * lay.k, top), pos2(edge, lay.frame.top() + 70.0 * lay.k))];
         let Some((room, size)) = rooms.into_iter().filter(|r| r.is_positive()).map(|r| (r, fits(vec2(1300.0, 773.0), r.size()))).max_by(|a, b| a.1.x.total_cmp(&b.1.x)) else { return };
         if size.x > 90.0 {
+            crate::put::note("name", Rect::from_center_size(pos2(room.right() - size.x / 2.0, room.top() + size.y / 2.0), size), "");
             pic(p, l.id(), WHOLE, pos2(room.right() - size.x / 2.0, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, (1.0 - k.dark) * a));
         }
     }
@@ -1054,6 +1055,8 @@ impl Scene for Asgard {
         file,
         numbers: include_str!("../assets/asgard/numbers.json"),
         titles: include_str!("../assets/asgard/titles.json"),
+        plate: None,
+        letters: Some(("gilded", include_str!("../assets/asgard/gilded.json"))),
         signs: include_str!("../assets/asgard/signs.json"),
         signed: &SIGNS,
         gold: GOLD,

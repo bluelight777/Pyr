@@ -10,9 +10,10 @@ use pyr_poker::casino::show::Beats;
 
 use crate::actor::{Actor, Cast};
 use crate::art::{Art, How};
-use crate::brush::{back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
+use crate::brush::{WHOLE, back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::fx::{Fx, Layer, bit, uv};
-use crate::num::{Glyphs, commas};
+use crate::num::{Glyphs, Letters, commas};
+use crate::slab::{Slab, caps};
 use crate::{Game, House, Is, Sound};
 
 /// The steps of a scale, for sounds that climb (hundredths of a halftone).
@@ -71,6 +72,10 @@ pub struct Look {
     pub asks: &'static str,
     /// What a bonus that was paid for and came to less is told by.
     pub home: &'static str,
+    /// The plate its words and its sums stand on, a piece of its own frame (its picture is "plate"). None: it draws one of its own.
+    pub plate: Option<Slab>,
+    /// The letters its words are painted in: which picture they're in, and how they lie there.
+    pub letters: Option<(&'static str, &'static str)>,
 }
 
 /// Where everything is.
@@ -114,6 +119,26 @@ pub struct Place {
 const EDGE: f32 = 0.165;
 const LEAST: f32 = 0.76;
 
+/// How tall words on a plate are, of its face's height: in one line, or in each of two; and how far one line is under the other, in heights of its own.
+const ONE_LINE: f32 = 0.55;
+const TWO_LINES: f32 = 0.355;
+const LINE: f32 = 1.30;
+
+/// What's at a page's foot, out from under the app's round button: beside it or over it, whichever is the shorter way, and all of it on the page.
+pub fn clear(page: Rect, q: Rect) -> Rect {
+    let (at, round) = crate::button(page);
+    let (beside, over) = (crate::beside_the_button(page) - 6.0, at.y - round - 6.0);
+    let q = q.translate(vec2((page.right() - 6.0 - q.right()).min(0.0), (page.bottom() - 6.0 - q.bottom()).min(0.0)));
+    let (left, up) = (q.right() - beside, q.bottom() - over);
+    if left <= 0.0 || up <= 0.0 {
+        q
+    } else if left < up {
+        q.translate(vec2(-left, 0.0))
+    } else {
+        q.translate(vec2(0.0, -up))
+    }
+}
+
 impl Lay {
     pub fn of(area: Rect, s: &Place) -> Lay {
         let (w, h) = (area.width(), area.height());
@@ -130,7 +155,10 @@ impl Lay {
         let all = if him { (upto * k + theirs).max(frame.x) } else { frame.x };
         let from = area.left() + ((w - all - back * k) / 2.0).max(0.0) + if him { back * k } else { 0.0 };
         let x = if s.left && him { from + all - frame.x } else { from };
-        let frame = Rect::from_min_size(pos2(x, area.bottom() - frame.y), frame);
+        // (With nobody beside it it goes on under the app's round button, and there are plates at its foot: it stands so much higher then, as far as there's room.)
+        let (at, round) = crate::button(area);
+        let up = if x + frame.x > crate::beside_the_button(area) - 6.0 { (area.bottom() - at.y + round + 4.0).min(h * 0.99 - frame.y).max(0.0) } else { 0.0 };
+        let frame = Rect::from_min_size(pos2(x, area.bottom() - frame.y - up), frame);
         let on = |r: Rect| Rect::from_min_max(frame.min + r.min.to_vec2() * k, frame.min + r.max.to_vec2() * k);
         let reels = on(s.window);
         let him = him.then(|| {
@@ -146,6 +174,13 @@ impl Lay {
 
     pub fn side(&self) -> f32 {
         self.cell.y.min(self.cell.x)
+    }
+
+    /// Where a plate goes at the feet of whoever stands there: `high` of the page's height, and as long as they're wide, but clear of the app's round button.
+    pub fn at_the_feet(&self, high: f32) -> Option<Rect> {
+        let r = self.him?;
+        let h = self.area.height() * high;
+        Some(clear(self.area, Rect::from_center_size(pos2(r.center().x, r.bottom() - h * 0.62), vec2((r.width() * 0.72).max(h * 3.4), h))))
     }
 
     /// The board shakes, and all that's on it; whoever stands there goes with the `hall`.
@@ -465,6 +500,7 @@ pub struct Kit {
     pub glyphs: Glyphs,
     titles: (Vec<Rect>, Vec2),
     signs: (Vec<Rect>, Vec2),
+    letters: Option<(&'static str, Letters)>,
     pub actor: Actor,
     /// The game's own clock (it goes faster when that's wanted), and the time it was last looked at.
     pub clock: f64,
@@ -529,6 +565,7 @@ impl Kit {
             glyphs: Glyphs::read(look.numbers),
             titles: rows(look.titles),
             signs: rows(look.signs),
+            letters: look.letters.map(|l| (l.0, Letters::read(l.1))),
             actor: Actor::new(cast),
             clock: 0.0,
             last: None,
@@ -605,6 +642,13 @@ impl Kit {
         let at = clear_of(&there, &over, mid + down, all, lay.cell.y, over_the(lay.reels, all, lay.side())) - down;
         self.says.push(Says { text, at, since: self.clock, big, hang, c: self.look.gold });
         at
+    }
+
+    /// What was said last isn't there yet: it comes up so much later (by the clock).
+    pub fn later(&mut self, secs: f64) {
+        if let Some(s) = self.says.last_mut() {
+            s.since += secs;
+        }
     }
 
     /// The signs that stand there already make way for what comes now.
@@ -739,7 +783,8 @@ impl Kit {
         // (All of it on the page, however low the frame's edge is.)
         let tall = high * SUM;
         let at = pos2(at.x, if under { at.y.max(lay.reels.bottom() + tall / 2.0) } else { at.y }.min(lay.area.bottom() - tall / 2.0 - edge));
-        Some(Summed { text, more, wide, high, plate: Rect::from_center_size(at, vec2(wide + high * 1.3, tall)) })
+        let long = self.look.plate.map_or(wide + high * 1.3, |s| s.around(wide + high * 0.45, tall));
+        Some(Summed { text, more, wide, high, plate: Rect::from_center_size(at, vec2(long, tall)) })
     }
 
     /// What flies, and the sum on its plate.
@@ -765,11 +810,11 @@ impl Kit {
             }
         }
         let Some(Summed { text, more, wide, high, plate }) = self.summed(lay) else { return };
-        let at = plate.center();
-        let round = CornerRadius::same((plate.height() / 2.0).min(120.0) as u8);
-        if !own(self, p, plate) {
-            p.rect_filled(plate, round, ink(self.look.night, 0.90));
-            p.rect_stroke(plate, round, Stroke::new((3.0 * lay.k).max(1.0), self.look.gold), StrokeKind::Inside);
+        let mut at = plate.center();
+        if own(self, p, plate) {
+            crate::put::note("plate", plate, "");
+        } else {
+            at.y = self.slab(p, plate, 1.0).map_or(at.y, |f| f.center().y);
         }
         // It jumps as it grows.
         let t = (self.clock - self.count.2) as f32;
@@ -791,7 +836,7 @@ impl Kit {
             let sign = self.look.signed.iter().position(|x| *x == s.text);
             let (stay, long) = if sign.is_some() { (0.85, 1.2) } else { (0.55, SAID as f32) };
             let a = 1.0 - over(t, stay, long);
-            if a <= 0.0 {
+            if t < 0.0 || a <= 0.0 {
                 continue;
             }
             if let Some(i) = sign {
@@ -820,48 +865,120 @@ impl Kit {
         pic(p, signs.id(), *r, at, size, 0.0, ink(Color32::WHITE, a));
     }
 
-    /// How far along something is that's kept, on a plate of its own: how many times over it counts now (that jumps as it changes, `since` then), how full it is, and what's written on it.
+    /// The machine's own plate, all of it in `r`: where its face is. (`None`: it has none, or it isn't here yet.)
+    pub fn slab(&self, p: &Painter, r: Rect, a: f32) -> Option<Rect> {
+        let s = self.look.plate.as_ref()?;
+        let (t, fx) = (self.art.here("plate", How::AsItIs)?, self.art.here("fx", How::AsItIs)?);
+        crate::put::note("plate", r, "");
+        pic(p, fx.id(), uv(bit::SOFT), r.center() + vec2(0.0, r.height() * 0.14), r.size() * vec2(1.14, 1.55), 0.0, ink(Color32::BLACK, 0.55 * a));
+        s.draw(p, t.id(), r, ink(Color32::WHITE, a));
+        Some(s.face(r))
+    }
+
+    /// Words as they're painted there: their capitals `high`, or less, so that they're no wider than `room`; how high that is, and how wide they are.
+    fn lettered(&self, text: &str, high: f32, room: f32) -> Option<(String, f32, f32)> {
+        let l = &self.letters.as_ref()?.1;
+        let text = caps(text);
+        let high = l.fits(&text, high, room.max(1.0));
+        let wide = l.wide(&text, high);
+        Some((text, high, wide))
+    }
+
+    /// The same in one line, or in two if they're bigger that way, on a face so `tall`. (Broken where the two are most alike in length.)
+    fn laid(&self, text: &str, tall: f32, room: f32) -> Option<(Vec<String>, f32, f32)> {
+        let one = self.lettered(text, tall * ONE_LINE, room)?;
+        let two = text.match_indices(' ').filter_map(|(i, _)| {
+            let (a, b) = (self.lettered(&text[..i], tall * TWO_LINES, room)?, self.lettered(&text[i + 1..], tall * TWO_LINES, room)?);
+            let high = a.1.min(b.1);
+            Some((vec![a.0, b.0], high, (a.2 * high / a.1).max(b.2 * high / b.1)))
+        });
+        two.filter(|t| t.1 > one.1 * 1.12).max_by(|a, b| a.1.total_cmp(&b.1).then(b.2.total_cmp(&a.2))).or(Some((vec![one.0], one.1, one.2)))
+    }
+
+    /// Lines painted one under another, the middle of them in the middle of `on`.
+    fn lines(&self, p: &Painter, lines: &[String], on: Rect, high: f32, a: f32) {
+        for (i, l) in lines.iter().enumerate() {
+            let y = (i as f32 - (lines.len() - 1) as f32 / 2.0) * high * LINE;
+            self.painted(p, l, on.translate(vec2(0.0, y)), high, a);
+        }
+    }
+
+    /// Words painted in the middle of `on`, as big as fits there, their capitals no taller than `high`. (Not with letters it hasn't got.)
+    pub fn painted(&self, p: &Painter, text: &str, on: Rect, high: f32, a: f32) -> bool {
+        self.tinted(p, text, on, high, ink(Color32::WHITE, a))
+    }
+
+    /// The same in another colour.
+    pub fn tinted(&self, p: &Painter, text: &str, on: Rect, high: f32, c: Color32) -> bool {
+        let (Some((text, high, _)), Some((name, l))) = (self.lettered(text, high, on.width()), &self.letters) else { return false };
+        if !l.has(&text) {
+            crate::put::note("lacks", on, &text);
+            return false;
+        }
+        let Some(t) = self.art.here(name, How::AsItIs) else { return false };
+        l.draw(p, &t, &text, on.center(), high, 0.0, c);
+        true
+    }
+
+    /// How wide words are in its letters.
+    pub fn wide(&self, text: &str, high: f32) -> f32 {
+        self.letters.as_ref().map_or(0.0, |(_, l)| l.wide(&caps(text), high))
+    }
+
+    /// How far along something is that's kept, on the machine's plate: how many times over it counts now (that jumps as it changes, `since` then), how full it is, and what's written beside it.
     #[allow(clippy::too_many_arguments)]
-    pub fn gauge(&self, p: &Painter, q: Rect, number: &str, since: f64, full: f32, words: &str, c: [Color32; 2], now: f64, house: &dyn House) {
-        let Some(fx) = self.art.here("fx", How::AsItIs) else { return };
-        let h = q.height();
-        let round = CornerRadius::same((h / 2.0).min(120.0) as u8);
-        p.rect_filled(q, round, ink(self.look.night, 0.92));
+    pub fn gauge(&self, p: &Painter, q: Rect, number: &str, since: f64, full: f32, words: &str, c: [Color32; 2], now: f64) {
+        let (Some(fx), Some(face)) = (self.art.here("fx", How::AsItIs), self.slab(p, q, 1.0)) else { return };
+        let h = face.height();
+        // It fills with light, from its left end.
         if full > 0.0 {
-            p.rect_filled(Rect::from_min_max(q.min, pos2(q.left() + (q.width() * full.min(1.0)).max(h), q.bottom())), round, mix(c[0], c[1], full));
+            let r = Rect::from_min_size(face.min, vec2((face.width() * full.min(1.0)).max(h * 0.40), h)).shrink(h * 0.05);
+            let c = mix(c[0], c[1], full);
+            p.rect_filled(r, CornerRadius::same((h * 0.14).min(120.0) as u8), ink(c, 0.86));
+            pic(&p.with_clip_rect(face.intersect(p.clip_rect())), fx.id(), uv(bit::SOFT), r.right_center(), vec2(h * 0.9, h * 1.7), 0.0, light(mix(c, Color32::WHITE, 0.35), 0.55 + 0.10 * (now as f32 * 3.0).sin()));
         }
-        p.rect_stroke(q, round, Stroke::new((h * 0.05).max(1.0), self.look.gold), StrokeKind::Inside);
-        // The number that counts, and what it's of, side by side in the middle of it. (The words are as big as fits beside the number.)
-        let (high, gap) = (h * 1.15, h * 0.20);
-        let wide = self.glyphs.wide(number, high);
-        let room = q.width() - h * 0.60 - wide - gap;
-        let mut size = (h * 0.42).max(11.0);
-        let ink_ = Color32::from_rgb(255, 246, 226);
-        let mut g = p.layout_no_wrap(words.to_string(), house.font(size, true), ink_);
-        if g.size().x > room {
-            size *= room / g.size().x;
-            g = p.layout_no_wrap(words.to_string(), house.font(size, true), ink_);
+        // The number that counts, and what it's of, side by side in the middle of it. (The number gives way first, so that the words can be read.)
+        let gap = h * 0.22;
+        let mut laid = None;
+        for big in [0.84, 0.76, 0.68, 0.60] {
+            let wide = self.glyphs.wide(number, q.height() * big);
+            laid = self.laid(words, h, face.width() - h * 0.30 - wide - gap).map(|l| (q.height() * big, wide, l));
+            if laid.as_ref().is_some_and(|l| l.2.1 > h * 0.37) {
+                break;
+            }
         }
-        let left = q.center().x - (wide + gap + g.size().x) / 2.0;
-        let words = pos2(left + wide + gap, q.center().y - g.size().y / 2.0);
-        p.galley_with_override_text_color(words + vec2(0.0, h * 0.03), g.clone(), Color32::BLACK.gamma_multiply(0.5));
-        p.galley(words, g, ink_);
+        let Some((high, wide, (lines, tall, long))) = laid else { return };
+        let left = face.center().x - (wide + gap + long) / 2.0;
+        self.lines(p, &lines, Rect::from_min_size(pos2(left + wide + gap, face.top()), vec2(long + 1.0, h)), tall, 1.0);
         let t = (self.clock - since) as f32;
-        let at = pos2(left + wide / 2.0, q.center().y);
-        pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(h * 2.6), 0.0, ink(Color32::BLACK, 0.7));
-        pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(h * 2.4), 0.0, light(self.look.gold, 0.30 + 0.10 * (now as f32 * 3.0).sin() + 0.6 * (1.0 - over(t, 0.0, 0.8))));
+        let at = pos2(left + wide / 2.0, face.center().y);
+        pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(h * 2.2), 0.0, light(self.look.gold, 0.16 + 0.06 * (now as f32 * 3.0).sin() + 0.6 * (1.0 - over(t, 0.0, 0.8))));
         self.number(p, number, at, high * (1.0 + 0.9 * (1.0 - back(over(t, 0.0, 0.45)))), 1.0);
     }
 
-    /// Something written on a dark plate, as big as fits.
-    pub fn plate(&self, p: &Painter, r: Rect, text: &str, house: &dyn House) {
-        let round = CornerRadius::same((r.height() * 0.3).min(120.0) as u8);
-        p.rect_filled(r, round, ink(self.look.night, 0.92));
-        p.rect_stroke(r, round, Stroke::new((r.height() * 0.03).max(1.0), self.look.gold), StrokeKind::Inside);
-        let size = (r.height() * 0.44).max(11.0);
-        let g = p.layout_no_wrap(text.to_string(), house.font(size, true), Color32::WHITE);
-        let size = size * ((r.width() * 0.90) / g.size().x).min(1.0);
-        p.text(r.center(), Align2::CENTER_CENTER, text, house.font(size, true), Color32::from_rgb(255, 246, 226));
+    /// Something written on the machine's plate.
+    pub fn plate(&self, p: &Painter, r: Rect, text: &str) {
+        if let Some(face) = self.slab(p, r, 1.0)
+            && let Some((lines, high, _)) = self.laid(text, face.height(), face.width() - face.height() * 0.20)
+        {
+            self.lines(p, &lines, face, high, 1.0);
+        }
+    }
+
+    /// Where the machine's name goes: over the head of whoever stands there (`top`: how far down in their pictures that is), from `left` to the page's right edge. As big as there's room for, and all of it on the page.
+    pub fn name(&self, lay: &Lay, size: Vec2, left: f32, top: f32, now: f64) -> Option<Rect> {
+        let him = lay.him?;
+        let room = Rect::from_min_max(pos2(left, lay.area.top() + 9.0), pos2(lay.area.right() - 9.0, him.top() + him.height() * top + 3.0));
+        let size = fits(size, room.size().max(Vec2::ZERO));
+        (size.x > 90.0).then(|| Rect::from_center_size(pos2(room.right() - (size.x / 2.0).max(room.width().min(size.x * 1.25) / 2.0), room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size))
+    }
+
+    /// The machine's name there.
+    pub fn logo(&self, p: &Painter, lay: &Lay, size: Vec2, left: f32, top: f32, now: f64) {
+        if let (Some(r), Some(l)) = (self.name(lay, size, left, top, now), self.art.here("logo", How::AsItIs)) {
+            crate::put::note("name", r, "");
+            pic(p, l.id(), WHOLE, r.center(), r.size(), 0.0, ink(Color32::WHITE, 1.0 - self.dark));
+        }
     }
 
     /// The celebration, over everything.
@@ -897,7 +1014,10 @@ impl Kit {
         } else {
             home(self, p, Rect::from_center_size(c - vec2(0.0, area.height() * 0.20), vec2(area.width() * 0.34, area.height() * 0.44) * pop.max(0.01)), now as f32, a);
             let big = (area.height() * 0.050).min(area.width() * 0.045);
-            p.text(c + vec2(0.0, area.height() * 0.055), Align2::CENTER_CENTER, self.look.home, house.font(big, true), ink(Color32::from_rgb(240, 236, 250), a * over(t, 0.1, 0.4)));
+            let (on, a) = (Rect::from_center_size(c + vec2(0.0, area.height() * 0.055), vec2(area.width() * 0.90, big * 1.4)), a * over(t, 0.1, 0.4));
+            if !self.painted(p, self.look.home, on, big * 0.76, a) {
+                p.text(on.center(), Align2::CENTER_CENTER, self.look.home, house.font(big, true), ink(Color32::from_rgb(240, 236, 250), a));
+            }
         }
         let text = commas(self.chips(shown));
         let high = (area.height() * 0.17).min(area.width() * 0.80 / (self.glyphs.wide(&commas(self.chips(party.to)), 1.0)).max(1.0));
@@ -1429,7 +1549,18 @@ impl<S: Scene> Game for Show<S> {
         let own = self.scene.pics(&mut self.kit, &ctx, &by);
         let a = &mut self.kit.art;
         let words = ((by.reels.width() * dots) as u32).clamp(500, 1508);
-        let all = [a.pic(&ctx, "fx", How::AsItIs, 0), a.pic(&ctx, "numbers", How::AsItIs, 0), a.pic(&ctx, "titles", How::AsItIs, words), a.pic(&ctx, "signs", How::AsItIs, words)];
+        let mut all = vec![a.pic(&ctx, "fx", How::AsItIs, 0), a.pic(&ctx, "numbers", How::AsItIs, 0), a.pic(&ctx, "titles", How::AsItIs, words), a.pic(&ctx, "signs", How::AsItIs, words)];
+        if let Some(s) = &S::LOOK.plate {
+            // (As sharp as the biggest of them is there.)
+            let high = (128.0 * by.k * SUM).max(by.meter.height()) * dots;
+            all.push(a.pic(&ctx, "plate", How::AsItIs, ((s.size.x * high / s.size.y) as u32).clamp(256, s.size.x as u32)));
+        }
+        // (The scene may have asked for them already, for what it writes itself.)
+        if let Some((name, l)) = &self.kit.letters {
+            let high = (by.meter.height() * 0.40).max(area.height() * 0.040);
+            all.push(self.kit.art.any(&ctx, name, How::AsItIs, l.dots(high * dots)));
+        }
+        let a = &mut self.kit.art;
         // (As many dots as the bigger of them take, eight across.)
         a.pic(&ctx, "coins", How::AsItIs, ((area.height() * 0.10 * dots) as u32 * 8).clamp(256, 1280));
         if !own || all.iter().any(Option::is_none) {
@@ -1441,6 +1572,7 @@ impl<S: Scene> Game for Show<S> {
         self.kit.actor.films(&ctx, now, house);
         let hall = self.kit.fx.quakes(now);
         let lay = lay.shaken(self.kit.fx.off(now), hall);
+        crate::put::note("shakes", Rect::from_min_size(Pos2::ZERO, self.kit.fx.off(now).abs()), "");
         self.scene.draws(&mut self.kit, &p, &lay, hall, now, house);
         let fx = all[0].as_ref().unwrap().id();
         self.kit.fx.draw(&p, fx, Layer::Over, now);

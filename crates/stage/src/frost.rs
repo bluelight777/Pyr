@@ -1,13 +1,13 @@
 //! Frostbeard, as it's seen: a frozen fjord by night, and the Viking beside the reels with his daughter's daisies in his beard.
 //!
-//! What it has in common with the other machines is in `kit.rs`, and its reels in `reels.rs`. Its own are the runes that stay where they froze while the reels go by behind them, each in a block of ice with how many
+//! What it has in common with the other machines is in `kit.rs`, and its reels in `reels.rs`. Its own are the crystals that stay where they froze while the reels go by behind them, each in a block of ice with how many
 //! times over it counts and how many spins it has yet; the cold that creeps in from the window's edges as there are more of them; the bridge of light over all five; and the great winter behind it.
 
 use std::collections::VecDeque;
 
 use egui::{Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
-use pyr_poker::casino::show::frost::{BIGGEST, Beat, CELLS, COLS, Frozen, HOLDS, Ice, LINES, MEAD, ROWS, RULES, RUNE, SHIP, WOLF, touched, unpack};
+use pyr_poker::casino::show::frost::{BIGGEST, Beat, CELLS, COLS, Frozen, HOLDS, Ice, LINES, MEAD, ROWS, RULES, CRYSTAL, SHIP, WOLF, touched, unpack};
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
@@ -15,15 +15,17 @@ use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, s
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
-use crate::reels::{Reels, Way, ray};
+use crate::reels::{LEAP, Pays, Reels, Way, joins, ray};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/frost/plate.webp"),
+        "letters" => include_bytes!("../assets/frost/letters.webp"),
         "symbols" => include_bytes!("../assets/frost/symbols.webp"),
-        "numbers" => include_bytes!("../assets/zeus/numbers.webp"),
+        "numbers" => include_bytes!("../assets/frost/numbers.webp"),
         "titles" => include_bytes!("../assets/frost/titles.webp"),
         "signs" => include_bytes!("../assets/frost/signs.webp"),
         "frame" => include_bytes!("../assets/frost/frame.webp"),
@@ -51,7 +53,11 @@ const NIGHT: Color32 = Color32::from_rgb(8, 16, 38);
 
 /// In the sheet: a block of ice, and a bridge with snow on it. (Between them there's his daughter's work: a braid with daisies in it.)
 const BLOCK: usize = 10;
+/// How big the small crystals on a block are, that count its spins (in blocks).
+const SMALL: f32 = 0.185;
 const BRIDGE: usize = 12;
+
+include!("../assets/frost/plate.rs");
 
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
@@ -60,12 +66,12 @@ pub(crate) const PLACE: Place = Place {
     cols: COLS,
     rows: ROWS,
     sum: Pos2 { x: 1099.0, y: 1392.0 },
-    meter: Rect { min: Pos2 { x: 236.0, y: 1338.0 }, max: Pos2 { x: 660.0, y: 1448.0 } },
+    meter: Rect { min: Pos2 { x: 212.0, y: 1322.0 }, max: Pos2 { x: 704.0, y: 1466.0 } },
     him: Vec2 { x: 720.0, y: 1094.0 },
     top: 187.0,
     ends: 0.885,
     lap: 120.0,
-    tall: 0.80,
+    tall: 0.76,
     left: false,
 };
 
@@ -103,7 +109,7 @@ pub struct Frost {
     /// Those that have thawed: which reel, how it was, since when.
     melts: Vec<(usize, Ice, f64)>,
     /// Lines that pay: which, how far along it, since when, what colour.
-    lines: Vec<(usize, usize, f64, Color32)>,
+    lines: Vec<Pays>,
     /// There's a bridge, since then.
     bridge: Option<f64>,
     /// Which spin of the night it is, of how many; and how far in it is, as it's seen.
@@ -120,7 +126,7 @@ impl Frost {
         self.ice.iter().filter(|h| h.ice.size > 0).count()
     }
 
-    /// What lies behind the ice: while the reels go by it's nothing to look at, and once they stand it's the rune that's in it.
+    /// What lies behind the ice: while the reels go by it's nothing to look at, and once they stand it's the crystal that's in it.
     fn behind(&mut self, sym: u8) {
         for (c, h) in self.ice.iter().enumerate().filter(|(_, h)| h.ice.size > 0) {
             self.reels.cells[c * ROWS + h.ice.row as usize].sym = sym;
@@ -189,7 +195,7 @@ impl Frost {
             let x = r.left() + c as f32 * lay.cell.x;
             clip.rect_filled(Rect::from_min_max(pos2(x - 1.0, in_it.top()), pos2(x + 1.0, in_it.bottom())), 0.0, Color32::from_rgba_unmultiplied(170, 220, 255, 24));
         }
-        // The one that's missing: any rune there, and there's a bridge.
+        // The one that's missing: any crystal there, and there's a bridge.
         if self.bridge.is_none()
             && self.frozen() == COLS - 1
             && let Some(c) = self.ice.iter().position(|h| h.ice.size == 0)
@@ -200,16 +206,23 @@ impl Frost {
             pic4(&clip, fx.id(), Rect::from_center_size(uv(bit::DOT).center(), Vec2::ZERO), q, [light(ICE, a), light(ICE, a), light(VIOLET, a * 0.6), light(VIOLET, a * 0.6)]);
         }
         k.fx.draw(&clip, fx.id(), Layer::Under, now);
-        self.reels.draw(k, &clip, lay, now, |s| {
-            let mut w = Way { big: 0.90, ..Way::default() };
-            w.hide = s.i.is_some_and(|i| self.ice[i / ROWS].ice.size > 0 && self.ice[i / ROWS].ice.row as usize == i % ROWS);
-            match s.sym {
-                RUNE => (w.big, w.glow, w.rays, w.turn) = (0.98, Some((ICE, 2.0)), Some(ICE.gamma_multiply(0.6)), 0.05 * (now as f32 * 1.7).sin()),
-                SHIP => w.glow = Some((GOLD.gamma_multiply(0.45), 1.6)),
-                _ => {}
-            }
-            w
-        });
+        self.reels.draw_joined(
+            k,
+            &clip,
+            lay,
+            now,
+            |s| {
+                let mut w = Way { big: 1.0, ..Way::default() };
+                w.hide = s.i.is_some_and(|i| self.ice[i / ROWS].ice.size > 0 && self.ice[i / ROWS].ice.row as usize == i % ROWS);
+                match s.sym {
+                    CRYSTAL => (w.big, w.glow, w.rays, w.turn) = (1.05, Some((ICE, 2.0)), Some(ICE.gamma_multiply(0.6)), 0.05 * (now as f32 * 1.7).sin()),
+                    SHIP => w.glow = Some((GOLD.gamma_multiply(0.45), 1.6)),
+                    _ => {}
+                }
+                w
+            },
+            |p, fx| joins(p, fx, lay, &self.lines, k.clock, |l, x| lay.at(x * ROWS + LINES[l][x] as usize)),
+        );
         // The bridge goes behind the ice, from one block to the next.
         if let Some(since) = self.bridge {
             let t = (k.clock - since) as f32;
@@ -217,7 +230,7 @@ impl Frost {
             let far = ((t / STEP) as usize + 1).clamp(1, at.len());
             if far > 1 {
                 let pulse = 0.75 + 0.15 * (now as f32 * 2.2).sin() + 0.6 * (1.0 - over(t, LIT, LIT + 0.6)) * over(t, LIT - 0.1, LIT);
-                ray(&clip, fx.id(), &at[..far], side * 0.10, mix(ICE, AURORA, d), pulse, (now * 0.6).fract() as f32);
+                ray(&clip, fx.id(), &at[..far], side * 0.085, mix(ICE, AURORA, d), pulse, 1.0, (now * 0.6).fract() as f32);
             }
         }
         for c in 0..COLS {
@@ -225,14 +238,6 @@ impl Frost {
         }
         self.frosty(k, &clip, in_it, now);
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
-        for (l, reels, since, c) in &self.lines {
-            let t = (k.clock - since) as f32;
-            if t < 0.0 {
-                continue;
-            }
-            let at: Vec<Pos2> = (0..*reels).map(|x| lay.at(x * ROWS + LINES[*l][x] as usize)).collect();
-            ray(&clip, fx.id(), &at, side * 0.040, *c, over(t, 0.0, 0.16) * (1.0 - 0.72 * smooth(t, 0.35, 0.7)), t / 0.45);
-        }
     }
 
     /// The cold comes in from the edges: the more of them are frozen, the further.
@@ -286,7 +291,7 @@ impl Frost {
         p.rect_filled(Rect::from_center_size(at, Vec2::splat(size * 0.86 * form)), CornerRadius::same((size * 0.10) as u8), ink(NIGHT, 0.66));
         let turn = 0.045 * (now as f32 * 1.3 + seed as f32).sin();
         pic(p, fx.id(), uv(bit::RAYS), at, Vec2::splat(size * 0.95 * form), now as f32 * 0.35 + seed as f32, light(ICE, 0.40));
-        pic(p, syms.id(), sixteenth(RUNE as usize), at - vec2(0.0, size * 0.03), Vec2::splat(size * 0.70 * (1.0 + 0.08 * pulse)), turn, Color32::WHITE);
+        pic(p, syms.id(), sixteenth(CRYSTAL as usize), at - vec2(0.0, size * 0.03), Vec2::splat(size * 0.70 * (1.0 + 0.08 * pulse)), turn, Color32::WHITE);
         pic(p, syms.id(), sixteenth(BLOCK), at, Vec2::splat(size * 1.05 * form), 0.0, ink(Color32::WHITE, if last { 0.80 } else { 0.96 }));
         // (White as it freezes, and as it grows.)
         let b = (1.0 - over(t, 0.0, 0.38)).max(if grew >= 0.0 { 0.8 * (1.0 - over(grew, 0.0, 0.32)) } else { 0.0 });
@@ -305,18 +310,21 @@ impl Frost {
         if stays {
             return;
         }
-        // So many spins yet: a light for each.
+        // So many spins yet: a crystal for each, down its left side, and the lowest of them melts as one's gone.
         let less = (k.clock - h.less) as f32;
         for i in 0..HOLDS {
-            let q = at + vec2(size * (-0.335 + 0.125 * i as f32), size * 0.365);
+            let q = at + vec2(size * -0.355, size * (0.315 - 0.170 * (HOLDS - 1 - i) as f32));
             let on = i < h.ice.left;
-            let gone = if i == h.ice.left && less >= 0.0 { over(less, 0.0, 0.40) } else { 1.0 };
-            p.circle_filled(q, size * 0.050, ink(NIGHT, 0.85));
+            let gone = if i == h.ice.left && less >= 0.0 { over(less, 0.0, 0.55) } else { 1.0 };
+            pic(p, fx.id(), uv(bit::SOFT), q, Vec2::splat(size * 0.30), 0.0, ink(NIGHT, 0.80));
+            pic(p, white.id(), sixteenth(CRYSTAL as usize), q, Vec2::splat(size * SMALL), 0.0, ink(Color32::from_rgb(20, 44, 78), 0.80));
             if on || gone < 1.0 {
-                let c = if last { EMBER } else { ICE };
-                let a = if on { if last { 0.65 + 0.35 * (now as f32 * 8.0).sin() } else { 1.0 } } else { 1.0 - gone };
-                p.circle_filled(q, size * 0.036 * (1.0 + 0.8 * if on { 0.0 } else { gone }), ink(mix(c, Color32::WHITE, 0.45), a));
-                pic(p, fx.id(), uv(bit::SOFT), q, Vec2::splat(size * 0.20), 0.0, light(c, 0.8 * a));
+                let beat = 0.5 + 0.5 * (now as f32 * 7.0).sin();
+                let (c, glow) = if last { (EMBER, 0.45 + 0.45 * beat) } else { (ICE, 0.50) };
+                let there = if on { 1.0 } else { 1.0 - gone };
+                pic(p, fx.id(), uv(bit::SOFT), q, Vec2::splat(size * 0.34), 0.0, light(c, glow * there));
+                let q = q + vec2(0.0, size * 0.10 * gone * if on { 0.0 } else { 1.0 });
+                pic(p, syms.id(), sixteenth(CRYSTAL as usize), q, Vec2::splat(size * SMALL * (0.35 + 0.65 * there) * if last { 1.0 + 0.10 * beat } else { 1.0 }), 0.0, ink(Color32::WHITE, there));
             }
         }
         // (And it drips.)
@@ -329,10 +337,10 @@ impl Frost {
         }
     }
 
-    /// Those that have thawed: the ice goes in pieces, and what was in it is only a rune.
+    /// Those that have thawed: the ice goes in pieces, and what was in it is only a crystal.
     fn thaws(&mut self, k: &mut Kit, lay: &Lay, c: usize, ice: Ice, now: f64) {
         let (at, side) = (lay.at(c * ROWS + ice.row as usize), lay.side());
-        self.reels.cells[c * ROWS + ice.row as usize].sym = RUNE;
+        self.reels.cells[c * ROWS + ice.row as usize].sym = CRYSTAL;
         for j in 0..12u64 {
             let a = j as f32 / 12.0 * std::f32::consts::TAU + hash(j, 41);
             let v = vec2(a.cos(), a.sin() - 0.5) * side * (1.6 + 1.6 * hash(j, 42));
@@ -376,8 +384,10 @@ impl Scene for Frost {
     type Beat = Beat;
     const LOOK: Look = Look {
         file,
-        numbers: include_str!("../assets/zeus/numbers.json"),
+        numbers: include_str!("../assets/frost/numbers.json"),
         titles: include_str!("../assets/frost/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/frost/letters.json"))),
         signs: include_str!("../assets/frost/signs.json"),
         signed: &["FROZEN!", "LAST SPIN", "THE GREAT WINTER", "+3 SPINS", "THE BRIDGE HOLDS!"],
         gold: GOLD,
@@ -460,7 +470,7 @@ impl Scene for Frost {
                 self.becomes(ice, since);
                 // (What's frozen isn't on the reel that goes by behind it. And with only one missing, that one takes its time.)
                 let shown: Vec<u8> = grid.iter().enumerate().map(|(i, s)| if ice[i / ROWS].size > 0 && ice[i / ROWS].row as usize == i % ROWS { MEAD } else { *s }).collect();
-                let has = |c: usize| ice[c].size > 0 || grid[c * ROWS..c * ROWS + ROWS].contains(&RUNE);
+                let has = |c: usize| ice[c].size > 0 || grid[c * ROWS..c * ROWS + ROWS].contains(&CRYSTAL);
                 let misses = (0..COLS).find(|c| ice[*c].size == 0 && (0..*c).all(has) && (c + 1..COLS).all(|x| ice[x].size > 0)).filter(|_| self.bridge.is_none());
                 if misses.is_some() {
                     house.sound(Sound { name: "wind", loud: 0.9, pan: 0.0, cents: 0 });
@@ -487,7 +497,7 @@ impl Scene for Frost {
                 if touched(wins, &ice) != 0 && wins.iter().any(|w| w.times > 1) {
                     house.sound(Sound { name: "times", loud: 0.8, pan: 0.0, cents: climb(wins.iter().map(|w| w.times as usize).max().unwrap_or(1) - 1) });
                 }
-                0.90 + 0.11 * (wins.len() - 1).min(9) as f32
+                0.90 + 0.04 * (most - 1) as f32 + 0.11 * (wins.len() - 1).min(9) as f32
             }
             Beat::Grows { reels, ice } => {
                 for c in (0..COLS).filter(|c| reels & 1 << c != 0) {
@@ -590,7 +600,7 @@ impl Scene for Frost {
         match &d.beat {
             Beat::Stops { .. } => {
                 if t >= d.long {
-                    self.behind(RUNE);
+                    self.behind(CRYSTAL);
                 }
                 t >= d.long
             }
@@ -602,19 +612,21 @@ impl Scene for Frost {
                     for x in 0..w.reels as usize {
                         let row = LINES[w.line as usize][x];
                         let i = x * ROWS + row as usize;
+                        // (As the light comes by.)
+                        let then = x as f64 * LEAP;
                         if self.ice[x].ice.size > 0 && self.ice[x].ice.row == row {
                             if k.clock - self.ice[x].hit > 0.3 {
-                                self.ice[x].hit = k.clock;
+                                self.ice[x].hit = k.clock + then;
                             }
                         } else if self.reels.cells[i].lit.is_none() {
-                            self.reels.cells[i].lit = Some(k.clock);
-                            k.fx.sparks(now, lay.at(i), 5, side * 3.2, side * 0.13, c, 0.6, Layer::Board);
+                            self.reels.cells[i].lit = Some(k.clock + then);
+                            k.fx.sparks(now + then / k.pace() as f64, lay.at(i), 5, side * 3.2, side * 0.13, c, 0.6, Layer::Board);
                         }
                     }
                     k.won += w.pays as u64;
                     k.counts(k.paid + k.won, 0.3);
                     if wins.len() <= 3 {
-                        // (Over one of its reels where no rune's in the way, if there is one.)
+                        // (Over one of its reels where no crystal's in the way, if there is one.)
                         let row = |x: usize| LINES[w.line as usize][x];
                         let bare = |x: &usize| !(self.ice[*x].ice.size > 0 && self.ice[*x].ice.row == row(*x));
                         let mut on: Vec<usize> = (0..w.reels as usize).filter(bare).collect();
@@ -623,6 +635,7 @@ impl Scene for Frost {
                         }
                         let over: Vec<Pos2> = on.iter().map(|x| lay.at(x * ROWS + row(*x) as usize)).collect();
                         k.tells(w.pays as u64, &over, over[(over.len() - 1) / 2], 0.42, 0.0, lay);
+                        k.later((w.reels - 1) as f64 * LEAP);
                     }
                     if d.step > 0 {
                         house.sound(Sound { name: "line", loud: 0.5, pan: 0.0, cents: climb(d.step as usize) });
@@ -680,7 +693,7 @@ impl Scene for Frost {
         if self.kept != k.kept && self.night.is_none() && !self.reels.running() {
             self.kept = k.kept;
             self.becomes(&unpack(k.kept).unwrap_or_default(), k.clock);
-            self.behind(RUNE);
+            self.behind(CRYSTAL);
         }
         let clock = k.clock;
         self.melts.retain(|m| clock - m.2 < 1.0);
@@ -689,29 +702,22 @@ impl Scene for Frost {
             let pan = c as f32 / 4.0 * 0.8 - 0.4;
             house.sound(Sound { name: "land", loud: 0.7, pan, cents: c as i32 * 45 });
             for i in c * ROWS..(c + 1) * ROWS {
-                if self.reels.cells[i].sym == RUNE {
-                    house.sound(Sound { name: "rune", loud: 0.9, pan, cents: climb(self.frozen()) });
+                if self.reels.cells[i].sym == CRYSTAL {
+                    house.sound(Sound { name: "crystal", loud: 0.9, pan, cents: climb(self.frozen()) });
                     k.fx.add(Bit { at: lay.at(i), size: (side * 0.5, side * 1.9), born: now, life: 0.45, cell: bit::RING, c: ICE, a: 0.9, layer: Layer::Board, ..Default::default() });
                 }
             }
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.window(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
             pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(196, 206, 255), 0.6 * self.inside));
         }
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            // (Over him if there's room; else he stands in front of it.)
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 60.0 * lay.k, lay.area.top() + 4.0), pos2(lay.area.right() - 6.0, lay.area.top() + lay.area.height() * 0.32));
-            let size = fits(vec2(1_300.0, 1_071.0), room.size());
-            let down = (him.top() + him.height() * 0.16 - room.top() - size.y).min(0.0);
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + down * 0.2 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
+        // Its name, over his head.
+        k.logo(p, lay, vec2(1_300.0, 1_071.0), lay.frame.right() - 60.0 * lay.k, PLACE.top / PLACE.him.y, now);
         self.himself(k, p, lay, now);
         // How many there are, in words; and in the night which spin it is.
         let n = self.frozen();
@@ -723,10 +729,10 @@ impl Scene for Frost {
             (None, COLS) => "A bridge!".to_string(),
             (None, n) => format!("{n} of {COLS} frozen"),
         };
-        k.plate(p, lay.meter, &words, house);
+        k.plate(p, lay.meter, &words);
         if let Some((n, of)) = self.night.filter(|n| n.0 > 0) {
-            let r = Rect::from_min_max(lay.frame.min + vec2(1_538.0, 1_338.0) * lay.k, lay.frame.min + vec2(1_962.0, 1_448.0) * lay.k);
-            k.plate(p, r, &format!("Spin {n} of {of}"), house);
+            let r = Rect::from_min_max(lay.frame.min + vec2(1_494.0, 1_322.0) * lay.k, lay.frame.min + vec2(1_986.0, 1_466.0) * lay.k);
+            k.plate(p, r, &format!("Spin {n} of {of}"));
         }
     }
 
@@ -735,7 +741,7 @@ impl Scene for Frost {
         let mid = pos2(r.center().x, r.top() + r.height() * 0.27);
         pic(p, fx.id(), uv(bit::SOFT), mid, vec2(r.width() * 1.3, r.height() * 0.55), 0.0, light([EMBER, ICE, GOLD][way], (0.24 + 0.12 * hot) * a));
         pic(p, syms.id(), sixteenth(WAYS[way].2), mid, Vec2::splat(r.width() * (0.74 + 0.05 * hot)), 0.03 * (now as f32 * 1.6 + way as f32).sin(), ink(Color32::WHITE, a));
-        // What a rune's like there as it freezes.
+        // What a crystal's like there as it freezes.
         let at = pos2(r.center().x, r.top() + r.height() * 0.545);
         let big = r.width() * 0.30;
         if a > 0.5 {
@@ -746,7 +752,7 @@ impl Scene for Frost {
         line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
         line(p, r, 0.755, &format!("{} spins", RULES.spins[way]), 38.0 * z, true, ink(GOLD, a), house);
         line(p, r, 0.815, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.858, &if RULES.sizes[way] == 1 { "Runes freeze as they are".to_string() } else { format!("Runes freeze {} times as big", RULES.sizes[way]) }, 19.0 * z, false, ink(soft, a), house);
+        line(p, r, 0.858, &if RULES.sizes[way] == 1 { "Crystals freeze as they are".to_string() } else { format!("Crystals freeze {} times as big", RULES.sizes[way]) }, 19.0 * z, false, ink(soft, a), house);
         line(p, r, 0.901, if self.begins > 1 { "Two are frozen already" } else { "Nothing thaws" }, 19.0 * z, true, ink(GOLD, a), house);
     }
 
@@ -766,23 +772,23 @@ impl Scene for Frost {
     }
 
     fn badge(&self, way: u8) -> usize {
-        // (A rune, the ice, the bridge, and the ship.)
+        // (A crystal, the ice, the bridge, and the ship.)
         match way {
             1 => BLOCK,
             2 => BRIDGE,
             3 => SHIP as usize,
-            _ => RUNE as usize,
+            _ => CRYSTAL as usize,
         }
     }
 
     fn quips(&self) -> &'static [&'static str] {
         &[
-            "A rune stays frozen for three spins more.",
+            "A crystal stays frozen for three spins more.",
             "What's frozen keeps till tomorrow. It's cold enough.",
             "Five reels frozen, and he walks across.",
             "Nothing thaws in the great winter.",
-            "Every line a rune's part of makes it bigger.",
-            "Two runes on one line? Add them up.",
+            "Every line a crystal's part of makes it bigger.",
+            "Two crystals on one line? Add them up.",
             "His daughter does his beard. He wouldn't move a daisy.",
         ]
     }
@@ -795,7 +801,7 @@ mod tests {
     /// What's in the sheet is where it's looked for: its last pieces, too.
     #[test]
     fn whats_in_the_sheet() {
-        assert_eq!((RUNE as usize + 1, BLOCK + 2), (BLOCK, BRIDGE));
+        assert_eq!((CRYSTAL as usize + 1, BLOCK + 2), (BLOCK, BRIDGE));
         assert!(strip(0).0 == SHIP && (0..200).all(|n| (strip(n).0 as usize) < BLOCK));
     }
 }

@@ -15,15 +15,17 @@ use crate::brush::{WHOLE, cover, ink, light, mix, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::{commas, short};
-use crate::reels::{Reels, Way};
+use crate::reels::{LEAP, Reels, Way};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/fish/plate.webp"),
+        "letters" => include_bytes!("../assets/fish/letters.webp"),
         "symbols" => include_bytes!("../assets/fish/symbols.webp"),
-        "numbers" => include_bytes!("../assets/zeus/numbers.webp"),
+        "numbers" => include_bytes!("../assets/fish/numbers.webp"),
         "titles" => include_bytes!("../assets/fish/titles.webp"),
         "signs" => include_bytes!("../assets/fish/signs.webp"),
         "frame" => include_bytes!("../assets/fish/frame.webp"),
@@ -52,6 +54,8 @@ const CREAM: Color32 = Color32::from_rgb(255, 244, 220);
 const SWIMS: u8 = 12;
 /// The colour each is worth.
 const SHINES: [Color32; 4] = [Color32::from_rgb(170, 210, 235), CORAL, Color32::from_rgb(90, 150, 255), GOLD];
+
+include!("../assets/fish/plate.rs");
 
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
@@ -107,12 +111,15 @@ pub struct Fish {
     begins: u32,
 }
 
+/// How far under its middle a fish has its price: all of it still in its own cell.
+const PRICE: f32 = 0.31;
+
 impl Fish {
     /// How big he's to be, by what he's had.
     fn wants(&self) -> f32 {
         match self.meals {
-            Some(m) => 0.86 + 0.40 * m as f32 / (TIDE.len() - 1) as f32,
-            None => [0.80, 0.92, 1.04, 1.20][size(self.eaten)],
+            Some(m) => 0.76 + 0.30 * m as f32 / (TIDE.len() - 1) as f32,
+            None => [0.72, 0.83, 0.94, 1.06][size(self.eaten)],
         }
     }
 
@@ -189,7 +196,7 @@ impl Fish {
         let flying = !self.flies.is_empty();
         let bob = |i: usize| (now as f32 * 2.2 + i as f32 * 1.3).sin();
         self.reels.draw(k, &clip, lay, now, |s| {
-            let mut w = Way { big: 0.92, ..Way::default() };
+            let mut w = Way { big: 1.0, ..Way::default() };
             match s.sym {
                 FISH => {
                     let kind = which(s.worth);
@@ -236,7 +243,7 @@ impl Fish {
                     continue;
                 }
                 let off = if self.lies & 1 << i != 0 { 0.0 } else { self.reels.springs(i / ROWS, k.clock) * lay.cell.y };
-                self.tag(k, &clip, lay.at(i) + vec2(0.0, side * 0.36 + off), c.worth, side * 0.25, 1.0);
+                self.tag(k, &clip, lay.at(i) + vec2(0.0, side * PRICE + off), c.worth, side * 0.25, 1.0);
             }
         }
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
@@ -261,7 +268,7 @@ impl Fish {
             if !(0.0..1.0).contains(&(t / 0.46)) {
                 if t < 0.0 {
                     pic(p, syms.id(), sixteenth(SWIMS as usize + *kind as usize), *from, Vec2::splat(side * 1.05), 0.10 * (k.clock as f32 * 30.0 + n as f32).sin(), Color32::WHITE);
-                    self.tag(k, p, *from + vec2(0.0, side * 0.36), *worth, side * 0.25, 1.0);
+                    self.tag(k, p, *from + vec2(0.0, side * PRICE), *worth, side * 0.25, 1.0);
                 }
                 continue;
             }
@@ -275,12 +282,9 @@ impl Fish {
     }
 
     /// How many times over he pays, and how much more he has to have for the next. (With no room for him it's on the counter, unless that says which spin it is.)
-    fn plate(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
-        let q = match lay.him {
-            Some(r) => {
-                let h = r.height() * 0.082;
-                Rect::from_center_size(pos2(r.center().x, r.bottom() - h * 0.62), vec2(r.width() * 0.60, h))
-            }
+    fn plate(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
+        let q = match lay.at_the_feet(0.105) {
+            Some(q) => q,
             None if self.tide.is_none() => lay.meter,
             None => return,
         };
@@ -297,7 +301,7 @@ impl Fish {
                 }
             }
         };
-        k.gauge(p, q, &format!("x{of}"), self.times.1, full, &words, [Color32::from_rgb(24, 110, 140), Color32::from_rgb(214, 120, 40)], now, house);
+        k.gauge(p, q, &format!("x{of}"), self.times.1, full, &words, [Color32::from_rgb(24, 110, 140), Color32::from_rgb(214, 120, 40)], now);
     }
 
     fn himself(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
@@ -326,8 +330,10 @@ impl Scene for Fish {
     type Beat = Beat;
     const LOOK: Look = Look {
         file,
-        numbers: include_str!("../assets/zeus/numbers.json"),
+        numbers: include_str!("../assets/fish/numbers.json"),
         titles: include_str!("../assets/fish/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/fish/letters.json"))),
         signs: include_str!("../assets/fish/signs.json"),
         signed: &["GULP!", "LAST SPIN", "LOW TIDE", "+3 SPINS", "BIGGER!"],
         gold: GOLD,
@@ -402,7 +408,8 @@ impl Scene for Fish {
             Beat::Wins { wins } => {
                 for w in wins {
                     for i in each(w.at) {
-                        self.reels.cells[i].lit = Some(since);
+                        // (From the left, one reel after the other.)
+                        self.reels.cells[i].lit = Some(since + (i / ROWS) as f64 * LEAP);
                     }
                 }
                 let most = wins.iter().map(|w| w.reels).max().unwrap_or(3);
@@ -507,7 +514,8 @@ impl Scene for Fish {
                     k.won += w.pays as u64;
                     k.counts(k.paid + k.won, 0.35);
                     for i in each(w.at) {
-                        k.fx.sparks(now, lay.at(i), 4, side * 3.4, side * 0.14, GOLD, 0.6, Layer::Board);
+                        let then = (i / ROWS) as f64 * LEAP / k.pace() as f64;
+                        k.fx.sparks(now + then, lay.at(i), 4, side * 3.4, side * 0.14, GOLD, 0.6, Layer::Board);
                     }
                     d.step += 1;
                 }
@@ -627,7 +635,7 @@ impl Scene for Fish {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.window(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
@@ -643,19 +651,12 @@ impl Scene for Fish {
         }
         if let Some((n, of)) = self.tide {
             // Which spin it is, on the counter.
-            k.plate(p, lay.meter, &format!("Spin {} of {of}", n.max(1)), house);
+            k.plate(p, lay.meter, &format!("Spin {} of {of}", n.max(1)));
         }
-        if let (Some(him), Some(l)) = (self.him(lay), k.art.here("logo", How::AsItIs)) {
-            // (Over him if there's room; else he stands in front of it.)
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 130.0 * lay.k, lay.area.top() + 4.0), pos2(lay.area.right() - 6.0, lay.area.top() + lay.area.height() * 0.30));
-            let size = fits(vec2(1_300.0, 816.0), room.size());
-            let down = (him.top() + him.height() * 0.11 - room.top() - size.y).min(0.0);
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + down * 0.2 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
+        // Its name, over his head: he pushes it up as he grows.
+        k.logo(p, &Lay { him: self.him(lay), ..*lay }, vec2(1_300.0, 816.0), lay.frame.right() - 130.0 * lay.k, PLACE.top / PLACE.him.y, now);
         self.himself(k, p, lay, now);
-        self.plate(k, p, lay, now, house);
+        self.plate(k, p, lay, now);
         if !self.flies.is_empty() {
             let from = (0..CELLS).filter(|i| self.reels.cells[*i].sym == GARY).fold(0, |m, i| m | 1 << i);
             self.flight(k, p, lay, self.mouth(lay, from));

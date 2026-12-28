@@ -85,6 +85,11 @@ impl Letters {
         Letters { size: vec2(n(&v["size"][0]), n(&v["size"][1])), cap: n(&v["cap"]), top: n(&v["top"]), all: all.collect(), kern: kern.collect() }
     }
 
+    /// How wide its picture's to be for capitals of so many dots, and no wider than it is.
+    pub fn dots(&self, high: f32) -> u32 {
+        ((self.size.x * high / self.cap) as u32).clamp((self.size.x / 2.0) as u32, self.size.x as u32)
+    }
+
     /// Whether all of it can be written.
     pub fn has(&self, text: &str) -> bool {
         text.chars().all(|c| c == ' ' || self.all.contains_key(&c))
@@ -131,6 +136,7 @@ impl Letters {
     }
 
     pub fn draw(&self, p: &Painter, tex: &TextureHandle, text: &str, mid: Pos2, high: f32, bow: f32, c: Color32) {
+        crate::put::note(if self.has(text) { "words" } else { "lacks" }, Rect::from_center_size(mid, vec2(self.wide(text, high), high)), text);
         let mut m = Mesh::with_texture(tex.id());
         for (cell, at, size, turn) in self.stands(text, mid, high, bow) {
             let uv = Rect::from_min_max((cell.min.to_vec2() / self.size).to_pos2(), (cell.max.to_vec2() / self.size).to_pos2());

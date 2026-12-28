@@ -4,13 +4,13 @@
 
 use std::collections::VecDeque;
 
-use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{Color32, Context, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
 use pyr_poker::casino::show::candy::{Beat, CELLS, Ground, HOTTEST, MACHINE, Places, QUAKES, RULES, SIDE, beside, times};
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::{House, Sound};
@@ -19,6 +19,8 @@ use crate::{House, Sound};
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/candy/plate.webp"),
+        "letters" => include_bytes!("../assets/candy/letters.webp"),
         "symbols" => include_bytes!("../assets/candy/symbols.webp"),
         "numbers" => include_bytes!("../assets/candy/numbers.webp"),
         "titles" => include_bytes!("../assets/candy/titles.webp"),
@@ -61,6 +63,8 @@ const GLOWS: [[Color32; 2]; 8] = [
 
 /// The chocolate tiles in the sheet, from whole to all but molten.
 const TILE: usize = 8;
+
+include!("../assets/candy/plate.rs");
 
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
@@ -254,12 +258,12 @@ impl Candy {
                 bright = bright.max(0.16 * (gleam * std::f32::consts::PI).sin());
             }
             if bright > 0.0 {
-                quad(&mut whites, sixteenth(sym), at, size, turn, light(Color32::WHITE, bright.min(FLASH)));
+                shines(&mut all, &mut whites, sixteenth(sym), at, size, turn, bright);
             }
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.14 + 0.55 * out(u))), 0.0, light(Color32::WHITE, FLASH * (1.0 - u)));
+            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.14 + 0.55 * out(u))), 0.0, 0.8 * (1.0 - u));
         }
         for m in [under, all, whites] {
             if !m.is_empty() {
@@ -297,7 +301,7 @@ impl Candy {
     }
 
     /// The jar, and how full it is; down in the mine, which spin it is.
-    fn meter(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn meter(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs)) else { return };
         let r = lay.meter;
         let (w, h) = (r.width(), r.height());
@@ -305,10 +309,11 @@ impl Candy {
             let c = r.center() + vec2(0.0, h * 0.06);
             pic(p, fx.id(), uv(bit::SOFT), c + vec2(0.0, w * 0.08), Vec2::splat(w * 1.7), 0.0, ink(Color32::BLACK, 0.5));
             pic(p, syms.id(), sixteenth(TILE), c, Vec2::splat(w * 1.04), 0.0, Color32::WHITE);
-            p.text(c - vec2(0.0, w * 0.25), Align2::CENTER_CENTER, "SPIN", house.font(w * 0.17, true), CREAM);
+            let on = |y: f32| Rect::from_center_size(c + vec2(0.0, w * y), vec2(w * 0.74, w * 0.2));
+            k.painted(p, "spin", on(-0.26), w * 0.135, 1.0);
             let text = format!("{}", n.max(1));
             k.number(p, &text, c + vec2(0.0, w * 0.02), w * 0.40, 1.0);
-            p.text(c + vec2(0.0, w * 0.31), Align2::CENTER_CENTER, format!("of {of}"), house.font(w * 0.15, true), CREAM);
+            k.painted(p, &format!("of {of}"), on(0.32), w * 0.135, 1.0);
             return;
         }
         let Some(jar) = k.art.here("jar", How::AsItIs) else { return };
@@ -340,10 +345,9 @@ impl Candy {
         p.add(Shape::mesh(m));
         pic(p, jar.id(), WHOLE, c, r.size(), turn, Color32::WHITE);
         if over_ < 0.05 {
-            let plate = Rect::from_center_size(foot + vec2(0.0, h * 0.085), vec2(w * 0.86, h * 0.13));
-            p.rect_filled(plate, CornerRadius::same((plate.height() / 2.0) as u8), ink(NIGHT, 0.92));
-            p.rect_stroke(plate, CornerRadius::same((plate.height() / 2.0) as u8), Stroke::new((2.5 * lay.k).max(1.0), GOLD), StrokeKind::Inside);
-            p.text(plate.center(), Align2::CENTER_CENTER, format!("{} / {}", self.jar.round().min(full) as u32, RULES.jar.0), house.font(plate.height() * 0.62, true), CREAM);
+            // (No wider than there's room for beside it.)
+            let wide = (w * 1.08).min((foot.x - lay.area.left() - 3.0) * 2.0);
+            k.plate(p, Rect::from_center_size(foot + vec2(0.0, h * 0.10), vec2(wide, h * 0.26)), &format!("{} of {}", self.jar.round().min(full) as u32, RULES.jar.0));
         }
     }
 
@@ -385,6 +389,8 @@ impl Scene for Candy {
         file,
         numbers: include_str!("../assets/candy/numbers.json"),
         titles: include_str!("../assets/candy/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/candy/letters.json"))),
         signs: include_str!("../assets/candy/signs.json"),
         signed: &["QUAKE!", "LAST SPIN", "+5 SPINS", "THE MINE IS OPEN", "THE JAR IS FULL!"],
         gold: GOLD,
@@ -735,7 +741,7 @@ impl Scene for Candy {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.reels(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
@@ -749,14 +755,8 @@ impl Scene for Candy {
             }
         }
         // Its name, over him.
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 30.0 * lay.k, lay.area.top() + 6.0), pos2(lay.area.right() - 8.0, him.top() + him.height() * (PLACE.top / PLACE.him.y) + 4.0));
-            let size = fits(vec2(1300.0, 832.0), room.size());
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
-        self.meter(k, p, lay, now, house);
+        k.logo(p, lay, vec2(1_300.0, 832.0), lay.frame.right() - 30.0 * lay.k, PLACE.top / PLACE.him.y, now);
+        self.meter(k, p, lay, now);
         self.himself(k, p, lay, now);
     }
 

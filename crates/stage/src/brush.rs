@@ -56,6 +56,12 @@ pub fn ribbon(m: &mut Mesh, uv: Rect, way: &[(Pos2, f32, Color32)]) {
 /// The most white light there's on something that's struck or lit: with more, it's a white hole in the shape of it, and not what it is.
 pub const FLASH: f32 = 0.55;
 
+/// A thing that catches the light (`a`: 0 to 1): it's brighter in colours of its own, and only a little of it's white. (White alone made a flat white shape of whatever's pale.)
+pub fn shines(things: &mut Mesh, whites: &mut Mesh, uv: Rect, at: Pos2, size: Vec2, turn: f32, a: f32) {
+    quad(things, uv, at, size, turn, light(Color32::WHITE, (1.25 * a).min(1.0)));
+    quad(whites, uv, at, size, turn, light(Color32::WHITE, 0.22 * a.min(1.0)));
+}
+
 /// One picture.
 pub fn pic(p: &Painter, tex: TextureId, uv: Rect, at: Pos2, size: Vec2, turn: f32, c: Color32) {
     let mut m = Mesh::with_texture(tex);

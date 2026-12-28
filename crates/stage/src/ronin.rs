@@ -15,15 +15,17 @@ use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, qu
 use crate::fx::{Bit, Layer, bit, crackle, uv};
 use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
-use crate::reels::{Reels, Way, ray};
+use crate::reels::{LEAP, Pays, Reels, Way, joins, ray};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "fx" => include_bytes!("../assets/fx.webp"),
+        "plate" => include_bytes!("../assets/ronin/plate.webp"),
+        "letters" => include_bytes!("../assets/ronin/letters.webp"),
         "symbols" => include_bytes!("../assets/ronin/symbols.webp"),
-        "numbers" => include_bytes!("../assets/zeus/numbers.webp"),
+        "numbers" => include_bytes!("../assets/ronin/numbers.webp"),
         "titles" => include_bytes!("../assets/ronin/titles.webp"),
         "signs" => include_bytes!("../assets/ronin/signs.webp"),
         "frame" => include_bytes!("../assets/ronin/frame.webp"),
@@ -49,8 +51,10 @@ const BLUE: Color32 = Color32::from_rgb(48, 122, 232);
 const NIGHT: Color32 = Color32::from_rgb(14, 8, 30);
 const PETAL: Color32 = Color32::from_rgb(255, 176, 214);
 
-/// In the sheet: lightning on a black seal.
-const SEAL: usize = 12;
+/// In the sheet: the drum of the thunder hall.
+const DRUM: usize = 12;
+
+include!("../assets/ronin/plate.rs");
 
 /// Where things are in the frame's picture.
 pub(crate) const PLACE: Place = Place {
@@ -64,7 +68,7 @@ pub(crate) const PLACE: Place = Place {
     top: 127.0,
     ends: 0.845,
     lap: 190.0,
-    tall: 0.86,
+    tall: 0.79,
     left: false,
 };
 
@@ -131,7 +135,7 @@ pub struct Ronin {
     /// Banners coming down, as their time's up: which reel, whose, since when.
     falls: Vec<(usize, bool, f64)>,
     /// Lines that pay: which, how far along it, since when, what colour.
-    lines: Vec<(usize, usize, f64, Color32)>,
+    lines: Vec<Pays>,
     /// Which round it is in there, of how many; and how far in it is, as it's seen.
     dojo: Option<(u32, u32)>,
     inside: f32,
@@ -211,21 +215,28 @@ impl Ronin {
         }
         k.fx.draw(&clip, fx.id(), Layer::Under, now);
         let covered = |c: usize| self.won[c].n > 0 || self.duel.is_some_and(|d| d.reel == c);
-        self.reels.draw(k, &clip, lay, now, |s| {
-            let mut w = Way { big: 0.92, hide: covered(s.col), ..Way::default() };
-            match s.sym {
-                FISTS => {
-                    let hot = self.faces.0 & 1 << s.col != 0;
-                    (w.big, w.glow, w.rays) = (if hot { 1.14 + 0.06 * (now as f32 * 18.0).sin() } else { 1.04 }, Some((Color32::from_rgb(255, 150, 60), 2.0)), Some(Color32::from_rgb(255, 150, 60).gamma_multiply(0.6)));
+        self.reels.draw_joined(
+            k,
+            &clip,
+            lay,
+            now,
+            |s| {
+                let mut w = Way { big: 0.92, hide: covered(s.col), ..Way::default() };
+                match s.sym {
+                    FISTS => {
+                        let hot = self.faces.0 & 1 << s.col != 0;
+                        (w.big, w.glow, w.rays) = (if hot { 1.14 + 0.06 * (now as f32 * 18.0).sin() } else { 1.04 }, Some((Color32::from_rgb(255, 150, 60), 2.0)), Some(Color32::from_rgb(255, 150, 60).gamma_multiply(0.6)));
+                    }
+                    GATE => (w.big, w.glow, w.rays) = (1.06, Some((PINK, 2.0)), Some(PINK.gamma_multiply(0.6))),
+                    BLOSSOM => (w.big, w.glow, w.turn) = (0.98, Some((GOLD, 1.7)), 0.08 * (now as f32 * 1.5).sin()),
+                    KATANA => w.glow = Some((CYAN.gamma_multiply(0.35), 1.6)),
+                    ONI => w.glow = Some((RED.gamma_multiply(0.35), 1.6)),
+                    _ => {}
                 }
-                GATE => (w.big, w.glow, w.rays) = (1.06, Some((PINK, 2.0)), Some(PINK.gamma_multiply(0.6))),
-                BLOSSOM => (w.big, w.glow, w.turn) = (0.98, Some((GOLD, 1.7)), 0.08 * (now as f32 * 1.5).sin()),
-                KATANA => w.glow = Some((CYAN.gamma_multiply(0.35), 1.6)),
-                ONI => w.glow = Some((RED.gamma_multiply(0.35), 1.6)),
-                _ => {}
-            }
-            w
-        });
+                w
+            },
+            |p, fx| joins(p, fx, lay, &self.lines, k.clock, |l, x| lay.at(x * ROWS + LINES[l][x] as usize)),
+        );
         // Those that somebody has, and the one that's fought for.
         for c in 0..COLS {
             if self.won[c].n > 0 && self.duel.is_none_or(|d| d.reel != c) {
@@ -243,17 +254,6 @@ impl Ronin {
             self.fight(k, &clip, lay, d, now);
         }
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
-        // The lines that pay.
-        for (l, reels, since, c) in &self.lines {
-            let t = (k.clock - since) as f32;
-            if t < 0.0 {
-                continue;
-            }
-            let at: Vec<Pos2> = (0..*reels).map(|x| lay.at(x * ROWS + LINES[*l][x] as usize)).collect();
-            let far = over(t, 0.0, 0.16);
-            let a = far * (1.0 - 0.72 * smooth(t, 0.35, 0.7));
-            ray(&clip, fx.id(), &at, side * 0.045, *c, a, t / 0.45);
-        }
     }
 
     /// A reel that's won: a banner down all of it, and what it counts.
@@ -363,8 +363,9 @@ impl Ronin {
             pic(&q, fx.id(), uv(bit::RAYS), pos2(r.center().x, r.top() + r.height() * y), Vec2::splat(side * 3.4), now as f32 * 0.6, light(c, 0.34 * a * if on { 1.0 } else { 1.0 - gone }));
         }
         if gone < 1.0 {
-            let (from, to) = (pos2(l, edge(l)), pos2(x, edge(x)));
-            ray(&q, fx.id(), &[from, to], side * 0.05, Color32::WHITE, 0.9 * (1.0 - gone), (now as f32 * 1.4).fract());
+            // (From beside the reel to beside it: its ends are soft.)
+            let (from, to) = (l - side * 0.3, x + side * 0.3);
+            ray(&q, fx.id(), &[pos2(from, edge(from)), pos2(to, edge(to))], side * 0.05, PINK, 0.95 * (1.0 - gone), 1.0, (now as f32 * 1.4).fract());
         }
         // The numbers run, and stand.
         let rolls = |seed: u64| {
@@ -407,12 +408,9 @@ impl Ronin {
     }
 
     /// How many times over his number's worth, and what one more would make it. (With no room for him it's on the counter, unless that says which round it is.)
-    fn plate(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
-        let q = match lay.him {
-            Some(r) => {
-                let h = r.height() * 0.074;
-                Rect::from_center_size(pos2(r.center().x, r.bottom() - h * 0.62), vec2(r.width() * 0.62, h))
-            }
+    fn plate(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
+        let q = match lay.at_the_feet(0.100) {
+            Some(q) => q,
             None if self.dojo.is_none() => lay.meter,
             None => return,
         };
@@ -421,7 +419,7 @@ impl Ronin {
             n if n + 1 < STREAK => format!("{n} in a row, x{} next", n + 2),
             n => format!("{n} in a row"),
         };
-        k.gauge(p, q, &format!("x{}", self.times.0), self.times.1, self.run as f32 / (STREAK - 1) as f32, &words, [Color32::from_rgb(74, 22, 92), Color32::from_rgb(196, 24, 52)], now, house);
+        k.gauge(p, q, &format!("x{}", self.times.0), self.times.1, self.run as f32 / (STREAK - 1) as f32, &words, [Color32::from_rgb(74, 22, 92), Color32::from_rgb(196, 24, 52)], now);
     }
 
     fn himself(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
@@ -445,8 +443,10 @@ impl Scene for Ronin {
     type Beat = Beat;
     const LOOK: Look = Look {
         file,
-        numbers: include_str!("../assets/zeus/numbers.json"),
+        numbers: include_str!("../assets/ronin/numbers.json"),
         titles: include_str!("../assets/ronin/titles.json"),
+        plate: Some(SLAB),
+        letters: Some(("letters", include_str!("../assets/ronin/letters.json"))),
         signs: include_str!("../assets/ronin/signs.json"),
         signed: &["FIGHT!", "LAST ROUND", "ENTER THE DOJO", "+2 ROUNDS", "K.O.!"],
         gold: GOLD,
@@ -551,7 +551,7 @@ impl Scene for Ronin {
                 let n = wins.len();
                 let most = wins.iter().map(|w| w.reels).max().unwrap_or(3) as usize;
                 house.sound(Sound { name: "win", loud: 0.9, pan: 0.0, cents: climb((most - 3) * 2 + (n / 3).min(5)) });
-                0.95 + 0.085 * (n - 1) as f32
+                0.95 + 0.04 * (most - 1) as f32 + 0.085 * (n - 1) as f32
             }
             Beat::Over { won } => {
                 self.reels.cells.iter_mut().for_each(|c| c.lit = None);
@@ -695,8 +695,10 @@ impl Scene for Ronin {
                     for x in 0..w.reels as usize {
                         let i = x * ROWS + LINES[w.line as usize][x] as usize;
                         if self.won[x].n == 0 && self.reels.cells[i].lit.is_none() {
-                            self.reels.cells[i].lit = Some(k.clock);
-                            k.fx.sparks(now, lay.at(i), 4, side * 3.4, side * 0.14, c, 0.6, Layer::Board);
+                            // (As the light comes by.)
+                            let then = x as f64 * LEAP;
+                            self.reels.cells[i].lit = Some(k.clock + then);
+                            k.fx.sparks(now + then / k.pace() as f64, lay.at(i), 4, side * 3.4, side * 0.14, c, 0.6, Layer::Board);
                         }
                     }
                     k.won += w.pays as u64;
@@ -704,6 +706,7 @@ impl Scene for Ronin {
                     if wins.len() <= 4 {
                         let over: Vec<Pos2> = (0..w.reels as usize).map(|x| lay.at(x * ROWS + LINES[w.line as usize][x] as usize)).collect();
                         k.tells(w.pays as u64, &over, over[(over.len() - 1) / 2], 0.46, 0.0, lay);
+                        k.later((w.reels - 1) as f64 * LEAP);
                     }
                     if d.step > 0 {
                         house.sound(Sound { name: "line", loud: 0.5, pan: 0.0, cents: climb(d.step as usize) });
@@ -796,19 +799,12 @@ impl Scene for Ronin {
         }
         if let Some((n, of)) = self.dojo {
             // Which round it is, on the counter.
-            k.plate(p, lay.meter, &format!("Round {} of {of}", n.max(1)), house);
+            k.plate(p, lay.meter, &format!("Round {} of {of}", n.max(1)));
         }
-        if let (Some(him), Some(l)) = (lay.him, k.art.here("logo", How::AsItIs)) {
-            // (Over him if there's room; else he stands in front of it.)
-            let room = Rect::from_min_max(pos2(lay.frame.right() - 60.0 * lay.k, lay.area.top() + 4.0), pos2(lay.area.right() - 6.0, lay.area.top() + lay.area.height() * 0.30));
-            let size = fits(vec2(1_300.0, 864.0), room.size());
-            let down = (him.top() + him.height() * 0.11 - room.top() - size.y).min(0.0);
-            if size.x > 90.0 {
-                pic(p, l.id(), WHOLE, pos2(room.center().x, room.top() + size.y / 2.0 + down * 0.2 + 2.0 * (now as f32 * 0.9).sin()), size, 0.0, ink(Color32::WHITE, 1.0 - k.dark));
-            }
-        }
+        // Its name, over his head.
+        k.logo(p, lay, vec2(1_300.0, 864.0), lay.frame.right() - 60.0 * lay.k, PLACE.top / PLACE.him.y, now);
         self.himself(k, p, lay, now);
-        self.plate(k, p, lay, now, house);
+        self.plate(k, p, lay, now);
     }
 
     fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House) {
@@ -824,7 +820,7 @@ impl Scene for Ronin {
         };
         for (n, (x, y, big)) in all.iter().enumerate() {
             let at = pos2(r.center().x + x * r.width(), r.top() + y * r.height());
-            let which = if way == 2 { SEAL } else { FISTS as usize };
+            let which = if way == 2 { DRUM } else { FISTS as usize };
             pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(big * r.width() * 1.5), 0.0, ink(NIGHT, 0.55 * a));
             pic(p, syms.id(), sixteenth(which), at, Vec2::splat(big * r.width() * (1.0 + 0.05 * hot * (now as f32 * 9.0 + n as f32).sin())), 0.0, ink(Color32::WHITE, a));
         }
@@ -855,11 +851,11 @@ impl Scene for Ronin {
     }
 
     fn badge(&self, way: u8) -> usize {
-        // (A lantern, the gate, and lightning on a seal.)
+        // (A lantern, the gate, and the thunder drum.)
         match way {
             1 => 8,
             2 => GATE as usize,
-            3 => SEAL,
+            3 => DRUM,
             _ => FISTS as usize,
         }
     }
