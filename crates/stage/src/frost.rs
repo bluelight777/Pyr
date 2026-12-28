@@ -777,7 +777,7 @@ impl Scene for Frost {
 
     fn quips(&self) -> &'static [&'static str] {
         &[
-            "A rune stays frozen for three spins more. Then it's only a rune.",
+            "A rune stays frozen for three spins more.",
             "What's frozen keeps till tomorrow. It's cold enough.",
             "Five reels frozen, and he walks across.",
             "Nothing thaws in the great winter.",

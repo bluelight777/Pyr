@@ -290,7 +290,7 @@ pub const MACHINES: [Machine; 16] = [
     Machine {
         id: "ember",
         name: "Ember Dragon",
-        pitch: "He's learning to count. Find him the next number and he spits that many embers, all of them wild.",
+        pitch: "He's learning to count. Find him the next number and he spits that many wild embers.",
         most: ember::RULES.most / 100,
         wild: 4,
         plays: &ember::PLAYS,

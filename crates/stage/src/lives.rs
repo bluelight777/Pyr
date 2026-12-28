@@ -803,7 +803,7 @@ impl Scene for Lives {
 
     fn quips(&self) -> &'static [&'static str] {
         &[
-            "A spin that pays nothing costs her a life. After nine of them, she's had enough.",
+            "Nothing won costs her a life. After nine, she's had enough.",
             "Her lives keep till tomorrow. So does her temper.",
             "Three books open the tomb.",
             "In the tomb nobody counts the spins. Only her lives.",

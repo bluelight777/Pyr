@@ -866,9 +866,9 @@ impl Scene for Ronin {
 
     fn quips(&self) -> &'static [&'static str] {
         &[
-            "Fists on a reel: a duel. The winner's number multiplies every line through it.",
-            "Every duel is fifty-fifty. He has made his peace with that.",
-            "Win duels in a row, and his blade counts for more. It keeps till tomorrow.",
+            "Two fists on a reel: a duel. The winner multiplies it.",
+            "Every duel is fifty-fifty. He's at peace with that.",
+            "Win duels in a row, and his blade counts for more.",
             "They only fight when there's something to fight for.",
             "Three gates, and he takes off his sandals.",
             "In the dojo, whoever wins a reel holds it for three rounds.",

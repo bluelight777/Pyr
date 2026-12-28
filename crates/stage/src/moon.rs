@@ -2175,12 +2175,12 @@ impl Scene for Moon {
 
     fn quips(&self) -> &'static [&'static str] {
         &[
-            "A golden rocket in a win lifts off, with as much again aboard.",
+            "A golden rocket in a win lifts off with as much again.",
             "Land it, or fly on. It's worth the same either way.",
             "Whatever happens, the goldfish comes home.",
             "Rockets that win nothing fill the red one's tank.",
             "Three moons, and nothing weighs anything.",
-            "The next planet is a coin flip. The one after pays five times.",
+            "The next planet's a coin flip. One further pays 5x.",
             "The Sun is as far as it goes. It's still out there.",
             "The goldfish was a present.",
             "A full row up there is worth twice as much.",

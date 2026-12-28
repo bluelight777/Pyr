@@ -1693,13 +1693,13 @@ impl Scene for Garden {
         &[
             "I used to be a wall. Good work, quiet.",
             "Twelve stones home, and it's spring.",
-            "Three reels side by side, and it pays. Start wherever you like.",
+            "Three reels side by side pay. Start wherever you like.",
             "A stone is three of anything. A daisy is one.",
             "Where a stone has been, something comes up.",
             "No hurry. The daisy's still growing.",
             "I'm slow to act. Look what came of it.",
             "A golden stone fills the wall all by itself.",
-            "The one beside the daisy wouldn't budge. That was me.",
+            "One stone by the daisy wouldn't budge. Me.",
         ]
     }
 }

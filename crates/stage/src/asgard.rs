@@ -1693,10 +1693,10 @@ impl Scene for Asgard {
         &[
             "Press a shield, and its god comes to the reels.",
             "Every place that holds two symbols makes more ways.",
-            "Five stones in each shield, and the golden bridge stands.",
+            "Fill all three shields, and the golden bridge stands.",
             "The jackpots grow with everybody's spins at this bet.",
             "Three horns call everybody to the table.",
-            "Thor doubles what's won. Loki copies. Freya turns whole reels wild.",
+            "Thor doubles. Loki copies. Freya turns reels wild.",
             "A fat jackpot is the time to walk on.",
             "Whichever shield you step on, two of the three hold.",
             "Freya's cat has seen the Grand fall. It didn't look up.",

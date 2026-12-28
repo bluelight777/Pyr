@@ -717,7 +717,7 @@ impl Scene for Fish {
     fn quips(&self) -> &'static [&'static str] {
         &[
             "Every fish is money. Only Gary can cash it.",
-            "The more he eats, the bigger he gets. The bigger he gets, the more he pays.",
+            "The more he eats, the bigger he gets, the more he pays.",
             "Three parcels, and the tide goes out.",
             "He brought his own sandwich. Just in case.",
             "At low tide the fish stay where they land.",

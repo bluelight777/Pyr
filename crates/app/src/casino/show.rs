@@ -1151,8 +1151,9 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             // (The room there is on a page as wide as his window has it, with a second way to spin and one to buy.)
             let (size, room) = (17.0, 226.0);
+            let mut no = Vec::new();
             for m in 0..rules::MACHINES.len() as u8 {
-                let Some(game) = pyr_stage::open(m) else { continue };
+                let game = pyr_stage::open(rules::FIRST + m).expect(rules::MACHINES[m as usize].name);
                 let mut all: Vec<&str> = (0..40).map(|i| game.quip(i as f64 * 9.0 + 1.0)).collect();
                 all.sort();
                 all.dedup();
@@ -1163,11 +1164,16 @@ mod tests {
                         ctx.fonts_mut(|f| f.layout_job(job))
                     };
                     let g = in_two(lay, size, room);
-                    assert!(g.rows.len() <= 2 && g.job.sections[0].format.font_id.size >= 15.0, "{}: {text}: {} lines of {}", rules::MACHINES[m as usize].name, g.rows.len(), g.job.sections[0].format.font_id.size);
+                    let (lines, size) = (g.rows.len(), g.job.sections[0].format.font_id.size);
                     let wide = |i: usize| g.rows[i].rect().width();
-                    assert!(g.rows.len() == 1 || wide(1) > wide(0) * 0.35, "{text}: a word by itself");
+                    if lines > 2 || size < 15.0 {
+                        no.push(format!("{}: {text}: {lines} lines of {size}", rules::MACHINES[m as usize].name));
+                    } else if lines == 2 && wide(1) <= wide(0) * 0.35 {
+                        no.push(format!("{}: {text}: a word by itself", rules::MACHINES[m as usize].name));
+                    }
                 }
             }
+            assert!(no.is_empty(), "{no:#?}");
         });
     }
 
