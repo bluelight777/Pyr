@@ -438,6 +438,7 @@ fn apply_ready(shared: &Shared, key: &str, ready: Event, invisible: bool) {
     s.roles = roles;
     s.features = features;
     s.version = version;
+    s.logins += 1;
     s.idle_sent = false;
     s.away_sent = false;
     s.dnd_sent = false;

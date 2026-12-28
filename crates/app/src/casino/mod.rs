@@ -176,8 +176,8 @@ pub struct Announcement {
 pub struct CasinoUi {
     /// The game open (none: the floor, in the lobby).
     pub game: Option<Game>,
-    /// The server the casino was opened on (its state asked for).
-    pub opened: Option<String>,
+    /// The server the casino was opened on (its state asked for), and at which of my logins there (`ServerView::logins`).
+    pub opened: Option<(String, u64)>,
     /// The chip picked on the rack.
     pub chip: u64,
     /// When I last sent an emote at a table (they're a moment apart at least).
@@ -765,16 +765,27 @@ pub fn chips_for(amount: u64) -> Vec<u64> {
     chips
 }
 
+/// Whether the casino's to be opened on `key`, where I've come in for the `login`th time: `None` if it is already; or which server's it was till now, if it was another's.
+///
+/// Coming in again counts: the server may have been started again since (an update, say), and knows nothing of who has its casino open, and what it told has moved on. A
+/// page that stood open all the while went on showing the old jackpots, and heard of nobody's big wins, till I'd been to the lobby.
+fn to_open(opened: Option<&(String, u64)>, key: &str, login: u64) -> Option<Option<String>> {
+    match opened {
+        Some((k, at)) if k == key => (*at != login).then_some(None),
+        Some((k, _)) => Some(Some(k.clone())),
+        None => Some(None),
+    }
+}
+
 impl PyrApp {
-    /// Opens the casino on a server (its state comes; big wins while it's open).
+    /// Opens the casino on a server (its state comes; big wins while it's open), and again each time I've come in there anew.
     pub fn casino_open(&mut self, s: &ServerView) {
-        if self.poker.casino.opened.as_deref() != Some(s.key.as_str()) {
-            if let Some(old) = self.poker.casino.opened.take() {
-                self.engine.casino_open(&old, false);
-            }
-            self.poker.casino.opened = Some(s.key.clone());
-            self.engine.casino_open(&s.key, true);
+        let Some(left) = to_open(self.poker.casino.opened.as_ref(), &s.key, s.logins) else { return };
+        if let Some(old) = left {
+            self.engine.casino_open(&old, false);
         }
+        self.poker.casino.opened = Some((s.key.clone(), s.logins));
+        self.engine.casino_open(&s.key, true);
     }
 
     pub fn casino_close(&mut self) {
@@ -783,7 +794,7 @@ impl PyrApp {
         self.bac_table_leave();
         self.rl_table_leave();
         self.dom_table_leave();
-        if let Some(old) = self.poker.casino.opened.take() {
+        if let Some((old, _)) = self.poker.casino.opened.take() {
             self.engine.casino_open(&old, false);
         }
         self.poker.casino.game = None;
@@ -1599,6 +1610,22 @@ fn bar_fits(width: f32, mine: f32, buttons: usize, x: Extras) -> BarFits {
     let invite = take(if x.invite { 58.0 } else { 0.0 });
     let checked = take(x.checked - 14.0);
     BarFits { invite, checked, embers: take(x.embers), short }
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+
+    /// What the casino's like is asked for once on a server, when it's another server's, and each time I've come in there anew: a machine's page that stood open while its server
+    /// was started again went on showing the jackpots as they'd been.
+    #[test]
+    fn its_asked_for_again_when_ive_come_in_anew() {
+        let at = |key: &str, login| (key.to_string(), login);
+        assert_eq!(to_open(None, "one", 1), Some(None));
+        assert_eq!(to_open(Some(&at("one", 1)), "one", 1), None);
+        assert_eq!(to_open(Some(&at("one", 1)), "one", 2), Some(None));
+        assert_eq!(to_open(Some(&at("one", 1)), "another", 1), Some(Some("one".into())));
+    }
 }
 
 #[cfg(test)]

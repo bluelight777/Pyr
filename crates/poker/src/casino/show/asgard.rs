@@ -176,11 +176,11 @@ pub const RULES: Rules = Rules {
     stones: 12_500,
     own: 60,
     spare: 67,
-    strike: 35_317,
+    strike: 36_288,
     strikes: [250, 250, 300, 350, 400],
-    steps: 9_741,
+    steps: 9_919,
     linked: [7_060, 2_470, 395, 62, 13],
-    rides: 2_594,
+    rides: 2_509,
     further: [250, 240, 140, 110],
     feast: [6_713, 1_675, 2_464],
     golden: [348, 383, 579],
@@ -1110,10 +1110,9 @@ mod tests {
         lab::proof(&PLAYS, 3, move |play, way, kept, d| round(&r, play, way, kept, d));
     }
 
-    const PROVED: Proved = Proved("", &[]);
+    const PROVED: Proved = Proved("46d203895f89ccf7", &[0.99217, 0.98670, 0.99168, 0.99023, 0.99123]);
 
     #[test]
-    #[ignore = "its numbers aren't found yet"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         lab::pays_back(&PLAYS, 3, format!("{RULES:?} {FEASTS:?} {WORTH:?} {GROWS:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));

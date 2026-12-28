@@ -906,9 +906,9 @@ mod tests {
     fn what_goes_with_me() {
         let (mut from, mut to) = (PokerUi { open: Some("a server".into()), four_color: true, table: Some(3), ..Default::default() }, PokerUi { table: Some(9), ..Default::default() });
         from.told.insert("a server".into(), (7, 2));
-        from.casino.opened = Some("a server".into());
+        from.casino.opened = Some(("a server".into(), 2));
         carry(&mut from, &mut to);
         assert_eq!((to.told.get("a server"), to.four_color, to.table, to.open.as_deref()), (Some(&(7, 2)), true, Some(9), Some("a server")));
-        assert_eq!((from.table, from.told.is_empty(), to.casino.opened.as_deref()), (Some(3), true, Some("a server")));
+        assert_eq!((from.table, from.told.is_empty(), to.casino.opened.as_ref()), (Some(3), true, Some(&("a server".to_string(), 2))));
     }
 }

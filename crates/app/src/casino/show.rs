@@ -297,7 +297,7 @@ pub(super) fn has(features: &[String], key: &str) -> bool {
 
 /// What's to be had of one, for a badge: its jackpots, or how far a round can go.
 pub(super) fn badge(m: &rules::Machine) -> &'static str {
-    if m.tales.is_empty() { reach(m) } else { "3 JACKPOTS" }
+    if m.id == "asgard" { "3 JACKPOTS" } else { reach(m) }
 }
 
 /// How far a round can go.
@@ -1131,6 +1131,15 @@ mod tests {
         }
         // (On his screen the names are there, with room for what's won.)
         assert!(!Fit::of(vec2(2_300.0, 108.0), true, true).badges && Fit::of(vec2(620.0, 80.0), true, true).badges);
+    }
+
+    /// (Dec 28) To the Moon's flights have names of their own, and its badge took them for jackpots. A badge promises jackpots only where a round can win one.
+    #[test]
+    fn a_badge_promises_only_what_there_is() {
+        for (i, m) in rules::MACHINES.iter().enumerate() {
+            let won = rules::Outcome { bet: rules::Bet { machine: rules::FIRST + i as u8, bet: 100, play: 0, kept: 0 }, said: vec![0], paid: 1_000, keeps: 0, tale: 1, pot: 0 }.jackpot().is_some();
+            assert_eq!(badge(m).contains("JACKPOT"), won, "{}", m.name);
+        }
     }
 
     /// (Dec 27) What a machine has to say between spins is as big as it's meant to be, on two lines if one's not enough: it used to be made small enough for one, and nobody could read it.

@@ -172,6 +172,8 @@ pub struct ServerView {
     pub features: Vec<String>,
     /// The server's own version (empty: one before 0.16.25, which doesn't say).
     pub version: String,
+    /// How many times I've come in here since Pyr was opened: what a page has asked for once (the casino's state, say) it asks for again after each.
+    pub logins: u64,
     /// My direct message conversations here, newest first.
     pub dms: Vec<Dm>,
     /// My group conversations here, newest first.
@@ -328,6 +330,7 @@ impl ServerView {
             dms: Vec::new(),
             groups: Vec::new(),
             relations: HashMap::new(),
+            logins: 0,
             idle_sent: false,
             away_sent: false,
             dnd_sent: false,
