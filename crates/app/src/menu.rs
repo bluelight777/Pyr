@@ -275,6 +275,7 @@ mod tests {
             ("home.rs", "menu_button", "in the friend's buttons' own ui"),
             ("menu.rs", "menu_button", "a menu in a menu"),
             ("pieces.rs", "menu_button", "a piece's Swap: its rows are always the same"),
+            ("popped.rs", "resp", "what it's given: the picture that fills a share's own window, one in each"),
             ("poker/table.rs", "log", "a button at the table's top: one"),
             ("poker/table.rs", "menu", "a button at the table's top: one"),
             ("props.rs", "menu_button", "in the message's own ui"),
