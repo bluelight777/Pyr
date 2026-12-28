@@ -57,8 +57,22 @@ enum Stage {
     Made(Instant),
     /// It's there.
     Open(Instant),
-    /// On its way back into Pyr, which has the picture again. `sent`: it's been told where to.
-    Leaving { since: Instant, sent: bool },
+    /// On its way back into Pyr, where a place is made for it. `sent`: since when it's been told where to.
+    Leaving { since: Instant, sent: Option<Instant> },
+    /// It's on its place in there. It's gone once Pyr has drawn the picture under it, this many of its frames later.
+    Back(u8),
+}
+
+/// What there is of a share in Pyr's own window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum There {
+    /// Its picture.
+    Picture,
+    /// A line that says it's in a window of its own: how much of its picture's room is still to be folded up (1 to 0), and whether that window's
+    /// there to be seen yet.
+    Line { left: f32, open: bool },
+    /// An empty place for it, that much of it unfolded (0 to 1): it's on its way.
+    Place(f32),
 }
 
 /// A share that's out.
@@ -74,6 +88,8 @@ struct Out {
     first: Vec2,
     /// The share's width over its height, as it was last.
     shape: f32,
+    /// Its picture's never been in Pyr's own window: there's only the line for it there, from the start.
+    straight: bool,
     /// Where it last came to rest.
     rests: Option<Rect>,
     /// There was something drawn on it.
@@ -109,6 +125,19 @@ struct Inside {
     fitted: Option<(Vec2, Instant, bool)>,
 }
 
+impl There {
+    /// With its window that far (`None`: there's none), and `straight`: it goes out, and never was in here.
+    fn of(stage: Option<Stage>, straight: bool) -> There {
+        match stage {
+            None | Some(Stage::Made(_)) if straight => There::Line { left: 0.0, open: false },
+            None | Some(Stage::Made(_) | Stage::Back(_)) => There::Picture,
+            Some(Stage::Open(_)) if straight => There::Line { left: 0.0, open: true },
+            Some(Stage::Open(since)) => There::Line { left: left(since.elapsed().as_secs_f32()), open: true },
+            Some(Stage::Leaving { since, .. }) => There::Place(1.0 - left(since.elapsed().as_secs_f32())),
+        }
+    }
+}
+
 /// The shares that are out, and what's kept of them.
 #[derive(Default)]
 pub(crate) struct Popped {
@@ -117,6 +146,8 @@ pub(crate) struct Popped {
     wish: HashMap<VideoKey, bool>,
     /// Where each one's picture is in Pyr's own window (points), and in which of its frames it was there.
     places: HashMap<VideoKey, (Rect, u64)>,
+    /// When one was last put back into that.
+    came: HashMap<VideoKey, Instant>,
     next: u64,
     /// `hands::rested`, and how often the lights of Pyr's own window had changed, as last seen.
     rested: u64,
@@ -124,13 +155,18 @@ pub(crate) struct Popped {
 }
 
 impl Popped {
-    /// It's in a window of its own, and there's only a line for it in Pyr's: how much of its picture's room is still to be folded up there, 1
-    /// to 0. (`None`: its picture's in Pyr.)
-    pub(crate) fn out(&self, key: VideoKey) -> Option<f32> {
-        match self.out.iter().find(|o| o.key == key)?.stage {
-            Stage::Open(since) => Some(left(since.elapsed().as_secs_f32())),
-            _ => None,
+    /// What there is of it in Pyr's own window now. `by_itself`: one that's only just being watched goes out by itself.
+    pub(crate) fn there(&self, key: VideoKey, by_itself: bool) -> There {
+        match self.out.iter().find(|o| o.key == key) {
+            Some(o) => There::of(Some(o.stage), o.straight),
+            // (Its picture was never in here, and isn't going to be: it isn't put in for a moment only to fold up again.)
+            None => There::of(None, *self.wish.get(&key).unwrap_or(&by_itself) && !self.places.contains_key(&key)),
         }
+    }
+
+    /// How long ago it was put back into Pyr's own window (seconds).
+    pub(crate) fn came(&self, key: VideoKey) -> Option<f32> {
+        Some(self.came.get(&key)?.elapsed().as_secs_f32())
     }
 
     /// Its picture's at `r` in Pyr's own window, in the frame that's being laid out: where it's lifted off, and where it goes back to.
@@ -249,10 +285,22 @@ fn opens(around: &Around, kept: Kept, shape: f32) -> Rect {
     Rect::from_min_size(r.min.round(), r.size())
 }
 
-/// Pyr's slim window's taken by the strip at its top, for the hand to move it (hands.rs). `false`: that's the desktop's to do.
+/// Pyr's slim window's strip is held down: once that's gone as far as a share's picture has to, the hand has the window (hands.rs), and has it
+/// till the button's let go of. `false`: it hasn't (yet), or moving it is the desktop's to do.
 pub(crate) fn drag_pyr(ctx: &egui::Context) -> bool {
+    let (since, from, at) = ctx.input(|i| (i.pointer.press_start_time(), i.pointer.press_origin(), i.pointer.latest_pos()));
+    let (Some(since), Some(from), Some(at)) = (since.filter(|_| ctx.input(|i| i.pointer.primary_down())), from, at) else { return false };
+    // (Which press it was that took it: it's taken once.)
+    let id = egui::Id::new("pyr-in-hand");
+    if ctx.data(|d| d.get_temp::<f64>(id)) == Some(since) {
+        return true;
+    }
     let ppp = ctx.pixels_per_point();
-    ctx.input(|i| i.pointer.latest_pos()).is_some_and(|at| hands::take(Who::Pyr, What::Move, at.to_vec2() * ppp, ppp))
+    let took = magnet::taken(from, at, 1.0) && hands::take(Who::Pyr, What::Move, at.to_vec2() * ppp, ppp);
+    if took {
+        ctx.data_mut(|d| d.insert_temp(id, since));
+    }
+    took
 }
 
 // ---- In every frame of Pyr's own window ----
@@ -285,6 +333,7 @@ impl PyrApp {
         let name = |key: VideoKey| all.iter().find(|w| w.0 == key).map(|w| w.1.as_str());
         self.popped.wish.retain(|k, _| name(*k).is_some());
         self.popped.places.retain(|k, _| name(*k).is_some());
+        self.popped.came.retain(|k, _| name(*k).is_some());
         if settled {
             for (key, _) in &all {
                 self.popped.wish.entry(*key).or_insert(popped);
@@ -354,6 +403,7 @@ impl PyrApp {
             to: None,
             first: magnet::size(magnet::FIRST * shape.sqrt(), shape),
             shape,
+            straight: !self.popped.places.contains_key(&key),
             rests: None,
             lines: false,
         }
@@ -363,7 +413,7 @@ impl PyrApp {
     fn popped_one(&mut self, ctx: &egui::Context, o: &mut Out, wanted: bool, kept: Kept) -> bool {
         let Some(picture) = self.engine.video_frame(o.key) else { return false };
         let (who, ppp) = (Who::Share(o.id), ctx.pixels_per_point());
-        if !wanted && !matches!(o.stage, Stage::Leaving { .. }) {
+        if !wanted && !matches!(o.stage, Stage::Leaving { .. } | Stage::Back(_)) {
             // (With the full window open there's no place for it to fly to that's its own size.)
             if !matches!(o.stage, Stage::Open(_)) || !self.compact.on() || hands::rect(who).is_none() {
                 return false;
@@ -373,14 +423,16 @@ impl PyrApp {
                 hands::full(o.id, false);
             }
             self.fps.insert(o.key, i.fps);
-            o.stage = Stage::Leaving { since: Instant::now(), sent: false };
+            o.stage = Stage::Leaving { since: Instant::now(), sent: None };
         }
         match &mut o.stage {
             Stage::Made(since) => {
                 let waited = since.elapsed();
                 match (hands::window(o.view), o.to) {
                     (Some(window), None) => {
-                        hands::dress(o.id, window, o.inside.lock().quiet, theme::mix(theme::EMBER(), Color32::BLACK, 0.35));
+                        // (Its lock's let go of first: Windows tells the window of its new clothes right away.)
+                        let quiet = o.inside.lock().quiet;
+                        hands::dress(o.id, window, quiet, theme::mix(theme::EMBER(), Color32::BLACK, 0.35));
                         let to = opens(&hands::room(who, ppp), kept, o.shape);
                         // (Off the picture in Pyr's own window. That isn't on show: a little smaller than it's going to be, right there.)
                         let from = self.popped_place(ctx, o).unwrap_or_else(|| smaller(to));
@@ -414,6 +466,8 @@ impl PyrApp {
                 ctx.request_repaint();
             }
             Stage::Open(since) => {
+                // (Pyr's own window has no more to do with its picture. Not as it opened: that frame of Pyr's has it still.)
+                self.textures.remove(&o.key);
                 if since.elapsed().as_secs_f32() < FOLDS + 0.05 {
                     ctx.request_repaint();
                 }
@@ -429,19 +483,30 @@ impl PyrApp {
                 }
             }
             Stage::Leaving { since, sent } => {
-                let waited = since.elapsed();
-                if waited > LEAVES || *sent && !hands::busy(who) {
-                    return false;
-                }
-                if !*sent {
-                    match self.popped_place(ctx, o) {
+                let (since, sent) = (*since, *sent);
+                let waited = sent.unwrap_or(since).elapsed();
+                match sent {
+                    // (It's there. Its picture's drawn under it now, and only then is it taken away: nothing's seen of that.)
+                    Some(_) if waited > LEAVES || !hands::busy(who) => {
+                        self.popped.came.insert(o.key, Instant::now());
+                        o.stage = Stage::Back(0);
+                    }
+                    Some(_) => {}
+                    None => match self.popped_place(ctx, o) {
                         Some(to) => {
                             hands::send(who, to, ppp);
-                            o.stage = Stage::Leaving { since: Instant::now(), sent: true };
+                            o.stage = Stage::Leaving { since, sent: Some(Instant::now()) };
                         }
                         None if waited > FINDS => return false,
                         None => {}
-                    }
+                    },
+                }
+                ctx.request_repaint();
+            }
+            Stage::Back(frames) => {
+                *frames += 1;
+                if *frames > 1 {
+                    return false;
                 }
                 ctx.request_repaint();
             }
@@ -449,11 +514,10 @@ impl PyrApp {
         true
     }
 
-    /// It's seen now, and Pyr's own window has no more to do with its picture.
+    /// It's seen now.
     fn popped_open(&mut self, o: &mut Out) {
         o.stage = Stage::Open(Instant::now());
         o.inside.lock().unseen = false;
-        self.textures.remove(&o.key);
         if self.ui.pens.pen == Some(o.key) {
             // (The pen goes with it.)
             self.ui.pens.pen = None;
@@ -690,6 +754,9 @@ impl Inside {
         let img = self.zoom.turn(ui, &resp, area, whole, over, pen);
         let (r, uv) = crate::zoom::shown(area, img);
         ui.painter().image(self.on.texture.id(), r, uv, Color32::WHITE);
+        // (All of it's to be seen: it's made just that small, and every letter's as sharp as it can be.)
+        self.on.small = crate::stage::same_size(img, whole).then(|| crate::stage::on_pixels(whole, ctx.pixels_per_point()).1);
+        self.on.drawn();
         let Some(t) = its else { return };
 
         // What's over it.
@@ -963,6 +1030,37 @@ mod tests {
         assert_eq!(placed(pyr, tile, 16.0 / 9.0, 1.5), r(-1470.0, 390.0, 360.0, 203.0));
         let tall = placed(pyr, tile, 0.5, 1.5);
         assert!((tall.height() - 203.0).abs() <= 1.0 && (tall.aspect_ratio() - 0.5).abs() < 0.01 && (tall.center().x - (-1500.0 + 140.0 * 1.5)).abs() <= 1.0, "{tall:?}");
+    }
+
+    /// In Pyr's own window there's its picture till its own is there, then a line that it folds up into, then an empty place that unfolds for it
+    /// to fly to, and its picture again under it. One that goes straight out is only ever that line.
+    #[test]
+    fn whats_there_of_it_in_pyr() {
+        let now = Instant::now();
+        let long_ago = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
+        let done = |t: There| matches!(t, There::Line { left, open: true } if left == 0.0);
+        assert_eq!(There::of(None, false), There::Picture);
+        assert_eq!(There::of(Some(Stage::Made(now)), false), There::Picture);
+        assert!(matches!(There::of(Some(Stage::Open(now)), false), There::Line { left, open: true } if left > 0.7));
+        assert!(done(There::of(Some(Stage::Open(long_ago)), false)));
+        assert!(matches!(There::of(Some(Stage::Leaving { since: now, sent: None }), false), There::Place(a) if a < 0.3));
+        assert_eq!(There::of(Some(Stage::Leaving { since: long_ago, sent: Some(now) }), true), There::Place(1.0));
+        assert_eq!(There::of(Some(Stage::Back(0)), true), There::Picture);
+        // Straight out: no picture that's there for a moment and folds up again.
+        for stage in [None, Some(Stage::Made(now))] {
+            assert_eq!(There::of(stage, true), There::Line { left: 0.0, open: false });
+        }
+        assert!(done(There::of(Some(Stage::Open(now)), true)));
+        // Which it does if it's to be out and its picture never was in Pyr's window: from the first frame on, if that's how the last one was.
+        let key = VideoKey { session: 3, track: track::SCREEN };
+        let mut p = Popped::default();
+        assert_eq!((p.there(key, false), p.there(key, true)), (There::Picture, There::of(None, true)));
+        p.wishes(key, true);
+        assert_eq!(p.there(key, false), There::of(None, true));
+        p.places.insert(key, (r(0.0, 0.0, 9.0, 9.0), 1));
+        assert_eq!(p.there(key, false), There::Picture, "it's lifted off from there");
+        p.wishes(key, false);
+        assert_eq!(p.there(key, true), There::Picture);
     }
 
     /// Its room in Pyr's own window folds up quickly and is gone.

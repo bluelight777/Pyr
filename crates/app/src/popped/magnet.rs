@@ -141,6 +141,12 @@ fn gap(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.1).max(b.0 - a.1).max(0.0)
 }
 
+/// Whether `a` is on `b` with a good part of it: a fifth of its own, or half of `b`.
+fn on(a: (f32, f32), b: (f32, f32)) -> bool {
+    let both = a.1.min(b.1) - a.0.max(b.0);
+    both > 0.0 && (both >= 0.2 * (a.1 - a.0) || both >= 0.5 * (b.1 - b.0))
+}
+
 fn across(r: Rect) -> (f32, f32) {
     (r.min.x, r.max.x)
 }
@@ -158,7 +164,8 @@ impl Around {
         let near = CATCHES * self.k;
         let mut out = Vec::new();
         for (whole, free) in &self.screens {
-            if gap(along(r), along(*whole)) > 0.0 {
+            // (One it's on: it isn't caught by the foot of the screen beside its own, only for touching that.)
+            if !on(along(r), along(*whole)) {
                 continue;
             }
             for side in sides {
@@ -633,6 +640,25 @@ mod tests {
         // In the middle of nowhere it's left alone.
         let to = r(700.0, 800.0, s.x, s.y);
         assert_eq!(drag(&a, &Placed::free(to), to), Placed::free(to));
+    }
+
+    /// A screen's edges are for what's on that screen: at the right of the big one, Pyr's foot isn't caught by the foot of the small one beside
+    /// it, though it touches that, or has a few pixels over there. A good part of it over there, and it is.
+    #[test]
+    fn a_screen_catches_only_whats_on_it() {
+        let a = Around { screens: vec![(r(0.0, 0.0, 3840.0, 2160.0), r(0.0, 0.0, 3840.0, 2088.0)), (r(3840.0, 0.0, 1920.0, 1080.0), r(3840.0, 0.0, 1920.0, 1080.0))], pyr: None, shares: Vec::new(), k: 1.5 };
+        let foot = |x: f32| {
+            let to = r(x, 1080.0 - 990.0 + 12.0, 510.0, 990.0);
+            drag(&a, &Placed::free(to), to).by(Side::Bottom)
+        };
+        assert_eq!(foot(3840.0 - 510.0), None, "it only touches the other screen");
+        assert_eq!(foot(3840.0 - 510.0 + 60.0), None, "sixty pixels of it are over there");
+        assert_eq!(foot(3840.0 - 200.0).map(|c| c.at), Some(1080.0));
+        assert_eq!(foot(3900.0).map(|c| c.at), Some(1080.0));
+        // One that's as wide as both of them is on both.
+        let wide = r(-300.0, 1080.0 - 700.0 + 9.0, 6400.0, 700.0);
+        assert_eq!(drag(&a, &Placed::free(wide), wide).by(Side::Bottom).map(|c| c.at), Some(1080.0));
+        assert!(on((0.0, 100.0), (80.0, 500.0)) && !on((0.0, 100.0), (81.0, 500.0)) && !on((0.0, 100.0), (100.0, 500.0)));
     }
 
     /// A corner is two edges at once.

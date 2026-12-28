@@ -42,15 +42,20 @@ impl Out {
     }
 
     /// Everything's been drawn, and has had its chance at the key: the share that Escape gets out of now, if it was pressed. With several,
-    /// it's the one that has the big spot (`focus`), or else the biggest.
-    pub fn of(&mut self, ctx: &egui::Context, focus: Option<VideoKey>) -> Option<VideoKey> {
+    /// it's the one that has the big spot (`focus`), or else the biggest. That spot isn't its any more then: the call's page is everybody's
+    /// again, and not one big empty place with a button to watch it.
+    pub fn of(&mut self, ctx: &egui::Context, focus: &mut Option<VideoKey>) -> Option<VideoKey> {
         let seen = std::mem::take(&mut self.seen);
         let empty = self.empty.take();
         let typing = ctx.memory(|m| m.focused()).is_some_and(|id| empty != Some(id) && egui::text_edit::TextEditState::load(ctx, id).is_some());
         let typing = std::mem::replace(&mut self.typing, typing);
         let menu = std::mem::replace(&mut self.menu, egui::Popup::is_any_open(ctx));
-        let one = seen.iter().find(|(k, _)| Some(*k) == focus).or(seen.iter().max_by(|a, b| a.1.total_cmp(&b.1)))?.0;
-        (!typing && !menu && pressed(ctx)).then_some(one)
+        let one = seen.iter().find(|(k, _)| Some(*k) == *focus).or(seen.iter().max_by(|a, b| a.1.total_cmp(&b.1)))?.0;
+        if typing || menu || !pressed(ctx) {
+            return None;
+        }
+        *focus = focus.filter(|k| *k != one);
+        Some(one)
     }
 }
 
@@ -120,7 +125,7 @@ mod tests {
                 if self.card && pressed(ctx) {
                     self.card = false;
                 }
-                left = left.or(self.out.of(ctx, self.focus));
+                left = left.or(self.out.of(ctx, &mut self.focus));
             });
             left
         }
@@ -150,6 +155,7 @@ mod tests {
         assert_eq!(p.press(), Some(key(4)));
         p.focus = Some(key(5));
         assert_eq!(p.press(), Some(key(5)));
+        assert_eq!(p.focus, None, "it's kept the big spot, and there's nothing in it");
         p.shares.retain(|s| s.0 == key(3));
         assert_eq!(p.press(), Some(key(3)), "the one that has the big spot isn't being watched any more");
     }

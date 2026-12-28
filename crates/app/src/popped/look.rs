@@ -157,7 +157,7 @@ impl Look {
         let [top, back, full, stop] = at.buttons;
         if let Some(on) = says.on_top.filter(|_| !says.full) {
             let c = if on { theme::EMBER2() } else { Color32::WHITE };
-            let tip = if on { "Kept over your other windows. Click to let them over it" } else { "Keep it over your other windows" };
+            let tip = if on { "Always on top. Click to turn that off" } else { "Keep on top" };
             if click(ui, top, "on-top", tip, a, false, |p, r| icons::pin(p, r, c.gamma_multiply(a), on)) {
                 did = Some(Did::OnTop(!on));
             }
@@ -263,7 +263,7 @@ impl Look {
         let p = ui.painter();
         let line = |w: f32, c: Color32| Stroke::new(w, c.gamma_multiply(a));
         let shapes = handle(area, g);
-        for (w, c) in [(6.0, Color32::from_black_alpha(120)), (3.0, theme::EMBER2())] {
+        for (w, c) in [(SHADE, Color32::from_black_alpha(120)), (SHADE / 2.0, theme::EMBER2())] {
             p.add(Shape::line(shapes.clone(), line(w, c)));
         }
     }
@@ -274,10 +274,13 @@ fn loud(v: f32) -> f32 {
     if (v - 1.0).abs() < 0.04 { 1.0 } else { (v * 100.0).round() / 100.0 }
 }
 
-/// The line that shows which edge it's pulled by.
+/// How wide the dark is round the line below.
+const SHADE: f32 = 5.0;
+
+/// The line that shows which edge it's pulled by: close along that (its buttons are right behind), and round a corner as Windows rounds that.
 fn handle(area: Rect, g: Grip) -> Vec<Pos2> {
-    let r = area.shrink(5.0);
-    let (round, long) = (6.0, 15.0);
+    let r = area.shrink(3.0);
+    let (round, long) = (5.0, 24.0);
     let x = |by: f32| if g.x < 0 { r.left() + by } else { r.right() - by };
     let y = |by: f32| if g.y < 0 { r.top() + by } else { r.bottom() - by };
     match (g.x, g.y) {
@@ -461,19 +464,26 @@ mod tests {
         assert_eq!(at(960.0 - DEEP, 540.0), 0);
     }
 
-    /// Its corner's line goes round that corner, inside of the window.
+    /// Its corner's line goes round that corner, inside of the window, and none of the buttons there is under it.
     #[test]
     fn a_corner_shows_its_handle() {
         let r = area(480.0, 270.0);
+        let at = places(r, true, true);
+        let there: Vec<Rect> = at.buttons.into_iter().chain([at.pen, at.speaker, at.live]).collect();
         for (x, y) in [(-1, -1), (1, -1), (-1, 1), (1, 1), (0, 1), (-1, 0)] {
             let line = handle(r, Grip { x, y });
-            assert!(line.iter().all(|p| r.shrink(4.0).contains(*p)), "{line:?}");
+            // (Half of how wide it is, with the dark round it.)
+            assert!(line.iter().all(|p| r.shrink(SHADE / 2.0).contains(*p)), "{line:?}");
             let near = |a: f32, b: f32, way: i8, p: f32| match way {
-                -1 => p - a < 21.0,
-                1 => b - p < 21.0,
+                -1 => p - a < 28.0,
+                1 => b - p < 28.0,
                 _ => true,
             };
             assert!(line.iter().all(|p| near(0.0, 480.0, x, p.x) && near(0.0, 270.0, y, p.y)), "{line:?}");
+            for two in line.windows(2) {
+                let part = Rect::from_two_pos(two[0], two[1]).expand(SHADE / 2.0);
+                assert!(there.iter().all(|b| !b.intersects(part)), "{x},{y}: {part:?}");
+            }
         }
     }
 }

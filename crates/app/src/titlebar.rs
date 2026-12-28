@@ -94,11 +94,10 @@ pub fn show(ctx: &egui::Context, title: &str, covered: bool, folds: Option<Folds
                     asked = Some(Asked::Compact(false));
                 } else if drag.double_clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                } else if drag.drag_started_by(egui::PointerButton::Primary) {
+                } else if folds.slim && drag.is_pointer_button_down_on() && crate::popped::drag_pyr(ctx) {
                     // (The slim one's caught by the screen's edges, and by a share that's out: 0.17.3, popped.rs.)
-                    if !(folds.slim && crate::popped::drag_pyr(ctx)) {
-                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                    }
+                } else if drag.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
             }
             let p = ui.painter().clone();

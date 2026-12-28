@@ -58,8 +58,9 @@ pub struct Painter {
     capture_tx: CaptureSender,
     capture_rx: CaptureReceiver,
 
-    /// Videos' next frames, for the next paint (Pyr 0.16.24).
+    /// Videos' next frames, for the next paint (Pyr 0.16.24), and how big those are drawn from then on that are drawn another size now (0.17.3).
     videos: Vec<(epaint::TextureId, Arc<dyn crate::video::Frame>)>,
+    videos_shown: Vec<(epaint::TextureId, Option<[u32; 2]>)>,
 
     gone: Gone,
 }
@@ -103,6 +104,7 @@ impl Painter {
             capture_tx,
             capture_rx,
             videos: Vec::new(),
+            videos_shown: Vec::new(),
             gone: Gone::default(),
         }
     }
@@ -138,6 +140,7 @@ impl Painter {
     /// card, and it's the old one for as long as anything still has it.)
     pub fn close(&mut self) {
         self.videos.clear();
+        self.videos_shown.clear();
         let capture = self.screen_capture_state.take();
         let (depth, msaa) = (
             std::mem::take(&mut self.depth_texture_view),
@@ -178,6 +181,12 @@ impl Painter {
         self.videos.push((id, frame));
     }
 
+    /// How big a video's drawn from the next paint on (Pyr 0.17.3, see `Renderer::show_video`).
+    pub fn show_video(&mut self, id: epaint::TextureId, size: Option<[u32; 2]>) {
+        self.videos_shown.retain(|v| v.0 != id);
+        self.videos_shown.push((id, size));
+    }
+
     /// (Pyr, 0.16.24) Textures egui made or let go of, when the window isn't being painted.
     pub fn update_textures(&mut self, delta: &epaint::textures::TexturesDelta) {
         if self.gone().is_some() {
@@ -198,6 +207,7 @@ impl Painter {
     /// A video that's over: its textures go.
     pub fn free_video(&mut self, id: epaint::TextureId) {
         self.videos.retain(|v| v.0 != id);
+        self.videos_shown.retain(|v| v.0 != id);
         if let Some(render_state) = &self.render_state {
             render_state.renderer.write().free_texture(&id);
         }
@@ -606,6 +616,9 @@ impl Painter {
                     image_delta,
                 );
             }
+            for (id, size) in self.videos_shown.drain(..) {
+                renderer.show_video(id, size);
+            }
             for (id, frame) in self.videos.drain(..) {
                 renderer.put_video(
                     &render_state.device,
@@ -615,6 +628,7 @@ impl Painter {
                     &frame.picture(),
                 );
             }
+            renderer.finish_videos(&render_state.device, &mut encoder);
 
             renderer.update_buffers(
                 &render_state.device,

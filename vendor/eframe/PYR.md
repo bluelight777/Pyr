@@ -79,6 +79,8 @@ show it, all the time. Now:
   (0.17.3: every window there is is asked, each by itself, and there are three answers: lay it out, paint it
   as it was, or nothing's new in this one and it rests. A share's in a window of its own then without Pyr's
   being painted for each of its pictures: `video::Texture::aside`, whose pictures `video::puts` doesn't count.)
+  A video can say how many pixels it's drawn on (`video::Texture::shown`, 0.17.3): the card makes it just that small first,
+  out of all of it (`vendor/egui-wgpu/PYR.md`; on OpenGL by its mipmaps, `native/video_gl.rs`).
 - **Whether a picture's been painted** (`video::Texture::waits`, 0.16.27): it isn't while the window's out of
   sight, which on Wayland nothing else says. The browser that plays YouTube there stops drawing by it.
 - **Live shapes** (`again::live`): shapes drawn afresh each time the window's painted, either way, in

@@ -262,6 +262,10 @@ pub struct Renderer {
     pub(crate) videos: HashMap<epaint::TextureId, crate::video::Video>,
     pub(crate) video_maker: Option<crate::video::Maker>,
 
+    /// How big those are that are shown smaller than they are, and what makes them so (Pyr 0.17.3).
+    pub(crate) videos_shown: HashMap<epaint::TextureId, [u32; 2]>,
+    pub(crate) video_shrinker: Option<crate::video::Shrinker>,
+
     /// Storage for resources shared with all invocations of [`CallbackTrait`]'s methods.
     ///
     /// See also [`CallbackTrait`].
@@ -468,6 +472,8 @@ impl Renderer {
             uploads: Default::default(),
             videos: HashMap::default(),
             video_maker: None,
+            videos_shown: HashMap::default(),
+            video_shrinker: None,
             callback_resources: CallbackResources::default(),
         }
     }
@@ -751,6 +757,7 @@ impl Renderer {
 
     pub fn free_texture(&mut self, id: &epaint::TextureId) {
         self.videos.remove(id);
+        self.videos_shown.remove(id);
         if let Some(texture) = self.textures.remove(id).and_then(|t| t.texture) {
             texture.destroy();
         }

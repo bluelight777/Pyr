@@ -22,6 +22,7 @@ use pyr_proto::media::track;
 
 use crate::app::{Act, Dialog, PyrApp, VoiceMark, avatar, icon_button, status_dot, voice_marks};
 use crate::meter::Style;
+use crate::popped::There;
 use crate::trail::For;
 use crate::{icons, menu, theme};
 
@@ -1533,21 +1534,31 @@ impl PyrApp {
                 if p.session != call.session && call.watching.contains(&key) && p.tracks.iter().any(|t| t.id == track::SCREEN) {
                     let w = ui.available_width();
                     let h = (w * 9.0 / 16.0).round() + 6.0;
-                    // (Or in a window of its own: there's a line for it here then, and its room folds up into that.)
-                    if let Some(left) = self.popped.out(key) {
-                        let (r, _) = ui.allocate_exact_size(vec2(w, OUT + (h - OUT) * left), Sense::hover());
-                        self.call_out(ui, key, r.shrink2(vec2(0.0, 3.0)), 1.0 - left, acts);
-                        continue;
-                    }
-                    let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                    let tile = self.call_tile(&ctx, st, s, call, p, true);
+                    // Or in a window of its own: there's a line for it here then, and its room folds up into that, and unfolds again for it to
+                    // come back to.
+                    let there = self.popped.there(key, st.settings.compact_popped);
+                    let room = match there {
+                        There::Picture => 1.0,
+                        There::Line { left, .. } => left,
+                        There::Place(a) => a,
+                    };
+                    let (r, _) = ui.allocate_exact_size(vec2(w, OUT + (h - OUT) * room), Sense::hover());
                     let r = r.shrink2(vec2(0.0, 3.0));
-                    self.tile(ui, &ctx, st, &tile, r, false, Style::Off, acts);
-                    // (Where it's lifted off, if there's most of it to be seen here.)
-                    if ui.clip_rect().intersect(r).area() > r.area() * 0.6 {
-                        self.popped.note(&ctx, key, r);
+                    // (Where it's lifted off, and where it comes back to, if there's most of that to be seen here.)
+                    let whole = Rect::from_min_size(r.min, vec2(w, h - 6.0));
+                    if !matches!(there, There::Line { .. }) && ui.clip_rect().intersect(whole).area() > whole.area() * 0.6 {
+                        self.popped.note(&ctx, key, whole);
                     }
-                    self.pop_out_button(ui, key, r, acts);
+                    match there {
+                        There::Picture => {
+                            let tile = self.call_tile(&ctx, st, s, call, p, true);
+                            self.tile(ui, &ctx, st, &tile, r, false, Style::Off, acts);
+                            self.pop_out_button(ui, key, r, acts);
+                        }
+                        There::Line { left, open } => self.call_out(ui, key, r, 1.0 - left, open, acts),
+                        // (What the line said goes first.)
+                        There::Place(a) => self.call_out(ui, key, r, 1.0 - (a * 2.5).min(1.0), true, acts),
+                    }
                 }
             }
             // The cameras that are on, together under everyone.
@@ -1574,12 +1585,14 @@ impl PyrApp {
     fn pop_out_button(&mut self, ui: &mut egui::Ui, key: VideoKey, on: Rect, acts: &mut Vec<Act>) {
         // (Not over what a drag's for, the pen or the part it's gone in on; and out of the way again once the pointer rests.)
         let free = self.textures.contains_key(&key) && self.ui.pens.pen != Some(key) && !self.ui.zooms.get(&key).is_some_and(|z| z.on());
+        // (Nor where it's only just been put back in here, till the pointer's gone somewhere since.)
+        let came = self.popped.came(key);
         let id = ui.id().with(("pop-out", key.session));
         let words = ui.painter().layout_no_wrap("Pop out".into(), theme::bold_font(13.5), Color32::WHITE);
         let r = Rect::from_center_size(on.center(), vec2(words.size().x + 52.0, 34.0));
         let (rested, down) = ui.input(|i| (i.pointer.time_since_last_movement(), i.pointer.any_down()));
         let at_it = ui.rect_contains_pointer(r);
-        let shows = free && ui.rect_contains_pointer(on) && (at_it || rested < POINTED && !down);
+        let shows = free && came.is_none_or(|t| rested < t) && ui.rect_contains_pointer(on) && (at_it || rested < POINTED && !down);
         if shows && !at_it {
             ui.ctx().request_repaint_after(Duration::from_secs_f32((POINTED - rested).max(0.0) + 0.02));
         }
@@ -1602,15 +1615,19 @@ impl PyrApp {
         }
     }
 
-    /// Someone's screen is in a window of its own: a line that says so, `a` of the way there (its room folds up into it). A click shows where
-    /// it is, and its button brings it back in here.
-    fn call_out(&mut self, ui: &mut egui::Ui, key: VideoKey, r: Rect, a: f32, acts: &mut Vec<Act>) {
+    /// Someone's screen is in a window of its own (`open`: that's there): a line that says so, `a` of the way there (its room folds up into
+    /// it). A click shows where it is, and its button brings it back in here.
+    fn call_out(&mut self, ui: &mut egui::Ui, key: VideoKey, r: Rect, a: f32, open: bool, acts: &mut Vec<Act>) {
         let id = ui.id().with(("call-out", key.session));
         let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
         let ground = theme::mix(theme::ELEV(), Color32::BLACK, if resp.hovered() { 0.18 } else { 0.30 });
         p.rect_filled(r, theme::r(10), ground);
         p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, theme::mix(ground, theme::EMBER2(), 0.30)), egui::StrokeKind::Inside);
+        if a <= 0.0 {
+            // (An empty place, for it to come back to.)
+            return;
+        }
         let line = Rect::from_center_size(r.center(), vec2(r.width(), OUT - 6.0));
         // Back in here: in words where there's room, and by its picture.
         let back = p.layout_no_wrap("Bring back".into(), theme::bold_font(12.5), theme::TEXT());
@@ -1625,11 +1642,12 @@ impl PyrApp {
         }
         icons::pop_out(&p, Rect::from_center_size(pos2(line.left() + 20.0, line.center().y), vec2(15.0, 15.0)), theme::EMBER2().gamma_multiply(a));
         let room = b.left() - line.left() - 44.0;
-        crate::emoji::paint_text(&p, pos2(line.left() + 37.0, line.center().y), Align2::LEFT_CENTER, "In its own window", theme::font(13.0), theme::BODY().gamma_multiply(a), Some(room.max(20.0)));
+        let says = if open { "In its own window" } else { "Opening its window…" };
+        crate::emoji::paint_text(&p, pos2(line.left() + 37.0, line.center().y), Align2::LEFT_CENTER, says, theme::font(13.0), theme::BODY().gamma_multiply(a), Some(room.max(20.0)));
         let backed = bresp.on_hover_text("Bring it back in here").clicked();
         if backed {
             acts.push(Act::Popped { key, on: false });
-        } else if resp.on_hover_text("Click to see where it is").clicked() {
+        } else if open && resp.on_hover_text("Click to see where it is").clicked() {
             self.popped.shows_where(key);
         }
     }

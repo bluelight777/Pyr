@@ -189,6 +189,17 @@ pub(crate) fn fit(rect: Rect, size: egui::Vec2, cover: bool) -> (Rect, Rect) {
     }
 }
 
+/// `r` on whole pixels, and how many of them it is: a picture that's made just that big is drawn a pixel for a pixel there.
+pub(crate) fn on_pixels(r: Rect, ppp: f32) -> (Rect, [u32; 2]) {
+    let (corner, size) = ((r.min.to_vec2() * ppp).round(), (r.size() * ppp).round().max(vec2(1.0, 1.0)));
+    (Rect::from_min_size((corner / ppp).to_pos2(), size / ppp), [size.x as u32, size.y as u32])
+}
+
+/// Whether they're as big as each other, as good as.
+pub(crate) fn same_size(a: Rect, b: Rect) -> bool {
+    (a.size() - b.size()).abs().max_elem() < 0.01
+}
+
 impl PyrApp {
     pub fn stage(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
         let Some(call) = st.call.as_ref() else { return };
@@ -520,12 +531,18 @@ impl PyrApp {
         match tex {
             Some((id, size)) => {
                 let (whole, uv) = fit(rect, size, !t.screen);
+                // (0.17.3) In the slim window a share's made just as small as it's shown there: on whole pixels.
+                let slim = (t.screen && self.compact.on()).then(|| on_pixels(whole, ctx.pixels_per_point()));
+                let whole = slim.map_or(whole, |s| s.0);
                 if t.screen {
                     p.rect_filled(rect, crate::theme::r(12), Color32::BLACK);
                 }
                 let over = ui.rect_contains_pointer(rect);
                 // Where all of the picture is, and what of it shows: everything, or the part gone in on.
                 let img = if zooms { self.ui.zooms.entry(t.key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pens.pen == Some(t.key)) } else { whole };
+                if let (Some((_, pixels)), Some(on)) = (slim, self.textures.get_mut(&t.key)) {
+                    on.small = same_size(img, whole).then_some(pixels);
+                }
                 let (r, uv) = if zooms { crate::zoom::shown(rect, img) } else { (whole, uv) };
                 // The picture itself rounded like the tile (whatever's behind shows round it).
                 let radius = crate::theme::rf(12.0).min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
@@ -1131,6 +1148,23 @@ fn afk_line(ui: &mut egui::Ui, deaf: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (0.17.3) In the slim window a share's on whole pixels, at any of the sizes a screen's things can have, and never none.
+    #[test]
+    fn a_picture_on_whole_pixels() {
+        for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for i in 0..40 {
+                let r = Rect::from_min_size(pos2(7.0 + i as f32 * 0.37, 90.0 - i as f32 * 0.71), vec2(120.0 + i as f32 * 3.3, 67.5 + i as f32 * 1.86));
+                let (on, [w, h]) = on_pixels(r, ppp);
+                let is_whole = |v: f32| (v * ppp - (v * ppp).round()).abs() < 0.01;
+                assert!([on.min.x, on.min.y, on.max.x, on.max.y].into_iter().all(is_whole), "{on:?} at {ppp}");
+                assert!((on.width() * ppp - w as f32).abs() < 0.01 && (on.height() * ppp - h as f32).abs() < 0.01);
+                assert!((on.min - r.min).length() <= 0.71 / ppp + 0.001 && (on.max - r.max).length() <= 1.5 / ppp, "{r:?} is at {on:?}");
+            }
+        }
+        assert_eq!(on_pixels(Rect::from_min_size(pos2(1.0, 1.0), vec2(0.1, 0.1)), 1.5).1, [1, 1]);
+        assert!(same_size(Rect::from_min_size(pos2(0.0, 0.0), vec2(9.0, 5.0)), Rect::from_min_size(pos2(40.0, 2.0), vec2(9.0, 5.004))));
+    }
 
     /// The numbers beside the call's buttons: written with room for them, left out where there isn't;
     /// and the buttons fit in the narrowest window's bar.

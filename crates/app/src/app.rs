@@ -841,12 +841,19 @@ pub struct OnScreen {
     pub(crate) texture: eframe::video::Texture,
     pub(crate) generation: u64,
     pub(crate) size: (u32, u32),
+    /// How big it's drawn in the frame that's being laid out (pixels), where it's to be made just that small (`None`: it's drawn as it comes).
+    pub(crate) small: Option<[u32; 2]>,
 }
 
 impl OnScreen {
     /// One that's shown in a window of its own, beside Pyr's (0.17.3).
     pub(crate) fn aside() -> OnScreen {
-        OnScreen { texture: eframe::video::Texture::aside(), generation: 0, size: (0, 0) }
+        OnScreen { texture: eframe::video::Texture::aside(), generation: 0, size: (0, 0), small: None }
+    }
+
+    /// It's laid out: as big as it's drawn is as big as it's made.
+    pub(crate) fn drawn(&mut self) {
+        self.texture.shown(self.small.take());
     }
 
     /// The video's newest frame on it, if that isn't there yet. Whether it's a new one.
@@ -1769,7 +1776,7 @@ impl PyrApp {
 
     /// Puts a video's new frame on its texture, if it isn't on it yet.
     fn new_picture(&mut self, key: VideoKey, frame: &SharedFrame) {
-        let new = || OnScreen { texture: Default::default(), generation: 0, size: (0, 0) };
+        let new = || OnScreen { texture: Default::default(), generation: 0, size: (0, 0), small: None };
         if self.textures.entry(key).or_insert_with(new).put(frame) {
             count(self.fps.entry(key).or_insert((Instant::now(), 0, 0.0)));
         }
@@ -2436,6 +2443,7 @@ impl eframe::App for PyrApp {
         crate::watchdog::step("placing programs");
         self.place_programs(ctx);
         crate::watchdog::step("seeing to the shares that are out");
+        self.textures.values_mut().for_each(OnScreen::drawn);
         self.popped_step(ctx);
         crate::watchdog::step("playing sounds");
         // Only now that the state is let go (see Engine::state).
@@ -3160,7 +3168,7 @@ impl PyrApp {
         self.ui.reads = None;
         self.pages(ctx, st, acts);
         // (Everything that's open has had the key by now.)
-        if let Some(key) = self.ui.esc.of(ctx, self.ui.focus) {
+        if let Some(key) = self.ui.esc.of(ctx, &mut self.ui.focus) {
             if key.track == crate::whiteboard::TRACK {
                 self.close_board();
             } else {

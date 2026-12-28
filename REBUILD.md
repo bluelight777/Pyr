@@ -733,6 +733,10 @@ only the first time, and adds to the Keeper's list after.
   - Windows' own dragging has a window be half the screen at its edges, so a thread of Pyr's moves these, once for each time the screen's drawn. On Linux a program can't put its windows where it
     likes: the desktop drags them there, and there's no magnet.
   - A click on it leaves the game in front (it takes the keyboard only for the pen, and over the whole screen). It isn't on the taskbar.
+  - With the last one left out, the next goes straight out: Pyr's own window only has the line for it (`There`). Put back, its place in there is made first, it flies to it, and its window only
+    goes once Pyr has drawn the picture under it.
+  - Drawn small, letters stay letters: the card makes the picture just as small as it's shown first, out of all of it (`eframe::video::Texture::shown`, `vendor/egui-wgpu/PYR.md`). Drawn straight
+    from 1080p at a quarter of its size, half of every letter was left out. The same for a share in the slim window itself; in the full one, and for cameras, it's drawn as it was.
   - Pyr's own window isn't painted for its pictures, nor it for Pyr's: `App::paint_again` is asked for each window by itself (`vendor/eframe/PYR.md`).
 - Development builds: `PYR_DEV_HEARS=<file>` writes down how loud the call is (twice a second, nothing's played), and `PYR_DEV_SHARE=test:pattern` shares that picture as soon as the picker's
   asked for, which never opens: a trial has no business with the PC's real screens. With `RUST_LOG=…,pyr_engine=debug` the log says when push to talk's key is held and let go.
