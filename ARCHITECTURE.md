@@ -614,6 +614,19 @@ and which spot of the picture is in the middle, so it's the same place in it wha
 or is shown at, in its tile or full screen. What's drawn on it goes by where the whole picture would be
 (`ShareInk::img`, past the tile's edges), so it lands on the same spot of the sharer's screen.
 
+## Scenes (0.17.3)
+
+Several things put together and shared as one, as in OBS (`pyr_engine::video::scene`; in the app, `scenes.rs`).
+
+- To the rest of the engine a scene is one more thing to capture: its source is `scene:1080` (as high as the quality
+  picked), and its pictures go in the share's `FrameSlot` as a screen's do. The encoder, the network and the
+  other side know nothing of it. Its sound is a whole screen's: everything but Pyr.
+- One thread (`pyr-scene`) makes it, for the share and for the editor's view of it, and it's there only while one of
+  them wants it. Each screen, window or camera in it is captured once, however many times it's shown.
+- It's put together on the processor, in memory: a thing's scaled when it has a new picture, and they're laid over
+  each other in four threads.
+- The scenes are in `scenes.json` in Pyr's folder, with copies of the pictures in `scenes/`.
+
 ## Whiteboards (0.17.3)
 
 Everyone in a call has a page the others can look at and draw on (`pyr_engine::whiteboard`; what's said:

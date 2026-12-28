@@ -212,9 +212,22 @@ impl PyrApp {
         crate::compact::dialog_width(ui, WIDTH);
         crate::dialogs::title(ui, "Share your screen");
         ui.label(RichText::new("Pick a whole screen or one window.").size(13.0).color(theme::readable(theme::MUTED(), theme::SIDE(), 5.0)));
+        // (0.17.3) Or several things at once (scenes.rs).
+        ui.add_space(4.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+        let p = ui.painter();
+        p.rect_filled(r, theme::r(10), if resp.hovered() { theme::ELEV2() } else { theme::ELEV() });
+        icons::screen(p, Rect::from_center_size(pos2(r.left() + 27.0, r.center().y), vec2(22.0, 22.0)), theme::EMBER2());
+        p.text(pos2(r.left() + 52.0, r.center().y - 8.5), Align2::LEFT_CENTER, "Make a scene", theme::bold_font(14.0), theme::TEXT());
+        p.text(pos2(r.left() + 52.0, r.center().y + 9.5), Align2::LEFT_CENTER, "Your screen with your camera, pictures and text on it", theme::font(12.0), theme::readable(theme::MUTED(), theme::ELEV(), 4.5));
+        icons::chevron(p, Rect::from_center_size(pos2(r.right() - 22.0, r.center().y), vec2(14.0, 14.0)), theme::MUTED(), 0.0);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            acts.push(Act::OpenScenes);
+            *close = true;
+        }
         // What's between the title and the buttons, and of that, the preview as big as fits
         // (64 to 210) and the screens, windows and test pictures in what's left.
-        let body_h = (room - 44.0 - 20.0 - 56.0).max(120.0);
+        let body_h = (room - 44.0 - 20.0 - 56.0 - 62.0).max(120.0);
         let preview_h = ((body_h - 215.0 - 230.0) * 0.5).max(64.0).min(210.0);
         let sources_h = (body_h - 215.0 - preview_h).max(100.0);
         let preset = st.settings.screen_preset;

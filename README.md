@@ -157,6 +157,10 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   list: **Join and Watch** from anywhere else), so a stream only uses bandwidth for the
   people watching it. Several people can stream at
   once, and a sound plays when someone starts watching.
+- **Scenes** (0.17.3): put screens, windows, your camera, pictures and text together and share it as one,
+  as in OBS. Drag and resize things in the picture, cut their sides off, round their corners, give them a
+  border or take a green screen out. Keep several scenes and switch while you're live. It's **Make a
+  scene** in the share picker.
 - **Stream sound** (Windows): a whole-screen share sends everything your PC plays *except
   the call itself*, so viewers never hear themselves; a window share sends just that app's
   sound. If a program like Voicemeeter or SteelSeries Sonar plays your PC's sound again,

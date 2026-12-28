@@ -311,6 +311,10 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     }
     // `library` (a tab: "apps", "plugins", "installed", "studio"), `detail` (a page in it, or the plugin that's picked),
     // `project` (one of the Studio's, by its id; "" closes it), `side` ("say", "code", "files"), `naming` (a new one's box).
+    // `scenes` (their editor; those in the test's own scenes.json).
+    if v["scenes"].as_bool() == Some(true) {
+        app.ui.dialog = Some(crate::app::Dialog::Scenes);
+    }
     if let Some(tab) = text("library") {
         use crate::plugins::Tab;
         app.open_place(crate::plugins::Page::Plugins);

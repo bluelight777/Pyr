@@ -80,6 +80,7 @@ mod props;
 mod quick_voice;
 mod poker;
 mod sections;
+mod scenes;
 mod select;
 mod settings;
 mod share_note;
@@ -355,6 +356,7 @@ fn main() -> eframe::Result<()> {
                         let (engine, updater) = match slot.as_ref() {
                             Some((e, u)) => (e.clone(), u.clone()),
                             None => {
+                                scenes::set_up();
                                 let engine = Engine::start(EngineOptions { profile: profile_now, repaint: repaint_now.clone(), next_frame: Some(Arc::new(eframe::again::now)), audio: dev_voice(), ..Default::default() })
                                     .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.to_string().into() })?;
                                 let engine = Arc::new(engine);
