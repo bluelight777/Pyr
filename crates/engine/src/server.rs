@@ -36,6 +36,11 @@ pub(crate) const LOST: &str = "connection lost";
 pub(crate) const NOT_NOW: &str = "not connected right now";
 pub(crate) const NOT_CONNECTED: &str = "not connected";
 
+/// Whether that's all it was: no connection just then. (It comes back by itself, and nobody has said no.)
+pub fn only_lost(said: &str) -> bool {
+    [LOST, NOT_NOW, NOT_CONNECTED].contains(&said)
+}
+
 /// Whether that's why something asked wasn't answered: there's no line to the server, or it went.
 pub(crate) fn no_line(why: &str) -> bool {
     [LOST, NOT_NOW, NOT_CONNECTED, crate::sealed::DROPPED].contains(&why)

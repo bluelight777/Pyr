@@ -161,6 +161,14 @@ pub fn of_flushes(had: u8, got: u8) -> Option<News> {
     Some(News::new(Kind::Flush(suit), "For the Four Houses", format!("A flush in {}", super::pages::SUITS[suit as usize])).about(super::pages::still_to_win(got)))
 }
 
+/// What I asked for hasn't been done, and why: the house's own "no", or only the way there lost for a moment, which is nobody's no and mends itself.
+pub fn of_no(why: &str) -> News {
+    if pyr_engine::server::only_lost(why) {
+        return News::new(Kind::Closed, "Lost touch with the casino", "Getting you back in").about("Your chips are where you left them.");
+    }
+    News::new(Kind::No, "The house says no", why)
+}
+
 /// Something the casino has told me.
 pub fn of_notice(n: &Notice) -> News {
     match n {
@@ -440,6 +448,17 @@ mod tests {
 
     fn some(name: &str) -> News {
         News::new(Kind::Mission, "Mission done", name)
+    }
+
+    /// "The house says no: connection lost", it said as a server started again (Dec 28).
+    #[test]
+    fn a_lost_connection_is_nobodys_no() {
+        for why in ["connection lost", "not connected", "not connected right now"] {
+            let n = of_no(why);
+            let said = format!("{} {} {}", n.over, n.name, n.about).to_lowercase();
+            assert!(n.kind != Kind::No && !said.split_whitespace().any(|w| ["no", "connected", "connection"].contains(&w)), "{why}: {n:?}");
+        }
+        assert_eq!(of_no("That's more chips than you have."), News::new(Kind::No, "The house says no", "That's more chips than you have."));
     }
 
     /// They come one after another, three at once at the most, the next as one goes; a click sends one off, the mouse keeps it, and none come

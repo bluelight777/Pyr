@@ -1715,7 +1715,7 @@ impl Engine {
                     Event::Error { message, .. } => {
                         lost |= message == server::LOST;
                         // (Never got there: nothing's been taken. Lost on the way back: that's not known till it's asked for again.)
-                        let gone = [server::LOST, server::NOT_NOW, server::NOT_CONNECTED].contains(&message.as_str());
+                        let gone = server::only_lost(&message);
                         if !lost || !gone {
                             Some(message)
                         } else if started.elapsed() > std::time::Duration::from_secs(600) {

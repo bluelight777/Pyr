@@ -416,7 +416,7 @@ impl PyrApp {
         // bug report by itself (0.13.24).
         match &s.poker.error {
             Some(e) if !self.poker.error_shown => {
-                self.poker.news.tell(News::new(Kind::No, "The house says no", e.clone()), std::time::Duration::ZERO);
+                self.poker.news.tell(crate::casino::news::of_no(e), std::time::Duration::ZERO);
                 self.poker.error_shown = true;
                 self.engine.clear_poker_error(&s.key);
                 // (What was asked for isn't coming.)

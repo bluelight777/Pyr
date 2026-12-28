@@ -738,6 +738,11 @@ only the first time, and adds to the Keeper's list after.
   - Drawn small, letters stay letters: the card makes the picture just as small as it's shown first, out of all of it (`eframe::video::Texture::shown`, `vendor/egui-wgpu/PYR.md`). Drawn straight
     from 1080p at a quarter of its size, half of every letter was left out. The same for a share in the slim window itself; in the full one, and for cameras, it's drawn as it was.
   - Pyr's own window isn't painted for its pictures, nor it for Pyr's: `App::paint_again` is asked for each window by itself (`vendor/eframe/PYR.md`).
+- **The casino's pages keep up with its server** (`casino::to_open`, `ServerView::logins`; found while a jackpot was filmed over a server's restart). What a page asks for once (the casino's
+  state, the jackpot) it asks for again each time I've come in there anew: one that stood open while its server was started again went on showing the old jackpot, and heard of nobody's big wins,
+  till the lobby had been opened.
+  - And a line that's lost for a moment is nobody's no: it said "THE HOUSE SAYS NO: connection lost". Now it's "Lost touch with the casino: getting you back in. Your chips are where you left
+    them." (`casino::news::of_no`, `server::only_lost`; `a_lost_connection_is_nobodys_no`.)
 - Development builds: `PYR_DEV_HEARS=<file>` writes down how loud the call is (twice a second, nothing's played), and `PYR_DEV_SHARE=test:pattern` shares that picture as soon as the picker's
   asked for, which never opens: a trial has no business with the PC's real screens. With `RUST_LOG=…,pyr_engine=debug` the log says when push to talk's key is held and let go.
 
