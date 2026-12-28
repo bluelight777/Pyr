@@ -34,6 +34,11 @@ pub(crate) const LOST: &str = "connection lost";
 pub(crate) const NOT_NOW: &str = "not connected right now";
 pub(crate) const NOT_CONNECTED: &str = "not connected";
 
+/// Whether that's all it was: no connection just then. (It comes back by itself, and nobody has said no.)
+pub fn only_lost(said: &str) -> bool {
+    [LOST, NOT_NOW, NOT_CONNECTED].contains(&said)
+}
+
 #[derive(Clone)]
 pub struct ServerHandle {
     pub key: String,

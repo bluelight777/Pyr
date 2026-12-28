@@ -784,7 +784,7 @@ impl Zeus {
                         let text = commas(self.chips(*pays as u64));
                         let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * side * 0.5;
                         let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < crate::kit::SAID).map(|s| (s.at, half(&s.text, s.big))).collect();
-                        let on = crate::kit::clear_of(&there, &over, (sum / many.max(1.0)).to_pos2(), half(&text, 0.62), lay.cell.y);
+                        let on = crate::kit::clear_of(&there, &over, (sum / many.max(1.0)).to_pos2(), half(&text, 0.62), lay.cell.y, crate::kit::over_the(lay.reels, half(&text, 0.62), side));
                         self.say(&text, on, 0.62, GOLD);
                         self.won += *pays as u64;
                     }

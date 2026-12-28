@@ -70,6 +70,10 @@ impl Sum {
         // (What always pays the same has none: a hair under nothing isn't to come out of it as no number at all.)
         ((self.sq / self.n as f64 - self.mean().powi(2)).max(0.0) / self.n as f64).sqrt()
     }
+    /// One in so many pays something.
+    pub fn hit(&self) -> f64 {
+        self.n as f64 / self.hits.max(1) as f64
+    }
     pub fn says(&self, what: &str) {
         let ov: Vec<String> = OVER.iter().zip(self.over).map(|(m, n)| format!("{}×:{}", m / 100, if n == 0 { "-".into() } else { format!("{:.0}", self.n as f64 / n as f64) })).collect();
         println!("{what:<26} {:.4} ±{:.4}  hit 1 in {:.2}  one in: {}", self.mean(), self.err(), self.n as f64 / self.hits.max(1) as f64, ov.join(" "));

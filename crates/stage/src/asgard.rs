@@ -15,7 +15,7 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::crossing::Crossing;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::Reels;
 use crate::{House, Sound};
@@ -1015,7 +1015,7 @@ impl Asgard {
             for s in &self.tags {
                 let t = (k.clock - s.since) as f32;
                 let a = 1.0 - over(t, 0.55, SAID as f32);
-                let at = s.at - vec2(0.0, lay.side() * (0.25 * out(over(t, 0.0, 0.3)) + 0.5 * over(t, 0.45, SAID as f32)));
+                let at = s.at - vec2(0.0, lay.side() * rises(t));
                 let wide = self.gilt.wide(&s.text, s.high);
                 let plate = Rect::from_center_size(at, vec2(wide + s.high * 1.5, s.high * 1.9));
                 p.rect_filled(plate, CornerRadius::same((plate.height() / 2.0) as u8), ink(NIGHT, 0.78 * a * over(t, 0.0, 0.12)));

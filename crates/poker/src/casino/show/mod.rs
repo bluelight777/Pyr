@@ -9,6 +9,7 @@ pub mod candy;
 pub mod double;
 pub mod fish;
 pub mod frost;
+pub mod garden;
 pub mod grind;
 pub mod high;
 #[cfg(test)]

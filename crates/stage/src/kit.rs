@@ -376,23 +376,59 @@ fn is_sum(text: &str) -> bool {
 /// How far one sum is from the next one at its side, at the least, in rows.
 const APART: f32 = 0.34;
 
+/// How far a sum has risen by then, in sides of a place: a little as it comes up, and on as it goes.
+pub fn rises(t: f32) -> f32 {
+    0.16 * out(over(t, 0.0, 0.3)) + 0.18 * over(t, 0.55, SAID as f32)
+}
+
+/// How much of that's still seen.
+const RISEN: f32 = 0.25;
+
+/// Where the middle of something may be that's half as big as that, if all of it is to be over the reels, as far as it rises there (`side`: of a place).
+pub fn over_the(reels: Rect, half: Vec2, side: f32) -> Rect {
+    let (min, max) = (reels.min + half + vec2(0.0, side * RISEN), reels.max - half);
+    let fits = |a: f32, b: f32| if a <= b { (a, b) } else { ((a + b) / 2.0, (a + b) / 2.0) };
+    let (x, y) = (fits(min.x, max.x), fits(min.y, max.y));
+    Rect::from_min_max(pos2(x.0, y.0), pos2(x.1, y.1))
+}
+
 /// Where to write what some places have won together (`over`: their middles): on one of them, or between two of its reel's, clear of the sums that stand there already (`there`: where, and half as big as
-/// each is), and as near `mid` as that allows. Lines share their places more often than not, and a number on top of a number can't be read.
-pub fn clear_of(there: &[(Pos2, Vec2)], over: &[Pos2], mid: Pos2, half: Vec2, row: f32) -> Pos2 {
+/// each is), and as near `mid` as that allows. Lines share their places more often than not, and a number on top of a number can't be read. And nowhere but in `on`: a sum that got out of the others' way
+/// stood on the band over the reels, and "192" and "159,115 WAYS" were read as "1925 WAYS".
+pub fn clear_of(there: &[(Pos2, Vec2)], over: &[Pos2], mid: Pos2, half: Vec2, row: f32, on: Rect) -> Pos2 {
     // (They rise while they stand there, the first of them first: that wants a little more room up and down. And side by side they want a gap between them: "6" and "840" were read as 6,840.)
     let clear = |at: Pos2| {
         let all = there.iter().map(|(on, big)| {
             let (off, room) = ((*on - at).abs(), *big + half);
-            (off.x / (room.x + row * APART)).max(off.y / (room.y + row * 0.10))
+            // (Where there's no room for the gaps, better close to another than on it, or so near its side that both are one number.)
+            let worse = if off.x < room.x && off.y < room.y { 10.0 } else if off.x < room.x + row * 0.25 && off.y < room.y * 0.5 { 5.0 } else { 0.0 };
+            (off.x / (room.x + row * APART)).max(off.y / (room.y + row * 0.10)) - worse
         });
         all.fold(1.05, f32::min)
     };
+    let mid = on.clamp(mid);
     let mut best = (f32::NEG_INFINITY, mid);
-    let between = over.iter().flat_map(|c| [(*c, 0.0), (*c - vec2(0.0, row * 0.5), 0.25), (*c + vec2(0.0, row * 0.5), 0.25)]);
+    const BESIDE: [(f32, f32); 9] = [(0.0, 0.0), (0.0, -0.5), (0.0, 0.5), (-0.5, 0.0), (0.5, 0.0), (-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)];
+    let between = over.iter().flat_map(|c| BESIDE.map(|(x, y)| (on.clamp(*c + vec2(x, y) * row), (x.abs() + y.abs()) * 0.5)));
+    let how_good = |at: Pos2, less: f32| clear(at) * 10.0 - (at - mid).length() / row * 0.5 - less;
     for (at, less) in std::iter::once((mid, 0.0)).chain(between) {
-        let good = clear(at) * 10.0 - (at - mid).length() / row * 0.5 - less;
+        let good = how_good(at, less);
         if good > best.0 {
             best = (good, at);
+        }
+    }
+    // (No room by any of its own places: wherever there's some, the nearest to them.)
+    if clear(best.1) < 1.0 && !over.is_empty() {
+        let near = Rect::from_points(over).expand(row * 3.0).intersect(on);
+        for i in 0..=24 {
+            for j in 0..=24 {
+                let at = on.clamp(pos2(egui::lerp(near.x_range(), i as f32 / 24.0), egui::lerp(near.y_range(), j as f32 / 24.0)));
+                let far = over.iter().map(|c| (*c - at).length()).fold(f32::INFINITY, f32::min) / row;
+                let good = how_good(at, far);
+                if good > best.0 {
+                    best = (good, at);
+                }
+            }
         }
     }
     best.1
@@ -547,11 +583,10 @@ impl Kit {
         let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * lay.side() * 0.5;
         let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < SAID && is_sum(&s.text)).map(|s| hung(s.at, half(&s.text, s.big), s.hang)).collect();
         // (All of it over the reels, not over what's beside them: a long one at the edge comes in a little.)
-        let (wide, r) = (half(&text, big), lay.reels);
-        let down = vec2(0.0, wide.y * hang);
-        let within = |c: Pos2| if r.width() > wide.x * 2.0 { pos2(c.x.clamp(r.left() + wide.x, r.right() - wide.x), c.y) } else { pos2(r.center().x, c.y) };
-        let over: Vec<Pos2> = over.iter().map(|c| within(*c) + down).collect();
-        let at = clear_of(&there, &over, within(mid) + down, wide * vec2(1.0, 1.0 + hang), lay.cell.y) - down;
+        let wide = half(&text, big);
+        let (down, all) = (vec2(0.0, wide.y * hang), wide * vec2(1.0, 1.0 + hang));
+        let over: Vec<Pos2> = over.iter().map(|c| *c + down).collect();
+        let at = clear_of(&there, &over, mid + down, all, lay.cell.y, over_the(lay.reels, all, lay.side())) - down;
         self.says.push(Says { text, at, since: self.clock, big, hang, c: self.look.gold });
         at
     }
@@ -745,7 +780,7 @@ impl Kit {
                 self.sign(p, i, on.clamp(s.at), room, big * most, a);
                 continue;
             }
-            let at = s.at - vec2(0.0, lay.side() * (0.25 * out(over(t, 0.0, 0.3)) + 0.5 * over(t, 0.45, long)));
+            let at = s.at - vec2(0.0, lay.side() * rises(t));
             let high = lay.side() * s.big * big;
             if is_sum(&s.text) {
                 self.number(p, &s.text, at, high, a);
@@ -1388,6 +1423,7 @@ mod tests {
             [(&moon::LINES, vec2(163.0, 165.0), 0.46, 4), (&ronin::LINES, vec2(150.0, 150.0), 0.46, 4), (&frost::LINES, vec2(150.0, 150.0), 0.42, 3), (&lives::LINES, vec2(150.0, 150.0), 0.42, 3)];
         for (lines, cell, big, most) in machines {
             for wide in [1.1, 2.0, 2.7] {
+                let page = Rect::from_min_size(Pos2::ZERO, vec2(5.0, 3.0) * cell);
                 let half = vec2(wide, 1.0) * big * cell.min_elem() * 0.5;
                 let (mut all, mut bad, mut run) = (0, 0, 0);
                 for seed in 0..4_000u64 {
@@ -1400,7 +1436,7 @@ mod tests {
                         used.push(line);
                         let reels = 3 + pick(20 + used.len() as u64, 3);
                         let over: Vec<Pos2> = (0..reels).map(|x| pos2(x as f32 + 0.5, lines[line][x] as f32 + 0.5)).map(|p| (p.to_vec2() * cell).to_pos2()).collect();
-                        let at = clear_of(&there, &over, over[(reels - 1) / 2], half, cell.y);
+                        let at = clear_of(&there, &over, over[(reels - 1) / 2], half, cell.y, over_the(page, half, cell.min_elem()));
                         there.push((at, half));
                     }
                     all += 1;
@@ -1432,10 +1468,14 @@ mod tests {
                 let mid = over.iter().copied().min_by(|a, b| (*a - mid).length().total_cmp(&(*b - mid).length())).unwrap();
                 let big = 0.54 + 0.24 * hash(seed, 30 + kind as u64);
                 let half = vec2(1.1 + 1.4 * hash(seed, 40 + kind as u64), 1.0) * big * cell.min_elem() * 0.5;
-                let within = |c: Pos2| pos2(c.x.clamp(half.x, cell.x * 6.0 - half.x), c.y + half.y * hang);
-                let over: Vec<Pos2> = over.into_iter().map(within).collect();
-                let at = clear_of(&there, &over, within(mid), half * vec2(1.0, 1.0 + hang), cell.y);
-                there.push((at, half * vec2(1.0, 1.0 + hang)));
+                let (down, whole) = (vec2(0.0, half.y * hang), half * vec2(1.0, 1.0 + hang));
+                let over: Vec<Pos2> = over.into_iter().map(|c| c + down).collect();
+                let page = Rect::from_min_size(Pos2::ZERO, vec2(6.0, 4.0) * cell);
+                let at = clear_of(&there, &over, mid + down, whole, cell.y, over_the(page, whole, cell.min_elem()));
+                // (Dec 28) None of it on the band over the reels, nor under them: not as it rises either.
+                let (from, to) = (Rect::from_center_size(at, whole * 2.0), Rect::from_center_size(at - vec2(0.0, cell.min_elem() * rises(0.75)), whole * 2.0));
+                assert!(page.expand(0.1).contains_rect(from) && page.expand(cell.min_elem() * 0.02).contains_rect(to), "{seed}: {from:?}, risen {to:?}");
+                there.push((at, whole));
             }
             if there.len() < 2 {
                 continue;
@@ -1449,6 +1489,6 @@ mod tests {
         assert_eq!(hung(pos2(10.0, 20.0), vec2(4.0, 2.0), 0.5), (pos2(10.0, 21.0), vec2(4.0, 3.0)));
         // One by itself stands where it's wanted.
         let over = [pos2(75.0, 75.0), pos2(225.0, 75.0), pos2(375.0, 225.0)];
-        assert_eq!(clear_of(&[], &over, over[1], vec2(60.0, 30.0), 150.0), over[1]);
+        assert_eq!(clear_of(&[], &over, over[1], vec2(60.0, 30.0), 150.0, Rect::EVERYTHING), over[1]);
     }
 }

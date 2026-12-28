@@ -5,6 +5,7 @@
 
 use egui::epaint::Vertex;
 use egui::{Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureId, Vec2, pos2, vec2};
+use pyr_poker::casino::show::Since;
 use pyr_poker::casino::show::asgard::{FALL, GATES, STEPS, grown, in_hand, jackpot};
 
 use crate::art::{Art, How};
@@ -199,11 +200,13 @@ pub struct Crossing {
     extra: u64,
     pays: u64,
     over: Option<f64>,
+    /// How far the jackpots had grown when one was taken: what's written here stays as it was then, though their meters begin again.
+    was: Option<Since>,
 }
 
 impl Crossing {
     pub fn new(clock: f64) -> Crossing {
-        Crossing { what: What::Rises, since: clock, step: 0, there: 0.0, fresh: clock + 2.2, climbed: -10.0, did: 0, extra: 0, pays: 0, over: None }
+        Crossing { what: What::Rises, since: clock, step: 0, there: 0.0, fresh: clock + 2.2, climbed: -10.0, did: 0, extra: 0, pays: 0, over: None, was: None }
     }
 
     /// Its pictures.
@@ -233,6 +236,21 @@ impl Crossing {
     /// What a jackpot that was taken had grown by: that's on top of the most there is.
     pub fn extra(&self) -> u64 {
         self.extra
+    }
+
+    /// What's in hand after so many steps, in chips.
+    fn worth(&self, k: &Kit, step: usize) -> u64 {
+        in_hand(k.bet, step, self.was.unwrap_or(k.pots))
+    }
+
+    /// What's written on the plate at our feet. (At a gate it's that jackpot; between two of them it's been more than the last one for a while.)
+    fn plate_says(&self) -> String {
+        match (GATES.iter().position(|g| *g == self.step), matches!(self.what, What::Takes { .. })) {
+            (Some(j), false) => format!("TAKE THE {}", NAMES[j]),
+            (None, false) => "TAKE IT HOME".to_string(),
+            (Some(j), true) => format!("THE {} IS YOURS", NAMES[j]),
+            (None, true) => "IT'S YOURS".to_string(),
+        }
     }
 
     fn is(&mut self, what: What, clock: f64) {
@@ -279,6 +297,7 @@ impl Crossing {
     pub fn takes(&mut self, k: &mut Kit, step: usize, jackpot: usize, paid: u64, now: f64, _lay: &Lay, house: &mut dyn House) -> f32 {
         k.cards_down();
         (self.step, self.there) = (step, 1.0);
+        self.was = Some(k.pots);
         // (As it's paid: to the nearest chip by itself.)
         self.extra = k.chips(grown(k.pots)[jackpot]) * 100 / k.bet.max(1);
         self.is(What::Takes { jackpot, paid }, k.clock);
@@ -500,7 +519,7 @@ impl Crossing {
         let (Some(plate), Some(fx)) = (k.art.here("plate", How::AsItIs), k.art.here("fx", How::AsItIs)) else { return };
         let gate = GATES.iter().position(|g| *g == self.step + 1);
         let head = gate.map_or("IF IT HOLDS".to_string(), |j| format!("THE {}, IF IT HOLDS", NAMES[j]));
-        let text = commas(in_hand(k.bet, self.step + 1, k.pots));
+        let text = commas(self.worth(k, self.step + 1));
         let tall = 0.142 * g.u;
         let (high, small) = ((0.066 * g.u).min(0.60 * g.u / k.glyphs.wide(&text, 1.0).max(0.1)), a.gilt.fits(&head, 0.0240 * g.u, 0.56 * g.u));
         let wide = (k.glyphs.wide(&text, high).max(a.gilt.wide(&head, small)) + 0.10 * g.u).max(0.34 * g.u);
@@ -829,7 +848,7 @@ impl Crossing {
             let round = r.height() * 0.24;
             let metal = METALS[gate.unwrap_or(2)];
             let a_ = if past { 0.50 } else { 1.0 };
-            let text = commas(in_hand(k.bet, s, k.pots));
+            let text = commas(self.worth(k, s));
             if mine {
                 pic(p, fx, uv(bit::SOFT), r.center(), r.size() * vec2(1.25, 2.1), 0.0, light(GOLD, 0.50 + 0.10 * (now_ * 3.0).sin()));
                 face(p, r, round, Color32::from_rgb(255, 226, 138), Color32::from_rgb(206, 142, 50), Color32::from_rgb(112, 64, 16), (r.height() * 0.05).max(1.0));
@@ -873,12 +892,7 @@ impl Crossing {
             p.circle_filled(at + vec2(0.0, h * 0.010), h * 0.036, ink(Color32::from_rgb(96, 54, 14), fade));
             p.circle_filled(at, h * 0.032, ink(Color32::from_rgb(255, 232, 160), fade));
         }
-        // (At a gate it's that jackpot; between two of them it's been more than the last one for a while.)
-        let head = match GATES.iter().position(|g| *g == self.step) {
-            Some(j) => format!("TAKE THE {}", NAMES[j]),
-            None => "TAKE IT HOME".to_string(),
-        };
-        let text = commas(in_hand(k.bet, self.step, k.pots));
+        let (head, text) = (self.plate_says(), commas(self.worth(k, self.step)));
         let room = inner.width() * 0.84;
         a.brass.draw(p, letters, &head, pos2(r.center().x, r.top() + h * 0.315), a.brass.fits(&head, h * 0.215, room), 0.0, ink(Color32::WHITE, fade));
         a.brass.draw(p, letters, &text, pos2(r.center().x, r.top() + h * 0.665), a.brass.fits(&text, h * 0.33, room), 0.0, ink(Color32::WHITE, fade));
@@ -930,6 +944,26 @@ mod tests {
         for s in 0..=STEPS {
             assert!(l.expand(0.01).contains_rect(rung(l, s)), "{s}");
             assert!(s == 0 || rung(l, s).bottom() < rung(l, s - 1).top(), "{s}");
+        }
+    }
+
+    /// Once it's taken the plate says it's theirs, and all that's written there stays what it was, though the jackpots have begun again.
+    #[test]
+    fn whats_taken_is_theirs() {
+        use crate::kit::Scene;
+        let mut k = Kit::new(const { &Asgard::LOOK }, const { &Asgard::CAST });
+        (k.bet, k.pots) = (100, [251, 5_611, 33_011]);
+        for (step, asks, says, is) in [(0, "TAKE THE MINI", "THE MINI IS YOURS", 1_502), (4, "TAKE IT HOME", "IT'S YOURS", 4_752), (6, "TAKE THE MAJOR", "THE MAJOR IS YOURS", 12_620), (12, "TAKE THE GRAND", "THE GRAND IS YOURS", 123_810)] {
+            let mut c = Crossing::new(0.0);
+            c.step = step;
+            c.is(What::Stands, 1.0);
+            assert_eq!((c.plate_says().as_str(), c.worth(&k, step)), (asks, is));
+            c.was = Some(k.pots);
+            c.is(What::Takes { jackpot: jackpot(step), paid: 0 }, 2.0);
+            let was = std::mem::replace(&mut k.pots, [0; 3]);
+            assert_eq!((c.plate_says().as_str(), c.worth(&k, step)), (says, is));
+            assert!(Asgard::new().brass.has(says), "{says}");
+            k.pots = was;
         }
     }
 
