@@ -188,6 +188,13 @@ impl Actor {
         self.wants = mood.min(self.cast.moods.len() - 1);
     }
 
+    /// It's somebody else who stands there from now on, or they're in another mood at once: a cut, for when it isn't seen (there's a flash over it).
+    pub fn becomes(&mut self, mood: usize, now: f64) {
+        self.mood = mood.min(self.cast.moods.len() - 1);
+        (self.wants, self.due, self.came) = (self.mood, None, false);
+        self.goes(On::Stands, now, 1.0);
+    }
+
     /// They're to do that, and to come to what it's about at `when` (or as soon after as they can: [`left`](Actor::left)).
     pub fn does(&mut self, act: usize, when: f64) {
         self.due = Some((act, when));

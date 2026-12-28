@@ -24,7 +24,9 @@ struct Run {
     stands: bool,
     /// When it came to stand.
     stood: f64,
+    /// What runs by on it: the same on two of them that are in step.
     seed: u64,
+    key: u64,
 }
 
 pub struct Reels {
@@ -91,7 +93,7 @@ fn in_sight(since: f64, clock: f64) -> i64 {
 impl Reels {
     pub fn new(cols: usize, rows: usize, strip: fn(u64) -> (u8, u32), first: impl Fn(usize) -> (u8, u32)) -> Reels {
         let cells: Vec<Cell> = (0..cols * rows).map(|i| Cell { worth: first(i).1, ..Cell::of(first(i).0) }).collect();
-        Reels { cols, rows, old: cells.iter().map(|c| (c.sym, c.worth)).collect(), cells, runs: vec![Run { since: -10.0, far: None, stands: true, stood: -10.0, seed: 1 }; cols], strip }
+        Reels { cols, rows, old: cells.iter().map(|c| (c.sym, c.worth)).collect(), cells, runs: (0..cols as u64).map(|key| Run { since: -10.0, far: None, stands: true, stood: -10.0, seed: 1, key }).collect(), strip }
     }
 
     /// They set off, from the left; but those that are held (a bit for each).
@@ -106,7 +108,17 @@ impl Reels {
                 self.old[i] = (self.cells[i].sym, self.cells[i].worth);
                 (self.cells[i].lit, self.cells[i].struck) = (None, None);
             }
-            *r = Run { since: clock + c as f64 * 0.045, far: None, stands: false, stood: 0.0, seed: r.seed + 1 };
+            *r = Run { since: clock + c as f64 * 0.045, far: None, stands: false, stood: 0.0, seed: r.seed + 1, key: c as u64 };
+        }
+    }
+
+    /// The first `n` of them are in step from now on: whatever runs by on the first is on the others, too. (What's to be seen on those is another thing from one moment to the next: there's a light over them
+    /// as that's done. It's for reels that are running, and haven't been told what they come to.)
+    pub fn links(&mut self, n: usize) {
+        for c in 1..n.min(self.cols) {
+            if !self.runs[0].stands && !self.runs[c].stands && self.runs[c].far.is_none() {
+                (self.runs[c].since, self.runs[c].seed, self.runs[c].key) = (self.runs[0].since, self.runs[0].seed, 0);
+            }
         }
     }
 
@@ -182,8 +194,8 @@ impl Reels {
     }
 
     /// The `p`-th of what runs by on a reel, where it's neither what lay there nor what's to.
-    fn runs_by(&self, r: &Run, c: usize, p: i64) -> (u8, u32) {
-        (self.strip)((hash(r.seed * 4_096 + p as u64, c as u64 + 11) * 1e6) as u64)
+    fn runs_by(&self, r: &Run, p: i64) -> (u8, u32) {
+        (self.strip)((hash(r.seed * 4_096 + p as u64, r.key + 11) * 1e6) as u64)
     }
 
     /// All that's to be seen, from the left, each column from its top.
@@ -196,7 +208,7 @@ impl Reels {
                 let off = self.springs(c, clock);
                 // (What's over it looks in as it runs on.)
                 if off > 0.01 {
-                    let (sym, worth) = self.runs_by(r, c, r.far.unwrap_or(0) + 1);
+                    let (sym, worth) = self.runs_by(r, r.far.unwrap_or(0) + 1);
                     f(Seen { i: None, cell: None, col: c, sym, worth, at: at(off - 1.0), fast: 0.0 });
                 }
                 for row in 0..self.rows {
@@ -218,7 +230,7 @@ impl Reels {
                         let s = &self.cells[c * self.rows + (far - p) as usize];
                         (s.sym, s.worth)
                     }
-                    _ => self.runs_by(r, c, p),
+                    _ => self.runs_by(r, p),
                 };
                 f(Seen { i: None, cell: None, col: c, sym, worth, at: at(y), fast });
             }
@@ -366,6 +378,34 @@ mod tests {
             let there = see(&r, clock);
             assert!((0..5).all(|c| (0..4).all(|k| there[c][k].1 == grid[c * 4 + k] && (there[c][k].0 - 50.0 - 100.0 * k as f32).abs() < 0.2)), "{there:?}");
         }
+    }
+
+    /// Those that are in step show the same from then on, whatever comes by, and stand together; and the others go their own way.
+    #[test]
+    fn some_go_in_step() {
+        let (mut r, lay) = (Reels::new(5, 4, strip, |i| ((i % 9) as u8, 0)), lay());
+        r.spins(4.0, 0);
+        r.links(3);
+        let see = |r: &Reels, clock: f64| {
+            let mut v: Vec<Vec<(f32, u8)>> = vec![Vec::new(); 5];
+            r.each(&lay, clock, |s| v[s.col].push((s.at.y, s.sym)));
+            v
+        };
+        let grid: Vec<u8> = (0..20).map(|i| if i < 12 { (i % 4) as u8 } else { 8 }).collect();
+        // (Once what lay there is gone by.)
+        for f in 24..200 {
+            let clock = 4.0 + f as f64 / 60.0;
+            if f == 40 {
+                r.stops(&grid, None, clock, |c| 0.1 + c.saturating_sub(2) as f64 * 0.2);
+            }
+            let (stood, is) = (r.lands(clock), see(&r, clock));
+            assert!(is[1] == is[0] && is[2] == is[0], "{clock}: {is:?}");
+            assert!(stood.is_empty() || !stood.contains(&0) || stood.contains(&1) && stood.contains(&2), "{stood:?}");
+            if f < 40 {
+                assert!(is[3] != is[0]);
+            }
+        }
+        assert!(!r.running() && r.cells[8].sym == 0);
     }
 
     /// They stand one after another, when they're told to or a moment later, and never sooner than they've run for a bit; one that's held doesn't move; and refused, all of it's as it was.

@@ -82,6 +82,16 @@ pub fn jackpot(step: usize) -> usize {
     GATES.iter().rposition(|g| *g <= step).unwrap_or(0)
 }
 
+/// What's in hand after so many steps, in chips: that step's prize, and on top of it what its jackpot has grown by. (Each to the nearest chip by itself, as they're paid.)
+pub fn in_hand(bet: u64, step: usize, since: [u64; 3]) -> u64 {
+    super::chips(bet, WORTH[step]) + super::chips(bet, grown(since)[jackpot(step)])
+}
+
+/// What each jackpot stands at, in chips: the Mini, the Major, the Grand.
+pub fn prizes(bet: u64, since: [u64; 3]) -> [u64; 3] {
+    GATES.map(|step| in_hand(bet, step, since))
+}
+
 /// What a round is called whose last word was said on the bridge ([`Stand::tale`]: the jackpots are 1 to 3).
 pub const TALES: [&str; 4] = ["the Mini", "the Major", "the Grand", "the golden bridge"];
 const FELL: u8 = 4;

@@ -8,8 +8,10 @@ use pyr_poker::casino::show::Beats;
 
 pub mod actor;
 pub mod art;
+pub mod asgard;
 pub mod brush;
 pub mod candy;
+pub mod crossing;
 pub mod double;
 pub mod fish;
 pub mod frost;
@@ -112,6 +114,12 @@ pub trait Game {
     fn button(&self) -> Option<(&'static str, usize)> {
         None
     }
+    /// Where it has jackpots that grow: how many spins there have been at this bet since each was last taken, or had been when I set out for them, while I'm on my way.
+    fn pots(&mut self, _since: [u64; 3]) {}
+    /// Which of the ways to spin I've just picked on the machine itself, once.
+    fn calls(&mut self) -> Option<u8> {
+        None
+    }
 }
 
 /// Machine `n` (as the rules number them), on its stage.
@@ -130,6 +138,7 @@ pub fn open(n: u8) -> Option<Box<dyn Game>> {
         HIGH => Some(Box::new(kit::Show::<high::High>::new())),
         GRIND => Some(Box::new(kit::Show::<grind::Grind>::new())),
         STICKY => Some(Box::new(kit::Show::<sticky::Sticky>::new())),
+        ASGARD => Some(Box::new(kit::Show::<asgard::Asgard>::new())),
         _ => None,
     }
 }
@@ -150,6 +159,7 @@ pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
         HIGH => high::film(name),
         GRIND => grind::film(name),
         STICKY => sticky::film(name),
+        ASGARD => asgard::film(name),
         _ => None,
     }
 }
@@ -170,6 +180,7 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         HIGH => high::SOUNDS,
         GRIND => grind::SOUNDS,
         STICKY => sticky::SOUNDS,
+        ASGARD => asgard::SOUNDS,
         _ => return None,
     };
     all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
@@ -188,6 +199,7 @@ const MOON: u8 = ZEUS + 9;
 const HIGH: u8 = ZEUS + 10;
 const GRIND: u8 = ZEUS + 11;
 const STICKY: u8 = ZEUS + 12;
+const ASGARD: u8 = ZEUS + 13;
 
 #[cfg(test)]
 mod tests {
@@ -224,6 +236,7 @@ mod tests {
             (HIGH, include_str!("../assets/high/him.json")),
             (GRIND, include_str!("../assets/grind/him.json")),
             (STICKY, include_str!("../assets/sticky/him.json")),
+            (ASGARD, include_str!("../assets/asgard/him.json")),
         ];
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
         for (n, pieces) in all {
@@ -266,6 +279,7 @@ mod tests {
             ("high", include_str!("../assets/high/him.json")),
             ("grind", include_str!("../assets/grind/him.json")),
             ("sticky", include_str!("../assets/sticky/him.json")),
+            ("asgard", include_str!("../assets/asgard/him.json")),
         ];
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
         let mut left = Vec::new();
@@ -328,6 +342,7 @@ mod tests {
             ("high", &high::PLACE),
             ("grind", &grind::PLACE),
             ("sticky", &sticky::PLACE),
+            ("asgard", &asgard::PLACE),
         ];
         assert_eq!(all.len() + 1, pyr_poker::casino::show::MACHINES.len(), "a machine isn't looked at here");
         for (name, s) in all {
@@ -348,7 +363,7 @@ mod tests {
     #[test]
     fn what_a_machine_plays_is_there() {
         let kit = include_str!("kit.rs");
-        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit), (MOON, include_str!("moon.rs"), kit), (HIGH, include_str!("high.rs"), kit), (GRIND, include_str!("grind.rs"), kit), (STICKY, include_str!("sticky.rs"), kit)] {
+        for (n, code, kit) in [(ZEUS, include_str!("zeus.rs"), ""), (CANDY, include_str!("candy.rs"), kit), (MOLE, include_str!("mole.rs"), kit), (FISH, include_str!("fish.rs"), kit), (RONIN, include_str!("ronin.rs"), kit), (LIVES, include_str!("lives.rs"), kit), (FROST, include_str!("frost.rs"), kit), (LIGHT, include_str!("light.rs"), kit), (DOUBLE, include_str!("double.rs"), kit), (MOON, include_str!("moon.rs"), kit), (HIGH, include_str!("high.rs"), kit), (GRIND, include_str!("grind.rs"), kit), (STICKY, include_str!("sticky.rs"), kit), (ASGARD, concat!(include_str!("asgard.rs"), include_str!("crossing.rs")), kit)] {
             let mut seen = 0;
             for name in code.split("Sound { name: \"").skip(1).chain(kit.split("Sound { name: \"").skip(1)).map(|r| r.split('"').next().unwrap()) {
                 assert!(heard(n, name, 0).is_some(), "{name}");

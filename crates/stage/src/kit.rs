@@ -328,6 +328,8 @@ pub struct Party {
     /// It was cut short, or it's all counted: since then.
     done: Option<f64>,
     pub level: usize,
+    /// It's called this, whatever it comes to: one of the signs ([`Kit::crowned`]).
+    crown: Option<usize>,
 }
 
 /// Something that flies from one place to another.
@@ -444,7 +446,13 @@ pub struct Kit {
     pub dark: f32,
     /// The ways to go on are on the machine itself just now ([`Scene::choices`]): nothing's dark behind them; and how much each of them is pointed at.
     pub open: bool,
-    pub hot: [f32; 3],
+    pub hot: [f32; WAYS],
+    /// How many spins everybody's made since each of the jackpots was last taken, where there are some that grow: as it is now, or as it was when they set out for one.
+    pub pots: [u64; 3],
+    /// Which of the ways to spin was picked on the machine itself, till the page has heard of it.
+    pub calls: Option<u8>,
+    /// What this round's won has a name of its own (one of the signs), and is celebrated as at least that.
+    pub crowned: Option<(usize, usize)>,
     /// The spins go by themselves: what's asked in the middle of them may be answered by itself, too ([`Scene::alone`]).
     pub alone: bool,
     /// Nothing's being shown, and nothing's asked: it's waiting for the next spin.
@@ -485,7 +493,10 @@ impl Kit {
             ghosts: Vec::new(),
             dark: 0.0,
             open: false,
-            hot: [0.0; 3],
+            hot: [0.0; WAYS],
+            pots: [0; 3],
+            calls: None,
+            crowned: None,
             alone: false,
             still: true,
         }
@@ -608,9 +619,10 @@ impl Kit {
 
     /// A round that's come to so much is celebrated, if it's worth it. (What a bonus that was paid for came to is said, and only that where it's no more than its price. One that came to nothing has shown it already.)
     fn party_of(&mut self, paid: u64, house: &mut dyn House) {
-        let level = self.level_of(paid);
+        let crowned = self.crowned.take();
+        let level = self.level_of(paid).max(crowned.map_or(0, |c| c.1));
         if level > 0 || (self.cost > 0 && paid > 0) {
-            self.party = Some(Party { to: paid, since: self.clock, long: COUNTS[level], done: None, level });
+            self.party = Some(Party { to: paid, since: self.clock, long: COUNTS[level], done: None, level, crown: crowned.map(|c| c.0) });
             house.sound(Sound { name: ["gather", "big1", "big2", "big3", "big4", "big5"][level], loud: 1.0, pan: 0.0, cents: 0 });
         }
     }
@@ -648,7 +660,7 @@ impl Kit {
     }
 
     /// What flies, and the sum on its plate.
-    pub fn sum(&self, p: &Painter, lay: &Lay) {
+    pub fn sum(&self, p: &Painter, lay: &Lay, own: impl Fn(&Kit, &Painter, Rect) -> bool) {
         let Some(fx) = self.art.here("fx", How::AsItIs) else { return };
         let side = lay.side();
         for f in &self.flights {
@@ -686,8 +698,10 @@ impl Kit {
         let at = pos2(at.x, if under { at.y.max(lay.reels.bottom() + tall / 2.0) } else { at.y }.min(lay.area.bottom() - tall / 2.0 - edge));
         let plate = Rect::from_center_size(at, vec2(wide + high * 1.3, tall));
         let round = CornerRadius::same((plate.height() / 2.0).min(120.0) as u8);
-        p.rect_filled(plate, round, ink(self.look.night, 0.90));
-        p.rect_stroke(plate, round, Stroke::new((3.0 * lay.k).max(1.0), self.look.gold), StrokeKind::Inside);
+        if !own(self, p, plate) {
+            p.rect_filled(plate, round, ink(self.look.night, 0.90));
+            p.rect_stroke(plate, round, Stroke::new((3.0 * lay.k).max(1.0), self.look.gold), StrokeKind::Inside);
+        }
         // It jumps as it grows.
         let t = (self.clock - self.count.2) as f32;
         let jump = if self.count.1 > self.count.0 { 0.16 * (1.0 - over(t, 0.0, 0.28)) } else { 0.0 };
@@ -789,7 +803,7 @@ impl Kit {
         let u = if party.done.is_some() { 1.0 } else { over(t, 0.0, party.long) };
         // (Slow, then faster and faster, then it settles.)
         let shown = (party.to as f64 * smooth(u.powf(1.35), 0.0, 1.0) as f64) as u64;
-        let level = if party.done.is_some() { party.level } else { self.level_of(shown).max(1).min(party.level) };
+        let level = if party.done.is_some() || party.crown.is_some() { party.level } else { self.level_of(shown).max(1).min(party.level) };
         let a = self.dark * party.done.map_or(1.0, |d| 1.0 - over((self.clock - d) as f32, 2.0, 2.4));
         p.rect_filled(area, 0.0, ink(self.look.night, 0.76 * a));
         let c = area.center() - vec2(0.0, area.height() * 0.04);
@@ -801,11 +815,13 @@ impl Kit {
         pic(p, fx.id(), uv(bit::SOFT), c, area.size() * vec2(1.0, 1.1), 0.0, light(tint, 0.30 * a));
         self.coins(p, &fx, area, now, level, t, a);
         let pop = back(over(t, 0.0, 0.35));
+        // (A jackpot has its own name; what's won besides, one by how much it is.)
+        let named = party.crown.and_then(|i| Some((self.art.here("signs", How::AsItIs)?, *self.signs.0.get(i)?, self.signs.1)));
         if level > 0 {
-            let r = self.titles.0[level - 1];
-            let size = fits(r.size() * self.titles.1, vec2(area.width() * 0.66, area.height() * 0.32));
+            let (from, r, whole) = named.unwrap_or_else(|| (titles.clone(), self.titles.0[level - 1], self.titles.1));
+            let size = fits(r.size() * whole, vec2(area.width() * 0.66, area.height() * 0.32));
             let pulse = 1.0 + 0.015 * (now as f32 * 5.0).sin();
-            pic(p, titles.id(), r, c - vec2(0.0, area.height() * 0.15), size * pulse * pop, 0.0, ink(Color32::WHITE, a));
+            pic(p, from.id(), r, c - vec2(0.0, area.height() * 0.15), size * pulse * pop, 0.0, ink(Color32::WHITE, a));
         } else {
             home(self, p, Rect::from_center_size(c - vec2(0.0, area.height() * 0.20), vec2(area.width() * 0.34, area.height() * 0.44) * pop.max(0.01)), now as f32, a);
             let big = (area.height() * 0.050).min(area.width() * 0.045);
@@ -871,6 +887,9 @@ impl Kit {
 /// How high the plate under the sum is, by its numbers.
 const SUM: f32 = 1.42;
 
+/// The most ways there are to go on, or things there are to press on a machine.
+const WAYS: usize = 4;
+
 /// What's a machine's own.
 pub trait Scene: Sized + 'static {
     type Beat: Clone + 'static;
@@ -916,9 +935,19 @@ pub trait Scene: Sized + 'static {
     fn button(&self, _k: &Kit) -> Option<(&'static str, usize)> {
         None
     }
+    /// What there is to press on the machine itself while nothing's asked (no more than [`WAYS`]).
+    fn presses(&self, _k: &Kit, _lay: &Lay) -> Vec<Rect> {
+        Vec::new()
+    }
+    /// One of those is pressed.
+    fn pressed(&mut self, _k: &mut Kit, _i: usize, _now: f64, _lay: &Lay, _house: &mut dyn House) {}
     /// The bonus is on.
     fn seated(&self) -> bool;
     fn music(&self) -> &'static str;
+    /// What the sum under the reels stands on, if it's something of its own: `r` is as much as the digits need. (If not, it's a dark one with a gold edge.)
+    fn plaque(&self, _k: &Kit, _p: &Painter, _r: Rect) -> bool {
+        false
+    }
     /// The picture that goes with one of its ways to play: which of the sheet's sixteen.
     fn badge(&self, way: u8) -> usize;
     /// What there is to say with nothing going on.
@@ -956,7 +985,7 @@ impl<S: Scene> Show<S> {
         (k.paid, k.cost, k.party, k.partied) = (0, cost, None, true);
         k.counts_from(0);
         k.cards_down();
-        k.told = None;
+        (k.told, k.crowned) = (None, None);
         self.scene.leaves(k, spun, house);
     }
 
@@ -1001,7 +1030,7 @@ impl<S: Scene> Show<S> {
     fn open(&mut self, ui: &mut Ui, at: &[Rect], house: &mut dyn House) {
         let (t, free) = (self.kit.asked_for(), self.kit.picked.is_none());
         let mut pressed = None;
-        for (i, r) in at.iter().enumerate().take(3) {
+        for (i, r) in at.iter().enumerate().take(WAYS) {
             let resp = ui.interact(*r, ui.id().with(("stage-way", i)), Sense::click());
             self.kit.hot[i] = ui.ctx().animate_bool_with_time(ui.id().with(("stage-way-hot", i)), resp.hovered() && free, 0.12);
             if free && resp.clicked() && t > 0.35 {
@@ -1013,6 +1042,24 @@ impl<S: Scene> Show<S> {
         }
         if let Some(i) = pressed {
             self.picks(i, house);
+        }
+    }
+
+    /// What there is to press on it while nothing's asked, and nothing's celebrated over it.
+    fn presses(&mut self, ui: &mut Ui, lay: &Lay, now: f64, house: &mut dyn House) {
+        if self.kit.choice.is_some() || self.kit.party.is_some() {
+            return;
+        }
+        let mut pressed = None;
+        for (i, r) in self.scene.presses(&self.kit, lay).into_iter().enumerate().take(WAYS) {
+            let resp = ui.interact(r, ui.id().with(("stage-press", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            self.kit.hot[i] = ui.ctx().animate_bool_with_time(ui.id().with(("stage-press-hot", i)), resp.hovered(), 0.12);
+            if resp.clicked() {
+                pressed = Some(i);
+            }
+        }
+        if let Some(i) = pressed {
+            self.scene.pressed(&mut self.kit, i, now, lay, house);
         }
     }
 
@@ -1123,6 +1170,14 @@ impl<S: Scene> Game for Show<S> {
         self.kit.alone = on;
     }
 
+    fn pots(&mut self, since: [u64; 3]) {
+        self.kit.pots = since;
+    }
+
+    fn calls(&mut self) -> Option<u8> {
+        self.kit.calls.take()
+    }
+
     fn button(&self) -> Option<(&'static str, usize)> {
         // (Somebody who's pressing to hurry the reels along doesn't answer with it: there's time to see what's asked first.)
         self.scene.button(&self.kit).filter(|_| self.kit.picked.is_none() && self.kit.asked_for() > 0.5)
@@ -1167,9 +1222,11 @@ impl<S: Scene> Game for Show<S> {
         self.scene.draws(&mut self.kit, &p, &lay, hall, now, house);
         let fx = all[0].as_ref().unwrap().id();
         self.kit.fx.draw(&p, fx, Layer::Over, now);
-        self.kit.sum(&p, &lay);
+        let scene = &self.scene;
+        self.kit.sum(&p, &lay, |k, p, r| scene.plaque(k, p, r));
         self.kit.words(&p, &lay, house);
         self.kit.fx.draw_flash(&p, area, now);
+        self.presses(ui, &lay, now, house);
         self.cards(ui, &p, area, &lay, now, house);
         let scene = &self.scene;
         self.kit.party_shows(ui, &p, area, now, house, &mut |k, p, r, t, a| scene.home(k, p, r, t, a));

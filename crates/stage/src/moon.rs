@@ -184,7 +184,7 @@ fn flat() -> Rect {
 }
 
 /// A place where there's something to press, or to read: a face that's lighter at its top, with a rim.
-fn face(p: &Painter, r: Rect, round: f32, hi: Color32, lo: Color32, rim: Color32, thick: f32) {
+pub(crate) fn face(p: &Painter, r: Rect, round: f32, hi: Color32, lo: Color32, rim: Color32, thick: f32) {
     // (Round at its corners, and lit from over it: two colours by its height, its edge a strip that goes out over a dot.)
     const N: usize = 7;
     let round = round.min(r.width() / 2.0).min(r.height() / 2.0);

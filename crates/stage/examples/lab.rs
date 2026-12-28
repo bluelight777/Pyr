@@ -16,11 +16,14 @@
 //!        on Sticky Fingers  grabs:<n> (so many times) | has:<n> | raccoon[:<n>] | soup | dry (soup, with nothing found yet) | tease (two keys) | tears (kept:97) | heist | party:<n>
 //!        on High Note  chain:<n> | glass:<n> (so many break) | mood | tease (two roses) | gala | encore (kept:9) | house | highc
 //!        on To the Moon  lines:<n> | fuel:<n> | lifts:<n> | red (kept:19) | both (kept:19) | tease (two moons) | moons:<n> | moonlift (a flight, and three moons)
+//!        on Fortune of Asgard  ways:<n> (a win, and so many ways through the reels) | strikes:<n> | steps:<n> | rides:<n> (reels) | stone | spare (stones:5,…) | tease (two horns) | horns | bridge (stones:5,5,4 god:2)
 //!   buy[:<which>]    the bonus, paid for
 //!   way:<0-2>[:less | :more | :dawn]   how it goes on, once it's asked (and that it comes to less than was paid, or more; on Last Light, that day breaks on its last spin;
 //!        on Sticky Fingers  wall (he cleans one out);  on To the Moon  there | lost  for a flight, and  line | full | gold | times5 | nothing  for what floats)
 //!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
-//!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>
+//!        on Fortune of Asgard's bridge  way:0 takes it, way:<1-3>:holds | breaks  is a shield)
+//!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>   press (the mouse, there)
+//!   god:<0-2>   stones:<red>,<green>,<blue>   pots:<mini>,<major>,<grand> (Fortune of Asgard: who's called, what's in the shields, and how many spins since each jackpot was taken)
 //!   candles:<n> (Last Light: so many are lit already)   jars:<a>,<b>,<c>,<d> (Double Trouble: so much in each)
 //!   glass | dark (from here on its spins are played the second way, or not)
 //!
@@ -32,7 +35,7 @@ use std::process::{Command, Stdio};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
 use egui_wgpu::wgpu;
 use pyr_poker::casino::remaster::Draw;
-use pyr_poker::casino::show::{Beats, FIRST, MACHINES, candy, double, fish, frost, grind, high, light, lives, mole, moon, ronin, sticky, zeus, Stand};
+use pyr_poker::casino::show::{Beats, FIRST, MACHINES, asgard, candy, double, fish, frost, grind, high, light, lives, mole, moon, ronin, sticky, zeus, Stand};
 use pyr_stage::{Film, House, Is, Sound};
 
 /// Numbers from a seed (wyrand).
@@ -208,7 +211,7 @@ struct Round {
 }
 
 /// `what`: a kind, what that hangs on, and a seed to look from.
-fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool) -> Round {
+fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool, god: u8) -> Round {
     let mut parts = what.split(':');
     let kind = parts.next().unwrap_or("any");
     let n: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -228,6 +231,7 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool) -> Round {
             "high" => of_high(kind, n, kept, glass, &mut d),
             "grind" => of_grind(kind, n, kept, glass, &mut d),
             "sticky" => of_sticky(kind, n, kept, glass, &mut d),
+            "asgard" => of_asgard(kind, n, kept, god, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
         if let Some(r) = r {
@@ -567,6 +571,41 @@ fn of_sticky(kind: &str, n: u32, kept: u64, soup: bool, d: &mut Quick) -> Option
     ok.then(|| Round { beats: Beats::Sticky(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
 }
 
+fn of_asgard(kind: &str, n: u32, kept: u64, god: u8, d: &mut Quick) -> Option<Round> {
+    use asgard::Beat;
+    let mut tape: Vec<Beat> = Vec::new();
+    let s = asgard::starts(&asgard::RULES, god as usize, kept, d, &mut tape);
+    let (mut ways, mut strikes, mut steps, mut rides, mut won, mut horns, mut stone, mut spare) = (0u32, 0u32, 0u32, 0u32, false, 0u32, false, false);
+    for b in &tape {
+        match b {
+            Beat::Steps { reels } => steps = *reels as u32,
+            Beat::Reels { grid, of, .. } => (ways, horns) = (asgard::ways(of), asgard::places(grid, |x| x == asgard::HORN).count_ones()),
+            Beat::Rides { places, .. } => rides = *places as u32 / asgard::ROWS as u32,
+            Beat::Wins { .. } => won = true,
+            Beat::Strikes { .. } => strikes += 1,
+            Beat::Stone { spare: x, .. } => (stone, spare) = (*x == 0, *x > 0),
+            _ => {}
+        }
+    }
+    let plain = s.asks == 0;
+    let ok = match kind {
+        "none" => s.paid == 0 && horns < 2 && !stone && steps == 0 && rides == 0,
+        "win" => won && strikes == 0 && steps == 0 && rides == 0 && !stone && !spare && plain,
+        "ways" => won && ways >= n && plain,
+        "strikes" => strikes >= n.max(1) && plain,
+        "steps" => steps >= n.max(2) && won && plain,
+        "rides" => rides >= n.max(1) && won && plain,
+        "stone" => stone && plain,
+        "spare" => spare && plain,
+        "tease" => horns == 2 && tape.iter().any(|b| matches!(b, Beat::Reels { grid, .. } if grid[..4 * asgard::ROWS].iter().filter(|x| **x == asgard::HORN).count() == 2)) && plain,
+        "horns" => horns >= n.max(3),
+        "bridge" => tape.iter().any(|b| matches!(b, Beat::Bridge)),
+        "party" => pyr_stage::kit::party_level(s.paid) as u32 == n && plain,
+        _ => true,
+    };
+    ok.then(|| Round { beats: Beats::Asgard(tape), numbers: d.0, with: s.with, kept: s.kept, paid: s.paid, stand: Some(s) })
+}
+
 /// What's meant by a word for how a flight goes on, or for what floats.
 fn moon_goes(what: &str, tape: &[moon::Beat]) -> bool {
     use moon::Beat;
@@ -731,6 +770,8 @@ fn main() {
     let mut price = 0u64;
     let mut stand: Option<Stand> = None;
     let mut mouse = Pos2::new(-100.0, -100.0);
+    // (Fortune of Asgard: who's called; how many spins since each jackpot was taken, and which is about to be; and the mouse's button.)
+    let (mut god, mut pots, mut taken, mut button) = (0u8, [0u64; 3], None::<usize>, 0u8);
     let mut slowest = 0.0f64;
     let mut shot: Option<String> = None;
     let mut over_at: Option<f64> = None;
@@ -766,6 +807,16 @@ fn main() {
                         let n: Vec<u32> = rest.split(',').map(|x| x.parse().unwrap()).collect();
                         kept = double::pack(&std::array::from_fn(|i| n[i]));
                     }
+                    "god" => god = rest.parse().unwrap(),
+                    "stones" => {
+                        let n: Vec<u8> = rest.split(',').map(|x| x.parse().unwrap()).collect();
+                        kept = asgard::pack(std::array::from_fn(|i| n[i]));
+                    }
+                    "pots" => {
+                        let n: Vec<u64> = rest.split(',').map(|x| x.parse().unwrap()).collect();
+                        pots = std::array::from_fn(|i| n[i]);
+                    }
+                    "press" => button = 2,
                     "glass" => glass = true,
                     "dark" => glass = false,
                     "quick" => quick = true,
@@ -783,8 +834,9 @@ fn main() {
                     }
                     "shot" => shot = Some(rest.into()),
                     "spin" if free => {
-                        let r = look_for(&on, rest, seed, kept, glass);
-                        game.sets(bet, kept, u8::from(glass), quick);
+                        let r = look_for(&on, rest, seed, kept, glass, god);
+                        game.sets(bet, kept, if on == "asgard" { god } else { u8::from(glass) }, quick);
+                        pots = pots.map(|n| n + 1);
                         (numbers, seed, with, kept, stand) = (r.numbers, seed + 1_000_003, r.with, r.kept, r.stand);
                         game.spins(&mut lab);
                         game.comes(r.beats);
@@ -833,6 +885,38 @@ fn main() {
                         game.comes(beats);
                         after = None;
                     }
+                    "buy" if free && on == "asgard" => {
+                        let which = 3 + rest.parse().unwrap_or(0usize).min(1);
+                        let mut tape = Vec::new();
+                        let s = asgard::starts(&asgard::RULES, which, kept, &mut Quick(seed), &mut tape);
+                        (seed, price, stand) = (seed + 1_000_003, asgard::PLAYS[which].price, Some(s));
+                        numbers = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                        game.sets(bet, kept, god, quick);
+                        game.buys(price, &mut lab);
+                        game.comes(Beats::Asgard(tape));
+                        after = None;
+                    }
+                    "way" if game.is() == Is::Asks && on == "asgard" => {
+                        let (way, what) = rest.split_once(':').unwrap_or((rest, ""));
+                        let way: usize = way.parse().unwrap();
+                        game.picks(way, &mut lab);
+                        let _ = game.said();
+                        let was = stand.expect("something that goes on");
+                        for n in 0..200_000u64 {
+                            let mut d = Quick(numbers.wrapping_add(n.wrapping_mul(0x9e37_79b9_7f4a_7c15)));
+                            let mut tape = Vec::new();
+                            let s = asgard::goes_on(&asgard::RULES, was, way as u8, &mut d, &mut tape);
+                            let falls = tape.iter().any(|b| matches!(b, asgard::Beat::Falls { .. }));
+                            if match what { "less" => s.paid < price / 2, "more" => s.paid > price + 1_500, "holds" => !falls, "breaks" => falls, _ => true } || n == 199_999 {
+                                println!("way {way} {what}: paid {:.2} times the bet, tale {}", s.paid as f64 / 100.0, s.tale);
+                                taken = (1..=3).contains(&s.tale).then(|| s.tale as usize - 1).or(taken);
+                                (stand, numbers, kept) = (Some(s), d.0, s.kept);
+                                game.comes(Beats::Asgard(tape));
+                                break;
+                            }
+                        }
+                        after = None;
+                    }
                     "way" if game.is() == Is::Asks && on == "moon" => {
                         let (way, what) = rest.split_once(':').unwrap_or((rest, ""));
                         let way: usize = way.parse().unwrap();
@@ -877,8 +961,8 @@ fn main() {
                     _ => break,
                 }
                 // (As the page does it, all the time: what's kept is seen before the first spin, too.)
-                if ["bet", "kept", "desk", "candles", "jars", "glass", "dark", "quick", "slow"].contains(&c) {
-                    game.sets(bet, kept, u8::from(glass), quick);
+                if ["bet", "kept", "desk", "candles", "jars", "glass", "dark", "quick", "slow", "god", "stones", "pots"].contains(&c) {
+                    game.sets(bet, kept, if on == "asgard" { god } else { u8::from(glass) }, quick);
                 }
                 todo.pop_front();
             }
@@ -890,11 +974,28 @@ fn main() {
                 over_at = None;
             }
         }
+        // (What's been taken is gone once it's all been seen; and whoever's called on the machine comes.)
+        if game.is() == Is::Still {
+            if let Some(j) = taken.take() {
+                pots.iter_mut().take(j + 1).for_each(|n| *n = 0);
+            }
+        }
+        game.pots(pots);
+        if let Some(way) = game.calls() {
+            god = way;
+            game.sets(bet, kept, god, quick);
+        }
+        let click = |down: bool| egui::Event::PointerButton { pos: mouse, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() };
+        let mut events = vec![egui::Event::PointerMoved(mouse)];
+        if button > 0 {
+            events.push(click(button == 2));
+            button -= 1;
+        }
         let start = std::time::Instant::now();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32 / dots, h as f32 / dots))),
             time: Some(t),
-            events: vec![egui::Event::PointerMoved(mouse)],
+            events,
             ..Default::default()
         };
         let mut ready = false;
