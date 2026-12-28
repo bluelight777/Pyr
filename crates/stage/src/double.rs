@@ -11,7 +11,7 @@ use pyr_poker::casino::show::double::{BAT, BLUE, Beat, CELLS, GREEN, HAT, JARS, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
@@ -487,12 +487,12 @@ impl Double {
                 bright = bright.max(0.16 * (gleam * std::f32::consts::PI).sin());
             }
             if bright > 0.0 {
-                quad(&mut whites, sixteenth(sym), at, size, turn, light(Color32::WHITE, bright));
+                quad(&mut whites, sixteenth(sym), at, size, turn, light(Color32::WHITE, bright.min(FLASH)));
             }
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.08 + 0.42 * out(u))), 0.0, light(mix(Color32::WHITE, GLOWS[(*sym).min(9)][1], 0.55), 0.75 * (1.0 - u)));
+            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.08 + 0.42 * out(u))), 0.0, light(mix(Color32::WHITE, GLOWS[(*sym).min(9)][1], 0.55), FLASH * (1.0 - u)));
         }
         clip.add(Shape::mesh(under));
         self.threads(k, &clip, lay, now);

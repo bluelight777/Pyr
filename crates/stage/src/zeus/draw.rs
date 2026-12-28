@@ -5,7 +5,7 @@ use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, ORB, RULES, ROWS, THRONE,
 
 use super::*;
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{crackle, lightning, uv};
 
 /// The ground the reels are on, by day and in a storm.
@@ -270,12 +270,12 @@ impl Zeus {
                 bright = bright.max(0.16 * (gleam * std::f32::consts::PI).sin());
             }
             if bright > 0.0 {
-                quad(&mut whites, sym_uv(which), at, size, turn, light(Color32::WHITE, bright));
+                quad(&mut whites, sym_uv(which), at, size, turn, light(Color32::WHITE, bright.min(FLASH)));
             }
         }
         for (at, sym, since) in &self.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sym_uv(*sym), *at, Vec2::splat(side * 1.05 * (1.14 + 0.55 * out(u))), 0.0, light(Color32::WHITE, 0.95 * (1.0 - u)));
+            quad(&mut whites, sym_uv(*sym), *at, Vec2::splat(side * 1.05 * (1.14 + 0.55 * out(u))), 0.0, light(Color32::WHITE, FLASH * (1.0 - u)));
         }
         for m in [under, syms, whites] {
             if !m.is_empty() {

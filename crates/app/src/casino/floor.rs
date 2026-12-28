@@ -8,7 +8,7 @@
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, RichText, Sense, pos2, vec2};
 use pyr_engine::state::ServerView;
-use pyr_poker::casino::{Game, reels as rr};
+use pyr_poker::casino::{Game, reels as rr, show as rules};
 
 use super::games_menu::Chapter;
 use super::reel_themes::THEMES;
@@ -352,17 +352,14 @@ impl PyrApp {
             playing(&p, r, at, n);
         }
         // Its name in its own lettering: as big as its lines leave it, at the poster's foot, the studio under it.
-        let (lines, family, studio) = lettering(&card.art);
+        let studio = lettering(&card.art).2;
         let ss = (r.height() * 0.032).clamp(8.5, 10.5);
-        if !lines.is_empty() {
-            let base = r.height() * if lines.len() > 1 { 0.135 } else { 0.19 };
-            let widest = lines.iter().map(|l| p.layout_no_wrap(l.to_string(), theme::display_font(family, base), Color32::PLACEHOLDER).size().x).fold(0.0f32, f32::max);
-            let size = if widest > r.width() * 0.85 { base * r.width() * 0.85 / widest } else { base };
-            let last = r.bottom() - 24.0 - 0.47 * size;
-            for (i, line) in lines.iter().enumerate() {
-                let y = last - 0.94 * size * (lines.len() - 1 - i) as f32;
-                look::metal(&p, pos2(r.center().x, y), Align2::CENTER_CENTER, line, theme::display_font(family, size), &look::PEARL, 0.0, None);
-            }
+        let top = name_on(&p, r, &card.art, 24.0);
+        // (A jackpot that grows is on its card as it stands, at the bet I'd play it with.)
+        if let (Some(top), Opens::Machine(rules::ASGARD)) = (top, card.opens) {
+            let bet = self.poker.casino.show.bet;
+            let since = s.poker.casino.pots.get(&(rules::ASGARD, bet)).copied().unwrap_or_default();
+            grand(&p, r, top, rules::asgard::prizes(bet, since)[2]);
         }
         let mut job = egui::text::LayoutJob::default();
         job.append(studio, 0.0, egui::TextFormat { font_id: theme::display_font("barlow", ss), color: Color32::from_gray(200), extra_letter_spacing: ss * 0.16, ..Default::default() });
@@ -398,6 +395,40 @@ impl PyrApp {
             Opens::NewTable => self.start_a_table(s),
         }
     }
+}
+
+/// A game's name on its picture in its own lettering, as big as its lines leave it, `foot` over the picture's lower edge. Where it begins, if it has any.
+pub(super) fn name_on(p: &egui::Painter, r: Rect, art: &str, foot: f32) -> Option<f32> {
+    let (lines, family, _) = lettering(art);
+    if lines.is_empty() {
+        return None;
+    }
+    let base = r.height() * if lines.len() > 1 { 0.135 } else { 0.19 };
+    let widest = lines.iter().map(|l| p.layout_no_wrap(l.to_string(), theme::display_font(family, base), Color32::PLACEHOLDER).size().x).fold(0.0f32, f32::max);
+    let size = if widest > r.width() * 0.85 { base * r.width() * 0.85 / widest } else { base };
+    let last = r.bottom() - foot - 0.47 * size;
+    for (i, line) in lines.iter().enumerate() {
+        let y = last - 0.94 * size * (lines.len() - 1 - i) as f32;
+        look::metal(p, pos2(r.center().x, y), Align2::CENTER_CENTER, line, theme::display_font(family, size), &look::PEARL, 0.0, None);
+    }
+    Some(last - 0.94 * size * (lines.len() - 1) as f32 - 0.47 * size)
+}
+
+/// A jackpot as it stands, on a plate over a game's name (that begins at `foot`): it counts up as it grows.
+fn grand(p: &egui::Painter, r: Rect, foot: f32, much: u64) {
+    let h = (r.height() * 0.098).clamp(22.0, 36.0);
+    let seen = p.ctx().animate_value_with_time(egui::Id::new("the Grand on its card"), much as f32, 0.9);
+    let text = chips_text(if seen == much as f32 { much } else { seen as u64 });
+    let (small, big) = (theme::bold_font(h * 0.40), theme::bold_font(h * 0.66));
+    let wide = |t: &str, f: &egui::FontId| p.layout_no_wrap(t.into(), f.clone(), Color32::PLACEHOLDER).size().x;
+    let (a, gap, b) = (wide("GRAND", &small), h * 0.30, wide(&chips_text(much), &big));
+    let plate = Rect::from_center_size(pos2(r.center().x, foot - 0.5 * h - r.height() * 0.012), vec2((a + gap + b + h * 0.95).min(r.width() - 16.0), h));
+    look::shadow(p, plate, h * 0.3, 0.5);
+    look::fill(p, plate, h * 0.3, 1, |_, y| crate::theme::mix(Color32::from_rgb(34, 62, 140), Color32::from_rgb(10, 20, 58), y));
+    look::gold_rim(p, plate, h * 0.3, (h * 0.055).max(1.5), 0.75);
+    let x = plate.center().x - (a + gap + b) / 2.0;
+    p.text(pos2(x, plate.center().y), Align2::LEFT_CENTER, "GRAND", small, col::GOLD2);
+    look::metal(p, pos2(x + a + gap, plate.center().y), Align2::LEFT_CENTER, &text, big, &look::GOLD, 0.0, None);
 }
 
 /// How many are playing a game now, at its poster's right: beside what else is on it, that ends at `at`, or under that.

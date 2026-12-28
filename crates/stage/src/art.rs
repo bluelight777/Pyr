@@ -28,6 +28,15 @@ pub struct Art {
     pics: HashMap<(&'static str, How), (u32, Pic)>,
 }
 
+/// What every machine has.
+fn shared(name: &str) -> Option<&'static [u8]> {
+    match name {
+        // (A coin, struck with Pyr's fire, turning half round: eight pictures across and five down.)
+        "coins" => Some(include_bytes!("../assets/coins.webp")),
+        _ => None,
+    }
+}
+
 impl Art {
     /// `bytes`: the game's files, by name.
     pub fn new(bytes: fn(&str) -> Option<&'static [u8]>) -> Art {
@@ -58,7 +67,7 @@ impl Art {
         }
         let was = if let Some((_, Pic::Here(t))) = self.pics.remove(&key) { Some(t) } else { None };
         let made: Made = Default::default();
-        let (to, ctx2, file) = (made.clone(), ctx.clone(), (self.bytes)(name));
+        let (to, ctx2, file) = (made.clone(), ctx.clone(), (self.bytes)(name).or_else(|| shared(name)));
         std::thread::spawn(move || {
             let read = file.ok_or("no such picture".to_string()).and_then(|b| read(b, how, wide));
             *to.lock().unwrap() = Some(read);

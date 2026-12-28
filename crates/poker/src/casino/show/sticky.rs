@@ -827,10 +827,9 @@ mod tests {
         assert!(seen.iter().zip([100_000, 50_000, 5_000, 30_000, 2_000, 20, 1_000, 150, 500]).all(|(n, least)| *n > least), "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("", &[]);
+    const PROVED: Proved = Proved("a415e47dd60340af", &[0.99036, 0.98871, 0.99032, 0.99107, 0.98971]);
 
     #[test]
-    #[ignore]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         lab::pays_back(&PLAYS, 3, format!("{RULES:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));

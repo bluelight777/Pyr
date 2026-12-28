@@ -129,6 +129,27 @@ pub fn solve(name: &str, want: f64, lo: f64, hi: f64, worth: impl Fn(f64) -> f64
     x
 }
 
+/// A number that's nearly right, put right: what it's worth as it is and a step further, over the same rounds, and the line through the two. (Every round has a source of its own, or one that goes differently
+/// would have all that come after it go differently too, and the step would be lost in that.)
+pub fn near(name: &str, want: f64, x: f64, step: f64, n: u64, round: impl Fn(f64, &mut Quick) -> u64 + Send + Sync + Clone + 'static) -> f64 {
+    let at = |x: f64| {
+        let (mut all, round) = (Sum::default(), round.clone());
+        many(env("T", 8), move |k| {
+            let (mut d, mut s) = (Quick(k * 15_485_863 + 77), Sum::default());
+            for _ in 0..n {
+                let own = (d.below(u32::MAX) as u64) << 32 | d.below(u32::MAX) as u64;
+                s.add(round(x, &mut Quick(own)));
+            }
+            s
+        }, |s| all.and(&s));
+        all
+    };
+    let (a, b) = (at(x), at(x + step));
+    let to = x + (want - a.mean()) * step / (b.mean() - a.mean());
+    println!("{name}: {x:.0} is worth {:.4} ±{:.4}, {:.0} {:.4}; {want:.4} at {to:.2}", a.mean(), a.err(), x + step, b.mean());
+    to
+}
+
 /// Numbers two by two, as a list that's kept (a value, and how often).
 pub fn pairs(v: &[u32]) -> &'static [(u32, u32)] {
     Box::leak(v.chunks(2).map(|c| (c[0], c[1])).collect::<Vec<_>>().into_boxed_slice())

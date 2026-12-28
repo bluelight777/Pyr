@@ -183,8 +183,15 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         ASGARD => asgard::SOUNDS,
         _ => return None,
     };
-    all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
+    all.iter().chain(SHARED).filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
 }
+
+/// What's heard in every one of them: a firework that bursts. (Made by sound/shared.py.)
+const SHARED: &[(&str, i32, &[u8])] = &[
+    ("burst", 0, include_bytes!("../assets/sound/burst.0.opus")),
+    ("burst", 300, include_bytes!("../assets/sound/burst.300.opus")),
+    ("burst", -300, include_bytes!("../assets/sound/burst.-300.opus")),
+];
 
 const ZEUS: u8 = pyr_poker::casino::show::FIRST;
 const CANDY: u8 = ZEUS + 1;
@@ -323,6 +330,88 @@ mod tests {
                 assert_eq!(g.badge(&ctx, 1, dots).map(|t| t.0), Some(was), "machine {i}, {dots} dots");
             }
         }
+    }
+
+    /// Nobody's there to see it; and what's heard is written down.
+    #[derive(Default)]
+    struct Ears(Vec<&'static str>);
+    impl House for Ears {
+        fn film(&mut self, _name: &'static str) -> Option<Box<dyn Film>> {
+            None
+        }
+        fn sound(&mut self, s: Sound) {
+            self.0.push(s.name);
+        }
+        fn music(&mut self, _name: Option<&'static str>) {}
+        fn font(&self, size: f32, _bold: bool) -> egui::FontId {
+            egui::FontId::proportional(size)
+        }
+    }
+
+    /// (Dec 28) A win's celebrated as what it is, whether a bonus paid it or only the reels did: and a small one isn't. What's shown at the end is what was paid. (Fortune of Asgard celebrated its bonuses
+    /// and its jackpots, and nothing at all that was won in an ordinary spin, were it 13,000 times the bet.)
+    #[test]
+    fn a_big_win_is_celebrated() {
+        use pyr_poker::casino::show::{Bet, Open, Stand, round, to_hex};
+        fn plays<S: kit::Scene>(n: u8, place: &kit::Place) {
+            let name = pyr_poker::casino::show::machine(n).unwrap().name;
+            let bet = Bet { machine: n, bet: 100, play: 0, kept: 0 };
+            // The best of so many spins that are over with it (or the first that's worth a hundred bets), and the first that pays a little.
+            let (mut best, mut small): (Option<(u64, Stand)>, Option<(u64, Stand)>) = (None, None);
+            let seed = |i: u64| {
+                let mut s = [n; 32];
+                s[..8].copy_from_slice(&i.to_le_bytes());
+                s
+            };
+            for i in 0..100_000 {
+                let s = round(&bet, &pyr_poker::casino::show::part_seed(&seed(i), 7), &[]).unwrap();
+                if s.asks > 0 {
+                    continue;
+                }
+                if (1..1_400).contains(&s.paid) && small.is_none() {
+                    small = Some((i, s));
+                } else if best.as_ref().is_none_or(|b| b.1.paid < s.paid) {
+                    best = Some((i, s));
+                }
+                if s.paid >= 10_000 && small.is_some() {
+                    break;
+                }
+            }
+            for (i, s) in [small.unwrap(), best.unwrap()] {
+                let all = pyr_poker::casino::show::part_seed(&seed(i), 7);
+                let open = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds: vec![to_hex(&pyr_poker::casino::show::part_seed(&all, 0))], said: Vec::new(), since: None };
+                let (beats, told) = open.told().unwrap();
+                assert_eq!(told, s, "{name}");
+                let (mut g, mut ears) = (kit::Show::<S>::new(), Ears::default());
+                let lay = kit::Lay::of(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1288.0, 813.0)), place);
+                g.spins(&mut ears);
+                beats.into_iter().for_each(|b| g.comes(b));
+                let mut now = 0.0;
+                while g.is() != Is::Still {
+                    now += 1.0 / 30.0;
+                    g.steps(now, &lay, &mut ears);
+                    assert!(now < 240.0, "{name}: {} hundredths, and it's never over", s.paid);
+                }
+                assert_eq!(g.paid(), s.paid, "{name}");
+                let level = kit::party_level(s.paid);
+                let heard = (1..6).filter(|l| ears.0.contains(&["", "big1", "big2", "big3", "big4", "big5"][*l])).collect::<Vec<_>>();
+                assert_eq!(heard, if level > 0 { vec![level] } else { Vec::new() }, "{name}: {} hundredths of the bet", s.paid);
+                println!("{name}: {} hundredths, {now:.1} s, celebrated as {heard:?}", s.paid);
+            }
+        }
+        plays::<candy::Candy>(CANDY, &candy::PLACE);
+        plays::<mole::Mole>(MOLE, &mole::PLACE);
+        plays::<fish::Fish>(FISH, &fish::PLACE);
+        plays::<ronin::Ronin>(RONIN, &ronin::PLACE);
+        plays::<lives::Lives>(LIVES, &lives::PLACE);
+        plays::<frost::Frost>(FROST, &frost::PLACE);
+        plays::<light::LastLight>(LIGHT, &light::PLACE);
+        plays::<double::Double>(DOUBLE, &double::PLACE);
+        plays::<moon::Moon>(MOON, &moon::PLACE);
+        plays::<high::High>(HIGH, &high::PLACE);
+        plays::<grind::Grind>(GRIND, &grind::PLACE);
+        plays::<sticky::Sticky>(STICKY, &sticky::PLACE);
+        plays::<asgard::Asgard>(ASGARD, &asgard::PLACE);
     }
 
     /// Whoever stands beside a frame is there whole or not at all, and there on any page as wide as Pyr's own is as it's opened; the frame's on the page, with what hangs on it, and it's never much smaller for

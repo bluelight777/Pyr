@@ -6,7 +6,7 @@
 use egui::{Color32, Mesh, Painter, Pos2, Shape, Vec2, pos2, vec2};
 
 use crate::art::How;
-use crate::brush::{back, ink, light, out, over, quad};
+use crate::brush::{FLASH, back, ink, light, out, over, quad};
 use crate::fx::{bit, uv};
 use crate::kit::{Cell, Kit, Lay, hash, sixteenth};
 
@@ -284,7 +284,7 @@ impl Reels {
                 quad(&mut all, cell, s.at, Vec2::splat(big), turn, tint);
             }
             if bright > 0.0 {
-                quad(&mut whites, cell, s.at, Vec2::splat(big), turn, light(Color32::WHITE, bright));
+                quad(&mut whites, cell, s.at, Vec2::splat(big), turn, light(Color32::WHITE, bright.min(FLASH)));
             }
         });
         for m in [under, all, whites] {

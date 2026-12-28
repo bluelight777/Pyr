@@ -12,7 +12,7 @@ use pyr_poker::casino::show::asgard::{Beat, CELLS, FEASTS, FREYA, GATES, GODS, G
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::crossing::Crossing;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, sixteenth};
@@ -53,6 +53,9 @@ pub fn film(name: &str) -> Option<&'static [u8]> {
 
 include!("../assets/asgard/sounds.rs");
 
+/// For how long what's struck is only light: four pictures of sixty a second.
+const FLASHES: f32 = 0.065;
+
 pub(crate) const GOLD: Color32 = Color32::from_rgb(255, 206, 96);
 pub(crate) const NIGHT: Color32 = Color32::from_rgb(12, 16, 34);
 pub(crate) const SNOW: Color32 = Color32::from_rgb(240, 246, 255);
@@ -60,6 +63,8 @@ pub(crate) const SUN: Color32 = Color32::from_rgb(255, 224, 164);
 const FIRE: Color32 = Color32::from_rgb(255, 152, 66);
 /// Thor's lightning, Loki's fire, and Freya's light.
 const POWERS: [Color32; 3] = [Color32::from_rgb(116, 194, 255), Color32::from_rgb(98, 244, 122), Color32::from_rgb(255, 208, 104)];
+/// The same deeper: laid on what they've done it to.
+const DEEP: [Color32; 3] = [Color32::from_rgb(54, 122, 255), Color32::from_rgb(28, 184, 92), Color32::from_rgb(255, 170, 36)];
 /// Each god's own colours, as their stones have them: dark and bright.
 pub(crate) const LIGHTS: [[Color32; 2]; 3] = [
     [Color32::from_rgb(214, 38, 44), Color32::from_rgb(255, 132, 116)],
@@ -598,7 +603,7 @@ impl Asgard {
             let many = if s.i.is_none() && self.split.0 & 1 << s.col != 0 && s.sym != HORN { (s.worth.max(1) * 2).min(4) } else { s.worth };
             let (own, places) = lies(many);
             let (mut big, mut turn, mut bright, mut dim) = (1.0f32, 0.0f32, 0.0f32, 1.0f32);
-            let mut flash = Color32::WHITE;
+            let (mut flash, mut tint) = (Color32::WHITE, (Color32::WHITE, 0.0f32));
             if let Some(c) = &s.cell {
                 if let Some(since) = c.lit {
                     let u = (clock - since) as f32;
@@ -615,9 +620,13 @@ impl Asgard {
                 if let Some(since) = c.struck {
                     let u = (clock - since) as f32;
                     big *= 1.0 + 0.45 * (1.0 - out(over(u, 0.0, 0.26)));
-                    // (White for as long as a flash is, and then the colour of whoever did it.)
-                    let own = if s.sym == HORN { GOLD } else { POWERS[self.god] };
-                    (bright, flash) = (bright.max(0.80 * (1.0 - over(u, 0.02, 0.36))), mix(Color32::WHITE, own, over(u, 0.0, 0.08)));
+                    // (White for as long as a flash is; then it stands in the light of whoever did it, and still is what it is: that light on it, not over it, or a ship's a white hole in the shape of one.)
+                    let (own, deep) = if s.sym == HORN { (GOLD, DEEP[FREYA]) } else { (POWERS[self.god], DEEP[self.god]) };
+                    if u < FLASHES {
+                        (bright, flash) = (bright.max(0.70 * (1.0 - over(u, 0.0, FLASHES))), Color32::WHITE);
+                    }
+                    tint = (deep, 0.58 * over(u, 0.0, 0.05) * (1.0 - over(u, 0.14, 0.52)));
+                    quad(&mut under, uv(bit::SOFT), s.at, lay.cell * vec2(1.7, 1.7), 0.0, light(own, 0.95 * (1.0 - over(u, 0.10, 0.55))));
                 }
                 if s.sym == HORN {
                     quad(&mut under, uv(bit::SOFT), s.at, Vec2::splat(side * (1.25 + 0.08 * (t * 4.0).sin())), 0.0, light(FIRE, 0.55 * dim));
@@ -641,8 +650,10 @@ impl Asgard {
                 quad(&mut under, uv(bit::SOFT), at + vec2(big * 0.03, big * 0.34), vec2(big, big * 0.42), 0.0, ink(Color32::BLACK, 0.50 * dim));
                 // (Two that are winning don't nod in step.)
                 quad(&mut all, cell, at, Vec2::splat(big), if j % 2 == 0 { turn } else { -turn }, grey(1.0));
-                if bright > 0.0 {
-                    quad(&mut whites, cell, at, Vec2::splat(big), if j % 2 == 0 { turn } else { -turn }, light(flash, bright));
+                for (how, c) in [(tint.1, ink(tint.0, tint.1)), (bright, light(flash, bright.min(FLASH)))] {
+                    if how > 0.0 {
+                        quad(&mut whites, cell, at, Vec2::splat(big), if j % 2 == 0 { turn } else { -turn }, c);
+                    }
                 }
             }
         });

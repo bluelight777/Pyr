@@ -11,7 +11,7 @@ use pyr_poker::casino::show::mole::{BLOCK, BLOCKS, Beat, COLS, DRILL, Ground, HA
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
+use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Doing, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
@@ -436,7 +436,7 @@ impl Mole {
             if let Some(since) = c.lit {
                 let t = (clock - since) as f32;
                 big *= 1.0 + 0.35 * back(over(t, 0.0, 0.3));
-                quad(&mut whites, sixteenth(sym), at, Vec2::splat(big), turn, light(Color32::WHITE, 0.8 * (1.0 - over(t, 0.0, 0.5))));
+                quad(&mut whites, sixteenth(sym), at, Vec2::splat(big), turn, light(Color32::WHITE, FLASH * (1.0 - over(t, 0.0, 0.5))));
             }
             quad(&mut all, sixteenth(sym), at, squash * big, turn, Color32::WHITE);
         }

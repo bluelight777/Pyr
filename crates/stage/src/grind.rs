@@ -12,7 +12,7 @@ use pyr_poker::casino::show::grind::{Beat, CELLS, Desk, GOLDEN, Places, RULES, S
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
@@ -578,7 +578,7 @@ impl Grind {
                 bright = bright.max(0.13 * (gleam * std::f32::consts::PI).sin());
             }
             if bright > 0.0 {
-                quad(&mut whites, sheet, at, size, turn, light(Color32::WHITE, bright * a));
+                quad(&mut whites, sheet, at, size, turn, light(Color32::WHITE, bright.min(FLASH) * a));
             }
             if let Some((x, y)) = STEAMS[c.size as usize].filter(|_| c.goes.is_none() && u >= 1.0) {
                 for j in 0..2u64 {
@@ -591,7 +591,7 @@ impl Grind {
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(s * (1.10 + 0.45 * out(u))), 0.0, light(Color32::WHITE, 0.95 * (1.0 - u)));
+            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(s * (1.10 + 0.45 * out(u))), 0.0, light(Color32::WHITE, FLASH * (1.0 - u)));
         }
         for m in [under, all, whites, steam] {
             if !m.is_empty() {

@@ -49,6 +49,8 @@ struct About {
     key: String,
     name: &'static str,
     cover: String,
+    /// What it's called in the lobby (`floor::lettering`): its name stands on the cover in its own letters.
+    art: String,
     /// Where the cover's cut from the picture (a fraction across).
     focus: f32,
     by: &'static str,
@@ -450,26 +452,26 @@ fn asgard_own() -> Own {
     use pyr_poker::casino::show::asgard as l;
     const NAMES: [&str; l::KINDS] = ["The winged helm", "The ravens", "The wolf", "The golden apple", "The longship", "The shield", "The axe", "The tankard"];
     let r = &l::RULES;
-    let feast = |i: usize, what: &str| format!("{} is {} spins: {what}", l::FEASTS[i].name, l::FEASTS[i].spins);
-    let [mini, major, grand] = l::GATES.map(|g| super::times(l::WORTH[g]));
+    let [mini, major, grand] = l::GATES.map(|g| format!("{}×", chips_text((l::WORTH[g] + 50) / 100)));
+    let [thor, loki, freya] = [0, 1, 2].map(|g| l::FEASTS[g].spins);
     Own {
         tags: ["4,096 ways and up", "3 jackpots"],
         how: vec![
-            "Six reels of four places. The same thing on the first three reels or more pays, wherever on them it lies, once for every way through them. That makes 4,096 ways with one thing in each place. But many a place has two in it, and with every one of those there are more: 262,144 if it's all of them. The band over the reels counts them.".into(),
-            "Three gods, and which of them fights for you is yours to say before any spin: press their shield. It costs nothing. Thor strikes reels that have won, and everything on them counts double, about once in nine spins. Loki has the first reels spin in step, copies of one another, once in ten or so. Freya turns whole reels wild: once in forty, and that's enormous. Over a long run it's worth the same whoever you call.".into(),
-            format!("A stone lies on a symbol now and then, and goes into its god's shield: {} to each. They stay there, from one spin to the next and from one day to the next, whoever you call. (Each bet has shields of its own.) {} in 10 are the colour of the god who's fighting, so it's worth a thought whose shield is to be filled next: for one that's full already, a stone pays {} instead.", l::STONES, r.own / 10, super::times(r.spare)),
-            format!("With all {} set the golden bridge stands, in that very spin, and the Mini's yours at the foot of it: to be taken, or to be walked on with. At every step there are three shields to step on. Two hold, one breaks, and which one it is has nothing to do with yours. Halfway is the Major, at the far end the Grand, and a fall pays {}.", l::STONES * 3, super::times(l::FALL)),
-            format!("The jackpots begin at {mini}, {major} and {grand}, and grow with every spin that anybody here makes at your bet, until somebody takes them. Whoever takes one has what the smaller ones have grown by with it. That's the one thing here there's something to be made of. If they hadn't grown, to take it and to walk on would be worth the same at every step. As it is the Mini's growth is certain, and the walk from one jackpot to the next comes off once in eleven times or so: so once the next one has grown by more than eleven times as much, it's the walk that's worth more."),
-            format!("Three horns are the feast in Valhalla, and whose it is is yours to say. {}, {}, and {}. A horn there is one spin more, and the last spin always wins. All three are worth the same.", feast(0, "the reels he splits stay split"), feast(1, "those that spin in step stay so, and more join them"), feast(2, "a whole reel's wild from the start, and her trees spread")),
+            "Six reels, four places on each. The same symbol on three reels or more in a row, from the first, pays wherever on them it lands, once for every way through. With one symbol in every place that's 4,096 ways. Many places hold two, and every one of those adds more: 262,144 with two in all of them, and Thor can take it past that. The band over the reels counts them.".into(),
+            "You choose which god fights for you: press a shield before any spin, it costs nothing. Thor strikes reels that have won and doubles what's on them, about one spin in nine. Loki has the first reels spin in step, copies of one another, about one in ten. Freya turns whole reels wild: only one in forty, and that can be enormous. In the long run all three are worth the same, so pick the way you like to win.".into(),
+            format!("Now and then a stone lies on a symbol, and goes into its god's shield: {} to each. They stay there from spin to spin and from day to day, whoever you call. (Each bet has shields of its own.) {} in 10 are the color of the god who's fighting, so you can steer which shield fills next. A stone for a shield that's full already pays {} instead.", l::STONES, r.own / 10, super::times(r.spare)),
+            format!("With all {} set the golden bridge stands, in that very spin, and the Mini is yours at the foot of it. Take it, or walk on. Every step has three shields: two hold, one breaks, and which one breaks has nothing to do with which you choose. The Major is halfway, the Grand at the far end. A fall pays {}.", l::STONES * 3, super::times(l::FALL)),
+            format!("The jackpots start at {mini}, {major} and {grand}, and grow with every spin anybody here makes at your bet, until somebody takes them. A bigger one has what the smaller ones have grown by in it. While they haven't grown, taking it and walking on are worth the same at every step. As they grow, that changes: what's in your hand is certain, and the walk from one jackpot to the next comes off about once in eleven. So walk on when the next one has grown by more than eleven times as much as the one you're holding."),
+            format!("Three horns are the feast in Valhalla, and you choose whose. Thor's is {thor} spins: the reels he splits stay split. Loki's is {loki}: reels in step stay in step, and more join them. Freya's is {freya}: one whole reel is wild from the start, and her trees spread. Every horn there is one more spin, the last spin always wins, and all three are worth the same."),
         ],
-        pays_head: "On so many reels in a row, from the first, for every way: times the bet",
+        pays_head: "On so many reels in a row, for every way through: times the bet",
         pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i].to_vec())).collect(),
         counts: &["6 reels", "5", "4", "3"],
         specials: vec![
-            (l::TREE as usize, "The World Tree", "Goes for any of them. It's never on the first reel.".into()),
-            (l::HORN as usize, "The horn", "Three are the feast, and every one beyond the third makes it longer from the start.".into()),
-            (11, "A stone", "Red is Thor's, green is Loki's, blue is Freya's. All fifteen are the golden bridge.".into()),
-            (14, "Two in one place", "They count twice. At the golden feast, which there is only for its price, far more places have two.".into()),
+            (l::TREE as usize, "The World Tree", "Wild: it stands in for any of them. Never on the first reel.".into()),
+            (l::HORN as usize, "The horn", "Three start the feast. Every one beyond the third makes it longer.".into()),
+            (11, "A stone", "Red is Thor's, green is Loki's, blue is Freya's. All fifteen raise the golden bridge.".into()),
+            (14, "Two in one place", "They count twice. At the golden feast, which can only be bought, far more places hold two.".into()),
         ],
     }
 }
@@ -500,6 +502,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
     About {
         name: m.name,
         cover: super::floor::poster(&format!("tile-{}", m.id)).into(),
+        art: format!("tile-{}", m.id),
         focus: 0.5,
         by: "Pyr Originals",
         tags: vec![rtp_tag(&key).unwrap_or_default(), "Slots".into(), own.tags[0].into(), own.tags[1].into(), format!("Up to {}×", chips_text(m.most)), "Bonus buy".into(), "Provably fair".into(), "Only on Pyr".into()],
@@ -545,6 +548,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 key,
                 name: "Pyr Sevens",
                 cover: "tile-sevens".into(),
+                art: "tile-sevens".into(),
                 focus: 0.5,
                 by: "Pyr Originals",
                 paragraphs: vec![
@@ -635,6 +639,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 key,
                 name: th.name,
                 cover: format!("rr-{}-bonus", th.id),
+                art: format!("reels-{}-tile", th.id),
                 focus: 0.5,
                 by: "Reel Row · by Chimbita",
                 tags,
@@ -719,6 +724,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 key,
                 name: th.name,
                 cover: format!("reels-{}-tile", th.id),
+                art: format!("reels-{}-tile", th.id),
                 focus: focus(th.id),
                 by: "Reel Row · by Chimbita",
                 tags,
@@ -750,6 +756,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 key,
                 name: "Ember Dragon",
                 cover: "tile-dragon".into(),
+                art: "tile-dragon".into(),
                 focus: 0.5,
                 by: "Pyr Originals",
                 paragraphs: vec![
@@ -960,8 +967,10 @@ impl PyrApp {
         }
         // (The machine's name on its cover, like a box.)
         super::vgrad(&p.with_clip_rect(cover), Rect::from_min_max(pos2(cover.left(), cover.bottom() - cover_h * 0.34), cover.max), Color32::TRANSPARENT, Color32::from_black_alpha(215));
-        let name_g = p.layout(ab.name.to_uppercase(), theme::bold_font((cover_w * 0.1).clamp(14.0, 22.0)), col::GOLD2, cover_w - 20.0);
-        p.galley(pos2(cover.center().x - name_g.size().x / 2.0, cover.bottom() - 14.0 - name_g.size().y), name_g, col::GOLD2);
+        if super::floor::name_on(&p, cover, &ab.art, 14.0).is_none() {
+            let name_g = p.layout(ab.name.to_uppercase(), theme::bold_font((cover_w * 0.1).clamp(14.0, 22.0)), col::GOLD2, cover_w - 20.0);
+            p.galley(pos2(cover.center().x - name_g.size().x / 2.0, cover.bottom() - 14.0 - name_g.size().y), name_g, col::GOLD2);
+        }
         p.rect_stroke(cover, theme::r(16), Stroke::new(1.5f32, ab.accent.gamma_multiply(0.8)), StrokeKind::Inside);
         // The words.
         let mut y = if wide { top.top() } else { cover.bottom() + 18.0 };

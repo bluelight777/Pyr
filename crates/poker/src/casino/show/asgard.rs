@@ -155,7 +155,7 @@ pub struct Rules {
     /// How many of 100,000 spins Freya rides in; and of 1,000 how often she goes on to the next reel: from the second to the third...
     pub rides: u32,
     pub further: [u32; REELS - 2],
-    /// The feast's: how often of 1,000 Thor strikes after a win, one more reel falls into step, and the trees spread.
+    /// The feast's: how often of 10,000 Thor strikes after a win, one more reel falls into step, and the trees spread.
     pub feast: [u32; 3],
     /// And how many of 1,000 come as a pair at the golden one, by whose it is.
     pub golden: [u32; 3],
@@ -182,8 +182,8 @@ pub const RULES: Rules = Rules {
     linked: [7_060, 2_470, 395, 62, 13],
     rides: 2_594,
     further: [250, 240, 140, 110],
-    feast: [670, 168, 248],
-    golden: [350, 382, 577],
+    feast: [6_713, 1_675, 2_464],
+    golden: [348, 383, 579],
     longest: 40,
     most: 2_500_000,
 };
@@ -505,10 +505,10 @@ pub fn feast(r: &Rules, god: usize, golden: bool, horns: u32, paid: u64, d: &mut
         (left, sat) = (left - 1, sat + 1);
         let last = left == 0;
         if sat > 1 {
-            if god == LOKI && linked < REELS && d.below(1_000) < r.feast[LOKI] {
+            if god == LOKI && linked < REELS && d.below(10_000) < r.feast[LOKI] {
                 linked += 1;
             }
-            if god == FREYA && wild < CELLS - ROWS && d.below(1_000) < r.feast[FREYA] {
+            if god == FREYA && wild < CELLS - ROWS && d.below(10_000) < r.feast[FREYA] {
                 wild += SPREADS;
             }
         }
@@ -525,7 +525,7 @@ pub fn feast(r: &Rules, god: usize, golden: bool, horns: u32, paid: u64, d: &mut
             s.wild(wild);
             tape.add(|| Beat::Rides { places: wild as u8, grid: s.grid, of: s.of });
         }
-        won += s.pays(if god == THOR { r.feast[THOR] * 100 } else { 0 }, d, tape);
+        won += s.pays(if god == THOR { r.feast[THOR] * 10 } else { 0 }, d, tape);
         let toast = places(&s.grid, |x| x == HORN);
         let more = toast.count_ones().min(r.longest.saturating_sub(sat + left));
         if !last && more > 0 {
@@ -1029,55 +1029,73 @@ mod tests {
         }
     }
 
+    /// What the stones come to in a spin, in times the bet, as it goes on for ever: those there's no room for, and the bridge (that's worth its first gate, however far somebody walks).
+    fn stones(r: &Rules) -> f64 {
+        let own = r.own as f64 / 100.0;
+        let (mut at, mut worth) = ([0.0; 216], 0.0);
+        at[0] = 1.0;
+        for i in 0..6_000 {
+            let mut then = [0.0; 216];
+            for (kept, p) in at.iter().enumerate().filter(|x| *x.1 > 0.0) {
+                for (god, share) in [(0, own), (1, (1.0 - own) / 2.0), (2, (1.0 - own) / 2.0)] {
+                    let (mut held, p) = (unpack(kept as u64), p * share);
+                    let mut pays = 0;
+                    if held[god] < STONES {
+                        held[god] += 1;
+                    } else {
+                        pays = r.spare as u64;
+                    }
+                    if held == [STONES; 3] {
+                        (held, pays) = ([0; 3], pays + WORTH[0]);
+                    }
+                    then[pack(held) as usize] += p;
+                    if i >= 2_000 {
+                        worth += p * pays as f64 / 100.0 / 4_000.0;
+                    }
+                }
+            }
+            at = then;
+        }
+        worth * r.stones as f64 / 100_000.0 * (1.0 - 1.0 / 325.0)
+    }
+
     /// The numbers it's to have (`N` rounds of each on each of `T` threads), one after another: how the feasts grow, how often it's a pair at the golden ones, and how often each god does what they do.
     #[test]
     #[ignore]
     fn tunes() {
         let (n, mut r) = (lab::env("N", 100_000), rules());
         let what = std::env::var("SOLVE").unwrap_or_else(|_| "feast golden gods".into());
-        if what.contains("feast") {
-            for god in 0..3 {
-                let was = r.clone();
-                let x = lab::solve(FEASTS[god].name, PLAYS[FEAST].price as f64 * 0.0099, 0.0, 999.0, move |x| {
+        let whose = std::env::var("WHOSE").unwrap_or_else(|_| "012".into());
+        for (word, golden) in [("feast", false), ("golden", true)] {
+            for god in (0..3).filter(|_| what.contains(word)).filter(|g| whose.contains(&g.to_string())) {
+                let (was, price) = (r.clone(), PLAYS[if golden { GOLDEN } else { FEAST }].price as f64 * 0.0099);
+                let now = if golden { r.golden[god] } else { r.feast[god] } as f64;
+                let x = lab::near(&format!("{} {word}", FEASTS[god].name), price, now, (now * 0.06).ceil(), n, move |x, d| {
                     let mut r = was.clone();
-                    r.feast[god] = x as u32;
-                    lab::worth(n / 2, move |d| feast(&r, god, false, 3, 0, d, &mut Silent))
+                    if golden { r.golden[god] = x as u32 } else { r.feast[god] = x as u32 }
+                    feast(&r, god, golden, 3, 0, d, &mut Silent)
                 });
-                r.feast[god] = x.round() as u32;
-            }
-        }
-        if what.contains("golden") {
-            for god in 0..3 {
-                let was = r.clone();
-                let x = lab::solve(&format!("{} golden", FEASTS[god].name), PLAYS[GOLDEN].price as f64 * 0.0099, r.pairs as f64, 999.0, move |x| {
-                    let mut r = was.clone();
-                    r.golden[god] = x as u32;
-                    lab::worth(n / 2, move |d| feast(&r, god, true, 3, 0, d, &mut Silent))
-                });
-                r.golden[god] = x.round() as u32;
+                if golden { r.golden[god] = x.round() as u32 } else { r.feast[god] = x.round() as u32 }
             }
         }
         if what.contains("gods") {
-            // (All of a spin but what the jackpots grow by; and nobody walks on over the bridge, which is worth the same.)
-            let want = 0.99 - GROWS.iter().sum::<u64>() as f64 / 10_000.0 + 0.003;
-            for god in 0..3 {
-                let was = r.clone();
-                let x = lab::solve(GODS[god], want, 0.0, [99_000.0, 60_000.0, 30_000.0][god], move |x| {
+            // (A spin's three parts by themselves: the reels, whose worth is looked for; a feast, as good as its price, and better for every horn more; and what the stones come to, which is worked
+            // out. So three that walk over the bridge as far as they like are worth .985, .990 and .995 with what the jackpots grow by.)
+            let price = PLAYS[FEAST].price as f64 * 0.99;
+            let stones = stones(&r);
+            for god in (0..3).filter(|g| whose.contains(&g.to_string())) {
+                let feasts = [3, 4, 5, 6].map(|horns| {
+                    let r = r.clone();
+                    lab::worth(n / 4, move |d| feast(&r, god, false, horns, 0, d, &mut Silent))
+                });
+                let feasts = feasts.map(|w| (w / feasts[0] * price).round() as u64);
+                println!("{} with three horns, four, five, six: {feasts:?}; the stones {stones:.5}", FEASTS[god].name);
+                let (was, now) = (r.clone(), [r.strike, r.steps, r.rides][god] as f64);
+                let x = lab::near(GODS[god], 0.99 - 0.025 - stones, now, (now * 0.06).ceil(), n * 30, move |x, d| {
                     let mut r = was.clone();
                     *[&mut r.strike, &mut r.steps, &mut r.rides][god] = x as u32;
-                    let (mut sum, r) = (Sum::default(), r);
-                    lab::many(lab::env("T", 8), move |k| {
-                        let (mut d, mut s, mut kept) = (Quick(k * 7_919 + 3), Sum::default(), 0);
-                        for i in 0..n * 10 {
-                            let o = whole(&r, god, 0, kept, &mut [0; 3], &mut d, &mut Vec::new()).0;
-                            kept = o.kept;
-                            // (A feast is as good as its price, and what it comes to in one that's played says little more: but it's played, one god after another.)
-                            s.add(o.paid);
-                            let _ = i;
-                        }
-                        s
-                    }, |s| sum.and(&s));
-                    sum.mean()
+                    let s = starts(&r, god, 0, d, &mut Silent);
+                    s.paid + if s.asks > 0 { feasts[(s.with & 0xf) as usize - 3] } else { 0 }
                 });
                 *[&mut r.strike, &mut r.steps, &mut r.rides][god] = x.round() as u32;
             }

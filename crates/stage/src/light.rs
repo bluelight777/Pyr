@@ -12,7 +12,7 @@ use pyr_poker::casino::show::light::{BLAZES, Beat, CELLS, HOTTEST, Heat, KINDS, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::commas;
@@ -627,12 +627,12 @@ impl LastLight {
                 bright = bright.max(0.15 * (gleam * std::f32::consts::PI).sin());
             }
             if bright > 0.0 {
-                quad(&mut whites, sixteenth(sym), at, size, turn, light(WAX, bright));
+                quad(&mut whites, sixteenth(sym), at, size, turn, light(WAX, bright.min(FLASH)));
             }
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(side * LIES[*sym][0] * (1.08 + 0.55 * out(u))), 0.0, light(WAX, 0.95 * (1.0 - u)));
+            quad(&mut whites, sixteenth(*sym), *at, Vec2::splat(side * LIES[*sym][0] * (1.08 + 0.55 * out(u))), 0.0, light(WAX, FLASH * (1.0 - u)));
         }
         for m in [under, all, whites] {
             if !m.is_empty() {

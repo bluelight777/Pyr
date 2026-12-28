@@ -37,6 +37,25 @@ pub fn quad(m: &mut Mesh, uv: Rect, at: Pos2, size: Vec2, turn: f32, c: Color32)
     m.indices.extend_from_slice(&[i, i + 1, i + 2, i, i + 2, i + 3]);
 }
 
+/// A line that bends, through these places: at each of them so wide to either side, and that colour. `uv` is a picture of a line that lies flat.
+pub fn ribbon(m: &mut Mesh, uv: Rect, way: &[(Pos2, f32, Color32)]) {
+    let first = m.vertices.len() as u32;
+    for (i, &(at, wide, color)) in way.iter().enumerate() {
+        let along = way[(i + 1).min(way.len() - 1)].0 - way[i.saturating_sub(1)].0;
+        let aside = if along.length_sq() > 1e-6 { along.normalized().rot90() * wide } else { Vec2::ZERO };
+        for (pos, v) in [(at - aside, uv.top()), (at + aside, uv.bottom())] {
+            m.vertices.push(Vertex { pos, uv: pos2(uv.center().x, v), color });
+        }
+    }
+    for i in 0..way.len().saturating_sub(1) as u32 {
+        let k = first + 2 * i;
+        m.indices.extend_from_slice(&[k, k + 1, k + 2, k + 1, k + 3, k + 2]);
+    }
+}
+
+/// The most white light there's on something that's struck or lit: with more, it's a white hole in the shape of it, and not what it is.
+pub const FLASH: f32 = 0.55;
+
 /// One picture.
 pub fn pic(p: &Painter, tex: TextureId, uv: Rect, at: Pos2, size: Vec2, turn: f32, c: Color32) {
     let mut m = Mesh::with_texture(tex);

@@ -869,7 +869,7 @@ impl PyrApp {
                 p.add(egui::epaint::RectShape::filled(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO, Color32::WHITE).with_texture(tex, uv));
             }
             if !play.mark.is_empty() {
-                look::lettering(&p, at, Align2::CENTER_CENTER, play.mark, theme::bold_font(side * 0.26), &[(0.0, Color32::WHITE), (0.6, Color32::from_rgb(255, 246, 214)), (1.0, Color32::from_rgb(255, 214, 120))], Color32::from_rgb(70, 34, 4), Color32::WHITE, 0.0, None);
+                flag(&p, r.center_top(), play.mark, k, time);
             }
             words(&p, pos2(r.center().x, r.top() + card.y * 0.600), play.name, 27.0 * k, card.x - 28.0 * k, Color32::WHITE);
             let mut job = egui::text::LayoutJob::simple(play.says.to_string(), theme::font(17.0 * k), col::TEXT, card.x - 44.0 * k);
@@ -939,6 +939,19 @@ impl Fit {
         }
         Fit { k: k.min(bar.x / with(66.0, 66.0)), badges: true, way: 66.0, buy: 66.0 }
     }
+}
+
+/// What a dearer play begins with, on a tag of its own over the middle of the card's upper edge. (On the card's picture it lay across what's to be seen there.)
+fn flag(p: &Painter, at: Pos2, text: &str, k: f32, time: f64) {
+    let (text, font) = (text.replace('x', "×"), theme::bold_font(24.0 * k));
+    let wide = p.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x;
+    let r = Rect::from_center_size(at, vec2(wide + 44.0 * k, 42.0 * k));
+    let round = r.height() / 2.0;
+    radial(p, at, r.width() * 0.95, Color32::from_rgb(255, 96, 24).gamma_multiply(0.36 + 0.10 * (time * 2.2).sin() as f32), Color32::TRANSPARENT);
+    look::shadow(p, r, round, 0.8);
+    look::fill(p, r, round, 1, |_, y| mix(Color32::from_rgb(255, 138, 42), Color32::from_rgb(190, 26, 16), y));
+    look::gold_rim(p, r, round, (2.4 * k).max(1.5), 0.8);
+    look::lettering(p, at, Align2::CENTER_CENTER, &text, font, &[(0.0, Color32::WHITE), (1.0, Color32::from_rgb(255, 238, 200))], Color32::from_rgb(112, 14, 6), Color32::WHITE, 0.0, look::gleam(time, 3.4, 0.4));
 }
 
 /// Words in the middle of `at`, as big as they fit.

@@ -10,7 +10,7 @@ use pyr_poker::casino::show::Beats;
 
 use crate::actor::{Actor, Cast};
 use crate::art::{Art, How};
-use crate::brush::{back, ink, light, mix, out, over, pic, quad, smooth};
+use crate::brush::{back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::fx::{Fx, Layer, bit, uv};
 use crate::num::{Glyphs, commas};
 use crate::{Game, House, Is, Sound};
@@ -330,6 +330,8 @@ pub struct Party {
     pub level: usize,
     /// It's called this, whatever it comes to: one of the signs ([`Kit::crowned`]).
     crown: Option<usize>,
+    /// Which firework was heard to burst last, at each place they go up from.
+    banged: [Option<u64>; SHOTS[5]],
 }
 
 /// Something that flies from one place to another.
@@ -358,6 +360,8 @@ pub struct Says {
     at: Pos2,
     since: f64,
     big: f32,
+    /// How much is written under it, in heights of its own.
+    hang: f32,
     c: Color32,
 }
 
@@ -369,14 +373,17 @@ fn is_sum(text: &str) -> bool {
     text.chars().all(|c| "0123456789,.x+KM".contains(c))
 }
 
+/// How far one sum is from the next one at its side, at the least, in rows.
+const APART: f32 = 0.34;
+
 /// Where to write what some places have won together (`over`: their middles): on one of them, or between two of its reel's, clear of the sums that stand there already (`there`: where, and half as big as
 /// each is), and as near `mid` as that allows. Lines share their places more often than not, and a number on top of a number can't be read.
 pub fn clear_of(there: &[(Pos2, Vec2)], over: &[Pos2], mid: Pos2, half: Vec2, row: f32) -> Pos2 {
-    // (They rise while they stand there, the first of them first: that wants a little more room up and down.)
+    // (They rise while they stand there, the first of them first: that wants a little more room up and down. And side by side they want a gap between them: "6" and "840" were read as 6,840.)
     let clear = |at: Pos2| {
         let all = there.iter().map(|(on, big)| {
             let (off, room) = ((*on - at).abs(), *big + half);
-            (off.x / room.x.max(1.0)).max(off.y / (room.y + row * 0.10))
+            (off.x / (room.x + row * APART)).max(off.y / (room.y + row * 0.10))
         });
         all.fold(1.05, f32::min)
     };
@@ -389,6 +396,11 @@ pub fn clear_of(there: &[(Pos2, Vec2)], over: &[Pos2], mid: Pos2, half: Vec2, ro
         }
     }
     best.1
+}
+
+/// What a sum takes up, with what's written under it (`hang`, in heights of its own): the middle of it all, and half as much.
+fn hung(at: Pos2, half: Vec2, hang: f32) -> (Pos2, Vec2) {
+    (at + vec2(0.0, half.y * hang), half * vec2(1.0, 1.0 + hang))
 }
 
 /// One beat being shown.
@@ -525,7 +537,7 @@ impl Kit {
     }
 
     pub fn say(&mut self, text: &str, at: Pos2, big: f32, c: Color32) {
-        self.says.push(Says { text: text.into(), at, since: self.clock, big, c });
+        self.says.push(Says { text: text.into(), at, since: self.clock, big, hang: 0.0, c });
     }
 
     /// What some places have won together (`over`: their middles) comes up on one of them, as near `mid` as there's room among the sums that stand there already. `hang` is how much is to be
@@ -533,14 +545,14 @@ impl Kit {
     pub fn tells(&mut self, x100: u64, over: &[Pos2], mid: Pos2, big: f32, hang: f32, lay: &Lay) -> Pos2 {
         let text = commas(self.chips(x100));
         let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * lay.side() * 0.5;
-        let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < SAID && is_sum(&s.text)).map(|s| (s.at, half(&s.text, s.big))).collect();
-        let down = vec2(0.0, lay.side() * big * hang * 0.5);
+        let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < SAID && is_sum(&s.text)).map(|s| hung(s.at, half(&s.text, s.big), s.hang)).collect();
         // (All of it over the reels, not over what's beside them: a long one at the edge comes in a little.)
         let (wide, r) = (half(&text, big), lay.reels);
+        let down = vec2(0.0, wide.y * hang);
         let within = |c: Pos2| if r.width() > wide.x * 2.0 { pos2(c.x.clamp(r.left() + wide.x, r.right() - wide.x), c.y) } else { pos2(r.center().x, c.y) };
         let over: Vec<Pos2> = over.iter().map(|c| within(*c) + down).collect();
         let at = clear_of(&there, &over, within(mid) + down, wide * vec2(1.0, 1.0 + hang), lay.cell.y) - down;
-        self.say(&text, at, big, self.look.gold);
+        self.says.push(Says { text, at, since: self.clock, big, hang, c: self.look.gold });
         at
     }
 
@@ -622,7 +634,7 @@ impl Kit {
         let crowned = self.crowned.take();
         let level = self.level_of(paid).max(crowned.map_or(0, |c| c.1));
         if level > 0 || (self.cost > 0 && paid > 0) {
-            self.party = Some(Party { to: paid, since: self.clock, long: COUNTS[level], done: None, level, crown: crowned.map(|c| c.0) });
+            self.party = Some(Party { to: paid, since: self.clock, long: COUNTS[level], done: None, level, crown: crowned.map(|c| c.0), banged: [None; SHOTS[5]] });
             house.sound(Sound { name: ["gather", "big1", "big2", "big3", "big4", "big5"][level], loud: 1.0, pan: 0.0, cents: 0 });
         }
     }
@@ -813,7 +825,10 @@ impl Kit {
             pic(p, fx.id(), uv(bit::RAYS), c, Vec2::splat(area.width().max(area.height()) * s), now as f32 * 0.22 * k, light(tint, b * a));
         }
         pic(p, fx.id(), uv(bit::SOFT), c, area.size() * vec2(1.0, 1.1), 0.0, light(tint, 0.30 * a));
-        self.coins(p, &fx, area, now, level, t, a);
+        self.fireworks(p, &fx, area, level, t, a);
+        self.coins(p, area, now, level, t, a);
+        self.bangs(level, t, a, house);
+        let Some(party) = &self.party else { return };
         let pop = back(over(t, 0.0, 0.35));
         // (A jackpot has its own name; what's won besides, one by how much it is.)
         let named = party.crown.and_then(|i| Some((self.art.here("signs", How::AsItIs)?, *self.signs.0.get(i)?, self.signs.1)));
@@ -848,10 +863,12 @@ impl Kit {
         }
     }
 
-    /// Coins going up from below, and down again.
-    fn coins(&self, p: &Painter, fx: &TextureHandle, area: Rect, now: f64, level: usize, t: f32, a: f32) {
-        let mut m = Mesh::with_texture(fx.id());
-        for i in 0..[0, 26, 44, 64, 90, 120][level] as u64 {
+    /// Coins going up from below, and down again; those that are nearer are bigger, and go by in front of the others. And where it's huge, some that come down right before your eyes, at the sides, where they hide nothing.
+    fn coins(&self, p: &Painter, area: Rect, now: f64, level: usize, t: f32, a: f32) {
+        let Some(tex) = self.art.here("coins", How::AsItIs) else { return };
+        let mut m = Mesh::with_texture(tex.id());
+        let many = [0, 26, 44, 64, 90, 120][level];
+        for i in 0..many as u64 {
             let every = 1.7 + 0.9 * hash(i, 60);
             let at = t - hash(i, 61) * every;
             if at < 0.0 {
@@ -864,22 +881,119 @@ impl Kit {
             let vx = (0.18 + 0.62 * hash(i, 63 + round)) * area.width() * if side < 0.5 { 1.0 } else { -1.0 } * 0.62;
             let vy = -(1.15 + 0.55 * hash(i, 64 + round)) * area.height();
             let pos = pos2(x0 + vx * u, area.bottom() + 20.0 + vy * u + 0.5 * 1.55 * area.height() * u * u);
-            if pos.y > area.bottom() + 40.0 {
+            let big = area.height() * (0.030 + 0.034 * i as f32 / many as f32);
+            if pos.y > area.bottom() + 20.0 + big {
                 continue;
             }
-            let big = area.height() * (0.030 + 0.022 * hash(i, 65));
-            // (It turns over as it goes: thin when it's on its edge, and it catches the light flat on.)
-            let spin = (now as f32 * (7.0 + 5.0 * hash(i, 66)) + i as f32).cos();
-            let size = vec2(big * spin.abs().max(0.14), big);
-            let turn = 0.5 * hash(i, 67) - 0.25;
-            quad(&mut m, uv(bit::DOT), pos, size * 1.12, turn, ink(Color32::from_rgb(150, 92, 20), a));
-            quad(&mut m, uv(bit::DOT), pos, size, turn, ink(mix(Color32::from_rgb(232, 168, 44), Color32::from_rgb(255, 238, 160), (spin.abs() - 0.6).max(0.0) * 2.0), a));
-            quad(&mut m, uv(bit::HOOP), pos, size * 0.94, turn, ink(Color32::from_rgb(190, 126, 30), 0.8 * a));
+            quad(&mut m, turned(now as f32 * (1.1 + 0.9 * hash(i, 66)) + hash(i, 68)), pos, Vec2::splat(big / COIN), 0.9 * hash(i, 67) - 0.45, ink(Color32::WHITE, a));
+        }
+        for i in 0..[0, 0, 0, 0, 8, 14][level] as u64 {
+            let every = 2.6 + 1.4 * hash(i, 80);
+            let at = t - 0.6 - hash(i, 81) * every;
+            if at < 0.0 {
+                continue;
+            }
+            let k = i * 31 + (at / every) as u64;
+            let (u, big) = (at % every / every, area.height() * (0.10 + 0.07 * hash(i, 82)));
+            let aside = area.width() * 0.13 * hash(k, 83);
+            let x = if i % 2 == 0 { area.left() + aside } else { area.right() - aside };
+            let pos = pos2(x, area.top() - big + (area.height() + 2.0 * big) * (0.55 * u + 0.45 * u * u));
+            quad(&mut m, turned(now as f32 * (0.55 + 0.4 * hash(i, 84)) + hash(i, 85)), pos, Vec2::splat(big / COIN), 0.8 * hash(i, 86) - 0.4, ink(Color32::WHITE, a));
         }
         if !m.is_empty() {
             p.add(Shape::mesh(m));
         }
     }
+
+    /// Every firework's heard as it bursts, from where it is, and no two of them alike.
+    fn bangs(&mut self, level: usize, t: f32, a: f32, house: &mut dyn House) {
+        let Some(party) = &mut self.party else { return };
+        for (i, last) in party.banged.iter_mut().enumerate().take(SHOTS[level]) {
+            let Some((k, u)) = burst(i as u64, SHOTS[level], t) else { continue };
+            if u >= RISES && *last != Some(k) {
+                *last = Some(k);
+                if u < RISES + 0.15 && a > 0.4 {
+                    house.sound(Sound { name: "burst", loud: 0.30 + 0.22 * hash(k, 74), pan: 1.5 * (aside(k) - 0.5), cents: [0, 300, -300][k as usize % 3] });
+                }
+            }
+        }
+    }
+
+    /// Fireworks behind what it says, where it's huge: one goes up, bursts, and hangs there falling; then another somewhere else.
+    fn fireworks(&self, p: &Painter, fx: &TextureHandle, area: Rect, level: usize, t: f32, a: f32) {
+        let many = SHOTS[level];
+        let mut m = Mesh::with_texture(fx.id());
+        for i in 0..many as u64 {
+            let Some((k, u)) = burst(i, many, t) else { continue };
+            let mid = area.min + area.size() * vec2(aside(k), 0.10 + 0.32 * hash(k, 72));
+            let c = if k % 2 == 0 { self.look.gold } else { self.look.lights[(k / 2 % 5) as usize] };
+            let (high, bright) = (area.height(), mix(c, Color32::WHITE, 0.45));
+            let line = uv(bit::CORE).shrink2(vec2(0.0, 0.07));
+            if u < RISES {
+                // (Up, slower and slower, with its tail behind it.)
+                let foot = pos2(mid.x + area.width() * 0.08 * (hash(k, 73) - 0.5), area.bottom());
+                let there = |u: f32| foot + (mid - foot) * out((u / RISES).max(0.0));
+                let way: Vec<_> = (0..7).map(|q| q as f32 / 6.0).map(|q| (there(u - 0.20 * q), high * 0.008 * (1.0 - q), light(self.look.gold, 0.85 * a * (1.0 - q)))).collect();
+                ribbon(&mut m, line, &way);
+                quad(&mut m, uv(bit::SPARK), there(u), Vec2::splat(high * 0.050), 0.0, light(bright, a));
+                continue;
+            }
+            let v = u - RISES;
+            // (The flash of it, and what it lights of the sky.)
+            quad(&mut m, uv(bit::SOFT), mid, Vec2::splat(high * 0.85), 0.0, light(bright, 0.75 * a * (1.0 - over(v, 0.0, 0.18)).powi(2)));
+            quad(&mut m, uv(bit::SOFT), mid, Vec2::splat(high * 1.05), 0.0, light(c, 0.34 * a * (1.0 - over(v, 0.0, 0.9)).powi(2)));
+            let left = 1.0 - over(v, 0.50, HANGS);
+            for j in 0..SPARKS {
+                // (Two shells of them, one inside the other: that one's gold. Each draws its light behind it, long as it flies and shorter as it hangs.)
+                let inner = j % 3 == 0;
+                let way = std::f32::consts::TAU * (j as f32 + 0.6 * hash(k, 200 + j)) / SPARKS as f32;
+                let far = high * if inner { 0.12 + 0.06 * hash(k, 300 + j) } else { 0.25 + 0.07 * hash(k, 300 + j) };
+                let there = |v: f32| mid + Vec2::angled(way) * far * (1.0 - (-3.2 * v.max(0.0)).exp()) + vec2(0.0, high * 0.10 * v.max(0.0).powi(2));
+                let (own, white) = if inner { (self.look.gold, mix(self.look.gold, Color32::WHITE, 0.45)) } else { (c, bright) };
+                let twinkle = if v > 0.75 { 0.55 + 0.45 * (v * 46.0 + j as f32 * 2.4).sin() } else { 1.0 };
+                let tail: Vec<_> = (0..6).map(|q| q as f32 / 5.0).map(|q| (there(v - (0.14 + 0.22 * left) * q), high * 0.0062 * (1.0 - 0.8 * q), light(own, 0.95 * a * left * (1.0 - q)))).collect();
+                ribbon(&mut m, line, &tail);
+                quad(&mut m, uv(bit::SPARK), there(v), Vec2::splat(high * 0.040 * (0.45 + 0.55 * left)), 0.0, light(white, a * left * twinkle));
+                if v > 0.6 && hash(k + j, (v * 14.0) as u64) > 0.93 {
+                    quad(&mut m, uv(bit::GLINT), there(v), Vec2::splat(high * 0.075), 0.0, light(white, a * left));
+                }
+            }
+        }
+        if !m.is_empty() {
+            p.add(Shape::mesh(m));
+        }
+    }
+}
+
+/// How many fireworks go up at a time, by how big it is.
+const SHOTS: [usize; 6] = [0, 0, 0, 0, 3, 5];
+
+/// And of how many sparks each is.
+const SPARKS: u64 = 57;
+
+/// How far from the left a firework bursts, of the whole width.
+fn aside(k: u64) -> f32 {
+    0.07 + 0.86 * hash(k, 71)
+}
+
+/// How much of one of the coin's pictures is coin.
+const COIN: f32 = 0.94;
+
+/// The coin's picture when it's turned so many times round (its back is like its front).
+fn turned(times: f32) -> Rect {
+    let i = ((times * 2.0).rem_euclid(1.0) * 40.0) as usize % 40;
+    Rect::from_min_size(pos2((i % 8) as f32 / 8.0, (i / 8) as f32 / 5.0), vec2(1.0 / 8.0, 1.0 / 5.0)).shrink2(vec2(0.5 / 1280.0, 0.5 / 800.0))
+}
+
+/// How long a firework goes up, and how long what's left of it hangs there.
+const RISES: f32 = 0.62;
+const HANGS: f32 = 1.75;
+
+/// Which firework the `i`th of so many is, `t` after it's all begun, and for how long it's been going.
+fn burst(i: u64, many: usize, t: f32) -> Option<(u64, f32)> {
+    let every = RISES + HANGS + 0.35;
+    let at = t - 0.15 - every * i as f32 / many as f32;
+    (at >= 0.0).then(|| (i * 101 + (at / every) as u64 * 17, at % every)).filter(|(_, u)| *u < RISES + HANGS)
 }
 
 // ---------------------------------------------------------------------- the two put together
@@ -1021,7 +1135,8 @@ impl<S: Scene> Show<S> {
         }
         if self.doing.is_none() && self.beats.is_empty() && !self.kit.asked && !self.kit.partied {
             self.kit.partied = true;
-            self.kit.party_of(self.kit.paid, house);
+            // (All of it: what the last spin won as well, if the machine hasn't put that on the rest.)
+            self.kit.party_of(self.kit.paid + self.kit.won, house);
         }
         self.kit.still = self.is() == Is::Still;
     }
@@ -1210,6 +1325,8 @@ impl<S: Scene> Game for Show<S> {
         let a = &mut self.kit.art;
         let words = ((by.reels.width() * dots) as u32).clamp(500, 1508);
         let all = [a.pic(&ctx, "fx", How::AsItIs, 0), a.pic(&ctx, "numbers", How::AsItIs, 0), a.pic(&ctx, "titles", How::AsItIs, words), a.pic(&ctx, "signs", How::AsItIs, words)];
+        // (As many dots as the bigger of them take, eight across.)
+        a.pic(&ctx, "coins", How::AsItIs, ((area.height() * 0.10 * dots) as u32 * 8).clamp(256, 1280));
         if !own || all.iter().any(Option::is_none) {
             self.kit.last = Some(now);
             return false;
@@ -1272,7 +1389,7 @@ mod tests {
         for (lines, cell, big, most) in machines {
             for wide in [1.1, 2.0, 2.7] {
                 let half = vec2(wide, 1.0) * big * cell.min_elem() * 0.5;
-                let (mut all, mut bad) = (0, 0);
+                let (mut all, mut bad, mut run) = (0, 0, 0);
                 for seed in 0..4_000u64 {
                     let pick = |n: u64, of: usize| ((hash(seed, n) * of as f32) as usize).min(of - 1);
                     let many = 2 + pick(9, most - 1);
@@ -1289,10 +1406,47 @@ mod tests {
                     all += 1;
                     let lies = |a: &(Pos2, Vec2), b: &(Pos2, Vec2)| Rect::from_center_size(a.0, a.1 * 2.0).shrink(1.0).intersects(Rect::from_center_size(b.0, b.1 * 2.0).shrink(1.0));
                     bad += (0..many).any(|i| (0..i).any(|j| lies(&there[i], &there[j]))) as u32;
+                    // (Two on a line with hardly a gap are read as one number.)
+                    let runs = |a: &(Pos2, Vec2), b: &(Pos2, Vec2)| (a.0.y - b.0.y).abs() < half.y && (a.0.x - b.0.x).abs() < half.x * 2.0 + cell.y * 0.25;
+                    run += (0..many).any(|i| (0..i).any(|j| runs(&there[i], &there[j]))) as u32;
                 }
                 assert!(bad * 200 <= all, "{bad} of {all} pages with {wide} wide sums have two that lie on each other");
+                assert!(run * 100 <= all, "{run} of {all} pages with {wide} wide sums have two that are read as one");
             }
         }
+        // (Dec 28) Where the ways are written under each sum, those keep clear too: "1,728" stood on "96 WAYS". Up to four kinds at once (what wins begins on the first reel).
+        let (cell, hang, mut all, mut bad) = (vec2(163.0, 150.0), 0.42, 0, 0);
+        for seed in 0..12_000u64 {
+            let pick = |n: u64, of: usize| ((hash(seed, n) * of as f32) as usize).min(of - 1);
+            let many = 2 + pick(9, 3);
+            let grid: Vec<usize> = (0..24).map(|i| if i < 4 { i % many } else if hash(seed, 60 + i as u64) < 0.25 { 9 } else { pick(100 + i as u64, 6) }).collect();
+            let mut there: Vec<(Pos2, Vec2)> = Vec::new();
+            for kind in 0..many {
+                let has = |x: usize| (0..4).filter(|y| [kind, 9].contains(&grid[x * 4 + *y])).collect::<Vec<usize>>();
+                let reels = (0..6).take_while(|x| !has(*x).is_empty()).count();
+                if reels < 3 {
+                    continue;
+                }
+                let over: Vec<Pos2> = (0..reels).flat_map(|x| has(x).into_iter().map(move |y| pos2((x as f32 + 0.5) * cell.x, (y as f32 + 0.5) * cell.y))).collect();
+                let mid = (over.iter().fold(Vec2::ZERO, |a, b| a + b.to_vec2()) / over.len() as f32).to_pos2();
+                let mid = over.iter().copied().min_by(|a, b| (*a - mid).length().total_cmp(&(*b - mid).length())).unwrap();
+                let big = 0.54 + 0.24 * hash(seed, 30 + kind as u64);
+                let half = vec2(1.1 + 1.4 * hash(seed, 40 + kind as u64), 1.0) * big * cell.min_elem() * 0.5;
+                let within = |c: Pos2| pos2(c.x.clamp(half.x, cell.x * 6.0 - half.x), c.y + half.y * hang);
+                let over: Vec<Pos2> = over.into_iter().map(within).collect();
+                let at = clear_of(&there, &over, within(mid), half * vec2(1.0, 1.0 + hang), cell.y);
+                there.push((at, half * vec2(1.0, 1.0 + hang)));
+            }
+            if there.len() < 2 {
+                continue;
+            }
+            all += 1;
+            let lies = |a: &(Pos2, Vec2), b: &(Pos2, Vec2)| Rect::from_center_size(a.0, a.1 * 2.0).shrink(2.0).intersects(Rect::from_center_size(b.0, b.1 * 2.0).shrink(2.0));
+            bad += (0..there.len()).any(|i| (0..i).any(|j| lies(&there[i], &there[j]))) as u32;
+        }
+        println!("{bad} of {all} pages of ways have two that lie on each other");
+        assert!(bad * 150 <= all, "{bad} of {all} pages of ways have two that lie on each other");
+        assert_eq!(hung(pos2(10.0, 20.0), vec2(4.0, 2.0), 0.5), (pos2(10.0, 21.0), vec2(4.0, 3.0)));
         // One by itself stands where it's wanted.
         let over = [pos2(75.0, 75.0), pos2(225.0, 75.0), pos2(375.0, 225.0)];
         assert_eq!(clear_of(&[], &over, over[1], vec2(60.0, 30.0), 150.0), over[1]);

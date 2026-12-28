@@ -12,7 +12,7 @@ use pyr_poker::casino::show::sticky::{BOXES, Beat, Boxes, COLS, CROWN, DIAMOND, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
+use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
 use crate::num::{Letters, commas, short};
@@ -614,7 +614,7 @@ impl Sticky {
                     bright = bright.max(0.16 * (gleam * std::f32::consts::PI).sin());
                 }
                 if bright > 0.0 {
-                    quad(&mut whites, sheet, at, Vec2::splat(s * big), turn, light(Color32::WHITE, bright));
+                    quad(&mut whites, sheet, at, Vec2::splat(s * big), turn, light(Color32::WHITE, bright.min(FLASH)));
                 }
                 if matches!(what, EMERALD | RUBY | BARS | DIAMOND | CROWN) {
                     let t = (now * 0.37 + hash(i as u64, 41) as f64).fract() as f32;
