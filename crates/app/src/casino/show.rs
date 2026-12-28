@@ -168,6 +168,10 @@ pub struct ShowUi {
     ends: bool,
     /// What the last round paid, in chips.
     paid: u64,
+    /// What the jackpots I've set out for had grown by as I did ([`Open::since`]); and what of that there still is (somebody else may take one while I'm on my way). That's what's on the
+    /// machine till it's all been seen, whatever they stand at by then.
+    since: Option<rules::Since>,
+    mine: rules::Since,
     pub stake: StakeUi,
     /// The panel with what's bought is up, since then; and the one that's been pressed once.
     buys: Option<f64>,
@@ -196,6 +200,8 @@ impl Default for ShowUi {
             told: None,
             ends: false,
             paid: 0,
+            since: None,
+            mine: [0; 3],
             stake: StakeUi::default(),
             buys: None,
             sure: None,
@@ -227,6 +233,16 @@ impl ShowUi {
         self.on.as_mut()?.symbol(ctx, cell, dots)
     }
 
+    /// What the jackpots are shown with, where they stand at `live`: those I'm on my way to are what there was when I set out, or what somebody else has left of it since. (Not once I've
+    /// said my last word: what's there after that is the next one's.)
+    fn jackpots(&mut self, live: rules::Since) -> rules::Since {
+        let Some(since) = self.since else { return live };
+        if self.waiting.is_none() && !self.ends {
+            self.mine = std::array::from_fn(|i| since[i].min(live[i]));
+        }
+        self.mine
+    }
+
     pub fn is(&self) -> Is {
         if self.waiting.is_some() { Is::Going } else { self.on.as_ref().map_or(Is::Still, |g| g.is()) }
     }
@@ -246,9 +262,22 @@ impl ShowUi {
             on.buys(open.bet.bought(), &mut self.here);
         }
         self.told = Some((open.nonce, parts.len()));
+        if let Some(since) = open.since.filter(|_| self.since.is_none()) {
+            (self.since, self.mine) = (Some(since), since);
+        }
         parts.into_iter().skip(had).for_each(|p| on.comes(p));
         self.waiting = None;
     }
+}
+
+/// What a machine's kept for me, where I play it so.
+fn kept(s: &ServerView, machine: u8, bet: u64, play: u8) -> u64 {
+    s.poker.casino.kept.get(&rules::Bet { machine, bet, play, kept: 0 }.keeps_at()).copied().unwrap_or(0)
+}
+
+/// The ways to spin that cost more than a plain one: those are chosen in the bar. (Whoever's to fight for me in Asgard is called on the machine itself, and costs nothing.)
+fn dearer(m: &rules::Machine) -> impl Iterator<Item = (usize, &rules::Play)> {
+    m.plays.iter().enumerate().filter(|(_, w)| w.spins && w.price > m.plays[0].price)
 }
 
 /// The ones the server plays.
@@ -266,7 +295,12 @@ pub(super) fn has(features: &[String], key: &str) -> bool {
     (0..rules::MACHINES.len()).find(|i| casino::reels_key(rules::FIRST + *i as u8) == key).is_none_or(|i| i < how_many(features))
 }
 
-/// How far a round can go, for a badge.
+/// What's to be had of one, for a badge: its jackpots, or how far a round can go.
+pub(super) fn badge(m: &rules::Machine) -> &'static str {
+    if m.tales.is_empty() { reach(m) } else { "3 JACKPOTS" }
+}
+
+/// How far a round can go.
 pub(super) fn reach(m: &rules::Machine) -> &'static str {
     match m.most {
         5_000 => "5,000×",
@@ -304,6 +338,10 @@ impl PyrApp {
         if c.show.machine != o.bet.machine {
             return;
         }
+        // (What I've taken is what's counted: the house has the last word on what there still was.)
+        if let Some(j) = o.jackpot().filter(|j| rules::chips(o.bet.bet, rules::asgard::grown(c.show.mine)[*j]) != o.pot) {
+            c.show.mine = rules::asgard::since_for(o.bet.bet, j, o.pot);
+        }
         c.show.tells(&whole(r, o));
         (c.show.ends, c.show.paid) = (true, o.paid);
         // (The balance waits as long as the bonus goes on: that can be minutes.)
@@ -316,10 +354,9 @@ impl PyrApp {
         let Some(m) = rules::machine(n) else { return };
         let Some(way) = m.plays.get(play as usize) else { return };
         let u = &self.poker.casino.show;
-        let mut bet = rules::Bet { machine: n, bet: u.bet, play, kept: 0 };
-        bet.kept = s.poker.casino.kept.get(&bet.keeps_at()).copied().unwrap_or(0);
+        let bet = rules::Bet { machine: n, bet: u.bet, play, kept: kept(s, n, u.bet, play) };
         // (A bonus that's bought: what's seen is still the way's that's picked.)
-        let seen = if way.spins { bet.kept } else { s.poker.casino.kept.get(&(n, u.bet, u.play)).copied().unwrap_or(0) };
+        let seen = if way.spins { bet.kept } else { kept(s, n, u.bet, u.play) };
         if bet.total() > super::chips_now(s) {
             let u = &mut self.poker.casino.show;
             u.auto.stop();
@@ -339,6 +376,7 @@ impl PyrApp {
         on.sets(u.bet, seen, u.play, u.quick);
         if way.spins { on.spins(&mut u.here) } else { on.buys(way.price, &mut u.here) }
         (u.waiting, u.ends, u.paid, u.next_at, u.buys, u.sure) = (Some(Instant::now()), false, 0, None, None, None);
+        u.since = None;
         u.turn.1 = 13.0;
         c.end_celebration();
         c.pending = Some(Instant::now());
@@ -360,15 +398,20 @@ impl PyrApp {
         let high = (area.height() * 0.115).clamp(66.0, 108.0).min(area.width() * 0.115).max(52.0);
         let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high);
         let u = &mut self.poker.casino.show;
-        let kept = s.poker.casino.kept.get(&(n, u.bet, u.play)).copied().unwrap_or(0);
+        let jackpots = u.jackpots(s.poker.casino.pots.get(&(n, u.bet)).copied().unwrap_or_default());
         let mut said = None;
         if let Some(on) = u.on.as_mut() {
-            on.sets(u.bet, kept, u.play, u.quick || u.rushing);
+            on.sets(u.bet, kept(s, n, u.bet, u.play), u.play, u.quick || u.rushing);
             on.alone(u.auto.on());
+            on.pots(jackpots);
             if on.show(ui, page, time, &mut u.here) {
                 said = on.said();
             } else {
                 comes(ui.painter(), page, m.name, time);
+            }
+            // (Who's called on the machine is there for the next spin.)
+            if let Some(way) = on.calls().filter(|w| m.plays.get(*w as usize).is_some_and(|p| p.spins)) {
+                u.play = way;
             }
         }
         if let Some(way) = said {
@@ -379,7 +422,7 @@ impl PyrApp {
         // It's been seen: it's on my chips, and the next one goes, if they go by themselves.
         let u = &mut self.poker.casino.show;
         if u.ends && u.is() == Is::Still {
-            u.ends = false;
+            (u.ends, u.since) = (false, None);
             let (paid, big) = (u.paid, u.paid >= u.bet * 15);
             if big {
                 u.lets_go();
@@ -486,7 +529,7 @@ impl PyrApp {
         let line = Rect::from_min_size(bar.min, vec2(bar.width(), 1.5));
         look::fill(&p, line, 0.0, 24, |x, _| mix(col::GOLD_DARK, col::GOLD2, 1.0 - (x - 0.5).abs() * 2.0));
 
-        let fit = Fit::of(bar.size(), m.plays.len() > 1, m.plays.iter().any(|w| !w.spins));
+        let fit = Fit::of(bar.size(), dearer(m).next().is_some(), m.plays.iter().any(|w| !w.spins));
         let k = fit.k;
         let cy = bar.center().y;
         let is = self.poker.casino.show.is();
@@ -533,7 +576,7 @@ impl PyrApp {
         self.show_bet(ui, s, next(176.0, 12.0), k, free);
 
         // The way every spin's played.
-        for (i, way) in m.plays.iter().enumerate().skip(1).filter(|(_, w)| w.spins) {
+        for (i, way) in dearer(m) {
             let r = next(fit.way, 12.0);
             let on = self.poker.casino.show.play == i as u8;
             let tip = format!("{} {}, every spin.", way.says, more_of(way.price));
@@ -1114,6 +1157,39 @@ mod tests {
                 let rest = &m.pitch[way.len()..];
                 assert!(!rest.starts_with(',') || rest.starts_with(", and ") || rest.starts_with(", even "), "{}: \"{way}\"", m.name);
             }
+        }
+    }
+
+    /// (Dec 28) Asgard's jackpots, on the way to one: what there was as I set out stays on the machine, whoever plays meanwhile; if somebody takes one before me, that's seen; and once I've
+    /// said my last word it's what I'm paid, whatever's there for the next one by then.
+    #[test]
+    fn what_i_set_out_for_is_shown_till_its_seen() {
+        let mut u = ShowUi::default();
+        assert_eq!(u.jackpots([5, 6, 7]), [5, 6, 7], "nobody's on their way: what there is");
+        (u.since, u.mine) = (Some([500, 900, 2_000]), [500, 900, 2_000]);
+        assert_eq!(u.jackpots([510, 910, 2_010]), [500, 900, 2_000]);
+        assert_eq!(u.jackpots([3, 913, 2_013]), [3, 900, 2_000], "somebody's taken the Mini");
+        u.waiting = Some(Instant::now());
+        assert_eq!(u.jackpots([0, 0, 2_014]), [3, 900, 2_000], "that's mine: I've taken it");
+        (u.waiting, u.ends) = (None, true);
+        assert_eq!(u.jackpots([1, 1, 2_015]), [3, 900, 2_000]);
+        // (What it came to can always be shown to the chip.)
+        for &bet in casino::reels::BETS.iter() {
+            for (j, chips) in (0..3).flat_map(|j| (0..900u64).map(move |n| (j, n))) {
+                // (Nothing but what so many hundredths of the bet come to is ever paid; and the Mini grows by two of them.)
+                let chips = rules::chips(bet, chips * if j == 0 { 2 } else { 1 });
+                assert_eq!(rules::chips(bet, rules::asgard::grown(rules::asgard::since_for(bet, j, chips))[j]), chips, "{bet} {j}");
+            }
+        }
+    }
+
+    /// Whoever's to fight in Asgard is called on the machine itself, and costs nothing: there's nothing to choose for it in the bar. Every other machine's second way to spin is there.
+    #[test]
+    fn the_bar_has_the_ways_that_cost_more() {
+        for m in &rules::MACHINES {
+            let there: Vec<&str> = dearer(m).map(|(_, w)| w.name).collect();
+            assert_eq!(there.is_empty(), m.id == "asgard", "{}: {there:?}", m.name);
+            assert!(m.plays[0].spins && there.len() <= 1, "{}: {there:?}", m.name);
         }
     }
 

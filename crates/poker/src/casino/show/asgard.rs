@@ -77,6 +77,13 @@ pub fn grown(since: [u64; 3]) -> [u64; 3] {
     })
 }
 
+/// So many spins since each was last taken that jackpot `j`'s grown by just these chips.
+pub fn since_for(bet: u64, j: usize, chips: u64) -> [u64; 3] {
+    // (The Mini's grow by an even number of hundredths; an odd one's the Major's or the Grand's doing.)
+    let much = (chips * 100 + bet / 2) / bet.max(1);
+    [much / 2, if j == 1 { much % 2 * 2 } else { 0 }, if j == 2 { much % 2 * 2 } else { 0 }]
+}
+
 /// Which jackpot's in hand after so many steps.
 pub fn jackpot(step: usize) -> usize {
     GATES.iter().rposition(|g| *g <= step).unwrap_or(0)

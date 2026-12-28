@@ -446,6 +446,34 @@ fn sticky_own() -> Own {
     }
 }
 
+fn asgard_own() -> Own {
+    use pyr_poker::casino::show::asgard as l;
+    const NAMES: [&str; l::KINDS] = ["The winged helm", "The ravens", "The wolf", "The golden apple", "The longship", "The shield", "The axe", "The tankard"];
+    let r = &l::RULES;
+    let feast = |i: usize, what: &str| format!("{} is {} spins: {what}", l::FEASTS[i].name, l::FEASTS[i].spins);
+    let [mini, major, grand] = l::GATES.map(|g| super::times(l::WORTH[g]));
+    Own {
+        tags: ["4,096 ways and up", "3 jackpots"],
+        how: vec![
+            "Six reels of four places. The same thing on the first three reels or more pays, wherever on them it lies, once for every way through them. That makes 4,096 ways with one thing in each place. But many a place has two in it, and with every one of those there are more: 262,144 if it's all of them. The band over the reels counts them.".into(),
+            "Three gods, and which of them fights for you is yours to say before any spin: press their shield. It costs nothing. Thor strikes reels that have won, and everything on them counts double, about once in nine spins. Loki has the first reels spin in step, copies of one another, once in ten or so. Freya turns whole reels wild: once in forty, and that's enormous. Over a long run it's worth the same whoever you call.".into(),
+            format!("A stone lies on a symbol now and then, and goes into its god's shield: {} to each. They stay there, from one spin to the next and from one day to the next, whoever you call. (Each bet has shields of its own.) {} in 10 are the colour of the god who's fighting, so it's worth a thought whose shield is to be filled next: for one that's full already, a stone pays {} instead.", l::STONES, r.own / 10, super::times(r.spare)),
+            format!("With all {} set the golden bridge stands, in that very spin, and the Mini's yours at the foot of it: to be taken, or to be walked on with. At every step there are three shields to step on. Two hold, one breaks, and which one it is has nothing to do with yours. Halfway is the Major, at the far end the Grand, and a fall pays {}.", l::STONES * 3, super::times(l::FALL)),
+            format!("The jackpots begin at {mini}, {major} and {grand}, and grow with every spin that anybody here makes at your bet, until somebody takes them. Whoever takes one has what the smaller ones have grown by with it. That's the one thing here there's something to be made of. If they hadn't grown, to take it and to walk on would be worth the same at every step. As it is the Mini's growth is certain, and the walk from one jackpot to the next comes off once in eleven times or so: so once the next one has grown by more than eleven times as much, it's the walk that's worth more."),
+            format!("Three horns are the feast in Valhalla, and whose it is is yours to say. {}, {}, and {}. A horn there is one spin more, and the last spin always wins. All three are worth the same.", feast(0, "the reels he splits stay split"), feast(1, "those that spin in step stay so, and more join them"), feast(2, "a whole reel's wild from the start, and her trees spread")),
+        ],
+        pays_head: "On so many reels in a row, from the first, for every way: times the bet",
+        pays: (0..l::KINDS).map(|i| (NAMES[i], l::PAYS[i].to_vec())).collect(),
+        counts: &["6 reels", "5", "4", "3"],
+        specials: vec![
+            (l::TREE as usize, "The World Tree", "Goes for any of them. It's never on the first reel.".into()),
+            (l::HORN as usize, "The horn", "Three are the feast, and every one beyond the third makes it longer from the start.".into()),
+            (11, "A stone", "Red is Thor's, green is Loki's, blue is Freya's. All fifteen are the golden bridge.".into()),
+            (14, "Two in one place", "They count twice. At the golden feast, which there is only for its price, far more places have two.".into()),
+        ],
+    }
+}
+
 /// One of the slots made anew (0.18).
 fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
     let key = pyr_poker::casino::reels_key(machine);
@@ -462,11 +490,12 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         "high" => high_own(),
         "grind" => grind_own(),
         "sticky" => sticky_own(),
+        "asgard" => asgard_own(),
         _ => zeus_own(),
     };
     let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };
     let mut paragraphs = own.how;
-    paragraphs.push(format!("Other ways to play: {}. Each pays back what a spin does.", m.plays.iter().skip(1).map(|w| format!("{} ({})", w.name, super::times(w.price))).collect::<Vec<_>>().join(", ")));
+    paragraphs.push(format!("Other ways to play: {}. Each pays back what a spin does.", m.plays.iter().skip(1).filter(|w| w.price > m.plays[0].price).map(|w| format!("{} ({})", w.name, super::times(w.price))).collect::<Vec<_>>().join(", ")));
     paragraphs.push("It pays back 99% of what's bet over a long run, however it's played: worked out by playing it hundreds of millions of times. What comes of a round is decided by the house's secret seed and yours before anything moves; nothing's steered as it goes.".into());
     About {
         name: m.name,

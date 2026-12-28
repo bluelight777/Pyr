@@ -262,7 +262,7 @@ pub const MACHINES: [Machine; 14] = [
     Machine {
         id: "asgard",
         name: "Fortune of Asgard",
-        pitch: "Call Thor, Loki or Freya, build the golden bridge, and walk it to the Grand.",
+        pitch: "Thor strikes. Loki tricks. Freya rides. And a golden bridge leads to three growing jackpots.",
         most: asgard::RULES.most / 100,
         wild: 5,
         plays: &asgard::PLAYS,
@@ -491,7 +491,7 @@ pub struct Open {
     #[serde(default)]
     pub said: Vec<u8>,
     /// On the way to a jackpot that grows (Asgard's bridge): what the jackpots there had grown by as I set out, in spins since each was last taken ([`asgard::grown`]). That's what's mine to take at
-    /// the end of it, however long I think about it and whoever plays meanwhile.
+    /// the end of it, however long I think about it and whoever plays meanwhile; unless one of them's there before me, and takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Since>,
 }

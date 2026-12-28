@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 
-use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, Vec2, pos2, vec2};
+use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureHandle, TextureId, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
 use pyr_poker::casino::show::asgard::{Beat, CELLS, FEASTS, FREYA, GATES, GODS, Grid, HORN, KINDS, LOKI, PLAYS, Places, REELS, ROWS, RULES, STONES, THOR, TREE, WORTH, Win, grown, prizes, unpack};
 
@@ -101,7 +101,7 @@ pub(crate) const PLACE: Place = Place {
     rows: ROWS,
     sum: Pos2 { x: 1156.0, y: 1517.0 },
     // (The spins that are left of a feast.)
-    meter: Rect { min: Pos2 { x: 266.0, y: 916.0 }, max: Pos2 { x: 541.0, y: 996.0 } },
+    meter: Rect { min: Pos2 { x: 266.0, y: 926.0 }, max: Pos2 { x: 541.0, y: 1050.0 } },
     him: Vec2 { x: 720.0, y: 1172.0 },
     top: 50.0,
     ends: 0.96,
@@ -132,9 +132,10 @@ const SETS: [[Vec2; STONES as usize]; 3] = [
     [Vec2 { x: -0.3606, y: 0.2321 }, Vec2 { x: -0.2079, y: 0.3733 }, Vec2 { x: -0.0031, y: 0.4235 }, Vec2 { x: 0.2016, y: 0.3702 }, Vec2 { x: 0.3575, y: 0.2290 }],
 ];
 const GEM: f32 = 0.185;
-/// The feast's six little reels on that panel, and what's written under them.
-const LITTLE: Rect = Rect { min: Pos2 { x: 270.0, y: 1064.0 }, max: Pos2 { x: 537.0, y: 1216.0 } };
-const UNDER: (f32, f32) = (1262.0, 30.0);
+/// At a feast that panel has whoever's it is at its top, the spins that are left on a plate (`PLACE.meter`), and six little reels; and what's written under both.
+const HEAD: f32 = 760.0;
+const LITTLE: Rect = Rect { min: Pos2 { x: 270.0, y: 1142.0 }, max: Pos2 { x: 537.0, y: 1326.0 } };
+const UNDER: ([f32; 2], f32) = ([1086.0, 1372.0], 30.0);
 
 /// How long after the first reel each next one stands, and how much longer those take that a third horn can still come on.
 const APART: f64 = 0.13;
@@ -147,6 +148,8 @@ const FREES: (f64, f64, f32) = (0.06, 0.036, 0.36);
 /// Between one place that turns to gold and the next.
 const GROWS: f64 = 0.042;
 
+/// What the little reels show of each god's.
+const HOLDS: [&str; 3] = ["REELS SPLIT", "IN STEP", "WILD REELS"];
 /// What stays as it is all through a god's feast.
 const STAYS: [&str; 3] = ["Reels he splits stay split", "More and more reels in step", "Her trees stay, and spread"];
 
@@ -471,7 +474,7 @@ impl Asgard {
                 }
                 self.counted = clock;
                 let at = lay.meter.center();
-                k.fx.sparks(now, at, 16, lay.meter.height() * 5.0, lay.meter.height() * 0.24, GOLD, 0.6, Layer::Over);
+                k.fx.sparks(now, at, 16, lay.meter.height() * 3.4, lay.meter.height() * 0.16, GOLD, 0.6, Layer::Over);
             }
             Due::Plays(name, loud, cents) => house.sound(Sound { name, loud, pan: 0.0, cents }),
         }
@@ -602,9 +605,10 @@ impl Asgard {
                     big *= 1.0 + 0.10 * back(over(u, 0.0, 0.24)) + 0.030 * (u * 9.0).sin() * over(u, 0.24, 0.4);
                     turn += 0.045 * (u * 9.0).sin() * over(u, 0.0, 0.3);
                     // The place it's won on, and the light it's won in.
-                    let glow = GLOWS[s.sym.min(9) as usize][1];
-                    (bright, flash) = (0.50 * (1.0 - over(u, 0.0, 0.25)), glow);
-                    quad(&mut under, uv(bit::SOFT), s.at, lay.cell * vec2(1.45, 1.55), 0.0, light(glow, 0.55 * over(u, 0.0, 0.2)));
+                    // (The deeper of its two on itself: a bright one made a white shape of it.)
+                    let glow = GLOWS[s.sym.min(9) as usize];
+                    (bright, flash) = (0.55 * (1.0 - over(u, 0.0, 0.25)), glow[0]);
+                    quad(&mut under, uv(bit::SOFT), s.at, lay.cell * vec2(1.45, 1.55), 0.0, light(glow[1], 0.55 * over(u, 0.0, 0.2)));
                 } else if lit {
                     dim = 0.36;
                 }
@@ -613,7 +617,7 @@ impl Asgard {
                     big *= 1.0 + 0.45 * (1.0 - out(over(u, 0.0, 0.26)));
                     // (White for as long as a flash is, and then the colour of whoever did it.)
                     let own = if s.sym == HORN { GOLD } else { POWERS[self.god] };
-                    (bright, flash) = (bright.max(1.0 - over(u, 0.02, 0.36)), mix(Color32::WHITE, own, over(u, 0.03, 0.12)));
+                    (bright, flash) = (bright.max(0.80 * (1.0 - over(u, 0.02, 0.36))), mix(Color32::WHITE, own, over(u, 0.0, 0.08)));
                 }
                 if s.sym == HORN {
                     quad(&mut under, uv(bit::SOFT), s.at, Vec2::splat(side * (1.25 + 0.08 * (t * 4.0).sin())), 0.0, light(FIRE, 0.55 * dim));
@@ -772,7 +776,7 @@ impl Asgard {
         let (Some(fx), Some(gilt), Some(numbers)) = (k.art.here("fx", How::AsItIs), k.art.here("gilded", How::AsItIs), k.art.here("numbers", How::AsItIs)) else { return };
         let r = part(lay, BAND);
         let (n, t) = (self.ways_shown(k.clock), (k.clock - self.ways.2) as f32);
-        let words = "WAYS";
+        let words = if n == 1 { "WAY" } else { "WAYS" };
         let (high, small) = (66.0 * lay.k, 42.0 * lay.k);
         if n == 0 {
             // (Nothing stands yet.)
@@ -873,20 +877,29 @@ impl Asgard {
     }
 
     /// And in a feast: whose it is, the spins that are left, and what stays as it is on each reel.
-    fn holds(&self, k: &Kit, p: &Painter, lay: &Lay, f: &Feast, now: f64, house: &dyn House) {
+    fn holds(&self, k: &Kit, p: &Painter, lay: &Lay, f: &Feast, now: f64) {
         let (Some(fx), Some(gods), Some(gilt)) = (k.art.here("fx", How::AsItIs), k.art.here("gods", How::AsItIs), k.art.here("gilded", How::AsItIs)) else { return };
         let (t, c) = (now as f32, POWERS[f.god]);
-        let (at, big) = (on(lay, DISCS[0].x, DISCS[0].y + 8.0), DISC * lay.k * 1.03);
+        let (at, big) = (on(lay, own_mid(), HEAD), DISC * lay.k * 1.03);
         pic(p, fx.id(), uv(bit::RAYS), at, Vec2::splat(big * 1.7), t * 0.22, light(if f.golden { GOLD } else { LIGHTS[f.god][1] }, 0.42));
         pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(big * (1.5 + 0.05 * (t * 2.0).sin())), 0.0, light(LIGHTS[f.god][0], 0.75));
         pic(p, gods.id(), Rect::from_min_size(pos2(f.god as f32 / 3.0, 0.0), vec2(1.0 / 3.0, 1.0)).shrink(1.0 / 2048.0), at, Vec2::splat(big), 0.0, Color32::WHITE);
-        let words = if f.last { "LAST SPIN" } else if f.left == 1 { "SPIN LEFT" } else { "SPINS LEFT" };
-        let number = if f.last { "0".to_string() } else { f.left.to_string() };
-        if f.last {
-            k.plate(p, lay.meter, words, house);
-        } else {
-            k.gauge(p, lay.meter, &number, self.counted, f.left as f32 / f.of.max(1) as f32, words, [LIGHTS[f.god][0], mix(LIGHTS[f.god][0], GOLD, 0.4)], now, house);
+        // How many spins are left, or that this is the last: it jumps as it changes.
+        let r = lay.meter;
+        let jump = 1.0 - out(over((k.clock - self.counted) as f32, 0.0, 0.42));
+        pic(p, fx.id(), uv(bit::SOFT), r.center() + vec2(0.0, r.height() * 0.10), r.size() * vec2(1.18, 1.6), 0.0, ink(Color32::BLACK, 0.55));
+        if let Some(plate) = k.art.here("plate", How::AsItIs) {
+            plaque(p, plate.id(), r, r.height() * 0.095, Color32::WHITE);
         }
+        pic(p, fx.id(), uv(bit::SOFT), r.center(), r.size() * vec2(0.95, 1.05), 0.0, light(if f.last { GOLD } else { LIGHTS[f.god][1] }, 0.16 + 0.60 * jump));
+        if f.last {
+            let high = self.gilt.fits("LAST", r.height() * 0.62, r.width() * 0.74) * (1.0 + 0.22 * jump);
+            self.gilt.draw(p, &gilt, "LAST", r.center(), high, 0.0, Color32::WHITE);
+        } else if let Some(numbers) = k.art.here("numbers", How::AsItIs) {
+            k.glyphs.draw(p, &numbers, &f.left.to_string(), r.center(), r.height() * 0.80 * (1.0 + 0.34 * jump), Color32::WHITE, |_| (1.0, Vec2::ZERO, 1.0));
+        }
+        let words = if f.last { "SPIN" } else if f.left == 1 { "SPIN LEFT" } else { "SPINS LEFT" };
+        self.under(p, &gilt, lay, 0, words);
         // Six little reels: what a god's done to each of them stays.
         let own = part(lay, LITTLE);
         let (gap, n) = (own.width() * 0.035, REELS as f32);
@@ -910,9 +923,12 @@ impl Asgard {
             }
             p.rect_stroke(r, round, Stroke::new((2.0 * lay.k).max(1.0), ink(GOLD, if much > 0.0 { 1.0 } else { 0.45 })), StrokeKind::Inside);
         }
-        let words = ["REELS SPLIT", "IN STEP", "WILD REELS"][f.god];
-        let high = self.gilt.fits(words, UNDER.1 * lay.k, own.width());
-        self.gilt.draw(p, &gilt, words, on(lay, own_mid(), UNDER.0), high, 0.0, Color32::WHITE);
+        self.under(p, &gilt, lay, 1, HOLDS[f.god]);
+    }
+
+    /// What's written under the plate and the little reels.
+    fn under(&self, p: &Painter, gilt: &TextureHandle, lay: &Lay, i: usize, words: &str) {
+        self.gilt.draw(p, gilt, words, on(lay, own_mid(), UNDER.0[i]), self.gilt.fits(words, UNDER.1 * lay.k, LITTLE.width() * lay.k), 0.0, Color32::WHITE);
     }
 
     /// Whoever's been called, on the terrace beside it.
@@ -954,7 +970,7 @@ impl Asgard {
     }
 
     /// The machine, all of it but whoever stands beside it. (Without its crest and its beam, as the bridge comes: those are its lintel then.)
-    fn machine(&self, k: &Kit, p: &Painter, lay: &Lay, whole: bool, now: f64, house: &mut dyn House) {
+    fn machine(&self, k: &Kit, p: &Painter, lay: &Lay, whole: bool, now: f64) {
         self.ground(k, p, lay, now);
         self.symbols(k, p, lay, now);
         self.grove(k, p, lay, now);
@@ -980,7 +996,7 @@ impl Asgard {
             self.band(k, p, lay, now);
         }
         match &self.feast {
-            Some(f) => self.holds(k, p, lay, f, now, house),
+            Some(f) => self.holds(k, p, lay, f, now),
             None => self.shields(k, p, lay, now),
         }
         // How many ways each sum goes.
@@ -1155,7 +1171,7 @@ impl Scene for Asgard {
         if spun {
             self.reels.spins(k.clock, 0);
             self.counts_ways(k.clock);
-            house.sound(Sound { name: "spin", loud: 0.62, pan: 0.0, cents: 0 });
+            house.sound(Sound { name: "spin", loud: 0.80, pan: 0.0, cents: 0 });
         }
     }
 
@@ -1195,7 +1211,7 @@ impl Scene for Asgard {
                 self.split.0 = *split;
                 self.reels.spins(since, 0);
                 self.counts_ways(since);
-                house.sound(Sound { name: "spin", loud: 0.55, pan: 0.0, cents: 0 });
+                house.sound(Sound { name: "spin", loud: 0.66, pan: 0.0, cents: 0 });
                 let (linked, wild) = (*linked as usize, *wild as usize);
                 let mut long = 0.10;
                 if linked > 1 {
@@ -1354,7 +1370,7 @@ impl Scene for Asgard {
                     self.reels.cells[i].struck = Some(since);
                     k.flights.push(Flight { from: lay.at(i), to: lay.meter.center(), since, long: 0.50, arch: 1.2, what: Flies::Symbol(HORN as usize, 0.8) });
                 }
-                k.say(&format!("+{}", at.count_ones()), lay.meter.center() - vec2(0.0, lay.cell.y * 0.7), 0.75, GOLD);
+                k.say(&format!("+{}", at.count_ones()), lay.meter.center_top() - vec2(0.0, lay.cell.y * 0.16), 0.62, GOLD);
                 self.later(since + 0.55, Due::Left(*left));
                 house.sound(Sound { name: "toast", loud: 0.95, pan: 0.0, cents: 0 });
                 0.62 + at.count_ones() as f32 * 0.14
@@ -1442,6 +1458,10 @@ impl Scene for Asgard {
         while self.due.front().is_some_and(|d| d.0 <= clock) {
             let Some((_, what)) = self.due.pop_front() else { break };
             self.happens(k, what, now, lay, house);
+        }
+        // What the feast came to has been seen: into the day again, while it's still dark round that. (And there are shields to press again.)
+        if k.still && self.due.is_empty() && self.feast.take().is_some() {
+            house.music(Some("day"));
         }
         let quiet = self.feast.is_none() && self.asked.is_none() && self.crossing.is_none();
         if (k.kept, k.play) != self.kept && quiet && self.due.is_empty() && k.still {
@@ -1552,7 +1572,7 @@ impl Scene for Asgard {
         if there < 1.0 {
             // (As the bridge rises, all this goes down into the clouds.)
             let down = lay.area.height() * 1.25 * there * there;
-            self.machine(k, p, &Lay { sum: lay.sum, ..lay.shaken(vec2(0.0, down), Vec2::ZERO) }, there <= 0.0, now, house);
+            self.machine(k, p, &Lay { sum: lay.sum, ..lay.shaken(vec2(0.0, down), Vec2::ZERO) }, there <= 0.0, now);
         }
         // (What's called out over the reels is to be read: they step back for it.)
         let calls = match (&self.crossing, self.asked) {
@@ -1586,7 +1606,7 @@ impl Scene for Asgard {
         }
         line(p, r, 0.735, &format!("{} spins", FEASTS[way].with(horns)), 34.0 * z, true, ink(GOLD, a), house);
         line(p, r, 0.800, STAYS[way], 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.845, if golden { "A golden feast: pairs all over" } else { ["A horn there is two spins more", "A horn there is two spins more", "A horn there is one spin more"][way] }, 19.0 * z, false, ink(soft, a), house);
+        line(p, r, 0.845, if golden { "Golden: pairs all over the reels" } else { "Every horn there: one more spin" }, 19.0 * z, false, ink(soft, a), house);
         // How wild it is: as many horns of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {
@@ -1739,15 +1759,18 @@ mod tests {
     #[test]
     fn its_words_can_be_written() {
         let s = Asgard::new();
-        let mut words: Vec<String> = ["WAYS", "1 WAY", "46,656 WAYS", "THE GOLDEN BRIDGE", "IF IT HOLDS", "THE MAJOR, IF IT HOLDS", "THE GRAND, IF IT HOLDS", "TAKE THE MINI", "TAKE THE MAJOR", "TAKE THE GRAND", "TAKE IT HOME", "REELS SPLIT", "IN STEP", "WILD REELS"].map(String::from).to_vec();
+        let mut words: Vec<String> = ["WAYS", "1 WAY", "46,656 WAYS", "THE GOLDEN BRIDGE", "IF IT HOLDS", "THE MAJOR, IF IT HOLDS", "THE GRAND, IF IT HOLDS", "TAKE THE MINI", "TAKE THE MAJOR", "TAKE THE GRAND", "TAKE IT HOME", "LAST"].map(String::from).to_vec();
         words.extend(GODS.iter().map(|g| g.to_uppercase()));
         words.extend((1..=pyr_poker::casino::show::asgard::STEPS).map(|n| format!("STEP {n} OF 12")));
         for w in &words {
             assert!(s.gilt.has(w) && s.brass.has(w), "not all of {w:?} can be written");
         }
-        for w in ["REELS SPLIT", "IN STEP", "WILD REELS"] {
-            assert!(s.gilt.fits(w, UNDER.1, LITTLE.width()) > 24.0, "{w} is too small under the little reels");
+        for w in HOLDS.into_iter().chain(["SPINS LEFT", "SPIN LEFT", "SPIN"]) {
+            assert!(s.gilt.has(w) && s.gilt.fits(w, UNDER.1, LITTLE.width()) > 24.0, "{w} is too small on the panel");
         }
+        // (The panel has them all one under the other, and clear of each other.)
+        let heads = [PANEL.top(), HEAD - DISC * 0.515, HEAD + DISC * 0.515, PLACE.meter.top(), PLACE.meter.bottom(), UNDER.0[0] - UNDER.1 / 2.0, UNDER.0[0] + UNDER.1 / 2.0, LITTLE.top(), LITTLE.bottom(), UNDER.0[1] - UNDER.1 / 2.0, UNDER.0[1] + UNDER.1 / 2.0, PANEL.bottom()];
+        assert!(heads.windows(2).all(|w| w[0] < w[1]), "{heads:?}");
         assert!(s.gilt.wide("THE GOLDEN BRIDGE", 47.0) < BAND.width() * 0.92);
         let signs: serde_json::Value = serde_json::from_str(Asgard::LOOK.signs).unwrap();
         assert_eq!(signs["rows"].as_array().unwrap().len(), SIGNS.len(), "a sign for each thing that's called out");

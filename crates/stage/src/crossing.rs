@@ -42,6 +42,8 @@ const WHITE: f32 = 0.96;
 
 const FIRE: Color32 = Color32::from_rgb(255, 146, 58);
 const HAZE: Color32 = Color32::from_rgb(238, 206, 146);
+/// The clouds somebody falls through.
+const CLOUD: Color32 = Color32::from_rgb(142, 160, 198);
 const STORM: Color32 = Color32::from_rgb(150, 184, 255);
 /// Copper, silver, gold.
 const METALS: [[Color32; 2]; 3] = [
@@ -799,7 +801,17 @@ impl Crossing {
         }
         if self.what == What::Falls {
             let w = smooth(t, 0.60, WHITE - 0.03) * (1.0 - smooth(t, WHITE + 0.08, WHITE + 0.75));
-            p.rect_filled(lay.area, 0.0, ink(SNOW, w));
+            // (Through the clouds, as they are at night.)
+            p.rect_filled(lay.area, 0.0, ink(CLOUD, w));
+            let (mut m, area) = (Mesh::with_texture(fx.id()), lay.area);
+            for j in 0..16u64 {
+                let u = (hash(j, 71) + t * (0.85 + 0.5 * hash(j, 72))).fract();
+                let big = area.width() * (0.34 + 0.26 * hash(j, 73));
+                let at = pos2(area.left() + area.width() * (hash(j, 74) * 1.1 - 0.05), area.bottom() + big * 0.5 - (area.height() + big) * u);
+                let c = if j % 3 == 0 { mix(CLOUD, NIGHT, 0.35) } else { mix(CLOUD, SNOW, 0.75) };
+                quad(&mut m, uv(bit::SMOKE + (j % 3) as u8), at, vec2(big, big * 1.25), 0.0, ink(c, w * if j % 3 == 0 { 0.34 } else { 0.42 }));
+            }
+            p.with_clip_rect(area.intersect(p.clip_rect())).add(m);
         }
     }
 

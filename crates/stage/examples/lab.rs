@@ -877,14 +877,6 @@ fn main() {
                         game.comes(Beats::Sticky(tape));
                         after = None;
                     }
-                    "buy" if free => {
-                        let (beats, w, p) = bought(&on, rest.parse().unwrap_or(0));
-                        (with, price) = (w, p);
-                        game.sets(bet, kept, u8::from(glass), quick);
-                        game.buys(price, &mut lab);
-                        game.comes(beats);
-                        after = None;
-                    }
                     "buy" if free && on == "asgard" => {
                         let which = 3 + rest.parse().unwrap_or(0usize).min(1);
                         let mut tape = Vec::new();
@@ -894,6 +886,14 @@ fn main() {
                         game.sets(bet, kept, god, quick);
                         game.buys(price, &mut lab);
                         game.comes(Beats::Asgard(tape));
+                        after = None;
+                    }
+                    "buy" if free => {
+                        let (beats, w, p) = bought(&on, rest.parse().unwrap_or(0));
+                        (with, price) = (w, p);
+                        game.sets(bet, kept, u8::from(glass), quick);
+                        game.buys(price, &mut lab);
+                        game.comes(beats);
                         after = None;
                     }
                     "way" if game.is() == Is::Asks && on == "asgard" => {
@@ -983,6 +983,8 @@ fn main() {
         game.pots(pots);
         if let Some(way) = game.calls() {
             god = way;
+        }
+        if on == "asgard" {
             game.sets(bet, kept, god, quick);
         }
         let click = |down: bool| egui::Event::PointerButton { pos: mouse, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() };

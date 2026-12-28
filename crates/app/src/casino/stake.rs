@@ -579,7 +579,8 @@ fn replay(v: &VerifyForm, key: &str) -> Result<String, String> {
         Outcome::Reels(o) => Outcome::Reels(casino::reels::play(o.machine, o.bet, o.bought, &mut st)),
         // (With what I said in it, each time I was asked.)
         Outcome::Show(o) => match casino::show::Outcome::of(&o.bet, &casino::round_seed(&server, &client, Game::Reels, nonce), &o.said)? {
-            Ok(o) => Outcome::Show(o),
+            // (What a jackpot had grown by isn't in the seeds: that's everybody's spins before it.)
+            Ok(again) => Outcome::Show(if again.jackpot().is_some() { again.with(o.pot) } else { again }),
             Err(_) => return Err("✗ From these seeds the round isn't over where it was: that isn't how it went.".into()),
         },
         _ => return Err("not a slot round".into()),
