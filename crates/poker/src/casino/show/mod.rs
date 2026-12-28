@@ -4,6 +4,7 @@
 //! Each part has a seed of its own, made from the round's ([`part_seed`]): the house gives it as the part's played, so the player's Pyr plays it too and shows it beat by
 //! beat; the parts to come can't be told from it, and the round's own seed, which all of them follow from, is shown when it's over, as every round's is.
 
+pub mod asgard;
 pub mod candy;
 pub mod double;
 pub mod fish;
@@ -46,6 +47,10 @@ impl<B> Tape<B> for Vec<B> {
 
 /// The first of them: Reel Row's twelve older machines are 0 to 11.
 pub const FIRST: u8 = 12;
+/// The one with jackpots that grow: Fortune of Asgard.
+pub const ASGARD: u8 = FIRST + 13;
+/// How many spins have been made since each of its three jackpots was last taken, at a bet: what they've grown by follows from that ([`asgard::grown`]).
+pub type Since = [u64; 3];
 
 pub struct Machine {
     /// Its short name (its files', the settings').
@@ -63,6 +68,8 @@ pub struct Machine {
     pub bonus: &'static str,
     /// What it keeps is how its reels are (dug: [`mole::unpack`]; frozen: [`frost::unpack`]; lit: [`light::unpack`]; in the jars: [`double::unpack`]; on the desk: [`grind::unpack`]), and not a number that's counted.
     pub ground: bool,
+    /// And it's the same for every way to spin (Asgard's stones, whichever god is called); each way has its own otherwise ([`Bet::keeps_at`]).
+    pub one: bool,
     /// What else a round is called there, by how it went ([`Stand::tale`], from 1).
     pub tales: &'static [&'static str],
     /// The older machine that was made anew as this one (by its pictures' name), if any was: where this is, that isn't listed.
@@ -82,7 +89,7 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 13] = [
+pub const MACHINES: [Machine; 14] = [
     Machine {
         id: "zeus",
         name: "Zeus on Tilt",
@@ -92,6 +99,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &zeus::PLAYS,
         bonus: "the goat in his seat",
         ground: false,
+        one: false,
         tales: &[],
         was: None,
     },
@@ -104,6 +112,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &candy::PLAYS,
         bonus: "a trip down the mine",
         ground: false,
+        one: false,
         tales: &[],
         was: Some("sugar"),
     },
@@ -116,6 +125,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &mole::PLAYS,
         bonus: "the lift to the deep",
         ground: true,
+        one: false,
         tales: &[],
         was: Some("goldrush"),
     },
@@ -128,6 +138,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &fish::PLAYS,
         bonus: "the low tide",
         ground: false,
+        one: false,
         tales: &[],
         was: Some("deepsea"),
     },
@@ -140,6 +151,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &ronin::PLAYS,
         bonus: "the dojo",
         ground: false,
+        one: false,
         tales: &[],
         was: Some("neon"),
     },
@@ -152,6 +164,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &lives::PLAYS,
         bonus: "the tomb",
         ground: false,
+        one: false,
         tales: &[],
         was: Some("tomb"),
     },
@@ -164,6 +177,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &frost::PLAYS,
         bonus: "the great winter",
         ground: true,
+        one: false,
         tales: &[],
         was: Some("frost"),
     },
@@ -176,6 +190,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &light::PLAYS,
         bonus: "the long night",
         ground: true,
+        one: false,
         tales: &[],
         was: None,
     },
@@ -188,6 +203,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &double::PLAYS,
         bonus: "midnight",
         ground: true,
+        one: false,
         tales: &[],
         was: Some("cauldron"),
     },
@@ -200,6 +216,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &moon::PLAYS,
         bonus: "zero gravity",
         ground: false,
+        one: false,
         tales: &moon::TALES,
         was: Some("cosmic"),
     },
@@ -212,6 +229,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &high::PLAYS,
         bonus: "the Gala",
         ground: false,
+        one: false,
         tales: &[],
         was: Some("cabaret"),
     },
@@ -224,6 +242,7 @@ pub const MACHINES: [Machine; 13] = [
         plays: &grind::PLAYS,
         bonus: "overtime",
         ground: true,
+        one: false,
         tales: &[],
         was: Some("grind"),
     },
@@ -236,8 +255,22 @@ pub const MACHINES: [Machine; 13] = [
         plays: &sticky::PLAYS,
         bonus: "the heist",
         ground: false,
+        one: false,
         tales: &[],
         was: Some("hoard"),
+    },
+    Machine {
+        id: "asgard",
+        name: "Fortune of Asgard",
+        pitch: "Call Thor, Loki or Freya, build the golden bridge, and walk it to the Grand.",
+        most: asgard::RULES.most / 100,
+        wild: 5,
+        plays: &asgard::PLAYS,
+        bonus: "the feast",
+        ground: false,
+        one: true,
+        tales: &asgard::TALES,
+        was: None,
     },
 ];
 
@@ -274,9 +307,10 @@ impl Bet {
     }
 
     /// Whose is what it's kept? Each bet has its own, and each way to spin. (With one for both ways, somebody who goes to and fro between them by how much there is of it takes out more
-    /// than they put in: 109.7% on Last Light, measured.) What's bought touches none of it, and goes by the plain way's.
+    /// than they put in: 109.7% on Last Light, measured. A machine of which that isn't so may have [one for all][`Machine::one`].) What's bought touches none of it, and goes by the plain way's.
     pub fn keeps_at(&self) -> KeptAt {
-        (self.machine, self.bet, if self.bought() == 0 { self.play } else { 0 })
+        let one = machine(self.machine).is_some_and(|m| m.one);
+        (self.machine, self.bet, if self.bought() == 0 && !one { self.play } else { 0 })
     }
 
     /// What's paid for it where nothing's spun, in hundredths of the bet (0: it's a spin).
@@ -346,7 +380,7 @@ macro_rules! machines {
         }
     };
 }
-machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon, 10 High high, 11 Grind grind, 12 Sticky sticky);
+machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon, 10 High high, 11 Grind grind, 12 Sticky sticky, 13 Asgard asgard);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {
@@ -386,20 +420,48 @@ pub struct Outcome {
     /// What it's called ([`Stand::tale`]).
     #[serde(default, skip_serializing_if = "is_0")]
     pub tale: u8,
+    /// What the jackpot it won had grown by, in chips: it's in `paid`. (That's the house's word, as it is for the Phoenix Jackpot: everybody's spins are in it, and not just mine.)
+    #[serde(default, skip_serializing_if = "is_no_pot")]
+    pub pot: u64,
 }
 
 fn is_0(n: &u8) -> bool {
     *n == 0
 }
 
+fn is_no_pot(n: &u64) -> bool {
+    *n == 0
+}
+
 impl Outcome {
+    /// The jackpot it won, if it's one of those that grow (Asgard's: 0 the Mini, 1 the Major, 2 the Grand).
+    pub fn jackpot(&self) -> Option<usize> {
+        (self.bet.machine == ASGARD && (1..=3).contains(&self.tale)).then(|| self.tale as usize - 1)
+    }
+
+    /// The same with what the jackpot had grown by.
+    pub fn with(self, pot: u64) -> Outcome {
+        Outcome { paid: self.paid + pot, pot, ..self }
+    }
+
+    /// The jackpot that's won is taken, out of what's there now (`since`) and with what there was to be had when they set out for it (`from`): the round with it, and what's left
+    /// for the next. Nothing's taken where none was won.
+    pub fn takes(self, from: Option<Since>, since: &mut Since) -> Outcome {
+        let Some(j) = self.jackpot() else { return self };
+        // (Somebody else may have been there first, and what's come since they set out is the next one's.)
+        let mine: Since = std::array::from_fn(|i| if i <= j { from.map_or(since[i], |f| f[i].min(since[i])) } else { 0 });
+        since.iter_mut().zip(mine).for_each(|(n, m)| *n -= m);
+        let bet = self.bet.bet;
+        self.with(chips(bet, asgard::grown(mine)[j]))
+    }
+
     /// A round that's over, from its seed; what it asks, if it isn't.
     pub fn of(b: &Bet, seed: &[u8; 32], said: &[u8]) -> Result<Result<Outcome, Stand>, String> {
         let s = round(b, seed, said)?;
         if s.asks > 0 {
             return Ok(Err(s));
         }
-        Ok(Ok(Outcome { bet: *b, said: said.to_vec(), paid: chips(b.bet, s.paid), keeps: s.kept, tale: s.tale }))
+        Ok(Ok(Outcome { bet: *b, said: said.to_vec(), paid: chips(b.bet, s.paid), keeps: s.kept, tale: s.tale, pot: 0 }))
     }
 
     pub fn headline(&self) -> String {
@@ -428,6 +490,10 @@ pub struct Open {
     pub seeds: Vec<String>,
     #[serde(default)]
     pub said: Vec<u8>,
+    /// On the way to a jackpot that grows (Asgard's bridge): what the jackpots there had grown by as I set out, in spins since each was last taken ([`asgard::grown`]). That's what's mine to take at
+    /// the end of it, however long I think about it and whoever plays meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Since>,
 }
 
 impl Open {
@@ -494,7 +560,7 @@ mod tests {
             let mut said = Vec::new();
             loop {
                 let s = round(&b, &all, &said).unwrap();
-                let open = Open { bet: b, nonce: n, commit: super::super::commit(&house), client_seed: me, seeds: (0..=said.len() as u32).map(|i| to_hex(&part_seed(&all, i))).collect(), said: said.clone() };
+                let open = Open { bet: b, nonce: n, commit: super::super::commit(&house), client_seed: me, seeds: (0..=said.len() as u32).map(|i| to_hex(&part_seed(&all, i))).collect(), said: said.clone(), since: None };
                 let (beats, told) = open.told().unwrap();
                 assert_eq!((beats.len(), told), (said.len() + 1, s), "{n}");
                 if s.asks == 0 {
@@ -526,13 +592,32 @@ mod tests {
             assert!(m.plays[0].spins && m.plays[0].price == 100, "{}", m.name);
             assert!(m.pitch.len() <= 100 && m.pitch.ends_with('.') && (1..=5).contains(&m.wild) && m.most >= 1_000, "{}", m.name);
             assert!(MACHINES.iter().filter(|x| x.id == m.id || x.name == m.name).count() == 1);
-            let won = |said: Vec<u8>, tale| Outcome { bet: b, said, paid: 5, keeps: 0, tale }.headline();
+            let won = |said: Vec<u8>, tale| Outcome { bet: b, said, paid: 5, keeps: 0, tale, pot: 0 }.headline();
             assert_eq!(won(vec![0], 0), format!("{} on {}", m.bonus, m.name));
             assert_eq!(won(vec![], 0), format!("a spin on {}", m.name));
             assert!(m.tales.iter().enumerate().all(|(i, t)| won(vec![0], i as u8 + 1) == format!("{t} on {}", m.name)));
             assert_eq!(won(vec![0], 200), format!("{} on {}", m.bonus, m.name), "(from a newer house)");
         }
         assert_eq!(part(&Bet { machine: 200, bet: 100, play: 0, kept: 0 }, &seed(1), None), (Stand::default(), Beats::Nothing));
+    }
+
+    /// A jackpot that's won is taken out of what there is, as much of it as there was when they set out; the smaller ones go with it, the bigger ones stay, and nobody's paid twice.
+    #[test]
+    fn a_jackpot_is_taken_once() {
+        let o = |tale| Outcome { bet: Bet { machine: ASGARD, bet: 1_000, play: 0, kept: 0 }, said: vec![0], paid: 10_000, keeps: 0, tale, pot: 0 };
+        let mut since = [250, 1_000, 7_000];
+        assert_eq!((o(0).takes(None, &mut since), o(4).takes(None, &mut since)), (o(0), o(4)), "a feast, a fall: nothing's taken");
+        assert_eq!(since, [250, 1_000, 7_000]);
+        // The Major, by somebody who set out ten spins ago: 240 spins of 2% and 990 of half a percent of a thousand.
+        let won = o(2).takes(Some([240, 990, 6_990]), &mut since);
+        assert_eq!((won.jackpot(), won.pot, won.paid, since), (Some(1), 4_800 + 4_950, 10_000 + 9_750, [10, 10, 7_000]));
+        // Somebody who'd set out before that finds what's left of it at the Grand.
+        let won = o(3).takes(Some([240, 990, 6_990]), &mut since);
+        assert_eq!((won.pot, since), (200 + 50 + 34_950, [0, 0, 10]));
+        assert_eq!(o(1).takes(None, &mut since).pot, 0);
+        // (Only Asgard has them.)
+        let other = Outcome { bet: Bet { machine: FIRST, ..o(1).bet }, ..o(1) };
+        assert_eq!(other.clone().takes(None, &mut [5; 3]), other);
     }
 
     #[test]
@@ -554,10 +639,11 @@ mod tests {
         let j = serde_json::to_string(&b).unwrap();
         assert_eq!(j, r#"{"game":"show","machine":12,"bet":100,"play":1,"kept":7}"#);
         assert_eq!(serde_json::from_str::<super::super::Bet>(&j).unwrap(), b);
-        let o = super::super::Outcome::Show(Outcome { bet: Bet { machine: 12, bet: 100, play: 0, kept: 3 }, said: vec![2], paid: 1_250, keeps: 5, tale: 0 });
+        let o = super::super::Outcome::Show(Outcome { bet: Bet { machine: 12, bet: 100, play: 0, kept: 3 }, said: vec![2], paid: 1_250, keeps: 5, tale: 0, pot: 0 });
         let back: super::super::Outcome = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
         assert_eq!(back, o);
         assert_eq!((o.stats_key().as_str(), o.wagered(), o.paid()), ("reel_row:12", 100, 1_250));
-        assert!(!serde_json::to_string(&o).unwrap().contains("tale"), "said only where there is one");
+        let j = serde_json::to_string(&o).unwrap();
+        assert!(!j.contains("tale") && !j.contains("pot"), "said only where there is one");
     }
 }

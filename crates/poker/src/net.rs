@@ -1068,7 +1068,12 @@ pub enum CasinoRes {
     /// My craps bets, changed.
     Craps { table: craps::Table, chips: u64 },
     BigWin { win: BigWin },
-    Jackpot { pool: u64 },
+    /// What the jackpots stand at: the Phoenix's pool, and Fortune of Asgard's three at each bet somebody's played at (0.18).
+    Jackpot {
+        pool: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pots: Vec<Pots>,
+    },
     /// A game's statistics (0.12.0, asked for with `Stats`).
     Stats { view: GameStats },
     /// Someone said Congrats! for my big win, or bought me a drink (`chips` with it): 0.13.7.
@@ -1082,8 +1087,14 @@ pub enum CasinoRes {
         #[serde(with = "hex32")]
         next_commit: [u8; 32],
         next_nonce: u64,
+        /// What its jackpots stand at, if it has any that grow.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pots: Option<Pots>,
     },
 }
+
+/// Three jackpots that grow with every spin at a bet (Fortune of Asgard's, 0.18): the machine, the bet, and how many spins have been made since each was last taken.
+pub type Pots = (u8, u64, crate::casino::show::Since);
 
 impl CasinoRes {
     /// As a 0.12 app can read it.
@@ -1154,6 +1165,9 @@ pub struct CasinoView {
     pub shows: Vec<crate::casino::show::Open>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<(u8, u64, u8, u64)>,
+    /// And the jackpots there that grow (at the bets somebody's played at).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pots: Vec<Pots>,
 }
 
 /// How many of those playing a game are told by name.
@@ -1206,6 +1220,9 @@ pub struct RoundView {
     /// Craps: the table after the roll.
     #[serde(default)]
     pub craps: Option<craps::Table>,
+    /// A machine with jackpots that grow: what they stand at after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pots: Option<Pots>,
 }
 
 /// Someone's big win, for the floor's ticker.
@@ -2199,8 +2216,10 @@ mod tests {
                 client_seed: [7; 32],
                 seeds: vec!["ab".repeat(32)],
                 said: Vec::new(),
+                since: Some([1, 2, 3]),
             }],
             kept: vec![(crate::casino::show::FIRST, 100, 0, 41), (crate::casino::show::FIRST, 5_000, 1, 299)],
+            pots: vec![(crate::casino::show::ASGARD, 100, [3, 40, 500])],
         };
         let m = ToApp::Casino { res: CasinoRes::State { view } };
         let j = serde_json::to_string(&m).unwrap();

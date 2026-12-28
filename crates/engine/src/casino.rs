@@ -66,6 +66,8 @@ pub struct CasinoLive {
     pub shows: BTreeMap<u8, show::Open>,
     pub show_seq: u64,
     pub kept: BTreeMap<show::KeptAt, u64>,
+    /// And those of its jackpots that grow with everybody's spins (Fortune of Asgard's), by machine and bet: how many have been made since each was last taken.
+    pub pots: BTreeMap<(u8, u64), show::Since>,
 }
 
 impl CasinoLive {
@@ -104,6 +106,7 @@ impl CasinoLive {
                 self.here = view.here.into_iter().collect();
                 self.shows = view.shows.into_iter().map(|o| (o.bet.machine, o)).collect();
                 self.kept = view.kept.into_iter().map(|(m, b, w, n)| ((m, b, w), n)).collect();
+                self.pots = view.pots.into_iter().map(|(m, b, s)| ((m, b), s)).collect();
                 self.busy = false;
             }
             CasinoRes::Round { round } => {
@@ -129,6 +132,7 @@ impl CasinoLive {
                 }
                 self.chips = round.chips;
                 self.jackpot = round.jackpot;
+                self.pots.extend(round.pots.map(|(m, b, s)| ((m, b), s)));
                 // A progressive machine's pool, as its round left it (back to its seed if won).
                 if let casino::Outcome::Row(o) = &round.outcome
                     && o.pool > 0
@@ -178,7 +182,8 @@ impl CasinoLive {
                 self.remember(next_nonce, next_commit);
                 self.busy = false;
             }
-            CasinoRes::Show { open, chips, next_commit, next_nonce } => {
+            CasinoRes::Show { open, chips, next_commit, next_nonce, pots } => {
+                self.pots.extend(pots.map(|(m, b, s)| ((m, b), s)));
                 // (A round's never told under another's fingerprint.)
                 if self.shown.get(&open.nonce).is_some_and(|c| *c != open.commit) {
                     self.problems.push(format!("Round {}: the house's seed isn't the one it promised before the round", open.nonce));
@@ -199,7 +204,10 @@ impl CasinoLive {
                 self.big_wins.truncate(30);
                 self.big_win_seq += 1;
             }
-            CasinoRes::Jackpot { pool } => self.jackpot = pool,
+            CasinoRes::Jackpot { pool, pots } => {
+                self.jackpot = pool;
+                self.pots.extend(pots.into_iter().map(|(m, b, s)| ((m, b), s)));
+            }
             CasinoRes::Stats { view } => {
                 self.game_stats.insert(view.key.clone(), view);
             }

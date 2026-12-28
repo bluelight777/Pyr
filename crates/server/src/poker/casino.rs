@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pyr_poker::casino::{self, Bet, Game, Outcome, blackjack, craps, dragon, reelrow, show, slots};
-use pyr_poker::net::{BigWin, CHEER_DRINK_CHIPS, CasinoReq, CasinoRes, CasinoView, DragonView, GameStats, PeriodStats, RoundView, ToApp};
+use pyr_poker::net::{BigWin, CHEER_DRINK_CHIPS, CasinoReq, CasinoRes, CasinoView, DragonView, GameStats, PeriodStats, Pots, RoundView, ToApp};
 use pyr_poker::progress::{self, Record};
 use pyr_poker::room::Random;
 use pyr_poker::tourney;
@@ -42,6 +42,8 @@ const DRAGON_POOLS: &str = "casino_dragon_pools";
 /// them, by bet.
 const SHOWS: &str = "casino_shows:";
 const KEPT: &str = "casino_kept:";
+/// Fortune of Asgard's three jackpots (0.18): at each bet, how many spins have been made there since each was last taken.
+const POTS: &str = "casino_pots";
 /// Someone "is playing" a game for this long after their last round of it.
 const PLAYING_MS: u64 = 5 * 60_000;
 /// The jackpot's pool is told to everyone in the casino at most this often.
@@ -58,6 +60,7 @@ pub struct CasinoState {
     pub watchers: BTreeSet<String>,
     refunded: bool,
     jackpot_told: u64,
+    pots_told: u64,
     /// Who played each game (by statistics key) and when they last did.
     playing: HashMap<String, HashMap<String, u64>>,
     /// Big big wins' moments (0.13.7), by their cheer, while they last; and the last cheer given.
@@ -102,6 +105,9 @@ struct Show {
     #[serde(with = "pyr_poker::net::hex32")]
     client: [u8; 32],
     said: Vec<u8>,
+    /// What the jackpots stood at when they set out for them ([`show::Open::since`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<show::Since>,
 }
 
 impl Show {
@@ -119,6 +125,7 @@ impl Show {
             client_seed: self.client,
             seeds: (0..=self.said.len() as u32).map(|n| show::to_hex(&show::part_seed(&all, n))).collect(),
             said: self.said.clone(),
+            since: self.since,
         }
     }
 }
@@ -188,7 +195,34 @@ impl Poker {
         }
     }
 
-    /// A jackpot was won (the Phoenix, a Reel Row progressive, one of Ember Dragon's): counted
+    /// Fortune of Asgard's jackpots, at every bet somebody's played at.
+    fn pots(hub: &Hub) -> Vec<Pots> {
+        Self::meta_json(hub, POTS)
+    }
+
+    /// And those at this one, if it's a machine that has them.
+    fn pots_at(hub: &Hub, bet: &show::Bet) -> Option<Pots> {
+        let since = || Self::pots(hub).into_iter().find(|p| (p.0, p.1) == (bet.machine, bet.bet)).map_or([0; 3], |p| p.2);
+        (bet.machine == show::ASGARD).then(|| (bet.machine, bet.bet, since()))
+    }
+
+    fn set_pots(hub: &Hub, pots: Pots) {
+        let mut all = Self::pots(hub);
+        all.retain(|p| (p.0, p.1) != (pots.0, pots.1));
+        all.push(pots);
+        all.sort();
+        Self::set_meta_json(hub, POTS, &all);
+    }
+
+    /// Everybody who has the casino open is told what they stand at: at once when one's been won, and every few seconds as they grow.
+    fn tell_pots(hub: &Hub, st: &mut State, won: bool) {
+        if won || wall().saturating_sub(st.casino.pots_told) >= JACKPOT_TELL_MS {
+            st.casino.pots_told = wall();
+            Self::tell_casino(hub, st, CasinoRes::Jackpot { pool: Self::jackpot(hub), pots: Self::pots(hub) });
+        }
+    }
+
+    /// A jackpot was won (the Phoenix, a Reel Row progressive, one of Ember Dragon's, Asgard's Major or Grand): counted
     /// for its day.
     fn note_jackpot(hub: &Hub) {
         let day = wall() / 86_400_000;
@@ -343,6 +377,7 @@ impl Poker {
             here: Self::here(&st.casino.playing, |uid| hub.member(uid).is_some_and(|m| m.online)),
             shows,
             kept: Self::kept(hub, uid),
+            pots: Self::pots(hub),
         }
     }
 
@@ -538,10 +573,15 @@ impl Poker {
             return Err(format!("that's {} chips, and you have {}", super::progress_chips(total), super::progress_chips(rec.chips)));
         }
         rec.chips -= total;
-        let round = Show { bet, nonce: p.nonce, seed: p.seed, client: seed, said: Vec::new() };
+        let round = Show { bet, nonce: p.nonce, seed: p.seed, client: seed, said: Vec::new(), since: None };
         p.seed = SysRandom.seed();
         p.nonce += 1;
         Self::add_rake(hub, friday_share(Game::Reels, total));
+        // (Its jackpots grow with every spin before that's made: this one's in them. What's bought has nothing to do with them.)
+        if let Some(mut pots) = Self::pots_at(hub, &bet).filter(|_| bet.bought() == 0) {
+            pots.2.iter_mut().for_each(|n| *n += 1);
+            Self::set_pots(hub, pots);
+        }
         self.shown(hub, st, uid, rec, round)
     }
 
@@ -559,10 +599,19 @@ impl Poker {
     }
 
     /// A round as far as it's gone: paid out and over, or kept till I say how it goes on.
-    fn shown(&self, hub: &Hub, st: &mut State, uid: &str, rec: Record, round: Show) -> Result<CasinoRes, String> {
+    fn shown(&self, hub: &Hub, st: &mut State, uid: &str, rec: Record, mut round: Show) -> Result<CasinoRes, String> {
         let p = player(hub, &mut st.casino, uid);
         match show::Outcome::of(&round.bet, &round.round_seed(), &round.said)? {
-            Ok(o) => {
+            Ok(mut o) => {
+                let won = o.jackpot();
+                if let Some(mut pots) = won.and_then(|_| Self::pots_at(hub, &o.bet)) {
+                    o = o.takes(round.since, &mut pots.2);
+                    Self::set_pots(hub, pots);
+                }
+                if won > Some(0) {
+                    info!(chips = o.paid, jackpot = show::asgard::TALES[won.unwrap_or(0)], "casino: a jackpot on Fortune of Asgard was won");
+                    Self::note_jackpot(hub);
+                }
                 if p.shows.remove(&round.bet.machine).is_some() {
                     Self::note_shows(hub, uid, p);
                 }
@@ -574,17 +623,25 @@ impl Poker {
                     }
                     Self::set_meta_json(hub, &format!("{KEPT}{uid}"), &kept);
                 }
+                let grows = o.bet.machine == show::ASGARD;
                 let r = self.finish_round(hub, st, uid, rec, Outcome::Show(o), round.seed, round.client, round.nonce, None)?;
+                if grows {
+                    Self::tell_pots(hub, st, won.is_some());
+                }
                 Ok(CasinoRes::Round { round: Box::new(r) })
             }
-            Err(_) => {
+            Err(stand) => {
+                let pots = Self::pots_at(hub, &round.bet);
+                if round.since.is_none() && show::asgard::on_the_bridge(&stand).is_some() {
+                    round.since = pots.map(|p| p.2);
+                }
                 let open = Box::new(round.open());
                 p.shows.insert(round.bet.machine, round);
                 Self::note_shows(hub, uid, p);
                 let (next_commit, next_nonce) = (casino::commit(&p.seed), p.nonce);
                 let held = st.held(uid);
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
-                Ok(CasinoRes::Show { open, chips: rec.chips, next_commit, next_nonce })
+                Ok(CasinoRes::Show { open, chips: rec.chips, next_commit, next_nonce, pots })
             }
         }
     }
@@ -756,7 +813,8 @@ impl Poker {
             Outcome::Craps(c) => c.paid + c.kept,
             _ => o.paid(),
         });
-        let jackpot = matches!(o, Outcome::Slots(s) if s.jackpot_won > 0) || matches!(o, Outcome::Dragon(d) if !d.jackpots().is_empty());
+        // (Asgard's Mini is one for every day; its Major and its Grand are what everybody hears of.)
+        let jackpot = matches!(o, Outcome::Slots(s) if s.jackpot_won > 0) || matches!(o, Outcome::Dragon(d) if !d.jackpots().is_empty()) || matches!(o, Outcome::Show(s) if s.jackpot() > Some(0));
         let key = o.stats_key();
         // Embers on the Bonfire, and its cut of the bet.
         Self::bonfire_add(hub, st, uid, wagered, &mut SysRandom);
@@ -793,8 +851,9 @@ impl Poker {
         let jackpot_pool = Self::jackpot(hub);
         if o.game() == Game::Slots && wall().saturating_sub(st.casino.jackpot_told) >= JACKPOT_TELL_MS {
             st.casino.jackpot_told = wall();
-            Self::tell_casino(hub, st, CasinoRes::Jackpot { pool: jackpot_pool });
+            Self::tell_casino(hub, st, CasinoRes::Jackpot { pool: jackpot_pool, pots: Vec::new() });
         }
+        let pots = if let Outcome::Show(s) = &o { Self::pots_at(hub, &s.bet) } else { None };
         let p = player(hub, &mut st.casino, uid);
         Ok(RoundView {
             nonce,
@@ -807,6 +866,7 @@ impl Poker {
             chips: rec.chips,
             jackpot: jackpot_pool,
             craps: craps_after,
+            pots,
         })
     }
 }
@@ -922,6 +982,107 @@ mod tests {
         ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST, way: 0 }).unwrap();
         assert_eq!(open(&hub, "alice").kept, v.kept);
         assert!(v.stats.get("reel_row:12").is_some_and(|s| s.rounds >= 200), "{:?}", v.stats);
+    }
+
+    /// Fortune of Asgard's jackpots: everybody's spins at a bet are in them, and nobody's at another; what's mine is what there was as I set out over the bridge, however long I stand there;
+    /// whoever takes one takes the smaller ones with it and leaves what's come since; it's paid once, checks out as every round does, and an older Pyr is told what it knows.
+    #[test]
+    fn asgards_jackpots() {
+        use pyr_poker::casino::show::{self, asgard};
+        let hub = hub();
+        let ask = |uid: &str, req: CasinoReq| match hub.poker.handle_from(&hub, uid, false, pyr_poker::net::CASINO_SHOW, ToServer::Casino { req })? {
+            Some(ToApp::Casino { res }) => Ok(res),
+            other => Err(format!("unexpected {other:?}")),
+        };
+        for uid in ["alice", "bob"] {
+            seasoned(&hub, uid);
+            let mut rec = hub.db.poker_record(uid).0;
+            rec.chips = 10_000_000;
+            hub.db.set_poker_record(uid, &rec, 0).unwrap();
+        }
+        // The first way, whenever something's asked: at the feast it's Thor's, and on the bridge the Mini's taken.
+        let spin = |uid: &str, bet: u64, play: u8| {
+            let v = open(&hub, uid);
+            let at = show::Bet { machine: show::ASGARD, bet, play, kept: 0 };
+            let kept = v.kept.iter().find(|k| (k.0, k.1, k.2) == at.keeps_at()).map_or(0, |k| k.3);
+            let mut res = ask(uid, CasinoReq::Play { commit: v.commit, seed: [7; 32], bet: Bet::Show(show::Bet { kept, ..at }) }).unwrap();
+            while let CasinoRes::Show { .. } = res {
+                res = ask(uid, CasinoReq::Say { machine: show::ASGARD, way: 0 }).unwrap();
+            }
+            res
+        };
+        let pots = |bet: u64| open(&hub, "alice").pots.iter().find(|p| (p.0, p.1) == (show::ASGARD, bet)).map(|p| p.2);
+        assert_eq!(pots(100), None);
+        // (So few spins that no bridge is anywhere near.)
+        for n in 1..=9u64 {
+            let CasinoRes::Round { round } = spin(if n % 2 == 0 { "alice" } else { "bob" }, 100, (n % 3) as u8) else { panic!() };
+            assert_eq!(round.pots, Some((show::ASGARD, 100, [n; 3])), "whichever god it is, and whoever plays");
+        }
+        spin("bob", 500, 0);
+        assert_eq!((pots(100), pots(500), pots(1_000)), (Some([9; 3]), Some([1; 3]), None));
+        // Fourteen stones, and spins till the last one's found.
+        let stones = |uid: &str, bet: u64| Poker::set_meta_json(&hub, &format!("{KEPT}{uid}"), &vec![(show::ASGARD, bet, 0u8, asgard::pack([4, 5, 5]))]);
+        let bridge = |uid: &str| {
+            for _ in 0..2_000 {
+                stones(uid, 100);
+                let v = open(&hub, uid);
+                let bet = show::Bet { machine: show::ASGARD, bet: 100, play: 0, kept: asgard::pack([4, 5, 5]) };
+                let CasinoRes::Show { open, pots, .. } = ask(uid, CasinoReq::Play { commit: v.commit, seed: [7; 32], bet: Bet::Show(bet) }).unwrap() else { continue };
+                if asgard::on_the_bridge(&open.told().unwrap().1).is_some() {
+                    assert_eq!(open.since, pots.map(|p| p.2), "what there is as they set out");
+                    return open;
+                }
+                assert!(open.since.is_none());
+                ask(uid, CasinoReq::Say { machine: show::ASGARD, way: 0 }).unwrap();
+            }
+            panic!("no bridge")
+        };
+        let told = bridge("alice");
+        let there = told.since.unwrap();
+        // Bob spins on meanwhile, and the server stops and starts again: hers is as it was.
+        for _ in 0..5 {
+            spin("bob", 100, 0);
+        }
+        hub.poker.state.lock().casino.players.clear();
+        assert_eq!(open(&hub, "alice").shows, [(*told).clone()]);
+        assert_eq!(pots(100), Some(there.map(|n| n + 5)));
+        let chips = hub.db.poker_record("alice").0.chips;
+        let CasinoRes::Round { round } = ask("alice", CasinoReq::Say { machine: show::ASGARD, way: 0 }).unwrap() else { panic!() };
+        let Outcome::Show(o) = &round.outcome else { panic!() };
+        casino::verify(&told.commit, &round.server_seed, &round.client_seed, round.nonce, &round.outcome).unwrap();
+        assert_eq!((o.jackpot(), o.pot, o.keeps), (Some(0), show::chips(100, asgard::grown(there)[0]), 0));
+        let plain = show::Outcome::of(&o.bet, &casino::round_seed(&round.server_seed, &round.client_seed, Game::Reels, round.nonce), &o.said).unwrap().unwrap();
+        assert!(o.pot > 0 && o.paid == plain.paid + o.pot && round.chips == chips + o.paid);
+        assert_eq!(round.pots, Some((show::ASGARD, 100, [5, there[1] + 5, there[2] + 5])), "the Mini's gone, but for Bob's five");
+        // To the far end, by the shields that hold (the test sees the house's seed): the Grand, with what all three have grown by.
+        let told = bridge("bob");
+        let there = told.since.unwrap();
+        let seed = hub.poker.state.lock().casino.players["bob"].shows[&show::ASGARD].round_seed();
+        let mut said = Vec::new();
+        let grand = loop {
+            let stand = show::round(&told.bet, &seed, &said).unwrap();
+            let step = asgard::on_the_bridge(&stand).unwrap();
+            let way = (1..=asgard::SHIELDS).find(|w| show::round(&told.bet, &seed, &[&said[..], &[*w]].concat()).unwrap().tale != 4).unwrap();
+            said.push(way);
+            match ask("bob", CasinoReq::Say { machine: show::ASGARD, way }).unwrap() {
+                CasinoRes::Show { open, .. } => assert_eq!((open.since, asgard::on_the_bridge(&open.told().unwrap().1)), (Some(there), Some(step + 1))),
+                CasinoRes::Round { round } => break round,
+                other => panic!("{other:?}"),
+            }
+        };
+        let Outcome::Show(o) = &grand.outcome else { panic!() };
+        casino::verify(&told.commit, &grand.server_seed, &grand.client_seed, grand.nonce, &grand.outcome).unwrap();
+        assert_eq!((o.said.len(), o.jackpot(), o.pot), (asgard::STEPS, Some(2), show::chips(100, asgard::grown(there)[2])));
+        assert_eq!(grand.pots, Some((show::ASGARD, 100, [0; 3])));
+        let win = Poker::big_wins(&hub).into_iter().find(|w| w.what == "the Grand on Fortune of Asgard").expect("everybody hears of it");
+        assert!(win.paid == o.paid && win.cheer > 0);
+        // A round that won none can't say it did; one that did has what the house says it had grown by.
+        let more = Outcome::Show(show::Outcome { pot: 5, paid: plain.paid + 5, tale: 0, ..plain.clone() });
+        assert!(casino::verify(&round.commit, &round.server_seed, &round.client_seed, round.nonce, &more).is_err());
+        // An older Pyr reads what it's told of the jackpots as it always has.
+        let j = serde_json::to_value(CasinoRes::Jackpot { pool: 7, pots: Poker::pots(&hub) }).unwrap();
+        assert_eq!((j["is"].as_str(), j["pool"].as_u64(), j["pots"][0][1].as_u64()), (Some("jackpot"), Some(7), Some(100)));
+        assert_eq!(serde_json::from_str::<CasinoRes>(r#"{"is":"jackpot","pool":7}"#).unwrap(), CasinoRes::Jackpot { pool: 7, pots: vec![] });
     }
 
     /// Which big wins have a moment, as 0.13.28's had them (and a million up, and jackpots).

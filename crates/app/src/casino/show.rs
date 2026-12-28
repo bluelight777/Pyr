@@ -283,7 +283,7 @@ pub(super) fn reach(m: &rules::Machine) -> &'static str {
 fn whole(r: &RoundView, o: &rules::Outcome) -> Open {
     let all = casino::round_seed(&r.server_seed, &r.client_seed, casino::Game::Reels, r.nonce);
     let seeds = (0..=o.said.len() as u32).map(|n| rules::to_hex(&rules::part_seed(&all, n))).collect();
-    Open { bet: o.bet, nonce: r.nonce, commit: r.commit, client_seed: r.client_seed, seeds, said: o.said.clone() }
+    Open { bet: o.bet, nonce: r.nonce, commit: r.commit, client_seed: r.client_seed, seeds, said: o.said.clone(), since: None }
 }
 
 impl PyrApp {
@@ -1161,7 +1161,7 @@ mod tests {
     fn some_round() -> RoundView {
         serde_json::from_value(serde_json::json!({
             "nonce": 0, "commit": "00".repeat(32), "server_seed": "00".repeat(32), "client_seed": "00".repeat(32), "chips": 0, "jackpot": 0,
-            "outcome": Outcome::Show(rules::Outcome { bet: bet(), said: vec![], paid: 0, keeps: 0, tale: 0 }), "next_commit": "00".repeat(32), "next_nonce": 1
+            "outcome": Outcome::Show(rules::Outcome { bet: bet(), said: vec![], paid: 0, keeps: 0, tale: 0, pot: 0 }), "next_commit": "00".repeat(32), "next_nonce": 1
         }))
         .expect("a round")
     }
