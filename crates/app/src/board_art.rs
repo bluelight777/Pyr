@@ -402,14 +402,14 @@ pub(crate) fn grain_in(ctx: &egui::Context, kept: &mut Option<egui::TextureHandl
 }
 
 /// A line of chalk through `pts`: the same line, with the slate's grain in it. (The grain's the board's, not the line's: it
-/// stays where it is while one's drawn over it.)
-pub(crate) fn chalk(p: &Painter, grain: egui::TextureId, page: Rect, pts: &[Pos2], half: f32, c: Color32) {
+/// stays where it is while one's drawn over it. `corners`: as `draw::round_in` has it.)
+pub(crate) fn chalk(p: &Painter, grain: egui::TextureId, page: Rect, pts: &[Pos2], half: f32, c: Color32, corners: &mut usize) {
     let mut t = egui::epaint::Tessellator::new(p.ctx().pixels_per_point(), Default::default(), [1, 1], Vec::new());
     let mut m = Mesh::default();
     for piece in crate::draw::pieces(pts).into_iter().filter(|x| x.len() > 1) {
         t.tessellate_path(&egui::epaint::PathShape::line(piece.to_vec(), Stroke::new(half * 2.0, c)), &mut m);
     }
-    for q in crate::draw::round_at(pts) {
+    for q in crate::draw::round_in(pts, corners) {
         t.tessellate_circle(egui::epaint::CircleShape::filled(q, half, c), &mut m);
     }
     m.texture_id = grain;

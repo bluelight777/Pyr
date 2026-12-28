@@ -12,6 +12,7 @@
 //! Since 0.17.3 the pen makes more than lines ([`Tool`]: arrows, boxes, circles, words typed on the
 //! picture), in any colour and size, and what I drew can be taken back.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, CursorIcon, Key, Modifiers, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -217,6 +218,23 @@ pub(crate) fn round_at(p: &[Pos2]) -> Vec<Pos2> {
     out
 }
 
+/// So many corners made round are all there are on a whiteboard at a time: a line that turns at every point (nobody's hand
+/// draws one) would take more dots than the graphics card has room for.
+pub(crate) const CORNERS: usize = 5000;
+
+/// The dots a line needs to be round ([`round_at`]): its ends, and corners as long as there are any `left`.
+pub(crate) fn round_in(p: &[Pos2], left: &mut usize) -> Vec<Pos2> {
+    let mut all = round_at(p);
+    if all.len() > 2 {
+        let last = all.len() - 1;
+        all.swap(1, last);
+        let corners = (all.len() - 2).min(*left);
+        *left -= corners;
+        all.truncate(2 + corners);
+    }
+    all
+}
+
 /// A line's points on the picture at one size, kept while it doesn't change (smoothing every line
 /// every frame is what would cost, on a busy share).
 #[derive(Default)]
@@ -278,9 +296,44 @@ pub(crate) fn letters(px: f32) -> egui::FontId {
     theme::display_font("archivo-black", px)
 }
 
+/// How high (in pixels an em) the big letters are that words are painted with. For every size it's asked for, egui keeps a
+/// picture of each letter, all on one sheet that only grows: words pulled bigger by their corner went through hundreds of
+/// sizes, and a quarter of a gigabyte stayed. So past the first of these there are only these, and words in between are made
+/// to fit.
+const LETTERS_KEPT: [f32; 6] = [48.0, 68.0, 96.0, 136.0, 192.0, 256.0];
+
+/// The letters that words `px` pixels an em are painted with: as high, or a little higher.
+fn letters_kept(px: f32) -> f32 {
+    let [first, .., last] = LETTERS_KEPT;
+    if px <= first { px.ceil().max(1.0) } else { LETTERS_KEPT.into_iter().find(|k| *k >= px).unwrap_or(last) }
+}
+
+/// `text` in the letters of [`letters`], `px` points an em.
+pub(crate) fn words(ctx: &egui::Context, text: String, px: f32, c: Color32) -> Arc<egui::Galley> {
+    let ppp = ctx.pixels_per_point();
+    let kept = letters_kept(px * ppp) / ppp;
+    let g = ctx.fonts_mut(|f| f.layout_no_wrap(text, letters(kept), c));
+    let k = px / kept;
+    if (k - 1.0).abs() < 0.001 {
+        return g;
+    }
+    let mut words = egui::epaint::TextShape::new(Pos2::ZERO, g, c);
+    words.transform(egui::emath::TSTransform::from_scaling(k));
+    // (Where each letter is, too: whoever types in them is somewhere among them.)
+    for row in &mut Arc::make_mut(&mut words.galley).rows {
+        for l in &mut Arc::make_mut(&mut row.row).glyphs {
+            l.pos = (l.pos.to_vec2() * k).to_pos2();
+            for v in [&mut l.advance_width, &mut l.line_height, &mut l.font_ascent, &mut l.font_height, &mut l.font_impl_ascent, &mut l.font_impl_height] {
+                *v *= k;
+            }
+        }
+    }
+    words.galley
+}
+
 /// Words, their top left corner at `at`: their edge, then themselves; `k` of them still to be seen.
 fn paint_words(p: &Painter, text: &str, at: Pos2, px: f32, rgb: [u8; 3], k: f32) {
-    let g = p.layout_no_wrap(ink_text::writable(text), letters(px), Color32::PLACEHOLDER);
+    let g = words(p.ctx(), ink_text::writable(text), px, Color32::PLACEHOLDER);
     let by = ink::letters_edge(px);
     let edge = color(ink::edge_color(rgb)).gamma_multiply(k * k);
     for (x, y) in ink_text::ROUND {
@@ -658,15 +711,16 @@ fn mixer(ui: &mut egui::Ui, [h, s, v]: [f32; 3]) -> Option<([f32; 3], bool)> {
 }
 
 /// Words being typed at `at`, `px` pixels an em: a box with nothing to see of it but where I am in it (the words are
-/// painted as everyone sees them). `begun`: it had the keys before. True once they go to something else.
+/// painted as everyone sees them). `fit`: as much of them as may be there. `begun`: it had the keys before. True once they
+/// go to something else.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn type_at(ui: &mut egui::Ui, ctx: &egui::Context, text: &mut String, at: Pos2, px: f32, rgb: [u8; 3], clip: Rect, id: egui::Id, begun: bool) -> bool {
+pub(crate) fn type_at(ui: &mut egui::Ui, ctx: &egui::Context, text: &mut String, fit: fn(&str) -> String, at: Pos2, px: f32, rgb: [u8; 3], clip: Rect, id: egui::Id, begun: bool) -> bool {
     let (wide, high) = ink_text::size(text, px);
     let room = Rect::from_min_size(at, vec2(wide + px, high));
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room));
     inside.set_clip_rect(clip.intersect(ui.clip_rect()));
     inside.visuals_mut().text_cursor.stroke = Stroke::new((px * 0.06).clamp(2.0, 4.0), color(rgb));
-    let mut unseen = |ui: &egui::Ui, t: &dyn egui::TextBuffer, _: f32| ui.fonts_mut(|f| f.layout_no_wrap(t.as_str().to_string(), letters(px), Color32::TRANSPARENT));
+    let mut unseen = |ui: &egui::Ui, t: &dyn egui::TextBuffer, _: f32| words(ui.ctx(), t.as_str().to_string(), px, Color32::TRANSPARENT);
     let resp = inside.add(
         egui::TextEdit::multiline(text)
             .id(id)
@@ -678,10 +732,11 @@ pub(crate) fn type_at(ui: &mut egui::Ui, ctx: &egui::Context, text: &mut String,
             .layouter(&mut unseen),
     );
     if resp.changed() {
-        *text = pyr_proto::draw::words(&ink_text::writable(text));
+        *text = fit(&ink_text::writable(text));
     }
     if text.is_empty() {
-        ui.painter().text(at + vec2(px * 0.12, 0.0), egui::Align2::LEFT_TOP, "Type", letters(px), color(rgb).gamma_multiply(0.35));
+        let c = color(rgb).gamma_multiply(0.35);
+        ui.painter().galley(at + vec2(px * 0.12, 0.0), words(ctx, "Type".into(), px, c), c);
     }
     let elsewhere = begun && ctx.memory(|m| m.focused()).is_some_and(|f| f != id);
     if !elsewhere {
@@ -998,7 +1053,7 @@ fn write_on(hand: &mut Hand, ui: &mut egui::Ui, ctx: &egui::Context, i: &ShareIn
     let at = i.img.min + vec2(w.at.0, w.at.1) * i.img.size();
     let clip = i.img.intersect(i.area);
     // (Typed somewhere else, the chat say: done here. Clicked on the toolbar: still typing.)
-    let elsewhere = type_at(ui, ctx, &mut w.text, at, px, nib.rgb, clip, id.with("words"), w.sent.is_some());
+    let elsewhere = type_at(ui, ctx, &mut w.text, pyr_proto::draw::words, at, px, nib.rgb, clip, id.with("words"), w.sent.is_some());
     let same = w.sent.as_ref().is_some_and(|(t, n, at)| (t, *n) == (&w.text, nib) && at.elapsed().as_secs_f32() < STILL_HERE);
     if !same {
         let had = w.sent.as_ref().is_some_and(|s| !s.0.is_empty());
@@ -1192,12 +1247,39 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            for (text, px) in [("Look here", 40.0), ("AVATAR To.\nsecond line", 72.0), ("Größe здесь", 31.0)] {
-                let g = ctx.fonts_mut(|f| f.layout_no_wrap(text.into(), letters(px), Color32::WHITE)).size();
+            for (text, px) in [("Look here", 40.0), ("AVATAR To.\nsecond line", 72.0), ("Größe здесь", 31.0), ("Look here", 20.4), ("Look\nhere", 700.0)] {
+                let g = words(ctx, text.into(), px, Color32::WHITE);
                 let (w, h) = ink_text::size(text, px);
-                assert!((g.x - w).abs() < 2.0 && (g.y - h).abs() < 2.0, "{text}: {g:?} here, {w} by {h} there");
+                let off = (g.size() - vec2(w, h)).abs().max_elem();
+                assert!(off < 2.0_f32.max(px * 0.02), "{text}: {:?} here, {w} by {h} there", g.size());
+                // (And each letter's where it's painted.)
+                for r in &g.rows {
+                    let ends = r.glyphs.last().unwrap().max_x();
+                    assert!((ends - r.size.x).abs() < 0.5, "{text}: the last letter ends at {ends}, its row at {}", r.size.x);
+                }
             }
         });
+    }
+
+    /// Words pulled bigger by their corner, to as big as they get: that doesn't fill egui's sheet of letters.
+    #[test]
+    fn words_of_any_size_take_little_room() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let input = || egui::RawInput { max_texture_side: Some(8192), ..Default::default() };
+        let mut high = 0;
+        for n in 0..400 {
+            let px = 12.0 * 1.016f32.powi(n);
+            let _ = ctx.run(input(), |ctx| {
+                let g = words(ctx, "Boat day! Sunday, 10:30 at the lake".into(), px, Color32::WHITE);
+                assert!((g.size().y / px - ink_text::size("B", px).1 / px).abs() < 0.03, "{px}: {:?}", g.size());
+            });
+            high = ctx.fonts(|f| f.font_image_size())[1];
+        }
+        assert!(high <= 512, "8192 by {high}");
+        let kept: std::collections::BTreeSet<u32> = (1..4000).map(|px| letters_kept(px as f32 / 3.0) as u32).collect();
+        assert!(kept.len() <= 48 + LETTERS_KEPT.len() && kept.last() == Some(&256));
+        assert!((1..700).all(|px| letters_kept(px as f32 / 3.0) >= px as f32 / 3.0), "made smaller, not blown up");
     }
 
     #[test]
@@ -1215,5 +1297,20 @@ mod tests {
         let curve: Vec<Pos2> = (0..40).map(|i| { let a = i as f32 * 0.05; pos2(100.0 * a.cos(), 100.0 * a.sin()) }).collect();
         assert_eq!(round_at(&curve).len(), 2, "its ends only");
         assert_eq!(round_at(&[pos2(1.0, 1.0)]).len(), 1, "a dot");
+    }
+
+    /// A line that turns at every point has its ends, and no more corners than there's room for.
+    #[test]
+    fn there_are_only_so_many_dots() {
+        let zigzag: Vec<Pos2> = (0..4000).map(|i| pos2(i as f32, (i % 2) as f32 * 30.0)).collect();
+        let mut left = CORNERS;
+        let mut all = 0;
+        for _ in 0..30 {
+            let d = round_in(&zigzag, &mut left);
+            assert_eq!(d[..2], [zigzag[0], zigzag[3999]]);
+            all += d.len();
+        }
+        assert_eq!((all, left), (CORNERS + 60, 0));
+        assert_eq!((round_in(&zigzag[..1], &mut left).len(), round_in(&zigzag[..2], &mut left).len()), (1, 2));
     }
 }

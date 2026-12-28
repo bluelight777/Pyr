@@ -6,13 +6,14 @@
 //! A board is things ([`Item`]): lines, words and pictures, each with where it is, how big, and when it was
 //! last changed ([`Stamp`]: of two changes, the later one stands, for everyone). Whose board it is keeps
 //! the one that counts: they say what's on it now and then ([`Op::State`]), and whoever has something
-//! else (they've just come, or something got lost) asks for all of it ([`Op::Want`]).
+//! else (they've just come, or something got lost) asks for all of it ([`Op::Want`]). Everyone says that much of
+//! theirs once somebody comes, an empty one too: whoever says nothing back has a Pyr without whiteboards.
 //!
 //! Places are parts of the page ([`ASPECT`] times as wide as it's high): (0, 0) its top left corner,
 //! (1, 1) its bottom right.
 //!
 //! ```text
-//! 0 version=1 | 1..5 whose board | 5 flags (1: part of all of it) | what's done, one after another
+//! 0 version=2 | 1..5 whose board | 5 flags (1: part of all of it) | what's done, one after another
 //! ```
 
 use crate::control::SessionId;
@@ -30,7 +31,7 @@ pub const MAX_TEXT: usize = 600;
 /// The most of a picture that goes in one [`Op::Pic`], and the most a picture is.
 pub const PIC_PART: usize = 2900;
 pub const MAX_PIC: usize = 256 * 1024;
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const HEAD: usize = 6;
 const WHOLE: u8 = 1;
 
@@ -44,10 +45,11 @@ pub struct Id {
     pub n: u32,
 }
 
-/// When something was last changed, by a count every change moves on, and by whom.
+/// When something was last changed, by a count every change moves on (one that never comes to its end, whatever
+/// somebody's Pyr says), and by whom.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Stamp {
-    pub ver: u32,
+    pub ver: u64,
     pub by: SessionId,
 }
 
@@ -66,8 +68,9 @@ pub enum Body {
 pub struct Item {
     pub id: Id,
     pub stamp: Stamp,
-    /// What's over what: the higher over the lower.
-    pub z: u32,
+    /// What's over what: the higher over the lower. (How far the count was when it was put there, or to the front: never
+    /// past its stamp's.)
+    pub z: u64,
     /// Where it's been moved to, and how many times as big it's been made.
     pub at: (f32, f32),
     pub k: f32,
@@ -87,15 +90,16 @@ pub enum Op {
     /// More of a line: its points from its `from`th on.
     More { id: Id, from: u16, points: Vec<(f32, f32)> },
     /// It's moved, made bigger or smaller, or brought to the front.
-    Place { id: Id, stamp: Stamp, z: u32, at: (f32, f32), k: f32 },
+    Place { id: Id, stamp: Stamp, z: u64, at: (f32, f32), k: f32 },
     Gone { id: Id, stamp: Stamp },
     /// What's on my board now: a sum of all of it, how many things, whether others may draw on it, its paper,
-    /// and how far the count of changes is.
-    State { sum: u64, count: u16, open: bool, paper: u8, clock: u32 },
+    /// and how far the count of changes is. (`ask`: I've heard nothing of a whiteboard from somebody I tell this, and
+    /// they're to say the same of theirs. In a [`Note::whole`] one: all of it comes after this.)
+    State { sum: u64, count: u16, open: bool, paper: u8, clock: u64, ask: bool },
     /// All of your board, please.
     Want,
     /// That was all of it.
-    Whole { clock: u32 },
+    Whole { clock: u64 },
     /// Part of a picture that's `len` bytes long.
     Pic { id: PicId, len: u32, at: u32, bytes: Vec<u8> },
     WantPic(PicId),
@@ -110,7 +114,7 @@ pub struct Note {
     pub ops: Vec<Op>,
 }
 
-/// Words as they're shown: no more than fit, and nothing in them that isn't a letter or a new line.
+/// Words as they're shown on a board: no more than fit, and nothing in them that isn't a letter or a new line.
 pub fn words(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars().filter(|c| *c == '\n' || !c.is_control()) {
@@ -137,6 +141,9 @@ impl Out {
     fn u32(&mut self, v: u32) {
         self.0.extend(v.to_be_bytes());
     }
+    fn u64(&mut self, v: u64) {
+        self.0.extend(v.to_be_bytes());
+    }
     fn f32(&mut self, v: f32) {
         self.0.extend(v.to_be_bytes());
     }
@@ -145,11 +152,11 @@ impl Out {
         self.u32(i.n);
     }
     fn stamp(&mut self, s: Stamp) {
-        self.u32(s.ver);
+        self.u64(s.ver);
         self.u32(s.by);
     }
-    fn place(&mut self, z: u32, at: (f32, f32), k: f32) {
-        self.u32(z);
+    fn place(&mut self, z: u64, at: (f32, f32), k: f32) {
+        self.u64(z);
         self.f32(at.0);
         self.f32(at.1);
         self.f32(k);
@@ -193,10 +200,11 @@ impl<'a> In<'a> {
         Some(Id { who: self.u32()?, n: self.u32()? })
     }
     fn stamp(&mut self) -> Option<Stamp> {
-        Some(Stamp { ver: self.u32()?, by: self.u32()? })
+        Some(Stamp { ver: self.u64()?, by: self.u32()? })
     }
-    fn place(&mut self) -> Option<(u32, (f32, f32), f32)> {
-        Some((self.u32()?, (self.f32(-FAR, FAR)?, self.f32(-FAR, FAR)?), self.f32(LEAST, MOST)?))
+    /// (Nothing's put over all that will ever be: `z` is no higher than the count was.)
+    fn place(&mut self, s: Stamp) -> Option<(u64, (f32, f32), f32)> {
+        Some((self.u64()?.min(s.ver), (self.f32(-FAR, FAR)?, self.f32(-FAR, FAR)?), self.f32(LEAST, MOST)?))
     }
     fn pic(&mut self) -> Option<PicId> {
         self.take(8)?.try_into().ok()
@@ -266,17 +274,18 @@ impl Op {
                 o.id(*id);
                 o.stamp(*stamp);
             }
-            Op::State { sum, count, open, paper, clock } => {
+            Op::State { sum, count, open, paper, clock, ask } => {
                 o.0.push(5);
-                o.0.extend(sum.to_be_bytes());
+                o.u64(*sum);
                 o.u16(*count);
                 o.0.extend([*open as u8, *paper]);
-                o.u32(*clock);
+                o.u64(*clock);
+                o.0.push(*ask as u8);
             }
             Op::Want => o.0.push(6),
             Op::Whole { clock } => {
                 o.0.push(7);
-                o.u32(*clock);
+                o.u64(*clock);
             }
             Op::Pic { id, len, at, bytes } => {
                 o.0.push(8);
@@ -296,7 +305,8 @@ impl Op {
     fn read(i: &mut In) -> Option<Op> {
         Some(match i.u8()? {
             1 => {
-                let (id, stamp, (z, at, k)) = (i.id()?, i.stamp()?, i.place()?);
+                let (id, stamp) = (i.id()?, i.stamp()?);
+                let (z, at, k) = i.place(stamp)?;
                 let body = match i.u8()? {
                     1 => Body::Line { rgb: i.rgb()?, size: i.u8()?, points: i.points()? },
                     2 => {
@@ -310,13 +320,14 @@ impl Op {
             }
             2 => Op::More { id: i.id()?, from: i.u16()?, points: i.points()? },
             3 => {
-                let (id, stamp, (z, at, k)) = (i.id()?, i.stamp()?, i.place()?);
+                let (id, stamp) = (i.id()?, i.stamp()?);
+                let (z, at, k) = i.place(stamp)?;
                 Op::Place { id, stamp, z, at, k }
             }
             4 => Op::Gone { id: i.id()?, stamp: i.stamp()? },
-            5 => Op::State { sum: i.u64()?, count: i.u16()?, open: i.u8()? != 0, paper: i.u8()?, clock: i.u32()? },
+            5 => Op::State { sum: i.u64()?, count: i.u16()?, open: i.u8()? != 0, paper: i.u8()?, clock: i.u64()?, ask: i.u8()? != 0 },
             6 => Op::Want,
-            7 => Op::Whole { clock: i.u32()? },
+            7 => Op::Whole { clock: i.u64()? },
             8 => {
                 let (id, len, at, n) = (i.pic()?, i.u32()?, i.u32()?, i.u16()? as usize);
                 Op::Pic { id, len, at, bytes: i.take(n)?.to_vec() }
@@ -369,7 +380,7 @@ mod tests {
     use super::*;
 
     fn all() -> Vec<Op> {
-        let (id, stamp) = (Id { who: 7, n: 900_000 }, Stamp { ver: 12, by: 8 });
+        let (id, stamp) = (Id { who: 7, n: 900_000 }, Stamp { ver: u32::MAX as u64 + 12, by: 8 });
         let item = |body| Op::Put(Item { id, stamp, z: 3, at: (-0.25, 0.5), k: 1.5, body });
         vec![
             item(Body::Line { rgb: [1, 2, 3], size: 200, points: vec![(0.0, 1.0), (1.0, 0.0)] }),
@@ -378,9 +389,9 @@ mod tests {
             Op::More { id, from: 600, points: vec![(1.0, 1.0); 5] },
             Op::Place { id, stamp, z: 9, at: (0.125, -2.0), k: 0.5 },
             Op::Gone { id, stamp },
-            Op::State { sum: u64::MAX - 5, count: 300, open: true, paper: 1, clock: 77 },
+            Op::State { sum: u64::MAX - 5, count: 300, open: true, paper: 1, clock: 1 << 40, ask: true },
             Op::Want,
-            Op::Whole { clock: 70_000 },
+            Op::Whole { clock: 1 << 50 },
             Op::Pic { id: [8; 8], len: 250_000, at: 2900, bytes: vec![250; PIC_PART] },
             Op::WantPic([3; 8]),
         ]
@@ -420,12 +431,16 @@ mod tests {
             }
         }
         let mut newer = b.clone();
-        newer[0] = 2;
+        newer[0] = VERSION + 1;
         assert_eq!(Note::decode(&crate::b64::encode(&newer)), None);
         // A size or a place that's no number, or past all sense.
         for (at, k) in [((f32::NAN, 0.0), 1.0), ((0.0, 1e9), 1.0), ((0.0, 0.0), 0.0), ((0.0, 0.0), f32::INFINITY)] {
             let op = Op::Place { id: Id::default(), stamp: Stamp::default(), z: 0, at, k };
             assert!(Note::decode(&Note { board: 1, whole: false, ops: vec![op] }.encode()).unwrap().ops.is_empty());
         }
+        // Over all there'll ever be on it: over all there is.
+        let op = Op::Place { id: Id::default(), stamp: Stamp { ver: 40, by: 1 }, z: u64::MAX, at: (0.0, 0.0), k: 1.0 };
+        let n = Note::decode(&Note { board: 1, whole: false, ops: vec![op] }.encode()).unwrap();
+        assert!(matches!(n.ops[..], [Op::Place { z: 40, .. }]), "{n:?}");
     }
 }

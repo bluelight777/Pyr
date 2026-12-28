@@ -3142,6 +3142,7 @@ pub fn short_status(s: &ConnStatus) -> Option<(String, bool)> {
 impl PyrApp {
     fn frame_ui(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         self.watch_when_joined(st, acts);
+        self.ui.board.rest(ctx.cumulative_pass_nr());
         // Streamer mode: the saved choice, or a change to save.
         if let Some(on) = self.ui.streamer_set.take() {
             acts.push(Act::StreamerMode(on));

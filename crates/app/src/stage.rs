@@ -739,7 +739,7 @@ impl PyrApp {
             go_full |= br.on_hover_text("Full screen (double-click)").clicked();
         }
         // Their whiteboard, at the top right: with the pointer on them, or while there's something on it.
-        let boards = !t.screen && self.boards_here(st, &t.user_id);
+        let boards = !t.screen && self.boards_here(st, t.key.session, &t.user_id);
         if boards {
             self.board_button(ui, st, t, rect);
         }

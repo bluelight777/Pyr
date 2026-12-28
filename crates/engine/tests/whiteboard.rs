@@ -1,6 +1,7 @@
 //! Whiteboards, end to end (0.17.3): a real server and headless clients in a call. What one draws on anyone's board
 //! is on it for everyone, a picture too; whoever comes later gets all of it; a locked one is only its owner's to
-//! draw on; and whoever leaves takes theirs along, with nothing of it left when they come back.
+//! draw on; whoever a moderator has muted can't draw; it's known whose Pyr has them; and whoever leaves takes theirs
+//! along, with nothing of it left when they come back.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -115,6 +116,11 @@ async fn everyone_in_a_call_has_a_board() {
     println!("and its picture after {:?}", t.elapsed());
     assert_eq!(has(&mag).unwrap(), bytes);
 
+    // Everyone's Pyr has whiteboards, and everyone's knows it, with most of them empty.
+    let known = |e: &Engine| everyone.iter().filter(|o| me(o) != me(e)).all(|o| e.board_known(me(o)));
+    wait_for("known to everyone", 10, || everyone.iter().all(|e| known(e))).await;
+    assert!(everyone.iter().all(|e| e.boards_unseen().is_empty()));
+
     // Moved by one, taken back by them; erased by another.
     mag.board_do(m, vec![Do::Step, Do::Place(vec![(said, (0.7, 0.1), 2.0)])]);
     wait_for("moved for everyone", 10, || everyone.iter().all(|e| on(e, m).iter().any(|i| i.0 == said && i.2 == (0.7, 0.1)))).await;
@@ -123,11 +129,28 @@ async fn everyone_in_a_call_has_a_board() {
     gonz.board_do(m, vec![Do::Step, Do::Remove(vec![said])]);
     wait_for("gone for everyone", 10, || everyone.iter().all(|e| on(e, m).len() == 2)).await;
 
+    // Muted by a moderator, Gonz can't draw (nor on their own), till they may talk again.
+    let dot = |id| Do::Put { id, at: (0.0, 0.0), k: 1.0, body: Body::Line { rgb: [0; 3], size: 9, points: vec![(0.5, 0.5)] } };
+    let who = gonz.state().my_uid.clone();
+    let muted = |e: &Engine| e.state().servers[0].voice.get(&g).is_some_and(|p| p.server_mute);
+    maanix.server_mute(&key, &who, true);
+    wait_for("muted", 10, || everyone.iter().all(|e| muted(e))).await;
+    let quiet = gonz.board_id(g);
+    gonz.board_do(m, vec![dot(quiet)]);
+    gonz.board_do(g, vec![dot(quiet)]);
+    maanix.server_mute(&key, &who, false);
+    wait_for("unmuted", 10, || everyone.iter().all(|e| !muted(e))).await;
+    let heard = gonz.board_id(g);
+    gonz.board_do(m, vec![dot(heard)]);
+    wait_for("it's on it for everyone", 10, || everyone.iter().all(|e| on(e, m).iter().any(|i| i.0 == heard))).await;
+    assert!(everyone.iter().all(|e| !on(e, m).iter().any(|i| i.0 == quiet) && on(e, g).is_empty()));
+    gonz.board_do(m, vec![Do::Remove(vec![heard])]);
+    wait_for("two again", 10, || everyone.iter().all(|e| on(e, m).len() == 2)).await;
+
     // Locked: only Maanix draws on it now.
     maanix.board_do(m, vec![Do::Open(false)]);
     wait_for("locked for everyone", 10, || everyone.iter().all(|e| e.board(m, |b| !b.open()) == Some(true))).await;
     let more = mag.board_id(me(&mag));
-    let dot = |id| Do::Put { id, at: (0.0, 0.0), k: 1.0, body: Body::Line { rgb: [0; 3], size: 9, points: vec![(0.5, 0.5)] } };
     mag.board_do(m, vec![dot(more)]);
     maanix.board_do(m, vec![dot(maanix.board_id(m))]);
     wait_for("the owner's is on it", 10, || everyone.iter().all(|e| on(e, m).len() == 3)).await;

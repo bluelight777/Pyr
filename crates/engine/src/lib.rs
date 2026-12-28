@@ -4425,6 +4425,15 @@ impl Engine {
         whiteboard::look(&self.shared, owner, f)
     }
 
+    /// Whether `who`'s Pyr has whiteboards (it's told mine so), and whose in the call has none: they can't see any.
+    pub fn board_known(&self, who: SessionId) -> bool {
+        whiteboard::known(&self.shared, who)
+    }
+
+    pub fn boards_unseen(&self) -> Vec<SessionId> {
+        whiteboard::unseen(&self.shared)
+    }
+
     /// A picture on a whiteboard: its bytes, or how much of it has come (0 to 1).
     pub fn board_picture(&self, id: pyr_proto::whiteboard::PicId) -> Result<Arc<Vec<u8>>, f32> {
         whiteboard::picture(&self.shared, id)
@@ -5122,6 +5131,7 @@ pub(crate) fn join_voice_on(shared: &Arc<Shared>, key: &str, channel_id: Channel
                 }
             }
             Ok(()) => {
+                whiteboard::came(&shared);
                 // A private conversation's call: ring the others.
                 if let Some(video) = after.ring {
                     let h = shared.servers.lock().get(&key).cloned();
@@ -5509,6 +5519,7 @@ pub(crate) fn resume_voice(shared: Arc<Shared>, key: String) {
             (shared.repaint)();
             return;
         }
+        whiteboard::came(&shared);
         if r.camera || r.screen.is_some() {
             shared.state.write().resume_offer =
                 Some(ResumeOffer { server_key: key.clone(), channel_id: r.channel_id, camera: r.camera, screen: r.screen.is_some() });

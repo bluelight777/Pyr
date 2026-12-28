@@ -7,6 +7,10 @@
 //! something else asks for all of it. Whoever leaves takes theirs with them; a connection that's lost and
 //! comes back keeps it.
 //!
+//! Whoever comes into the call is told of everyone's, empty ones too: so everyone knows whose Pyr has whiteboards, and
+//! they're offered on nobody else ([`known`]). Whoever a moderator has muted there can't draw, as on a share; the server
+//! can't see that this is drawing, so everyone's Pyr leaves what theirs says.
+//!
 //! As with `play`, what's asked for while the window draws (which has hold of the state) only takes the boards'
 //! own lock, and what's to be said is put down for a task of its own, that keeps to what the server lets
 //! through: past that it's lost without a word.
@@ -17,7 +21,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use pyr_proto::control::{ChannelId, SessionId};
+use pyr_proto::control::{ChannelId, PLAY_FEATURE, SessionId, VoiceParticipant};
 use pyr_proto::play::{self, Word};
 use pyr_proto::whiteboard::{self as wire, Body, Id, Item, MAX_PIC, MAX_POINTS, Op, PIC_PART, PicId, Stamp};
 use sha2::Digest;
@@ -42,6 +46,17 @@ const SAY: Duration = Duration::from_secs(4);
 const STILL: Duration = Duration::from_millis(1200);
 /// How long I wait for what I asked for before I ask again.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How many times somebody's told of my board while their Pyr has said nothing of theirs (what's said first can be lost,
+/// with the key for it on its way still); after that it's taken for one without.
+const HELLOS: u8 = 4;
+/// How far past where it is here somebody else may bring the count of changes on a board that isn't theirs: a changed Pyr
+/// would have it at its end in a few words, and nothing could be done on that board again.
+const JUMP: u64 = 1 << 32;
+/// How much of what's done to a board while all of it's coming is kept, to be done again once it's here.
+const MEANWHILE: usize = 1000;
+/// Why something can't be done to one.
+const FULL: &str = "That whiteboard's full: erase something first.";
+pub const HUSHED: &str = "A moderator muted you here, so you can't draw.";
 /// What's sent, as the server counts it (a message, and each KB of it): a little less than it lets through,
 /// and no more at once than leaves a call's own messages room.
 const RATE: f32 = 85.0;
@@ -93,22 +108,48 @@ pub struct Board {
     /// What's gone from it, so that what was said of it before that doesn't bring it back.
     gone: HashMap<Id, (Stamp, Instant)>,
     /// How far the count of changes is.
-    clock: u32,
+    clock: u64,
     /// Only its owner may draw on it.
     locked: bool,
     paper: u8,
     /// It's had something on it, or been changed: the others are told of it from then on.
     used: bool,
-    /// All of it, as it comes from its owner.
-    coming: Option<Vec<Item>>,
+    coming: Option<Coming>,
     /// Since when it hasn't been what its owner has, and when I last asked.
     odd: bool,
     asked: Option<Instant>,
     steps: Vec<Before>,
     undone: Vec<Before>,
     said: Option<Instant>,
-    /// Who else has been told of it.
-    told: HashSet<SessionId>,
+}
+
+/// All of a board, as it comes from its owner.
+struct Coming {
+    all: Vec<Item>,
+    since: Instant,
+    /// What's been done to the board since, and by whom: that isn't in it.
+    later: Vec<(SessionId, Op)>,
+}
+
+impl Coming {
+    /// A part of it.
+    fn part(&mut self, op: Op) {
+        let points: usize = self.all.iter().map(Item::points).sum();
+        match op {
+            Op::Put(i) if self.all.len() < MAX_ITEMS && points + i.points() <= MAX_ALL_POINTS => {
+                self.all.retain(|x| x.id != i.id);
+                self.all.push(i);
+            }
+            Op::More { id, from, points: more } => {
+                if let Some(Body::Line { points: p, .. }) = self.all.iter_mut().find(|i| i.id == id).map(|i| &mut i.body) {
+                    if p.len() == from as usize && p.len() + more.len() <= MAX_LINE && points + more.len() <= MAX_ALL_POINTS {
+                        p.extend(more);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn mix(mut x: u64) -> u64 {
@@ -149,7 +190,7 @@ impl Board {
         self.items.iter().fold(0u64, |s, k| {
             let i = &k.item;
             let a = mix(((i.id.who as u64) << 32 | i.id.n as u64) ^ 0x9e37_79b9_7f4a_7c15);
-            let b = mix((i.stamp.ver as u64) << 32 | i.stamp.by as u64);
+            let b = mix(mix(i.stamp.ver) ^ i.stamp.by as u64);
             s.wrapping_add(mix(a ^ b.rotate_left(17) ^ i.points() as u64))
         })
     }
@@ -162,33 +203,33 @@ impl Board {
         self.items.sort_by_key(|k| (k.item.z, k.item.id));
     }
 
-    fn pics(&self) -> usize {
-        self.items.iter().filter(|k| matches!(k.item.body, Body::Picture { .. })).count()
+    fn points(&self) -> usize {
+        self.items.iter().map(|k| k.item.points()).sum()
     }
 
-    /// Whether there's room for one more like it.
-    fn room_for(&self, body: &Body) -> bool {
-        self.items.len() < MAX_ITEMS && (!matches!(body, Body::Picture { .. }) || self.pics() < MAX_PICS)
+    /// Whether there's room for `body` as the thing `id`, in the place of what that is now.
+    fn room_for(&self, id: Id, body: &Body) -> bool {
+        let rest = || self.items.iter().filter(|k| k.item.id != id);
+        rest().count() < MAX_ITEMS
+            && match body {
+                Body::Line { points, .. } => points.len() <= MAX_LINE && rest().map(|k| k.item.points()).sum::<usize>() + points.len() <= MAX_ALL_POINTS,
+                Body::Picture { .. } => rest().filter(|k| matches!(k.item.body, Body::Picture { .. })).count() < MAX_PICS,
+                Body::Words { .. } => true,
+            }
     }
 
     fn put(&mut self, item: Item, now: Instant) -> bool {
         self.clock = self.clock.max(item.stamp.ver);
-        if self.gone.get(&item.id).is_some_and(|g| g.0 >= item.stamp) {
+        if self.gone.get(&item.id).is_some_and(|g| g.0 >= item.stamp) || self.get(item.id).is_some_and(|k| k.item.stamp >= item.stamp) || !self.room_for(item.id, &item.body) {
             return false;
         }
         if let Some(k) = self.items.iter_mut().find(|k| k.item.id == item.id) {
-            if k.item.stamp >= item.stamp {
-                return false;
-            }
             let moved = k.item.z != item.z;
             (k.item, k.rev, k.touched) = (item, k.rev + 1, now);
             if moved {
                 self.sort();
             }
             return true;
-        }
-        if !self.room_for(&item.body) {
-            return false;
         }
         self.gone.remove(&item.id);
         self.items.push(Kept { item, rev: 0, touched: now });
@@ -197,7 +238,7 @@ impl Board {
     }
 
     fn more(&mut self, id: Id, from: usize, points: &[(f32, f32)], now: Instant) -> bool {
-        let all: usize = self.items.iter().map(|k| k.item.points()).sum();
+        let all = self.points();
         let Some(k) = self.items.iter_mut().find(|k| k.item.id == id) else { return false };
         let Body::Line { points: p, .. } = &mut k.item.body else { return false };
         // (Some of it's missing, or it's here already: its owner's sum tells.)
@@ -209,7 +250,7 @@ impl Board {
         true
     }
 
-    fn place(&mut self, id: Id, stamp: Stamp, z: u32, at: (f32, f32), k: f32, now: Instant) -> bool {
+    fn place(&mut self, id: Id, stamp: Stamp, z: u64, at: (f32, f32), k: f32, now: Instant) -> bool {
         self.clock = self.clock.max(stamp.ver);
         let Some(x) = self.items.iter_mut().find(|x| x.item.id == id && x.item.stamp < stamp) else { return false };
         (x.item.stamp, x.item.z, x.item.at, x.item.k) = (stamp, z, at, k);
@@ -226,6 +267,10 @@ impl Board {
         self.gone.insert(id, (stamp, now));
         if self.gone.len() > MAX_ITEMS * 4 {
             self.gone.retain(|_, g| now.saturating_duration_since(g.1) < Duration::from_secs(30));
+            // (No one erases that much: made up. What of it comes back, its owner's sum tells.)
+            if self.gone.len() > MAX_ITEMS * 4 {
+                self.gone = [(id, (stamp, now))].into();
+            }
         }
         let had = self.items.len();
         self.items.retain(|k| k.item.id != id);
@@ -234,6 +279,14 @@ impl Board {
 
     /// Something said of it by `from`, who may (see [`on_said`]). Whether anything's changed to see.
     fn apply(&mut self, op: Op, from: SessionId, owner: SessionId, now: Instant) -> bool {
+        self.meanwhile(from, std::slice::from_ref(&op));
+        let ver = match &op {
+            Op::Put(Item { stamp, .. }) | Op::Place { stamp, .. } | Op::Gone { stamp, .. } => stamp.ver,
+            _ => 0,
+        };
+        if from != owner && ver > self.clock.saturating_add(JUMP) {
+            return false;
+        }
         match op {
             // (A new thing goes under its own maker's name, and a change under whose it is.)
             Op::Put(i) => i.stamp.by == from && (i.id.who == from || from == owner || self.get(i.id).is_some() || self.gone.contains_key(&i.id)) && self.put(i, now),
@@ -244,34 +297,54 @@ impl Board {
         }
     }
 
-    /// All of it has come from its owner: that's what's on it, but for what's been done here since.
-    fn settle(&mut self, clock: u32, now: Instant) {
-        let Some(all) = self.coming.take() else { return };
-        let new = |t: Instant| now.saturating_duration_since(t) < STILL;
-        let there: HashSet<Id> = all.iter().map(|i| i.id).collect();
-        self.items.retain(|k| there.contains(&k.item.id) || (new(k.touched) && k.item.stamp.ver > clock));
-        for i in all.into_iter().take(MAX_ITEMS) {
+    /// While all of it's coming: what's done to it now is done to that too, once it's here.
+    fn meanwhile(&mut self, by: SessionId, ops: &[Op]) {
+        if let Some(c) = &mut self.coming {
+            let room = MEANWHILE.saturating_sub(c.later.len());
+            c.later.extend(ops.iter().take(room).map(|o| (by, o.clone())));
+        }
+    }
+
+    /// All of it has come from `owner`: that's what's on it, and what's been done since it began to come.
+    fn settle(&mut self, clock: u64, owner: SessionId, now: Instant) {
+        let Some(Coming { all, since, later }) = self.coming.take() else { return };
+        // (What was done just before may not have got to them in time.)
+        let since = since.checked_sub(STILL).unwrap_or(since);
+        let mut was = std::mem::take(&mut self.items);
+        for i in all {
             self.clock = self.clock.max(i.stamp.ver);
-            if self.gone.get(&i.id).is_some_and(|g| g.0 >= i.stamp && new(g.1)) {
+            if self.gone.get(&i.id).is_some_and(|g| g.0 >= i.stamp && g.1 >= since) {
                 continue;
             }
             self.gone.remove(&i.id);
-            match self.items.iter_mut().find(|k| k.item.id == i.id) {
-                Some(k) if k.item == i || (k.item.stamp >= i.stamp && new(k.touched)) => {}
-                Some(k) => (k.item, k.rev, k.touched) = (i, k.rev + 1, now.checked_sub(STILL).unwrap_or(now)),
-                // (Not as if it had only just been drawn.)
-                None => self.items.push(Kept { item: i, rev: 0, touched: now.checked_sub(STILL).unwrap_or(now) }),
+            // (Not as if it had only just been drawn.)
+            let old = now.checked_sub(STILL).unwrap_or(now);
+            let k = match was.iter().position(|k| k.item.id == i.id).map(|n| was.swap_remove(n)) {
+                Some(k) if k.item == i || (k.item.stamp >= i.stamp && k.touched >= since) => k,
+                Some(k) => Kept { item: i, rev: k.rev + 1, touched: old },
+                None => Kept { item: i, rev: 0, touched: old },
+            };
+            if self.room_for(k.item.id, &k.item.body) {
+                self.items.push(k);
+            }
+        }
+        for k in was.into_iter().filter(|k| k.touched >= since && k.item.stamp.ver > clock) {
+            if self.room_for(k.item.id, &k.item.body) {
+                self.items.push(k);
             }
         }
         self.clock = self.clock.max(clock);
         self.odd = false;
         self.sort();
+        for (by, op) in later {
+            self.apply(op, by, owner, now);
+        }
     }
 
     // ---- by me
 
     fn stamp(&mut self, me: SessionId) -> Stamp {
-        self.clock += 1;
+        self.clock = self.clock.saturating_add(1);
         Stamp { ver: self.clock, by: me }
     }
 
@@ -412,8 +485,8 @@ impl Board {
         }
     }
 
-    fn state(&self) -> Op {
-        Op::State { sum: self.sum(), count: self.items.len() as u16, open: !self.locked, paper: self.paper, clock: self.clock }
+    fn state(&self, ask: bool) -> Op {
+        Op::State { sum: self.sum(), count: self.items.len() as u16, open: !self.locked, paper: self.paper, clock: self.clock, ask }
     }
 }
 
@@ -454,9 +527,12 @@ struct Say {
 
 #[derive(Default)]
 struct Now {
-    /// The call they're in: its server and channel, and me in it.
-    call: Option<(String, ChannelId, SessionId)>,
+    call: Option<Call>,
     boards: HashMap<SessionId, Board>,
+    /// Whose Pyr has said something of a whiteboard: they have them there.
+    known: HashSet<SessionId>,
+    /// Who's been told of mine.
+    told: HashMap<SessionId, Told>,
     pics: HashMap<PicId, Pic>,
     /// When I last asked for a picture.
     wanted: HashMap<PicId, Instant>,
@@ -466,7 +542,19 @@ struct Now {
     /// What the server lets through still, and since when.
     room: f32,
     counted: Option<Instant>,
+    /// When I was last told that one's full.
+    full: Option<Instant>,
     going: bool,
+}
+
+/// The call they're in: its server and channel, and me in it.
+type Call = (String, ChannelId, SessionId);
+
+/// How many times somebody's been told of my board, and when first and last.
+struct Told {
+    times: u8,
+    first: Instant,
+    last: Instant,
 }
 
 pub struct Boards {
@@ -515,10 +603,14 @@ impl Now {
 
     /// All of my board, for `to`.
     fn send_all(&mut self, me: SessionId, to: SessionId) {
-        // (Asked twice: once is enough.)
-        self.bulk.retain(|s| !(s.whole && s.to == Some(to)));
+        // (Asked again with the last of it on its way still: that goes on. Begun again each time, a full board would never
+        // get there.)
+        if self.bulk.iter().any(|s| s.whole && s.to == Some(to)) {
+            return;
+        }
         let Some(b) = self.boards.get(&me) else { return };
-        let mut ops: Vec<Op> = b.items.iter().flat_map(|k| said(k.item.clone())).collect();
+        let mut ops = vec![b.state(false)];
+        ops.extend(b.items.iter().flat_map(|k| said(k.item.clone())));
         ops.push(Op::Whole { clock: b.clock });
         // (Before any pictures.)
         for op in ops.into_iter().rev() {
@@ -576,6 +668,13 @@ impl Now {
         true
     }
 
+    fn unseen(&self, now: Instant) -> Vec<SessionId> {
+        let long = |t: &Told| t.times >= HELLOS && now.saturating_duration_since(t.first) > PATIENCE * HELLOS as u32;
+        let mut all: Vec<SessionId> = self.told.iter().filter(|(s, t)| long(t) && !self.known.contains(s)).map(|x| *x.0).collect();
+        all.sort();
+        all
+    }
+
     /// Pictures on nobody's board, nor in what I can still take back, let go.
     fn tidy(&mut self) {
         if self.pics.len() <= MAX_PICS {
@@ -587,15 +686,143 @@ impl Now {
             .values()
             .flat_map(|b| {
                 let steps = b.steps.iter().chain(&b.undone).flatten().filter_map(|(_, i)| i.as_ref());
-                b.items.iter().map(|k| &k.item).chain(b.coming.iter().flatten()).chain(steps).filter_map(is).collect::<Vec<_>>()
+                b.items.iter().map(|k| &k.item).chain(b.coming.iter().flat_map(|c| &c.all)).chain(steps).filter_map(is).collect::<Vec<_>>()
             })
             .collect();
         self.pics.retain(|id, _| kept.contains(id));
         self.wanted.retain(|id, _| kept.contains(id));
     }
 
+    /// What `from` says of a board. Whether anything's changed to see.
+    fn hear(&mut self, here: Here, from: SessionId, note: wire::Note, now: Instant) -> bool {
+        let Here { call, others, hushed } = here;
+        let Some(me) = call.as_ref().map(|c| c.2) else { return false };
+        let owner = note.board;
+        if !others.contains(&from) || (owner != me && !others.contains(&owner)) {
+            return false;
+        }
+        if self.call != call {
+            self.there(call, &others, now);
+        }
+        // (Now there's a whiteboard to be offered on them.)
+        let mut seen = self.known.insert(from);
+        let quiet = hushed.contains(&from);
+        let (mut sent, mut told) = (false, false);
+        for op in note.ops {
+            match op {
+                Op::Pic { id, len, at, bytes } => seen |= self.pic_part(id, len as usize, at as usize, &bytes, now),
+                Op::WantPic(id) => self.send_pic(Some(from), owner, id),
+                // (Once a note: a full board's a lot to go through.)
+                Op::Want => {
+                    if owner == me && !std::mem::replace(&mut sent, true) {
+                        self.send_all(me, from);
+                    }
+                }
+                Op::State { sum, count, open, paper, ask, .. } => {
+                    if from != owner {
+                        continue;
+                    }
+                    // They haven't heard of mine.
+                    if ask && !std::mem::replace(&mut told, true) {
+                        let op = self.boards.entry(me).or_default().state(false);
+                        self.out.push_back(Say { to: Some(from), board: me, whole: false, op });
+                    }
+                    if quiet {
+                        continue;
+                    }
+                    let b = self.boards.entry(owner).or_default();
+                    seen |= (b.locked, b.paper) != (!open, paper);
+                    (b.locked, b.paper) = (!open, paper);
+                    if note.whole {
+                        // All of it comes after this.
+                        (b.coming, b.asked) = (Some(Coming { all: Vec::new(), since: now, later: Vec::new() }), Some(now));
+                        continue;
+                    }
+                    // (While it's drawn on, one of us is a moment behind the other.)
+                    b.odd = (b.sum(), b.items.len()) != (sum, count as usize) && (b.items.is_empty() || b.still(now));
+                    if b.odd && b.asked.is_none_or(|t| now.saturating_duration_since(t) > PATIENCE) {
+                        b.asked = Some(now);
+                        self.out.push_back(Say { to: Some(owner), board: owner, whole: false, op: Op::Want });
+                    }
+                }
+                // (A moderator has muted them.)
+                _ if quiet => {}
+                op if note.whole => {
+                    let Some(b) = self.boards.get_mut(&owner).filter(|b| from == owner && b.coming.is_some()) else { continue };
+                    // (As long as it comes I don't ask again.)
+                    b.asked = Some(now);
+                    match op {
+                        Op::Whole { clock } => {
+                            b.settle(clock, owner, now);
+                            seen = true;
+                        }
+                        op => b.coming.as_mut().expect("it's coming").part(op),
+                    }
+                }
+                op => {
+                    let b = self.boards.entry(owner).or_default();
+                    // (Only its owner, on a locked one.)
+                    if from != owner && b.locked {
+                        continue;
+                    }
+                    if b.apply(op, from, owner, now) {
+                        b.used = true;
+                        seen = true;
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    /// Something done to `owner`'s board, by me: or why it can't be (none: they've left).
+    fn act(&mut self, here: Here, owner: SessionId, all: Vec<Do>, now: Instant) -> Result<(), Option<&'static str>> {
+        let Here { call, others, hushed } = here;
+        let me = call.as_ref().map(|c| c.2).filter(|me| owner == *me || others.contains(&owner)).ok_or(None)?;
+        if hushed.contains(&me) {
+            return Err(Some(HUSHED));
+        }
+        if self.call != call {
+            self.there(call, &others, now);
+        }
+        let mut full = false;
+        for d in all {
+            let b = self.boards.entry(owner).or_default();
+            if owner != me && b.locked {
+                break;
+            }
+            b.used = true;
+            let room = match &d {
+                Do::Picture { bytes, .. } if bytes.len() > MAX_PIC => continue,
+                Do::Put { id, body, .. } => b.room_for(*id, body),
+                Do::Picture { id, aspect, .. } => b.room_for(*id, &Body::Picture { pic: PicId::default(), wide: 0.0, aspect: *aspect }),
+                Do::More { points, .. } => b.points() + points.len() <= MAX_ALL_POINTS,
+                _ => true,
+            };
+            if !room {
+                full = true;
+                continue;
+            }
+            let pic = if let Do::Picture { bytes, .. } = &d { Some(bytes.clone()) } else { None };
+            let ops = b.act(d, me, owner == me, now);
+            b.meanwhile(me, &ops);
+            self.say(None, owner, ops);
+            if let Some(bytes) = pic {
+                let id = pic_id(&bytes);
+                self.pics.insert(id, Pic { bytes: Vec::new(), parts: Vec::new(), at: now, whole: Some(bytes) });
+                self.send_pic(None, owner, id);
+            }
+        }
+        // (Not at every bit of a line that's still being drawn.)
+        if full && self.full.is_none_or(|t| now.saturating_duration_since(t) > PATIENCE) {
+            self.full = Some(now);
+            return Err(Some(FULL));
+        }
+        Ok(())
+    }
+
     /// The call, and who else is in it, as they are now.
-    fn there(&mut self, call: Option<(String, ChannelId, SessionId)>, others: &[SessionId], now: Instant) {
+    fn there(&mut self, call: Option<Call>, others: &[SessionId], now: Instant) {
         // (In no call: kept, for when it comes back. Leaving it cleared them: [`clear`].)
         let Some(call) = call else {
             (self.out, self.bulk) = Default::default();
@@ -604,9 +831,9 @@ impl Now {
         if self.call.as_ref() != Some(&call) {
             // The same call, joined again after the connection was lost: my board's still mine.
             let mine = self.call.take().filter(|c| (&c.0, c.1) == (&call.0, call.1)).and_then(|c| self.boards.remove(&c.2));
-            (self.boards, self.out, self.bulk, self.wanted) = Default::default();
+            (self.boards, self.out, self.bulk, self.wanted, self.known, self.told) = Default::default();
             if let Some(mut b) = mine {
-                (b.told, b.said) = Default::default();
+                b.said = None;
                 self.boards.insert(call.2, b);
             } else {
                 self.pics.clear();
@@ -620,17 +847,28 @@ impl Now {
         if others.is_empty() {
             (self.out, self.bulk) = Default::default();
         }
-        // What's on mine, for whoever has come, and for everyone now and then.
-        if let Some(b) = self.boards.get_mut(&me).filter(|b| b.used && !others.is_empty()) {
-            b.told.retain(|t| others.contains(t));
-            let new = others.iter().any(|o| !b.told.contains(o));
-            let late = b.said.is_none_or(|t| now.saturating_duration_since(t) > SAY);
-            let very = b.said.is_none_or(|t| now.saturating_duration_since(t) > SAY * 4);
-            if new || (late && (b.still(now) || very)) {
-                b.told.extend(others);
-                b.said = Some(now);
-                let op = b.state();
-                self.out.push_back(Say { to: None, board: me, whole: false, op });
+        self.known.retain(|s| others.contains(s));
+        self.told.retain(|s, _| others.contains(s));
+        // What's on mine: for whoever has come, a few times more for those whose Pyr has said nothing yet, and for everyone now
+        // and then once it's had something on it. (Always there, or nobody would know of an empty one.)
+        let quiet = |t: Instant, long: Duration| now.saturating_duration_since(t) > long;
+        let mine = self.boards.entry(me).or_default();
+        if !others.is_empty() {
+            let late = mine.used && mine.said.is_none_or(|t| quiet(t, SAY) && (mine.still(now) || quiet(t, SAY * 4)));
+            // (Whether there's a word of theirs still to be waited for.)
+            let waits = |o: &SessionId| !self.known.contains(o) && self.told.get(o).is_none_or(|t| t.times < HELLOS);
+            let new: Vec<SessionId> = others.iter().copied().filter(|o| self.told.get(o).is_none_or(|t| waits(o) && quiet(t.last, PATIENCE))).collect();
+            let to = if late || new.len() > 1 { others } else { &new[..] };
+            if !to.is_empty() {
+                let op = mine.state(to.iter().any(waits));
+                if to.len() == others.len() {
+                    mine.said = Some(now);
+                }
+                for o in to {
+                    let t = self.told.entry(*o).or_insert(Told { times: 0, first: now, last: now });
+                    (t.times, t.last) = (t.times.saturating_add(1), now);
+                }
+                self.out.push_back(Say { to: (to.len() < others.len()).then(|| to[0]), board: me, whole: false, op });
             }
         }
         // Boards that aren't what their owners have, and pictures that haven't come.
@@ -664,15 +902,41 @@ impl Now {
     }
 }
 
-/// The call I'm in, and everyone else in it whose Pyr I listen to.
-fn there(shared: &Shared) -> (Option<(String, ChannelId, SessionId)>, Vec<SessionId>) {
-    let st = shared.state.read_recursive();
-    let Some(c) = st.call.as_ref() else { return (None, Vec::new()) };
-    let others = st.server(&c.server_key).map(|s| s.voice.values().filter(|v| v.session != c.session && v.channel_id == c.channel_id && !st.blocked.contains(&v.user_id)).map(|v| v.session).collect());
-    (Some((c.server_key.clone(), c.channel_id, c.session)), others.unwrap_or_default())
+/// The call I'm in, as whiteboards have it (none on a server that wouldn't pass on what's said of them).
+#[derive(Default)]
+struct Here {
+    call: Option<Call>,
+    /// Everyone else in it whose Pyr I listen to.
+    others: Vec<SessionId>,
+    /// Whom a moderator has muted there, me too.
+    hushed: Vec<SessionId>,
 }
 
-/// The task that says what's to be said, for as long as there's a board in the call.
+fn there(shared: &Shared) -> Here {
+    let st = shared.state.read_recursive();
+    let Some(c) = st.call.as_ref() else { return Here::default() };
+    let Some(s) = st.server(&c.server_key).filter(|s| s.has(PLAY_FEATURE)) else { return Here::default() };
+    let here = || s.voice.values().filter(|v| v.channel_id == c.channel_id);
+    Here {
+        call: Some((c.server_key.clone(), c.channel_id, c.session)),
+        others: here().filter(|v| v.session != c.session && !st.blocked.contains(&v.user_id)).map(|v| v.session).collect(),
+        hushed: here().filter(|v| hushed(v)).map(|v| v.session).collect(),
+    }
+}
+
+/// Whether a moderator has muted them there, so that they can't draw either. (Everyone's muted in the AFK channel: nobody's doing.)
+pub fn hushed(v: &VoiceParticipant) -> bool {
+    v.server_deaf || (v.server_mute && !v.afk)
+}
+
+/// I've come into a call: the others are told that my Pyr has whiteboards, and so are those who come later.
+pub(crate) fn came(shared: &Arc<Shared>) {
+    if there(shared).call.is_some() {
+        go(shared);
+    }
+}
+
+/// The task that says what's to be said, for as long as I'm in the call.
 fn go(shared: &Arc<Shared>) {
     if std::mem::replace(&mut shared.boards.now.lock().going, true) {
         shared.boards.bell.notify_one();
@@ -684,10 +948,10 @@ fn go(shared: &Arc<Shared>) {
         loop {
             if looked.is_none_or(|t| t.elapsed() >= LOOK) {
                 looked = Some(Instant::now());
-                let (call, others) = there(&shared);
+                let here = there(&shared);
                 let mut n = shared.boards.now.lock();
                 let had = n.boards.len();
-                n.there(call, &others, Instant::now());
+                n.there(here.call, &here.others, Instant::now());
                 let fewer = n.boards.len() != had;
                 if n.boards.is_empty() {
                     (n.going, n.pics) = (false, HashMap::new());
@@ -741,80 +1005,8 @@ fn speak(shared: &Shared) {
 /// Something of a whiteboard's came from `from`, who's in my call and whom I haven't blocked (`play` saw to that).
 pub(crate) fn on_said(shared: &Arc<Shared>, from: SessionId, data: &str) {
     let Some(note) = wire::Note::decode(data) else { return };
-    let (call, others) = there(shared);
-    let Some(me) = call.as_ref().map(|c| c.2) else { return };
-    let now = Instant::now();
-    let owner = note.board;
-    if owner != me && !others.contains(&owner) {
-        return;
-    }
-    let mut seen = false;
-    {
-        let mut n = shared.boards.now.lock();
-        let n = &mut *n;
-        if n.call != call {
-            n.there(call, &others, now);
-        }
-        for op in note.ops {
-            match op {
-                Op::Pic { id, len, at, bytes } => seen |= n.pic_part(id, len as usize, at as usize, &bytes, now),
-                Op::WantPic(id) => n.send_pic(Some(from), owner, id),
-                Op::Want => {
-                    if owner == me {
-                        n.send_all(me, from);
-                    }
-                }
-                Op::State { sum, count, open, paper, .. } if from == owner => {
-                    let b = n.boards.entry(owner).or_default();
-                    seen |= (b.locked, b.paper) != (!open, paper);
-                    (b.locked, b.paper) = (!open, paper);
-                    // (While it's drawn on, one of us is a moment behind the other.)
-                    b.odd = (b.sum(), b.items.len()) != (sum, count as usize) && (b.items.is_empty() || b.still(now));
-                    if b.odd && b.asked.is_none_or(|t| now.saturating_duration_since(t) > PATIENCE) {
-                        b.asked = Some(now);
-                        n.out.push_back(Say { to: Some(owner), board: owner, whole: false, op: Op::Want });
-                    }
-                }
-                Op::State { .. } => {}
-                op if note.whole => {
-                    let Some(b) = n.boards.get_mut(&owner).filter(|_| from == owner) else { continue };
-                    let coming = b.coming.get_or_insert_default();
-                    match op {
-                        Op::Put(i) => {
-                            coming.retain(|x| x.id != i.id);
-                            coming.push(i);
-                        }
-                        Op::More { id, from, points } => {
-                            if let Some(Body::Line { points: p, .. }) = coming.iter_mut().find(|i| i.id == id).map(|i| &mut i.body) {
-                                if p.len() == from as usize && p.len() + points.len() <= MAX_LINE {
-                                    p.extend(points);
-                                }
-                            }
-                        }
-                        Op::Whole { clock } => {
-                            b.settle(clock, now);
-                            seen = true;
-                        }
-                        _ => {}
-                    }
-                    if b.coming.as_ref().is_some_and(|c| c.len() > MAX_ITEMS) {
-                        b.coming = None;
-                    }
-                }
-                op => {
-                    let b = n.boards.entry(owner).or_default();
-                    // (Only its owner, on a locked one.)
-                    if from != owner && b.locked {
-                        continue;
-                    }
-                    if b.apply(op, from, owner, now) {
-                        b.used = true;
-                        seen = true;
-                    }
-                }
-            }
-        }
-    }
+    let here = there(shared);
+    let seen = shared.boards.now.lock().hear(here, from, note, Instant::now());
     go(shared);
     if seen {
         (shared.repaint)();
@@ -835,50 +1027,26 @@ pub fn new_id(shared: &Shared, me: SessionId) -> Id {
 
 /// Something done to `owner`'s board, by me.
 pub fn act(shared: &Arc<Shared>, owner: SessionId, all: Vec<Do>) {
-    let (call, others) = there(shared);
-    let Some(me) = call.as_ref().map(|c| c.2) else { return };
-    if owner != me && !others.contains(&owner) {
-        return;
-    }
-    let now = Instant::now();
-    let mut full = false;
-    {
-        let mut n = shared.boards.now.lock();
-        let n = &mut *n;
-        if n.call != call {
-            n.there(call, &others, now);
-        }
-        for d in all {
-            let b = n.boards.entry(owner).or_default();
-            if owner != me && b.locked {
-                break;
-            }
-            b.used = true;
-            let new = match &d {
-                Do::Picture { bytes, .. } if bytes.len() > MAX_PIC => continue,
-                Do::Put { id, body, .. } => b.get(*id).is_none() && !b.room_for(body),
-                Do::Picture { .. } => b.items.len() >= MAX_ITEMS || b.pics() >= MAX_PICS,
-                _ => false,
-            };
-            if new {
-                full = true;
-                continue;
-            }
-            let pic = if let Do::Picture { bytes, .. } = &d { Some(bytes.clone()) } else { None };
-            let ops = b.act(d, me, owner == me, now);
-            n.say(None, owner, ops);
-            if let Some(bytes) = pic {
-                let id = pic_id(&bytes);
-                n.pics.insert(id, Pic { bytes: Vec::new(), parts: Vec::new(), at: now, whole: Some(bytes) });
-                n.send_pic(None, owner, id);
-            }
-        }
-    }
-    if full {
-        shared.state.write().toast("That whiteboard's full: erase something first.".to_string(), true);
+    let here = there(shared);
+    let done = shared.boards.now.lock().act(here, owner, all, Instant::now());
+    match done {
+        Err(None) => return,
+        // (No bug of Pyr's: shown, and not sent in as one.)
+        Err(Some(why)) => shared.state.write().refused(why),
+        Ok(()) => {}
     }
     go(shared);
     (shared.repaint)();
+}
+
+/// Whether `who`'s Pyr has whiteboards: it's said something of one.
+pub fn known(shared: &Shared, who: SessionId) -> bool {
+    shared.boards.now.lock().known.contains(&who)
+}
+
+/// Who in the call can see none: they've been told of mine for a while, and their Pyr has said nothing.
+pub fn unseen(shared: &Shared) -> Vec<SessionId> {
+    shared.boards.now.lock().unseen(Instant::now())
 }
 
 /// `owner`'s board, to look at (none: nothing's been put on it).
@@ -1003,6 +1171,63 @@ mod tests {
         assert_eq!(b.get(id).unwrap().item.points(), 1, "no line's longer than that");
     }
 
+    /// A changed Pyr's: a line there is made longer than all of them together may be, more pictures than there may be, the
+    /// count of changes at its end, and things rubbed out that never were. None of it does any harm.
+    #[test]
+    fn nobody_can_spoil_a_board() {
+        let now = Instant::now();
+        let mut b = Board::default();
+        let mut ver = 0;
+        let mut item = |n, body| {
+            ver += 1;
+            Op::Put(Item { id: Id { who: YOU, n }, stamp: Stamp { ver, by: YOU }, z: 0, at: (0.0, 0.0), k: 1.0, body })
+        };
+        for n in 0..MAX_ITEMS as u32 {
+            b.apply(item(n, line(1)), YOU, ME, now);
+        }
+        // (Each in the place of a dot that was there.)
+        for n in 0..MAX_ITEMS as u32 {
+            b.apply(item(n, line(if n % 2 == 0 { MAX_LINE } else { MAX_LINE + 1 })), YOU, ME, now);
+        }
+        assert!(b.items().len() == MAX_ITEMS && b.points() <= MAX_ALL_POINTS && b.items().iter().all(|k| k.item.points() <= MAX_LINE), "{}", b.points());
+        for n in 0..MAX_ITEMS as u32 {
+            b.apply(item(n, Body::Picture { pic: [n as u8; 8], wide: 1.0, aspect: 1.0 }), YOU, ME, now);
+        }
+        assert_eq!(b.items().iter().filter(|k| matches!(k.item.body, Body::Picture { .. })).count(), MAX_PICS);
+        // The end of the count, all at once: not from them. (Its owner may bring it as far as they like: it's theirs.)
+        let (clock, end) = (b.clock, Stamp { ver: u64::MAX, by: YOU });
+        let id = Id { who: YOU, n: 1 };
+        assert!(!b.apply(Op::Gone { id, stamp: end }, YOU, ME, now) && !b.apply(Op::Place { id, stamp: end, z: 0, at: (0.0, 0.0), k: 1.0 }, YOU, ME, now));
+        assert!(b.clock == clock && b.get(id).is_some());
+        assert!(!b.act(Do::Remove(vec![id]), ME, true, now).is_empty() && b.get(id).is_none(), "it can still be cleaned");
+        // Rubbed out by the thousand, nothing of which there was.
+        for n in 0..100_000 {
+            b.apply(Op::Gone { id: Id { who: YOU, n: 1000 + n }, stamp: Stamp { ver: clock + 5, by: YOU } }, YOU, ME, now);
+        }
+        assert!(b.gone.len() <= MAX_ITEMS * 4 && now.elapsed() < Duration::from_secs(5), "{} in {:?}", b.gone.len(), now.elapsed());
+    }
+
+    /// What there's room for, the thing it takes the place of taken out: on a full board one's still changed.
+    #[test]
+    fn a_full_board_can_still_be_changed() {
+        let now = Instant::now();
+        let mut n = Now::default();
+        let here = || Here { call: Some(("k".into(), 5, ME)), others: vec![YOU], hushed: Vec::new() };
+        let mut all: Vec<Do> = (0..30).map(|i| put(ME, i, line(MAX_LINE))).collect();
+        assert_eq!(n.act(here(), ME, all.clone(), now), Ok(()));
+        assert_eq!(n.boards[&ME].points(), MAX_ALL_POINTS);
+        // No room for more: said once, not at every bit of a line.
+        let more = |id| vec![Do::More { id: Id { who: ME, n: id }, points: vec![(0.0, 0.0)] }];
+        assert_eq!(n.act(here(), ME, vec![put(ME, 90, line(1))], now), Err(Some(FULL)));
+        assert_eq!((n.act(here(), ME, more(3), now), n.act(here(), ME, more(3), now)), (Ok(()), Ok(())));
+        assert_eq!(n.act(here(), ME, more(3), now + PATIENCE * 2), Err(Some(FULL)));
+        // Another colour for one that's there.
+        let Do::Put { body: Body::Line { rgb, .. }, .. } = &mut all[7] else { panic!() };
+        *rgb = [9, 9, 9];
+        assert_eq!(n.act(here(), ME, vec![all[7].clone()], now), Ok(()));
+        assert!(matches!(&n.boards[&ME].get(Id { who: ME, n: 7 }).unwrap().item.body, Body::Line { rgb: [9, 9, 9], points, .. } if points.len() == MAX_LINE));
+    }
+
     /// Who's just come, or missed something, gets what the owner has.
     #[test]
     fn all_of_a_board_puts_another_right() {
@@ -1023,7 +1248,7 @@ mod tests {
         b.act(put(ME, 2, line(8)), ME, true, long);
         b.act(put(YOU, 77, line(8)), YOU, false, long);
         assert_ne!(b.sum(), sum);
-        let mut all: Vec<Item> = Vec::new();
+        let mut coming = None;
         let mut t = Instant::now();
         let mut notes = 0;
         while !n.bulk.is_empty() {
@@ -1032,22 +1257,164 @@ mod tests {
                 notes += 1;
                 for op in note.ops {
                     match op {
-                        Op::Put(i) => all.push(i),
-                        Op::More { id, points, .. } => {
-                            let Some(Body::Line { points: p, .. }) = all.iter_mut().find(|i| i.id == id).map(|i| &mut i.body) else { panic!() };
-                            p.extend(points);
+                        Op::State { sum: s, ask: false, .. } => {
+                            assert!(s == sum && coming.is_none());
+                            coming = Some(Coming { all: Vec::new(), since: t, later: Vec::new() });
                         }
                         Op::Whole { clock: c } => assert_eq!(c, clock),
-                        o => panic!("{o:?}"),
+                        o => coming.as_mut().unwrap().part(o),
                     }
                 }
             }
             t += TICK;
         }
         assert!(notes <= 4, "small things go together: {notes}");
-        b.coming = Some(all);
-        b.settle(clock, Instant::now());
+        b.coming = coming;
+        b.settle(clock, ME, Instant::now());
         assert_eq!((b.sum(), ids(&b)), (sum, vec![1, 2, 3, 4]));
+    }
+
+    /// Two in a call, `ME` and `YOU`, and what's said between them (`lost`: which of the first notes never come, a bit for
+    /// each).
+    struct Pair {
+        a: Now,
+        b: Now,
+        said: usize,
+        lost: u64,
+        hushed: Vec<SessionId>,
+    }
+
+    impl Pair {
+        fn new(lost: u64) -> Pair {
+            Pair { a: Now::default(), b: Now::default(), said: 0, lost, hushed: Vec::new() }
+        }
+        fn here(&self, me: SessionId) -> Here {
+            Here { call: Some(("k".to_string(), 5, me)), others: vec![if me == ME { YOU } else { ME }], hushed: self.hushed.clone() }
+        }
+        fn act(&mut self, me: SessionId, on: SessionId, d: Do, now: Instant) -> Result<(), Option<&'static str>> {
+            let here = self.here(me);
+            if me == ME { self.a.act(here, on, vec![d], now) } else { self.b.act(here, on, vec![d], now) }
+        }
+        /// So much time goes by.
+        fn go(&mut self, now: &mut Instant, long: Duration) {
+            let end = *now + long;
+            let mut look = *now;
+            while *now < end {
+                if *now >= look {
+                    look += LOOK;
+                    self.a.there(Some(("k".into(), 5, ME)), &[YOU], *now);
+                    self.b.there(Some(("k".into(), 5, YOU)), &[ME], *now);
+                }
+                let (to_b, to_a) = (self.a.next(*now), self.b.next(*now));
+                for (from, notes) in [(ME, to_b), (YOU, to_a)] {
+                    for (_, note) in notes {
+                        self.said += 1;
+                        if self.said <= 64 && self.lost >> (self.said - 1) & 1 == 1 {
+                            continue;
+                        }
+                        let note = wire::Note::decode(&note.encode()).unwrap();
+                        let here = self.here(if from == ME { YOU } else { ME });
+                        if from == ME { self.b.hear(here, ME, note, *now) } else { self.a.hear(here, YOU, note, *now) };
+                    }
+                }
+                *now += TICK;
+            }
+        }
+    }
+
+    /// The fullest board there is gets to whoever comes, though its owner and they go on drawing on it all the while: at
+    /// the first time of asking.
+    #[test]
+    fn a_full_board_gets_there() {
+        let mut p = Pair::new(0);
+        let mut now = Instant::now();
+        // (Drawn while they were alone.)
+        p.a.there(Some(("k".into(), 5, ME)), &[], now);
+        let b = p.a.boards.get_mut(&ME).unwrap();
+        for i in 0..29 {
+            b.act(put(ME, i, line(MAX_LINE)), ME, true, now);
+        }
+        b.used = true;
+        p.go(&mut now, TICK * 3);
+        assert!(p.b.boards[&ME].coming.is_some(), "it's on its way");
+        let mut longest = 0;
+        for n in 0..300u32 {
+            // (A long line of the owner's, one of theirs, a thing of the big ones moved, and one rubbed out.)
+            let (who, id) = if n % 2 == 0 { (ME, 500) } else { (YOU, 600) };
+            let d = if n < 2 { put(who, id, line(1)) } else { Do::More { id: Id { who, n: id }, points: vec![(0.3, 0.3); 2] } };
+            p.act(who, ME, d, now).unwrap();
+            if n == 40 {
+                p.act(ME, ME, Do::Place(vec![(Id { who: ME, n: 28 }, (0.2, 0.1), 2.0)]), now).unwrap();
+                p.act(ME, ME, Do::Remove(vec![Id { who: ME, n: 27 }]), now).unwrap();
+            }
+            p.go(&mut now, TICK);
+            longest = longest.max(p.b.boards[&ME].coming.as_ref().map_or(0, |c| c.all.len()));
+        }
+        let (a, b) = (&p.a.boards[&ME], &p.b.boards[&ME]);
+        assert!(b.coming.is_none() && longest > 20, "twelve seconds are enough: {longest}");
+        assert_eq!((a.items().len(), a.sum(), ids(a)), (30, b.sum(), ids(b)));
+    }
+
+    /// Everyone's told of everyone's, empty or not, so it's known whose Pyr has whiteboards: whichever of the first words
+    /// are lost. And whoever never says one hasn't any; nobody goes on asking them.
+    #[test]
+    fn its_known_whose_pyr_has_them() {
+        // (Any of the first five, and all of the first six.)
+        for lost in (0..32).chain([63]) {
+            let mut p = Pair::new(lost);
+            let mut now = Instant::now();
+            p.go(&mut now, PATIENCE * 5);
+            assert!(p.a.known.contains(&YOU) && p.b.known.contains(&ME), "{lost:b}: {:?} {:?}", p.a.known, p.b.known);
+            assert!(p.a.unseen(now).is_empty() && p.b.unseen(now).is_empty());
+            let said = p.said;
+            p.go(&mut now, PATIENCE * 5);
+            assert_eq!(p.said, said, "and then there's quiet");
+        }
+        // An older Pyr: it's told a few times, and never again.
+        let mut n = Now::default();
+        let mut now = Instant::now();
+        let mut told = 0;
+        for i in 0..100 {
+            n.there(Some(("k".into(), 5, ME)), &[YOU], now);
+            told += n.next(now).len();
+            now += LOOK;
+            assert!(i > 20 || n.unseen(now).is_empty(), "{i}: it's too soon to say");
+        }
+        assert_eq!((told, n.unseen(now)), (HELLOS as usize, vec![YOU]));
+        // (Now it's a new one: they've had their update.)
+        n.hear(Here { call: Some(("k".into(), 5, ME)), others: vec![YOU], hushed: Vec::new() }, YOU, wire::Note { board: YOU, whole: false, ops: vec![Board::default().state(true)] }, now);
+        assert!(n.unseen(now).is_empty() && n.known.contains(&YOU) && n.next(now).len() == 1, "and they're told of mine");
+    }
+
+    /// Whom a moderator has muted can't draw, on anybody's: not here, and what a Pyr says that lets them all the same is
+    /// left by everyone else's.
+    #[test]
+    fn whoevers_muted_cant_draw() {
+        let mut p = Pair::new(0);
+        let mut now = Instant::now();
+        p.act(YOU, ME, put(YOU, 1, line(2)), now).unwrap();
+        p.act(YOU, YOU, put(YOU, 2, line(2)), now).unwrap();
+        p.go(&mut now, Duration::from_secs(1));
+        assert_eq!((ids(&p.a.boards[&ME]), ids(&p.a.boards[&YOU])), (vec![1], vec![2]));
+        p.hushed = vec![YOU];
+        for on in [ME, YOU] {
+            assert_eq!(p.act(YOU, on, put(YOU, 3, line(2)), now), Err(Some(HUSHED)));
+        }
+        // (Their Pyr has been changed.)
+        for on in [ME, YOU] {
+            let here = Here { hushed: Vec::new(), ..p.here(YOU) };
+            p.b.act(here, on, vec![put(YOU, 4, line(2)), Do::Remove(vec![Id { who: YOU, n: on }])], now).unwrap();
+        }
+        p.go(&mut now, SAY * 6);
+        assert_eq!((ids(&p.a.boards[&ME]), ids(&p.a.boards[&YOU])), (vec![1], vec![2]));
+        // Others still can, and on theirs too; and once they may again it's all the same for both.
+        p.act(ME, YOU, put(ME, 5, line(2)), now).unwrap();
+        p.hushed.clear();
+        p.go(&mut now, SAY * 6);
+        for on in [ME, YOU] {
+            assert_eq!(p.a.boards[&on].sum(), p.b.boards[&on].sum(), "{on}");
+        }
+        assert_eq!(ids(&p.a.boards[&YOU]).len(), 2, "theirs, as they have it");
     }
 
     /// A picture comes in parts, in any order, once it's on a board; and what's sent stays under what the server lets
@@ -1122,14 +1489,15 @@ mod tests {
             b.act(put(who, who, line(1)), who, true, now);
             n.boards.insert(who, b);
         }
-        n.there(at(5, ME), &[YOU], now);
+        n.out.clear();
+        n.there(at(5, ME), &[YOU], now + SAY * 2);
         assert!(n.boards.len() == 2 && matches!(n.out.back(), Some(Say { op: Op::State { count: 1, .. }, .. })));
         n.there(at(5, ME), &[], now);
         assert!(n.boards.len() == 1 && n.out.is_empty());
         n.there(None, &[], now);
         n.there(at(5, 9), &[YOU], now);
-        assert_eq!((n.boards.keys().collect::<Vec<_>>(), n.out.len()), (vec![&9], 1), "mine, under my new number, and they're told");
+        assert_eq!((n.boards.keys().collect::<Vec<_>>(), n.out.len(), ids(&n.boards[&9])), (vec![&9], 1, vec![ME]), "mine, under my new number, and they're told");
         n.there(at(6, 9), &[], now);
-        assert!(n.boards.is_empty());
+        assert!(n.boards.len() == 1 && ids(&n.boards[&9]).is_empty(), "another call: a clean one");
     }
 }

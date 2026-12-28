@@ -107,13 +107,19 @@ pub(crate) struct BoardUi {
     /// Lines smoothed, kept while they don't change (their points from the page's corner, before they're moved).
     paths: HashMap<(SessionId, Id), (usize, [u32; 2], Vec<Pos2>)>,
     pics: HashMap<PicId, Option<egui::TextureHandle>>,
+    /// Those that have been read since, on threads of their own.
+    read: Arc<Mutex<Vec<Read>>>,
     /// The blackboard's grain, in what's drawn on it with chalk.
     chalk: Option<egui::TextureHandle>,
-    /// The frame a big one was last shown in (files dropped then are for it).
+    /// The frame a big one was last shown in (files dropped then are for it), and the one any was painted in.
     shown: u64,
+    painted: u64,
     v_seen: bool,
-    paste_down: bool,
+    paste: PasteKeys,
 }
+
+/// A picture that's been read for a board (none: it's not one).
+type Read = (PicId, Option<egui::TextureHandle>);
 
 impl BoardUi {
     /// Whose board is open, `me` being who I am in the call.
@@ -130,6 +136,36 @@ impl BoardUi {
     pub(crate) fn takes_drops(&self, ctx: &egui::Context) -> bool {
         self.shown != 0 && self.shown + 1 >= ctx.cumulative_pass_nr()
     }
+
+    /// Every frame: once there's no board to be seen, its pictures and lines aren't kept either.
+    pub(crate) fn rest(&mut self, pass: u64) {
+        if self.painted != 0 && self.painted + 2 < pass {
+            (self.paths, self.pics, self.read, self.painted) = Default::default();
+        }
+    }
+}
+
+/// Ctrl+V for a picture: egui says nothing of one that's pasted, so it's the keys themselves that tell (as in the chat's
+/// box).
+#[derive(Default)]
+struct PasteKeys {
+    down: bool,
+    /// They told of this press already.
+    told: bool,
+}
+
+impl PasteKeys {
+    /// Whether they've just been pressed. `down`: they're seen to be held now. `let_go`: a V has been let go of that egui
+    /// kept to itself (where nobody can be asked what's held, that's all there is). Once a press, either way.
+    fn pressed(&mut self, down: bool, let_go: bool) -> bool {
+        let by_keys = !std::mem::replace(&mut self.down, down) && down;
+        self.told |= by_keys;
+        let pressed = by_keys || (let_go && !self.told);
+        if let_go {
+            self.told = false;
+        }
+        pressed
+    }
 }
 
 /// A picture made ready for a board, on a thread of its own: whose, where, its bytes and its shape, or why not.
@@ -140,10 +176,11 @@ struct Brought {
 }
 
 static BROUGHT: Mutex<Vec<Brought>> = Mutex::new(Vec::new());
-static MADE: Mutex<Vec<(PicId, Option<egui::TextureHandle>)>> = Mutex::new(Vec::new());
+/// The most a picture on a board is across, or high.
+const PICTURE: u32 = 1280;
 
 fn made_ready(bytes: &[u8]) -> Result<(Arc<Vec<u8>>, u32, u32), String> {
-    let small = crate::images::small_still(bytes, 1280, MAX_PIC as u64)?;
+    let small = crate::images::small_still(bytes, PICTURE, MAX_PIC as u64)?;
     let (w, h) = crate::images::dimensions(&small).ok_or("That picture couldn't be read.")?;
     Ok((Arc::new(small), w, h))
 }
@@ -274,12 +311,12 @@ fn too_small(area: Rect) -> bool {
     area.width() < 440.0 || area.height() < 290.0
 }
 
-/// A line without an edge: it's on paper, not over somebody's screen.
-fn paint_line(p: &Painter, pts: &[Pos2], half: f32, c: Color32) {
+/// A line without an edge: it's on paper, not over somebody's screen. (`corners`: as [`draw::round_in`] has it.)
+fn paint_line(p: &Painter, pts: &[Pos2], half: f32, c: Color32, corners: &mut usize) {
     for piece in draw::pieces(pts).into_iter().filter(|x| x.len() > 1) {
         p.add(Shape::line(piece.to_vec(), Stroke::new(half * 2.0, c)));
     }
-    for q in draw::round_at(pts) {
+    for q in draw::round_in(pts, corners) {
         p.circle_filled(q, half, c);
     }
 }
@@ -373,11 +410,22 @@ struct Asked {
     full: bool,
 }
 
+/// Who can't see a whiteboard, the call's others being `names`: their Pyr is older than they are.
+fn cant_see(names: &[String]) -> Option<String> {
+    Some(match names {
+        [] => return None,
+        [a] => format!("{a} needs a newer Pyr to see it"),
+        [a, b] => format!("{a} and {b} need a newer Pyr to see it"),
+        [a, rest @ ..] => format!("{a} and {} others need a newer Pyr to see it", rest.len()),
+    })
+}
+
 impl PyrApp {
-    /// Whether this person's whiteboard can be opened: the call's server passes on what's done to it.
-    pub(crate) fn boards_here(&self, st: &AppState, uid: &str) -> bool {
-        let s = st.call.as_ref().and_then(|c| st.server(&c.server_key));
-        s.is_some_and(|s| s.has(PLAY_FEATURE) && !s.is_bot(uid)) && !st.blocked.contains(uid)
+    /// Whether this person's whiteboard can be opened: the call's server passes on what's done to it, and their Pyr has
+    /// one (mine has).
+    pub(crate) fn boards_here(&self, st: &AppState, session: SessionId, uid: &str) -> bool {
+        let Some((me, s)) = st.call.as_ref().and_then(|c| Some((c.session, st.server(&c.server_key)?))) else { return false };
+        s.has(PLAY_FEATURE) && !s.is_bot(uid) && !st.blocked.contains(uid) && (session == me || self.engine.board_known(session))
     }
 
     pub(crate) fn open_board(&mut self, session: SessionId) {
@@ -495,24 +543,24 @@ impl PyrApp {
 
     /// A picture on a board, ready to paint: none while it's on its way.
     fn board_tex(&mut self, ctx: &egui::Context, id: PicId) -> Option<egui::TextureId> {
-        let pics = &mut self.ui.board.pics;
-        pics.extend(MADE.lock().unwrap_or_else(|e| e.into_inner()).drain(..));
+        let BoardUi { pics, read, .. } = &mut self.ui.board;
+        pics.extend(read.lock().unwrap_or_else(|e| e.into_inner()).drain(..));
         if let Some(t) = pics.get(&id) {
             return t.as_ref().map(|t| t.id());
         }
         let bytes = self.engine.board_picture(id).ok()?;
         // (Read on a thread of its own; nothing to show till then.)
         pics.insert(id, None);
-        let ctx = ctx.clone();
+        let (ctx, to) = (ctx.clone(), read.clone());
         let _ = std::thread::Builder::new().name("pyr-board-read".into()).spawn(move || {
             // (Somebody else's Pyr made it: no bigger than one of ours would.)
-            let small = crate::images::dimensions(&bytes).is_some_and(|(w, h)| w.max(h) <= 2048);
+            let small = crate::images::dimensions(&bytes).is_some_and(|(w, h)| w.max(h) <= PICTURE);
             let read = small.then(|| crate::images::load_limited(&bytes).ok()).flatten().map(|i| {
                 let i = i.to_rgba8();
                 let c = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
                 ctx.load_texture("whiteboard-picture", c, egui::TextureOptions::LINEAR)
             });
-            MADE.lock().unwrap_or_else(|e| e.into_inner()).push((id, read));
+            to.lock().unwrap_or_else(|e| e.into_inner()).push((id, read));
             ctx.request_repaint();
         });
         None
@@ -529,13 +577,17 @@ impl PyrApp {
             .into_iter()
             .map(|id| (id, self.board_tex(ctx, id).ok_or_else(|| self.engine.board_picture(id).map_or_else(|k| k, |_| 1.0))))
             .collect();
+        // (No others are kept: those that have been taken off it, and another board's.)
+        self.ui.board.pics.retain(|id, _| texs.contains_key(id));
+        self.ui.board.painted = ctx.cumulative_pass_nr();
         let me = st.call.as_ref().map(|c| c.session);
         let mut by: Vec<(SessionId, Pos2, Color32)> = Vec::new();
         let BoardUi { paths, chalk, .. } = &mut self.ui.board;
         // (On the blackboard it's chalk; on a small one there'd be nothing to see of its grain.)
         let grain = (big && dark(paper)).then(|| board_art::grain_in(ctx, chalk));
+        let mut corners = draw::CORNERS;
         self.engine.board(whose, |b| {
-            paths.retain(|(o, id), _| *o != whose || b.get(*id).is_some());
+            paths.retain(|(o, id), _| *o == whose && b.get(*id).is_some());
             for k in b.items() {
                 let i = &k.item;
                 let r = room(i, page);
@@ -558,13 +610,13 @@ impl PyrApp {
                         let off = at_on(page, i.at).to_vec2();
                         let pts: Vec<Pos2> = paths[&(whose, i.id)].2.iter().map(|q| *q + off).collect();
                         match grain {
-                            Some(g) => board_art::chalk(&p, g, page, &pts, half(*size, i.k, page), tint),
-                            None => paint_line(&p, &pts, half(*size, i.k, page), tint),
+                            Some(g) => board_art::chalk(&p, g, page, &pts, half(*size, i.k, page), tint, &mut corners),
+                            None => paint_line(&p, &pts, half(*size, i.k, page), tint, &mut corners),
                         }
                     }
                     Body::Words { rgb: c, size, text } => {
                         tint = rgb(on_paper(*c, paper));
-                        let g = p.layout_no_wrap(ink_text::writable(text), draw::letters(letters(*size, i.k, page)), Color32::PLACEHOLDER);
+                        let g = draw::words(ctx, ink_text::writable(text), letters(*size, i.k, page), Color32::PLACEHOLDER);
                         p.galley_with_override_text_color(r.min, g, tint);
                     }
                     Body::Picture { pic, .. } => match texs.get(pic) {
@@ -606,10 +658,14 @@ impl PyrApp {
         let mut asked = Asked::default();
         let Some(me) = st.call.as_ref().map(|c| c.session) else { return asked };
         let mine = whose == me;
-        let name = st.call.as_ref().and_then(|c| st.server(&c.server_key)).and_then(|s| s.voice.get(&whose).map(|v| s.member_name(&v.user_id))).unwrap_or_default();
+        let server = st.call.as_ref().and_then(|c| st.server(&c.server_key));
+        let named = |who: &SessionId| server.and_then(|s| s.voice.get(who).filter(|v| !s.is_bot(&v.user_id)).map(|v| s.member_name(&v.user_id)));
+        let name = named(&whose).unwrap_or_default();
+        // (A moderator's muted me: I can't draw either.)
+        let hushed = server.and_then(|s| s.voice.get(&me)).is_some_and(pyr_engine::whiteboard::hushed);
         let id = egui::Id::new(("whiteboard", whose, full));
         let (open, paper, some) = self.engine.board(whose, |b| (b.open(), b.paper(), !b.items().is_empty())).unwrap_or((true, 0, false));
-        let can = mine || open;
+        let can = (mine || open) && !hushed;
         self.ui.board.shown = ctx.cumulative_pass_nr();
         if self.ui.board.on != Some(whose) {
             // (Another one: what I was doing on the last is done.)
@@ -641,7 +697,7 @@ impl PyrApp {
         if some && top(ui, 3, &icons::copy, false, "Copy it as a picture") {
             self.copy_board(whose, paper);
         }
-        if mine {
+        if mine && can {
             if top(ui, 4, &icons::palette_mono, false, "Change the board") {
                 acts.push(Act::Board(whose, vec![Do::Paper((paper + 1) % PAPERS)]));
             }
@@ -651,7 +707,21 @@ impl PyrApp {
             }
         }
         let p = ui.painter().with_clip_rect(Rect::from_min_max(line.min, pos2(x, line.bottom())).intersect(ui.clip_rect()));
-        p.text(line.left_center() + vec2(26.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::bold_font(14.0), theme::TEXT());
+        let label = p.text(line.left_center() + vec2(26.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::bold_font(14.0), theme::TEXT());
+        // (Somebody there can't see any of this: so nobody wonders why they don't answer.)
+        let blind: Vec<String> = self.engine.boards_unseen().iter().filter_map(named).collect();
+        if let Some(t) = cant_see(&blind) {
+            let g = p.layout_no_wrap(t, theme::font(12.5), theme::MUTED());
+            let at = pos2(label.right() + 14.0, line.center().y - g.size().y / 2.0);
+            // (All of it, or it's under the pointer on whose board it is.)
+            if at.x + g.size().x <= x - 8.0 {
+                p.galley(at, g, theme::MUTED());
+            } else {
+                let more = ui.interact(label.expand(4.0), id.with("unseen"), Sense::hover());
+                p.text(pos2(label.right() + 8.0, line.center().y), egui::Align2::LEFT_CENTER, "…", theme::font(14.0), theme::MUTED());
+                more.on_hover_text(g.text().to_string());
+            }
+        }
 
         // ---- the board on its wall, and the page on it
         let wall = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
@@ -671,7 +741,8 @@ impl PyrApp {
             (self.ui.board.doing, self.ui.board.words) = Default::default();
             self.ui.board.picked.clear();
             self.ledge(ui, page, paper, rgb(on_paper(COLORS[0].0, paper)), None, id);
-            ui.painter().text(bar.center(), egui::Align2::CENTER_CENTER, format!("Only {name} can draw on this one"), theme::font(13.0), theme::MUTED());
+            let why = if hushed { pyr_engine::whiteboard::HUSHED.to_string() } else { format!("Only {name} can draw on this one") };
+            ui.painter().text(bar.center(), egui::Align2::CENTER_CENTER, why, theme::font(13.0), theme::MUTED());
             return asked;
         }
         self.board_pictures(ui, ctx, st, whose, page, acts);
@@ -713,7 +784,7 @@ impl PyrApp {
             let bytes = f.bytes.map(|b| b.to_vec()).or_else(|| crate::images::read_files(&[f.path?]).pop().map(|x| x.1));
             match bytes.filter(|b| pyr_proto::control::sniff_image(b).is_some()) {
                 Some(b) => bring(ctx, whose, pointer, b),
-                None => acts.push(Act::Toast("Only pictures go on a whiteboard.".into(), true)),
+                None => acts.push(Act::Refused("Only pictures go on a whiteboard.".into())),
             }
         }
         let come: Vec<Brought> = {
@@ -724,7 +795,7 @@ impl PyrApp {
         };
         for (n, b) in come.into_iter().enumerate() {
             match b.picture {
-                Err(e) => acts.push(Act::Toast(e, true)),
+                Err(e) => acts.push(Act::Refused(e)),
                 Ok((bytes, w, h)) => {
                     let Some(me) = st.call.as_ref().map(|c| c.session) else { continue };
                     let (wide, aspect) = (first_size(w, h), (w as f32 / h.max(1) as f32).clamp(0.01, 100.0));
@@ -953,7 +1024,7 @@ impl PyrApp {
         if let Some(w) = self.ui.board.words.as_mut() {
             let (enter, esc) = ctx.input_mut(|x| (!x.modifiers.shift && x.consume_key(Modifiers::NONE, Key::Enter), x.consume_key(Modifiers::NONE, Key::Escape)));
             let begun = w.sent.is_some() && ctx.memory(|m| m.focused()) != Some(paper_id);
-            let elsewhere = draw::type_at(ui, ctx, &mut w.text, at_on(page, w.at), letters(w.size, w.k, page), on_paper(w.rgb, paper), page, id_of_words(paper_id), begun);
+            let elsewhere = draw::type_at(ui, ctx, &mut w.text, pyr_proto::whiteboard::words, at_on(page, w.at), letters(w.size, w.k, page), on_paper(w.rgb, paper), page, id_of_words(paper_id), begun);
             let is = (w.text.clone(), w.rgb, w.size);
             if w.sent.as_ref() != Some(&is) {
                 if w.sent.is_none() {
@@ -1119,10 +1190,9 @@ impl PyrApp {
             out.extend([Do::Step, Do::Put { id, at: at.unwrap_or((0.3, 0.45)), k: 1.0, body: Body::Words { rgb: nib.rgb, size: nib.size, text: t } }]);
         }
         // (egui says nothing of a picture that's pasted: as in the chat's box.)
-        let swallowed = crate::chat::paste_swallowed(ui, &mut self.ui.board.v_seen);
+        let let_go = crate::chat::paste_swallowed(ui, &mut self.ui.board.v_seen);
         let down = ctx.input(|i| i.modifiers.command) && crate::chat::paste_keys_down();
-        let by_keys = down && !std::mem::replace(&mut self.ui.board.paste_down, down);
-        if by_keys || (cfg!(target_os = "linux") && swallowed) {
+        if self.ui.board.paste.pressed(down, let_go) {
             bring_copied(ctx, whose, at);
         }
     }
@@ -1158,7 +1228,7 @@ mod tests {
     const PAGE: Rect = Rect { min: pos2(100.0, 50.0), max: pos2(1700.0, 950.0) };
 
     fn item(n: u32, at: (f32, f32), k: f32, body: Body) -> Item {
-        Item { id: Id { who: 1, n }, stamp: Default::default(), z: n, at, k, body }
+        Item { id: Id { who: 1, n }, stamp: Default::default(), z: n.into(), at, k, body }
     }
     fn line(points: Vec<(f32, f32)>) -> Body {
         Body::Line { rgb: [0xf0, 0x2d, 0x4b], size: 100, points }
@@ -1213,6 +1283,53 @@ mod tests {
             let r = sized(&was, (0.2, 0.2), s);
             assert!(r.iter().all(|x| x.2 >= LEAST * 0.999 && x.2 <= MOST * 1.001 && x.1.0.is_finite()), "{r:?}");
         }
+    }
+
+    /// Ctrl+V, and again, and again: a picture each time, whichever way it's seen.
+    #[test]
+    fn every_paste_brings_a_picture() {
+        // The keys themselves are seen, held for a few frames (and on X11 the V let go of as well).
+        for x11 in [false, true] {
+            let mut k = PasteKeys::default();
+            let mut came = 0;
+            for _ in 0..3 {
+                for f in 0..6 {
+                    came += k.pressed(f < 4, x11 && f == 4) as u32;
+                }
+            }
+            assert_eq!(came, 3);
+        }
+        // Nobody can be asked what's held (Wayland): once it's let go of.
+        let mut k = PasteKeys::default();
+        assert_eq!((0..12).filter(|f| k.pressed(false, f % 4 == 3)).count(), 3);
+    }
+
+    #[test]
+    fn whoever_cant_see_it_is_named() {
+        let n = |all: &[&str]| cant_see(&all.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(n(&[]), None);
+        assert_eq!(n(&["Mara"]).unwrap(), "Mara needs a newer Pyr to see it");
+        assert_eq!(n(&["Mara", "Theo"]).unwrap(), "Mara and Theo need a newer Pyr to see it");
+        assert_eq!(n(&["Mara", "Theo", "Juno", "Kit"]).unwrap(), "Mara and 3 others need a newer Pyr to see it");
+    }
+
+    /// With no board to be seen for a few frames its pictures go; while there's one they stay.
+    #[test]
+    fn a_board_thats_closed_lets_its_pictures_go() {
+        let mut b = BoardUi::default();
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture("x", egui::ColorImage::filled([4, 4], Color32::RED), Default::default());
+        let old = b.read.clone();
+        b.pics.insert([1; 8], Some(tex));
+        for pass in [100, 101, 102] {
+            b.painted = pass;
+            b.rest(pass);
+            b.rest(pass + 1);
+        }
+        assert_eq!(b.pics.len(), 1);
+        b.rest(105);
+        assert!(b.pics.is_empty() && !Arc::ptr_eq(&b.read, &old), "one that's only just been read goes too");
+        b.rest(106);
     }
 
     #[test]
