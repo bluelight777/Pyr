@@ -7,6 +7,7 @@
 pub mod asgard;
 pub mod candy;
 pub mod double;
+pub mod ember;
 pub mod fish;
 pub mod frost;
 pub mod garden;
@@ -90,7 +91,7 @@ pub struct Play {
     pub spins: bool,
 }
 
-pub const MACHINES: [Machine; 15] = [
+pub const MACHINES: [Machine; 16] = [
     Machine {
         id: "zeus",
         name: "Zeus on Tilt",
@@ -286,6 +287,19 @@ pub const MACHINES: [Machine; 15] = [
         tales: &[],
         was: Some("scoville"),
     },
+    Machine {
+        id: "ember",
+        name: "Ember Dragon",
+        pitch: "He's learning to count. Find him the next number and he spits that many embers, all of them wild.",
+        most: ember::RULES.most / 100,
+        wild: 4,
+        plays: &ember::PLAYS,
+        bonus: "feeding time",
+        ground: false,
+        one: false,
+        tales: &[],
+        was: Some("dragon"),
+    },
 ];
 
 pub fn machine(n: u8) -> Option<&'static Machine> {
@@ -394,7 +408,7 @@ macro_rules! machines {
         }
     };
 }
-machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon, 10 High high, 11 Grind grind, 12 Sticky sticky, 13 Asgard asgard, 14 Garden garden);
+machines!(0 Zeus zeus, 1 Candy candy, 2 Mole mole, 3 Fish fish, 4 Ronin ronin, 5 Lives lives, 6 Frost frost, 7 Light light, 8 Double double, 9 Moon moon, 10 High high, 11 Grind grind, 12 Sticky sticky, 13 Asgard asgard, 14 Garden garden, 15 Ember ember);
 
 /// Part `n`'s own seed, from the round's.
 pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {
