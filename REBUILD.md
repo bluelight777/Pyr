@@ -747,6 +747,9 @@ only the first time, and adds to the Keeper's list after.
     window's edge that nobody put out (`goes_out`, `nothing_stays_lit`); out of full screen to a screen that's been unplugged (`before`); not to be seen for a while after a small update that
     didn't go in (`popped_close`); the strip held still for a while before it's dragged lost the magnet (`drags`); minimized with everything else (Win+M) it couldn't be had back, and "Back into
     Pyr" with Pyr minimized put it where nobody looks (`hands::front`, `tray::unhide`).
+- **Only the Pyr that's installed opens with Windows** (`autostart::does`). A copy that was being tried on Blue's PC had put itself there when a setting was changed in it (its own settings live in a
+  folder of its own, but that value is one for all of Windows' user), and after the PC was started again on Dec 28 Windows opened that one as Blue's. One with a folder of its own (`PYR_HOME`) and any
+  development build leave it alone now; `only_the_installed_one_opens_with_windows`.
 - **The casino's pages keep up with its server** (`casino::to_open`, `ServerView::logins`; found while a jackpot was filmed over a server's restart). What a page asks for once (the casino's
   state, the jackpot) it asks for again each time I've come in there anew: one that stood open while its server was started again went on showing the old jackpot, and heard of nobody's big wins,
   till the lobby had been opened.
