@@ -377,7 +377,7 @@ impl PyrApp {
         // Every dialog fits the window, however small: the screen picker and Settings fit
         // themselves (their buttons always show), and the others scroll when they must.
         let room = dialog_room(ctx, top);
-        let fits_itself = matches!(dialog, Dialog::ScreenPicker { .. } | Dialog::Settings { .. } | Dialog::CasinoKeys(_));
+        let fits_itself = matches!(dialog, Dialog::ScreenPicker { .. } | Dialog::Scenes | Dialog::Settings { .. } | Dialog::CasinoKeys(_));
         let resp = modal.show(ctx, |ui| {
             // The modal lays its contents out in last frame's size, which would let a dialog
             // shrink but never grow (a short dialog before it, or a wizard step getting
@@ -1263,6 +1263,7 @@ impl PyrApp {
                 Dialog::ScreenPicker { selected } => {
                     self.share_picker(ui, st, selected, room, acts, &mut close);
                 }
+                Dialog::Scenes => self.scenes_dialog(ui, st, room, acts, &mut close),
                 Dialog::Settings { tab } => {
                     self.settings_dialog(ui, st, tab, acts, &mut close);
                 }

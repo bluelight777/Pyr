@@ -274,6 +274,9 @@ pub enum Act {
     Deafen(bool),
     Camera(bool),
     StartScreen(String),
+    /// Another of my scenes, and their editor (scenes.rs).
+    SceneOn(u64),
+    OpenScenes,
     StopScreen,
     Watch { session: SessionId, track: u8, on: bool },
     Volume { uid: String, volume: f32 },
@@ -366,6 +369,8 @@ pub enum Dialog {
     DeleteMessage { key: String, channel: ChannelId, id: MessageId },
     Settings { tab: u8 },
     ScreenPicker { selected: Option<String> },
+    /// The Scenes editor (scenes.rs).
+    Scenes,
     /// Report a bug in Pyr (see the engine's `bugs.rs`).
     ReportBug { title: String, body: String, include_log: bool },
     /// An idea for Pyr (a feature request).
@@ -620,6 +625,7 @@ pub struct UiState {
     /// The share picker's live preview: what it shows, and its picture (with when it came).
     pub preview_source: Option<String>,
     pub preview_tex: Option<(egui::TextureHandle, Instant)>,
+    pub scenes: crate::scenes::Editor,
     pub dialog: Option<Dialog>,
     /// Which dialog (and wizard page) was showing last frame, so a dialog that just opened, or
     /// the wizard's next page, starts at its top.
@@ -1263,6 +1269,11 @@ impl PyrApp {
                 e.settle_resume_offer(false, true);
                 e.start_screen(&src)
             }
+            Act::SceneOn(id) => self.switch_scene(id),
+            Act::OpenScenes => {
+                e.refresh_devices();
+                self.ui.dialog = Some(Dialog::Scenes);
+            }
             Act::StopScreen => e.stop_screen(),
             Act::Watch { session, track, on } => {
                 e.watch(session, track, on);
@@ -1777,6 +1788,14 @@ impl PyrApp {
         Some((self.textures.get(&key)?.texture.id(), vec2(frame.width as f32, frame.height as f32)))
     }
 
+    /// The same, for the menu of the icon by the clock: a window of its own, so it isn't one of those this one shows.
+    #[cfg(windows)]
+    pub(crate) fn picture_of(&mut self, key: VideoKey) -> Option<(egui::TextureId, egui::Vec2)> {
+        let frame = self.engine.video_frame(key)?;
+        self.new_picture(key, &frame);
+        Some((self.textures.get(&key)?.texture.id(), vec2(frame.width as f32, frame.height as f32)))
+    }
+
     /// Puts a video's new frame on its texture, if it isn't on it yet.
     fn new_picture(&mut self, key: VideoKey, frame: &SharedFrame) {
         let new = || OnScreen { texture: Default::default(), generation: 0, size: (0, 0), small: None };
@@ -1851,6 +1870,10 @@ impl eframe::App for PyrApp {
     /// one's left as it is.
     fn paint_again(&mut self, ctx: &egui::Context, window: egui::ViewportId) -> eframe::Again {
         use eframe::Again;
+        #[cfg(windows)]
+        if crate::tray_menu::is(window) {
+            return crate::tray_menu::paint_again(self);
+        }
         if window != egui::ViewportId::ROOT {
             return self.popped_again(ctx, window);
         }
@@ -1894,6 +1917,8 @@ impl eframe::App for PyrApp {
         crate::watchdog::reopening(true);
         let memory = crate::watchdog::pc_memory_in_use().map(|m| format!(", the PC's memory {m}% in use")).unwrap_or_default();
         tracing::warn!("the graphics card went away under the window ({why}{memory}); opening it again");
+        #[cfg(windows)]
+        crate::tray_menu::not_now();
         // (Not a trace of it may be left: see `Painter::close`.)
         crate::the_cards_queue(None);
     }
@@ -1945,12 +1970,12 @@ impl eframe::App for PyrApp {
         if pyr_proto::env_set("DEV_KEEP_MOUSE") {
             raw_input.events.retain(|e| !matches!(e, egui::Event::PointerGone));
         }
+        #[cfg(all(feature = "shots", not(target_os = "linux")))]
+        self.ui.shots.click(raw_input);
         // (0.17.3) The rest is about Pyr's own window: a share that's out in one of its own comes by here as well.
         if raw_input.viewport_id != egui::ViewportId::ROOT {
             return;
         }
-        #[cfg(all(feature = "shots", not(target_os = "linux")))]
-        self.ui.shots.click(raw_input);
         // (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
         // them there on X11 and Windows (see `images::wayland_drops`).
         #[cfg(target_os = "linux")]
@@ -1995,6 +2020,8 @@ impl eframe::App for PyrApp {
         // Updating: just the "Updating Pyr" screen.
         if self.updating.is_some() {
             crate::watchdog::frame("the update");
+            #[cfg(windows)]
+            crate::tray_menu::not_now();
             self.updating_frame(ctx);
             return;
         }
@@ -2081,8 +2108,11 @@ impl eframe::App for PyrApp {
         // The share picker closed, or the window was minimized with it open: stop previewing
         // (a minimized picker closes: nothing keeps capturing your screen out of sight).
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        if minimized && matches!(self.ui.dialog, Some(Dialog::ScreenPicker { .. })) {
+        if minimized && matches!(self.ui.dialog, Some(Dialog::ScreenPicker { .. } | Dialog::Scenes)) {
             self.ui.dialog = None;
+        }
+        if self.ui.scenes.open() && !matches!(self.ui.dialog, Some(Dialog::Scenes)) {
+            self.ui.scenes.close();
         }
         if self.ui.preview_source.is_some() && !matches!(self.ui.dialog, Some(Dialog::ScreenPicker { .. })) {
             self.ui.preview_source = None;
@@ -2108,9 +2138,10 @@ impl eframe::App for PyrApp {
             if crate::tray::ensure_icon() {
                 // Off to the tray: the share picker closes, and its preview stops now (a hidden
                 // window may not draw again until it's back).
-                if matches!(self.ui.dialog, Some(Dialog::ScreenPicker { .. })) {
+                if matches!(self.ui.dialog, Some(Dialog::ScreenPicker { .. } | Dialog::Scenes)) {
                     self.ui.dialog = None;
                 }
+                self.ui.scenes.close();
                 if self.ui.preview_source.take().is_some() {
                     self.ui.preview_tex = None;
                     engine.preview_screen(None);
@@ -2275,6 +2306,7 @@ impl eframe::App for PyrApp {
                         crate::studio::skins::add_picture(s, crate::studio::desk::its_name(&name), move || Ok(bytes), false);
                     }
                 }
+                PickFor::ScenePicture => self.scene_picture(files, &mut acts),
                 PickFor::StudioFile => {
                     if let Some(s) = &self.studio.stage {
                         for (name, bytes) in files {
@@ -2358,6 +2390,9 @@ impl eframe::App for PyrApp {
         if let Some((key, channel)) = crate::tray::clicked_note() {
             self.note_clicked(&key, channel);
         }
+        // (0.17.3) The icon's menu, if it's open, and what was chosen in it that's for this window.
+        #[cfg(windows)]
+        crate::tray_menu::step(self, ctx, &mut acts);
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         // The skin: what Pyr looks like (its picture goes under everything, so first).
         {
@@ -2652,7 +2687,7 @@ impl PyrApp {
     }
 
     /// The call's page, somebody's screen being asked for: the stage, or (in the slim window) its first page.
-    fn show_call(&mut self) {
+    pub(crate) fn show_call(&mut self) {
         self.ui.call_view = true;
         if self.compact.on() {
             self.compact.show_call();
@@ -3028,6 +3063,9 @@ pub(crate) fn sharing(st: &AppState) -> bool {
 /// What's in the share button's menu (my own share's picture has it too): what goes for the share, and last its end.
 pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
     crate::menu::style(ui);
+    if pyr_engine::video::scene::live() {
+        crate::scenes::share_rows(ui, acts);
+    }
     share_options(ui, st, call, acts);
     if call.stream_audio_on || draw_passed_on(st, call) {
         ui.separator();

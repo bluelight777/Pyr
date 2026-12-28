@@ -21,6 +21,7 @@ pub mod ink_overlay;
 #[cfg(target_os = "linux")]
 pub mod ink_overlay_linux;
 pub mod note;
+pub mod scene;
 pub mod testsrc;
 #[cfg(target_os = "linux")]
 pub mod wl_capture;

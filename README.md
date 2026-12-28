@@ -31,7 +31,11 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - Servers with **text channels** and **voice channels** (each voice channel has its own
   chat), channel names that keep their spaces and capitals, with emoji if you like
   (📜 Rules, 🎮 Game Night), channel topics, server icons and profile pictures.
-- Markdown, replies, **@mentions** (people, roles, @everyone and @here, suggested as you
+- **Formatting like Discord's** (0.17.3): bold, italics, underline, strikethrough, `code` and blocks of it
+  coloured by language, headings, lists, quotes, small print, ||spoilers|| and [named links](https://example.com).
+  It shows in the message box while you type. Select words for a small bar that does it for you, or
+  press Ctrl+B, Ctrl+I or Ctrl+U.
+- Replies, **@mentions** (people, roles, @everyone and @here, suggested as you
   type), reactions, edits, typing indicators and history. Deleting a message asks first,
   showing the message and what goes with it (hold Shift to delete straight away).
 - **Channel lists fold** (0.16.25), like Discord's: click Text channels or Voice channels to put
@@ -153,6 +157,10 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   list: **Join and Watch** from anywhere else), so a stream only uses bandwidth for the
   people watching it. Several people can stream at
   once, and a sound plays when someone starts watching.
+- **Scenes** (0.17.3): put screens, windows, your camera, pictures and text together and share it as one,
+  as in OBS. Drag and resize things in the picture, cut their sides off, round their corners, give them a
+  border or take a green screen out. Keep several scenes and switch while you're live. It's **Make a
+  scene** in the share picker.
 - **Stream sound** (Windows): a whole-screen share sends everything your PC plays *except
   the call itself*, so viewers never hear themselves; a window share sends just that app's
   sound. If a program like Voicemeeter or SteelSeries Sonar plays your PC's sound again,
@@ -424,6 +432,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   had it. What has no room in it (Settings, apps) opens the full window meanwhile.
 - On Windows it lives by the clock (closing the window keeps you in voice), and can start
   with Windows, straight into the tray.
+- **The tray icon's own menu** (0.17.3): the voice channel you're in and who's there, with a look at any
+  screen being shared, sharing your own, mute, deafen, leaving, your status and updates, without opening Pyr.
 - **A custom status** (0.16.25), like Discord's: a few words, an emoji or both, by your name and
   on your card, until you clear it or for as long as you pick.
 - **Idle**, like Discord: five minutes away from the keyboard and mouse (and quiet in calls)

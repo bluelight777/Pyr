@@ -48,13 +48,12 @@ const AGENT: &str = concat!("Mozilla/5.0 (compatible; Pyr/", env!("CARGO_PKG_VER
 /// The links in a message to show a card for, each once: what chat shows as a link (not in `code`,
 /// not <like this>, which is how people say "no preview") and nothing else has a card for.
 pub fn links_in(text: &str) -> Vec<String> {
-    use crate::markdown::Block;
     let mut out: Vec<String> = Vec::new();
     if !text.contains("http") {
         return out;
     }
     for block in crate::markdown::blocks(text) {
-        let (Block::Text(t) | Block::Quote(t)) = block else { continue };
+        let Some(t) = block.prose() else { continue };
         let mut code = false;
         // (Where a word starts, and whether a `code` is open there.)
         for word in t.split_whitespace() {

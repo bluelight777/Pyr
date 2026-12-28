@@ -166,6 +166,20 @@ fn checked(ui: &mut egui::Ui, icon: Option<Icon>, on: bool, text: String, red: b
     resp
 }
 
+/// A status I can have, with its dot, and a tick at its right if it's the one I have.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn status(ui: &mut egui::Ui, p: crate::app::Presence, on: bool) -> egui::Response {
+    let resp = ui.add(egui::Button::new(pictured(p.label())));
+    let lit = resp.hovered() || resp.is_pointer_button_down_on();
+    let look = ui.style().interact(&resp);
+    let (bg, ink) = if lit { (look.weak_bg_fill, look.fg_stroke.color) } else { (ui.visuals().window_fill, theme::EMBER()) };
+    crate::app::status_dot(ui.painter(), slot(resp.rect).center(), p, bg);
+    if on {
+        crate::icons::tick(ui.painter(), Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(16.0, 16.0)), ink);
+    }
+    resp
+}
+
 /// What `add` puts on the page is `whose`'s own, wherever on the page it comes: a menu that's open on it stays open on it.
 ///
 /// (Blue, 0.17.3: "when Prog tries to adjust Chimbita's volume it's not working". egui names a thing by the order it's drawn in, so a menu

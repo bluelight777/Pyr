@@ -108,7 +108,7 @@ pub fn stream_audio_source(source_id: &str) -> Option<audio::stream::StreamAudio
     }
     #[cfg(windows)]
     {
-        if source_id.starts_with("mon:") {
+        if source_id.starts_with("mon:") || source_id.starts_with(video::scene::SOURCE) {
             return Some(StreamAudioSource::SystemExceptSelf);
         }
         if source_id.starts_with("win:") {

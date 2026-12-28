@@ -50,7 +50,7 @@ fn day_label(ms: i64) -> String {
 
 fn snippet(s: &str, n: usize) -> String {
     // (A poll, by what it asks.)
-    let one_line: String = crate::polls::of(s).map_or_else(|| s.replace('\n', " "), |p| format!("📊 {}", p.question));
+    let one_line: String = crate::polls::of(s).map_or_else(|| markdown::plain(s), |p| format!("📊 {}", p.question));
     if one_line.chars().count() > n { format!("{}…", one_line.chars().take(n).collect::<String>()) } else { one_line }
 }
 
@@ -1206,8 +1206,14 @@ impl PyrApp {
         let mine = m.author == st.my_uid;
         match editing {
             Some(mut text) => {
+                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                    let job = markdown::typed(buf.as_str(), names, wrap, false);
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
                 let resp = ui.add(
                     egui::TextEdit::multiline(&mut text)
+                        .font(theme::font(14.5))
+                        .layouter(&mut layouter)
                         .desired_rows(1)
                         .desired_width(f32::INFINITY)
                         .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
@@ -1613,6 +1619,10 @@ impl PyrApp {
                     }
                 }
             }
+            // Ctrl+B and the like, and Enter in a block of code. (Not while Enter picks somebody to mention.)
+            if suggestions.is_empty() {
+                crate::format::keys(ui.ctx(), composer_id, &mut draft);
+            }
             ui.horizontal(|ui| {
                 // (The hint is plain text, which can't show emoji: they're left out of the name.)
                 let name = crate::emoji::without_emoji(&ch.name);
@@ -1652,8 +1662,10 @@ impl PyrApp {
                 let mut hint = egui::text::LayoutJob::simple_singleline(hint, theme::font(14.5), theme::DIM());
                 hint.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
                 let hint = ui.fonts_mut(|f| f.layout_job(hint));
+                // (Who can be mentioned, once somebody may be.)
+                let named = if draft.contains('@') { mention_names(s) } else { Vec::new() };
                 let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                    let job = composer_job(buf.as_str(), wrap);
+                    let job = markdown::typed(buf.as_str(), &named, wrap, true);
                     ui.fonts_mut(|f| f.layout_job(job))
                 };
                 // A right-click inside selected text keeps it selected (egui would move the
@@ -1690,6 +1702,14 @@ impl PyrApp {
                         state.cursor.set_char_range(Some(sel));
                         state.store(ui.ctx(), composer_id);
                     }
+                }
+                // Something's selected: bold and the like, over it.
+                if self.ui.composer_menu.is_none() && !resp.context_menu_opened() {
+                    let first = out.cursor_range.or_else(|| egui::text_edit::TextEditState::load(ui.ctx(), composer_id).and_then(|s| s.cursor.char_range()));
+                    let first = first.map_or(0, |r| r.primary.index.min(r.secondary.index));
+                    let at = out.galley.pos_from_cursor(egui::text::CCursor::new(first)).min + out.galley_pos.to_vec2();
+                    let at = pos2(at.x, at.y.max(out.text_clip_rect.top()));
+                    crate::format::bar(ui.ctx(), composer_id, resp.has_focus(), at, &mut draft);
                 }
                 // Spellcheck: a red squiggle under misspelled words (not the one being typed).
                 let spell_on = st.settings.spellcheck && self.ui.spell.ready(&st.settings.spell_language, ui.ctx());

@@ -373,6 +373,10 @@ pub fn start_screen(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
     if let Some(h) = super::testsrc::start(id, 1920, 1080, fps, slot.clone()) {
         return Ok(h);
     }
+    // (0.17.3: a scene, put together from several of these.)
+    if let Some(h) = super::scene::start(id, fps, slot.clone()) {
+        return h;
+    }
     platform_start_screen(id, fps, slot)
 }
 

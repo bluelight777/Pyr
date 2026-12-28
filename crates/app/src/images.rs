@@ -1186,6 +1186,8 @@ pub enum PickFor {
     StudioPicture,
     /// Pictures for someone's whiteboard in the call (0.17.3).
     Whiteboard(pyr_proto::control::SessionId),
+    /// Pictures for the scene that's on (scenes.rs).
+    ScenePicture,
 }
 
 type Picked = (PickFor, Vec<(String, Vec<u8>)>);

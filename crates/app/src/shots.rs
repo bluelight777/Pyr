@@ -27,6 +27,19 @@ pub struct Shots {
     next: Option<Instant>,
     /// What's done with the mouse and the keys after the clicks, a frame's worth at a time.
     does: std::collections::VecDeque<Vec<egui::Event>>,
+    /// This step's about the icon's menu: its clicks go there, and it's what the picture's of.
+    menu: bool,
+}
+
+/// The picture of the icon's menu, once its window has it.
+static MENU: std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>> = std::sync::Mutex::new(None);
+
+/// From that window, each time it's laid out.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_taken(ctx: &egui::Context) {
+    if let Some(p) = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None })) {
+        *MENU.lock().unwrap() = Some(p);
+    }
 }
 
 /// What a dropped file's path goes after, among what's done.
@@ -73,6 +86,9 @@ fn doing(v: &Value) -> std::collections::VecDeque<Vec<egui::Event>> {
 impl Shots {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn click(&mut self, raw: &mut egui::RawInput) {
+        if self.menu == (raw.viewport_id == egui::ViewportId::ROOT) {
+            return;
+        }
         let Some(&(at, button)) = self.clicks.first() else {
             if let Some(e) = self.does.pop_front().filter(|_| self.set.is_some()) {
                 if let Some(m) = e.iter().find_map(|e| if let egui::Event::Key { modifiers, .. } = e { Some(*modifiers) } else { None }) {
@@ -136,12 +152,25 @@ fn run(app: &mut PyrApp, s: &mut Shots, ctx: &egui::Context, file: &PathBuf) {
         };
         s.clicks = now["click"].as_array().into_iter().flatten().filter_map(|p| Some((egui::pos2(p[0].as_f64()? as f32, p[1].as_f64()? as f32), button(p[2].as_str())))).collect();
         s.does = doing(&now["do"]);
+        s.menu = false;
+        // `tray`: where the icon's clicked for its menu (`true`: it's open already).
+        #[cfg(windows)]
+        {
+            s.menu = !now["tray"].is_null();
+            if let (Some(x), Some(y)) = (now["tray"][0].as_i64(), now["tray"][1].as_i64()) {
+                eprintln!("shots: the menu: {}", crate::tray_menu::open(ctx, &app.engine, x as i32, y as i32));
+            }
+            if let Some(hide) = now["hide"].as_bool() {
+                crate::tray::shots_hide(hide);
+            }
+        }
         s.next = Some(Instant::now() + Duration::from_millis(600));
         s.set = Some(Instant::now());
         s.asked = false;
         return;
     };
     let picture = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+    let picture = MENU.lock().unwrap().take().or(picture);
     if let Some(p) = picture {
         let raw: Vec<u8> = p.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
         let to = s.dir.join(format!("{}.png", now["name"].as_str().unwrap_or("shot")));
@@ -154,6 +183,14 @@ fn run(app: &mut PyrApp, s: &mut Shots, ctx: &egui::Context, file: &PathBuf) {
     }
     if !s.asked && s.does.is_empty() && s.clicks.is_empty() && since.elapsed().as_secs_f64() > now["wait"].as_f64().unwrap_or(0.7) {
         s.asked = true;
+        #[cfg(windows)]
+        if let Some(menu) = crate::tray_menu::id().filter(|_| s.menu) {
+            ctx.send_viewport_cmd_to(menu, egui::ViewportCommand::Screenshot(Default::default()));
+            // (Asked for again if it doesn't come: a picture goes to whichever window's drawn next, and Pyr's own, hidden, drops it.)
+            s.asked = false;
+            s.set = Some(Instant::now() - Duration::from_secs_f64((now["wait"].as_f64().unwrap_or(0.7) - 1.0).max(0.0)));
+            return;
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
     }
 }
@@ -274,6 +311,10 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     }
     // `library` (a tab: "apps", "plugins", "installed", "studio"), `detail` (a page in it, or the plugin that's picked),
     // `project` (one of the Studio's, by its id; "" closes it), `side` ("say", "code", "files"), `naming` (a new one's box).
+    // `scenes` (their editor; those in the test's own scenes.json).
+    if v["scenes"].as_bool() == Some(true) {
+        app.ui.dialog = Some(crate::app::Dialog::Scenes);
+    }
     if let Some(tab) = text("library") {
         use crate::plugins::Tab;
         app.open_place(crate::plugins::Page::Plugins);
