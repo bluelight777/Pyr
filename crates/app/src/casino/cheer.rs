@@ -167,7 +167,7 @@ mod tests {
             }
         }
         // A real one, from the house's own mouth.
-        let grand = show::Outcome { bet: show::Bet { machine: show::ASGARD, bet: 100, play: 0, kept: 0 }, said: vec![0], paid: 1, keeps: 0, tale: 3, pot: 1 };
+        let grand = show::Outcome { bet: show::Bet { machine: show::ASGARD, bet: 100, play: 0, kept: 0 }, said: vec![0], paid: 1, keeps: 0, tale: 3, pot: 1, feat: false };
         assert_eq!(win(Game::Reels, &reels_key(show::ASGARD), grand.headline()), "on Fortune of Asgard (the Grand)");
         // What was there before is as it was: a machine of the old row, the other games, and a slot this Pyr's never heard of.
         assert_eq!(win(Game::Reels, &reels_key(3), "Neon Nights 250x".into()), "on Reel Row (Neon Nights 250x)");

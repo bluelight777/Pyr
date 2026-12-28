@@ -9,6 +9,7 @@ pub mod bluff;
 pub mod candy;
 pub mod double;
 pub mod ember;
+pub mod feats;
 pub mod fish;
 pub mod frost;
 pub mod garden;
@@ -467,6 +468,13 @@ pub struct Outcome {
     /// What the jackpot it won had grown by, in chips: it's in `paid`. (That's the house's word, as it is for the Phoenix Jackpot: everybody's spins are in it, and not just mine.)
     #[serde(default, skip_serializing_if = "is_no_pot")]
     pub pot: u64,
+    /// What there is to be done on that machine and on no other was done in it ([`feats`]).
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub feat: bool,
+}
+
+fn is_no(b: &bool) -> bool {
+    !b
 }
 
 fn is_0(n: &u8) -> bool {
@@ -510,7 +518,7 @@ impl Outcome {
         if s.asks > 0 {
             return Ok(Err(s));
         }
-        Ok(Ok(Outcome { bet: *b, said: said.to_vec(), paid: chips(b.bet, s.paid), keeps: s.kept, tale: s.tale, pot: 0 }))
+        Ok(Ok(Outcome { bet: *b, said: said.to_vec(), paid: chips(b.bet, s.paid), keeps: s.kept, tale: s.tale, pot: 0, feat: feats::done(b, seed, said) }))
     }
 
     pub fn headline(&self) -> String {
@@ -641,7 +649,7 @@ mod tests {
             assert!(m.plays[0].spins && m.plays[0].price == 100, "{}", m.name);
             assert!(m.pitch.len() <= 100 && m.pitch.ends_with('.') && (1..=5).contains(&m.wild) && m.most >= 1_000, "{}", m.name);
             assert!(MACHINES.iter().filter(|x| x.id == m.id || x.name == m.name).count() == 1);
-            let won = |said: Vec<u8>, tale| Outcome { bet: b, said, paid: 5, keeps: 0, tale, pot: 0 }.headline();
+            let won = |said: Vec<u8>, tale| Outcome { bet: b, said, paid: 5, keeps: 0, tale, pot: 0, feat: false }.headline();
             assert_eq!(won(vec![0], 0), format!("{} on {}", m.bonus, m.name));
             assert_eq!(won(vec![], 0), format!("a spin on {}", m.name));
             assert!(m.tales.iter().enumerate().all(|(i, t)| won(vec![0], i as u8 + 1) == format!("{t} on {}", m.name)));
@@ -653,7 +661,7 @@ mod tests {
     /// A jackpot that's won is taken out of what there is, as much of it as there was when they set out; the smaller ones go with it, the bigger ones stay, and nobody's paid twice.
     #[test]
     fn a_jackpot_is_taken_once() {
-        let o = |tale| Outcome { bet: Bet { machine: ASGARD, bet: 1_000, play: 0, kept: 0 }, said: vec![0], paid: 10_000, keeps: 0, tale, pot: 0 };
+        let o = |tale| Outcome { bet: Bet { machine: ASGARD, bet: 1_000, play: 0, kept: 0 }, said: vec![0], paid: 10_000, keeps: 0, tale, pot: 0, feat: false };
         let mut since = [250, 1_000, 7_000];
         assert_eq!((o(0).takes(None, &mut since), o(4).takes(None, &mut since)), (o(0), o(4)), "a feast, a fall: nothing's taken");
         assert_eq!(since, [250, 1_000, 7_000]);
@@ -688,7 +696,7 @@ mod tests {
         let j = serde_json::to_string(&b).unwrap();
         assert_eq!(j, r#"{"game":"show","machine":12,"bet":100,"play":1,"kept":7}"#);
         assert_eq!(serde_json::from_str::<super::super::Bet>(&j).unwrap(), b);
-        let o = super::super::Outcome::Show(Outcome { bet: Bet { machine: 12, bet: 100, play: 0, kept: 3 }, said: vec![2], paid: 1_250, keeps: 5, tale: 0, pot: 0 });
+        let o = super::super::Outcome::Show(Outcome { bet: Bet { machine: 12, bet: 100, play: 0, kept: 3 }, said: vec![2], paid: 1_250, keeps: 5, tale: 0, pot: 0, feat: false });
         let back: super::super::Outcome = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
         assert_eq!(back, o);
         assert_eq!((o.stats_key().as_str(), o.wagered(), o.paid()), ("reel_row:12", 100, 1_250));

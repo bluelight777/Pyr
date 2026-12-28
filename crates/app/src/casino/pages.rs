@@ -555,9 +555,10 @@ impl PyrApp {
             ui.add_space(26.0);
         }
         let got = |id: &str| me.achievements.iter().any(|x| x == id);
-        part_head(ui, "Achievements", &format!("{} of {}", me.achievements.len(), ACHIEVEMENTS.len()), None);
-        let per = ((w + GAP) / 300.0).floor().clamp(1.0, 5.0) as usize;
-        for row in ACHIEVEMENTS.chunks(per) {
+        let all = to_be_had(s, &me.achievements);
+        part_head(ui, "Achievements", &format!("{} of {}", all.iter().filter(|a| got(a.id)).count(), all.len()), None);
+        let per = ((w + GAP) / ACHIEVEMENT).floor().clamp(1.0, 5.0) as usize;
+        for row in all.chunks(per) {
             room(ui, 78.0, |ui, r| {
                 for (k, a) in row.iter().enumerate() {
                     achievement(ui.painter(), side_by_side(r, per, k), a, got(a.id));
@@ -904,25 +905,68 @@ fn rank_metal(t: Tier) -> &'static look::Metal {
     }
 }
 
+/// The least room an achievement takes, with the gap beside it.
+const ACHIEVEMENT: f32 = 300.0;
+
+/// The achievements there are to be had on a server, and the ones I have already: each new slot's own where that slot is, and what only the older slots gave
+/// while it still has one of those.
+fn to_be_had(s: &ServerView, mine: &[String]) -> Vec<&'static Achievement> {
+    use pyr_poker::casino::show::feats;
+    let own: Vec<&str> = super::show::here(s).filter_map(|(m, _)| feats::of(m)).collect();
+    let dragon = !super::show::made_anew(s, "dragon");
+    let reels = super::reel_themes::THEMES.iter().any(|t| !super::show::made_anew(s, t.id));
+    ACHIEVEMENTS
+        .iter()
+        .filter(|a| {
+            mine.iter().any(|m| m == a.id)
+                || match a.id {
+                    id if feats::FEATS.contains(&id) => own.contains(&id),
+                    id if DRAGONS.contains(&id) => dragon,
+                    id if REEL_ROWS.contains(&id) => reels,
+                    _ => true,
+                }
+        })
+        .collect()
+}
+
+/// What only the first Ember Dragon gave.
+const DRAGONS: [&str; 3] = ["elder", "full_board", "dragon_jackpot"];
+/// What only Reel Row's machines gave.
+const REEL_ROWS: [&str; 6] = ["clean_sweep", "upgrade", "chain_reaction", "kaboom", "grand", "wild_ride"];
+
+/// One of them on its card: its star and what it's worth under that, its name, and what it takes.
 fn achievement(p: &egui::Painter, r: Rect, a: &Achievement, got: bool) {
     look::panel(p, r, 12.0, col::GOLD, if got { 0.45 } else { 0.0 });
-    let c = r.left_center() + vec2(38.0, 0.0);
-    let disc = Rect::from_center_size(c, vec2(44.0, 44.0));
+    let c = pos2(r.left() + 0.5 * BESIDE_STAR, r.top() + 31.0);
+    let disc = Rect::from_center_size(c, vec2(40.0, 40.0));
     if got {
-        super::radial(p, c, 36.0, col::GOLD.gamma_multiply(0.30), Color32::TRANSPARENT);
-        look::fill(p, disc, 22.0, 10, |x, y| mix(mix(Color32::from_rgb(255, 232, 160), Color32::from_rgb(190, 116, 28), y), Color32::WHITE, 0.8 * look::sheen(disc, x, y)));
-        look::rim(p, disc, 22.0, 1.5, |_, out, _| mix(Color32::from_rgb(110, 58, 10), Color32::from_rgb(255, 248, 220), 0.5 - 0.5 * out.y));
-        crate::icons::star(p, Rect::from_center_size(c, vec2(24.0, 24.0)), look::INK, true);
+        super::radial(p, c, 34.0, col::GOLD.gamma_multiply(0.30), Color32::TRANSPARENT);
+        look::fill(p, disc, 20.0, 10, |x, y| mix(mix(Color32::from_rgb(255, 232, 160), Color32::from_rgb(190, 116, 28), y), Color32::WHITE, 0.8 * look::sheen(disc, x, y)));
+        look::rim(p, disc, 20.0, 1.5, |_, out, _| mix(Color32::from_rgb(110, 58, 10), Color32::from_rgb(255, 248, 220), 0.5 - 0.5 * out.y));
+        crate::icons::star(p, Rect::from_center_size(c, vec2(22.0, 22.0)), look::INK, true);
     } else {
-        look::fill(p, disc, 22.0, 1, |_, y| mix(Color32::from_rgb(12, 7, 8), Color32::from_rgb(40, 27, 24), y));
-        crate::icons::star(p, Rect::from_center_size(c, vec2(22.0, 22.0)), Color32::from_rgb(96, 76, 66), false);
+        look::fill(p, disc, 20.0, 1, |_, y| mix(Color32::from_rgb(12, 7, 8), Color32::from_rgb(40, 27, 24), y));
+        crate::icons::star(p, Rect::from_center_size(c, vec2(20.0, 20.0)), Color32::from_rgb(96, 76, 66), false);
     }
-    let x = r.left() + 74.0;
-    let xp = p.text(pos2(r.right() - 14.0, r.top() + 24.0), Align2::RIGHT_CENTER, format!("+{} XP", a.xp), theme::bold_font(13.5), if got { col::GOLD2 } else { col::MUTED });
-    let name = fitted(p, a.name, theme::bold_font(16.0), if got { col::TEXT } else { col::MUTED }, xp.left() - 8.0 - x, 1);
+    let xp = worth(p, a, if got { col::GOLD2 } else { col::MUTED });
+    p.galley(pos2(c.x - xp.size().x / 2.0, r.top() + 63.0 - xp.size().y / 2.0), xp, col::MUTED);
+    let [name, about] = its_words(p, a, if got { col::TEXT } else { col::MUTED }, r.width());
+    let x = r.left() + BESIDE_STAR;
     p.galley(pos2(x, r.top() + 24.0 - name.size().y / 2.0), name, col::TEXT);
-    let about = fitted(p, a.about, theme::font(13.5), col::MUTED, r.right() - 14.0 - x, 2);
     p.galley(pos2(x, r.top() + 37.0), about, col::MUTED);
+}
+
+/// How far in an achievement's words begin, beside its star.
+const BESIDE_STAR: f32 = 78.0;
+
+fn worth(p: &egui::Painter, a: &Achievement, colour: Color32) -> std::sync::Arc<egui::Galley> {
+    p.layout_no_wrap(format!("+{} XP", chips_text(a.xp)), theme::bold_font(13.5), colour)
+}
+
+/// Its name on one line and what it takes on two, on a card so wide.
+fn its_words(p: &egui::Painter, a: &Achievement, colour: Color32, wide: f32) -> [std::sync::Arc<egui::Galley>; 2] {
+    let room = wide - 14.0 - BESIDE_STAR;
+    [fitted(p, a.name, theme::bold_font(16.0), colour, room, 1), fitted(p, a.about, theme::font(13.5), col::MUTED, room, 2)]
 }
 
 #[cfg(test)]
@@ -950,6 +994,51 @@ mod tests {
         assert!((through_tier(ember / 2, 0) - 0.5).abs() < 0.01);
         assert_eq!(through_tier(u64::MAX / 2, 9), 1.0);
         assert!((0..10).all(|t| (0.0..=1.0).contains(&through_tier(123_456, t))));
+    }
+
+    /// Only what can be had on a server is listed there, and whatever's mine already: a new slot's own where that slot is, the older slots' while one of
+    /// them's still there. (A list of 60 with nine that nobody could ever get again wouldn't be a list to go through.)
+    #[test]
+    fn what_there_is_to_be_had() {
+        use pyr_poker::casino::show::{MACHINES, feats};
+        let on = |n: usize| {
+            let mut s = ServerView::new("k".into(), "S".into(), String::new());
+            s.features = vec![format!("{}{n}", pyr_proto::control::SHOW_FEATURE)];
+            s
+        };
+        let ids = |s: &ServerView, mine: &[String]| to_be_had(s, mine).iter().map(|a| a.id).collect::<Vec<_>>();
+        for id in DRAGONS.iter().chain(&REEL_ROWS).chain(&feats::FEATS) {
+            assert!(pyr_poker::progress::achievement(id).is_some(), "there's no {id}");
+        }
+        let (old, new) = (ids(&on(0), &[]), ids(&on(MACHINES.len()), &[]));
+        assert_eq!(old.len(), ACHIEVEMENTS.len() - MACHINES.len());
+        assert_eq!(new.len(), ACHIEVEMENTS.len() - DRAGONS.len() - REEL_ROWS.len());
+        assert!(feats::FEATS.iter().all(|f| !old.contains(f) && new.contains(f)));
+        assert!(DRAGONS.iter().chain(&REEL_ROWS).all(|f| old.contains(f) && !new.contains(f)));
+        // (With some of the new ones: theirs, and the older ones' that are still played.)
+        let some = ids(&on(3), &[]);
+        assert!(some.contains(&"show_mole") && !some.contains(&"show_fish") && some.contains(&"grand") && some.contains(&"elder"));
+        // (What I have stays mine, and is counted where it was.)
+        let mine = ids(&on(MACHINES.len()), &["grand".into(), "elder".into(), "from_a_newer_pyr".into()]);
+        assert_eq!(mine.len(), new.len() + 2);
+        assert!(mine.contains(&"grand") && mine.contains(&"elder"));
+    }
+
+    /// Its name and what it takes can be read whole on its card, as narrow as they get, and what it's worth stands clear of both.
+    #[test]
+    fn every_achievement_can_be_read() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            for a in ACHIEVEMENTS {
+                let words = its_words(&p, a, col::TEXT, ACHIEVEMENT - GAP);
+                assert!(words.iter().all(|w| !w.elided), "{}: {}", a.name, a.about);
+                let under = worth(&p, a, col::MUTED).size().x;
+                assert!(under <= BESIDE_STAR - 6.0, "{} is worth {under} points of room", a.name);
+            }
+        });
     }
 
     /// Each rank's as long as the next on the bar, whatever its rating spans, and a better rating's never further back.

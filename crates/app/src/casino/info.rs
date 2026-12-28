@@ -622,7 +622,7 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
         pays: own.pays.into_iter().enumerate().map(|(i, (name, pays))| PayRow { pays: pays.into_iter().map(|p| if p == 0 { "–".into() } else { super::times(p as u64) }).collect(), ..row(i, name) }).collect(),
         counts: own.counts,
         specials: own.specials.into_iter().map(|(cell, name, what)| (row(cell, name), what)).collect(),
-        challenges: ["casino_first"].into_iter().chain(own.earns.iter().copied()).chain(["big_win", "whale"]).collect(),
+        challenges: ["casino_first"].into_iter().chain(pyr_poker::casino::show::feats::of(machine)).chain(own.earns.iter().copied()).chain(["big_win", "whale"]).collect(),
         accent: col::GOLD,
     }
 }
@@ -1440,6 +1440,21 @@ mod tests {
                 let n = super::cards(w, 10.0, all);
                 let card = (w - 10.0 * (n - 1) as f32) / n as f32;
                 assert!(card >= super::BESIDE + all, "{}: {n} cards of {card} on {w}, and its numbers are {all} wide: {wide:?}", m.name);
+            }
+        }
+    }
+
+    /// Every machine has a challenge of its own on its page, told by what's to be done on that very machine; and there's something to every one that's listed.
+    #[test]
+    fn every_machine_has_a_challenge_of_its_own() {
+        for (i, m) in show::MACHINES.iter().enumerate() {
+            let ab = super::anew(show::FIRST + i as u8, m);
+            let own = show::feats::of(show::FIRST + i as u8).unwrap();
+            assert_eq!(ab.challenges.iter().filter(|c| **c == own).count(), 1, "{}", m.name);
+            for (k, c) in ab.challenges.iter().enumerate() {
+                let a = pyr_poker::progress::achievement(c).unwrap_or_else(|| panic!("{}: there's no {c}", m.name));
+                assert!(!ab.challenges[k + 1..].contains(c), "{} twice on {}", a.name, m.name);
+                assert!(show::MACHINES.iter().all(|o| o.name == m.name || !a.about.contains(o.name)), "{} is another machine's: {}", a.name, m.name);
             }
         }
     }

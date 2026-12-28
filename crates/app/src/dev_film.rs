@@ -84,7 +84,16 @@ pub fn step(ctx: &egui::Context) {
         kept.film = Some(Film { since: Instant::now(), long: Duration::from_secs_f64(secs), part: [x, y, w, h].map(|v| v as usize), due: 0, big: Arc::default(), to: small(dir.clone()) });
     }
     let Some(film) = &mut kept.film else { return };
-    mouse(ctx);
+    // (At the end of the frame, for what it's over is only known then.)
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        ctx.on_end_pass("film-mouse", Arc::new(|ctx| {
+            if ctx.viewport_id() == egui::ViewportId::ROOT && FILMING.swap(false, Ordering::AcqRel) {
+                mouse(ctx);
+            }
+        }))
+    });
+    FILMING.store(true, Ordering::Release);
     let came: Vec<(f64, Arc<egui::ColorImage>)> = ctx.input(|i| {
         let shot = |e: &Event| match e {
             Event::Screenshot { user_data, image, .. } => user_data.data.as_ref().and_then(|d| d.downcast_ref::<f64>()).map(|t| (*t, image.clone())),
@@ -123,12 +132,38 @@ pub fn step(ctx: &egui::Context) {
     }
 }
 
-/// The mouse, drawn where it is while a film's being made: a picture of the window hasn't got one in it.
+/// This frame's one of a film's.
+static FILMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The mouse, drawn where it is while a film's being made: a picture of the window hasn't got one in it. It's the hand there is for what it's over, or an arrow.
 fn mouse(ctx: &egui::Context) {
-    use eframe::egui::{Color32, Shape, Stroke, vec2};
+    use eframe::egui::{Color32, CursorIcon, Rect, Shape, Stroke, TextureHandle, pos2, vec2};
     let Some(at) = ctx.pointer_latest_pos() else { return };
-    let to = |v: &[(f32, f32)]| v.iter().map(|(x, y)| at + vec2(*x, *y) * 1.25).collect::<Vec<_>>();
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::new("film-mouse")));
+    let hand: Option<(&str, &[u8], egui::Vec2)> = match ctx.output(|o| o.cursor_icon) {
+        CursorIcon::PointingHand => Some(("pointing", include_bytes!("../assets/cursors/aurora/pointing.webp"), vec2(53.0, 9.0))),
+        CursorIcon::Grab => Some(("open", include_bytes!("../assets/cursors/aurora/open.webp"), vec2(73.0, 83.0))),
+        CursorIcon::Grabbing => Some(("dragging", include_bytes!("../assets/cursors/aurora/dragging.webp"), vec2(63.0, 64.0))),
+        _ => None,
+    };
+    if let Some((name, file, tip)) = hand {
+        let id = egui::Id::new(("film-hand", name));
+        let there: Option<TextureHandle> = ctx.data(|d| d.get_temp(id));
+        let Some(tex) = there.or_else(|| {
+            let i = image::load_from_memory(file).ok()?.into_rgba8();
+            let i = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i);
+            let tex = ctx.load_texture(name, i, egui::TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+            Some(tex)
+        }) else {
+            return;
+        };
+        // (Its picture's 128 across.)
+        const WIDE: f32 = 52.0;
+        p.image(tex.id(), Rect::from_min_size(at - tip * (WIDE / 128.0), egui::Vec2::splat(WIDE)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        return;
+    }
+    let to = |v: &[(f32, f32)]| v.iter().map(|(x, y)| at + vec2(*x, *y) * 1.25).collect::<Vec<_>>();
     p.add(Shape::closed_line(to(&[(0.0, 0.0), (0.0, 16.5), (3.8, 13.0), (6.4, 19.0), (9.2, 17.8), (6.6, 12.0), (11.8, 12.0)]), Stroke::new(2.6f32, Color32::from_rgb(20, 16, 14))));
     p.add(Shape::convex_polygon(to(&[(3.0, 11.0), (6.4, 19.0), (9.2, 17.8), (5.8, 10.0)]), Color32::WHITE, Stroke::NONE));
     p.add(Shape::convex_polygon(to(&[(0.0, 0.0), (0.0, 16.5), (4.4, 12.4), (11.8, 12.0)]), Color32::WHITE, Stroke::NONE));

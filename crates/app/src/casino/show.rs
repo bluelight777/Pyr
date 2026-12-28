@@ -1172,7 +1172,7 @@ mod tests {
     #[test]
     fn a_badge_promises_only_what_there_is() {
         for (i, m) in rules::MACHINES.iter().enumerate() {
-            let o = rules::Outcome { bet: rules::Bet { machine: rules::FIRST + i as u8, bet: 100, play: 0, kept: 0 }, said: vec![0], paid: 1_000, keeps: 0, tale: 1, pot: 0 };
+            let o = rules::Outcome { bet: rules::Bet { machine: rules::FIRST + i as u8, bet: 100, play: 0, kept: 0 }, said: vec![0], paid: 1_000, keeps: 0, tale: 1, pot: 0, feat: false };
             assert_eq!(badge(m).contains("JACKPOT"), o.jackpot().is_some() || o.phoenix(), "{}", m.name);
         }
     }
@@ -1300,7 +1300,7 @@ mod tests {
     fn some_round() -> RoundView {
         serde_json::from_value(serde_json::json!({
             "nonce": 0, "commit": "00".repeat(32), "server_seed": "00".repeat(32), "client_seed": "00".repeat(32), "chips": 0, "jackpot": 0,
-            "outcome": Outcome::Show(rules::Outcome { bet: bet(), said: vec![], paid: 0, keeps: 0, tale: 0, pot: 0 }), "next_commit": "00".repeat(32), "next_nonce": 1
+            "outcome": Outcome::Show(rules::Outcome { bet: bet(), said: vec![], paid: 0, keeps: 0, tale: 0, pot: 0, feat: false }), "next_commit": "00".repeat(32), "next_nonce": 1
         }))
         .expect("a round")
     }

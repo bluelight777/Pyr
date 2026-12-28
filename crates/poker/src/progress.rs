@@ -389,6 +389,24 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
     Achievement { id: "kaboom", name: "Kaboom", about: "Bombs adding up to ×100 or more on a win.", xp: 500 },
     Achievement { id: "grand", name: "Grand", about: "Fill every place in Hold & Win for the Grand.", xp: 2000 },
     Achievement { id: "wild_ride", name: "Wild Ride", about: "Ten respins of wilds in one spin.", xp: 400 },
+    // (Each of the new slots has one of its own, 0.18: `casino::show::feats` says when it's been done, and how often that is.)
+    Achievement { id: "show_zeus", name: "Thunderstruck", about: "Make Zeus lose it completely on Zeus on Tilt.", xp: 300 },
+    Achievement { id: "show_candy", name: "Sugar Rush", about: "Burst candy on the hottest ground on Candy Quake.", xp: 500 },
+    Achievement { id: "show_mole", name: "Pay Dirt", about: "Dig up the richest kind of chest on Mole Money.", xp: 250 },
+    Achievement { id: "show_fish", name: "Well Fed", about: "Feed Gary till he's as big as he gets on Fish & Chips.", xp: 250 },
+    Achievement { id: "show_ronin", name: "Undefeated", about: "Win seven duels in a row on Neon Ronin.", xp: 500 },
+    Achievement { id: "show_lives", name: "Ninth Life", about: "Fill four reels or more with her last life on Nine Lives.", xp: 250 },
+    Achievement { id: "show_frost", name: "Frozen Solid", about: "Freeze all five reels at once on Frostbeard.", xp: 250 },
+    Achievement { id: "show_light", name: "Lights On", about: "Light every candle on Last Light.", xp: 250 },
+    Achievement { id: "show_double", name: "Triple Trouble", about: "Pour three potions in one spin on Double Trouble.", xp: 300 },
+    Achievement { id: "show_moon", name: "Far Out", about: "Fly all the way to Neptune on To the Moon.", xp: 500 },
+    Achievement { id: "show_high", name: "Showstopper", about: "Carry her all the way up to the top C on High Note.", xp: 400 },
+    Achievement { id: "show_grind", name: "Employee of the Month", about: "Make the golden mug on The Daily Grind.", xp: 300 },
+    Achievement { id: "show_sticky", name: "Light Fingers", about: "Grab fifteen of a kind in one go on Sticky Fingers.", xp: 250 },
+    Achievement { id: "show_asgard", name: "Gatecrasher", about: "Step onto the golden bridge on Fortune of Asgard.", xp: 300 },
+    Achievement { id: "show_garden", name: "Spring at Last", about: "Walk twelve stones home on Rock Garden.", xp: 300 },
+    Achievement { id: "show_ember", name: "Top of the Class", about: "Help him count all the way to nine on Ember Dragon.", xp: 150 },
+    Achievement { id: "show_bluff", name: "Everybody Folds", about: "Make the whole table fold on Pyr Sevens.", xp: 300 },
 ];
 
 pub fn achievement(id: &str) -> Option<&'static Achievement> {
@@ -761,6 +779,9 @@ pub fn apply_casino(rec: &mut Record, o: &crate::casino::Outcome, today: u64) ->
             }
             if s.phoenix() {
                 earn("jackpot", rec, &mut g);
+            }
+            if let Some(own) = crate::casino::show::feats::of(s.bet.machine).filter(|_| s.feat) {
+                earn(own, rec, &mut g);
             }
         }
         Outcome::Dragon(d) => {
