@@ -298,9 +298,52 @@ impl Job {
     pub fn done(&self) -> bool {
         self.let_go && self.glide.done()
     }
+
+    /// Its window's gone, in the hand or on its way: nothing has it any more, nor is anything lit for it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn lost(&mut self) {
+        self.let_go = true;
+        light(&[], &[]);
+    }
+}
+
+/// `new` is done from now on, in place of whatever was being done with that window. (What that had lit goes out: the new one may never have
+/// anything lit, and something that's lit for good is something to be drawn for good.)
+#[cfg_attr(not(windows), allow(dead_code))]
+fn takes_over(jobs: &mut Vec<Job>, new: Job) {
+    let before = jobs.len();
+    jobs.retain(|j| j.who != new.who);
+    if jobs.len() < before {
+        light(&[], &[]);
+    }
+    jobs.push(new);
 }
 
 // ---- Where the mouse is ----
+
+/// What a share's window hears of the mouse's left button.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Heard {
+    /// It was pressed there, and whether Windows says the same when it's asked.
+    Pressed { told: bool },
+    LetGo,
+    /// The mouse went over it, with the button down or not.
+    Over { down: bool },
+}
+
+/// Whether the button's down by what a window of mine has heard (`held`: so far). Windows can be asked, and is: but while a program that's run
+/// as administrator is in front it says nothing's pressed, whatever is. (A share's clicked and dragged with a game in front, and there are games
+/// that are.) So that's what the windows hear is for: then, and only then.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn holds(held: bool, heard: Heard) -> bool {
+    match heard {
+        Heard::Pressed { told } => !told,
+        Heard::LetGo => false,
+        // (Let go of where none of my windows is, nobody tells me; the next time it's over one, that says so.)
+        Heard::Over { down } => held && down,
+    }
+}
 
 /// A path the hand goes, in development builds: `PYR_DEV_CURSOR=<file>`, a line for each place it's at: seconds since it took the window, and
 /// how far it's gone from there (pixels, across and down). For a trial on a desktop nobody's at, where there's no mouse to ask.
@@ -337,7 +380,7 @@ pub(crate) use there::*;
 #[cfg(windows)]
 mod there {
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::Instant;
 
     use eframe::egui::{self, ViewportId, pos2};
@@ -352,8 +395,9 @@ mod there {
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MA_NOACTIVATE,
-        SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, WM_DPICHANGED,
-        WM_MOUSEACTIVATE, WM_NCDESTROY, WM_SIZING, WM_WINDOWPOSCHANGED,
+        SM_SWAPBUTTON, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+        ShowWindow, WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_SIZING,
+        WM_WINDOWPOSCHANGED,
     };
     use windows::core::BOOL;
 
@@ -394,6 +438,8 @@ mod there {
     static NEWS: Condvar = Condvar::new();
     /// How often one's come to rest somewhere else.
     static RESTED: AtomicU64 = AtomicU64::new(0);
+    /// The mouse's left button's down on one of the shares' windows, as they've heard (see `holds`).
+    static DOWN: AtomicBool = AtomicBool::new(false);
     /// Which of a window's own procedures these are (any number will do).
     const MINE: usize = 0x5079;
 
@@ -533,6 +579,7 @@ mod there {
         let mut b = BOARD.lock();
         b.out.retain(|o| o.id != id);
         b.jobs.retain(|j| j.who != Who::Share(id));
+        b.busy.retain(|w| *w != Who::Share(id));
         drop(b);
         LIGHTS.lock().retain(|l| l.0 != Who::Share(id));
     }
@@ -582,7 +629,13 @@ mod there {
     pub(crate) fn front(id: u64) {
         if let Some(window) = window_of(Who::Share(id)) {
             // SAFETY: it's this program's own window, or it's gone, and nothing happens.
-            let _ = unsafe { SetWindowPos(handle(window), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
+            unsafe {
+                // (Win+M minimizes it with all the rest, and it has no button on the taskbar to have it back by.)
+                if IsIconic(handle(window)).as_bool() {
+                    let _ = ShowWindow(handle(window), SW_SHOWNOACTIVATE);
+                }
+                let _ = SetWindowPos(handle(window), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
             flare(Who::Share(id));
         }
     }
@@ -646,6 +699,11 @@ mod there {
     /// Lit all round for a moment: here it is.
     fn flare(who: Who) {
         super::flash(who);
+        goes_out();
+    }
+
+    /// Something's been lit with nothing in the hand: the thread sees to it that it goes out again.
+    fn goes_out() {
         start(&mut BOARD.lock());
         NEWS.notify_one();
     }
@@ -724,16 +782,25 @@ mod there {
                 return along(&self.path, self.since.elapsed().as_secs_f32());
             }
             let mut p = POINT::default();
-            // SAFETY: plain questions. (With the buttons swapped, the left one's the one on the right.)
-            unsafe {
-                let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
-                let down = GetAsyncKeyState(i32::from(button.0)) < 0;
-                match GetCursorPos(&mut p) {
-                    Ok(()) => (pos2(p.x as f32, p.y as f32) - self.grab, down),
-                    Err(_) => (Vec2::ZERO, false),
-                }
+            // SAFETY: a plain question.
+            match unsafe { GetCursorPos(&mut p) } {
+                Ok(()) => (pos2(p.x as f32, p.y as f32) - self.grab, button() || DOWN.load(Ordering::Relaxed)),
+                Err(_) => (Vec2::ZERO, false),
             }
         }
+    }
+
+    /// Whether the mouse's left button's down, says Windows (see `holds`).
+    fn button() -> bool {
+        // SAFETY: plain questions. (With the buttons swapped, the left one's the one on the right.)
+        unsafe {
+            let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+            GetAsyncKeyState(i32::from(button.0)) < 0
+        }
+    }
+
+    fn hear(heard: Heard) {
+        DOWN.store(holds(DOWN.load(Ordering::Relaxed), heard), Ordering::Relaxed);
     }
 
     /// The thread's work: a step for each time the screen's drawn, while there's anything to move or anything's lit.
@@ -749,8 +816,7 @@ mod there {
                     last = Instant::now();
                 }
                 for j in b.jobs.drain(..) {
-                    jobs.retain(|a| a.who != j.who);
-                    jobs.push(j);
+                    takes_over(&mut jobs, j);
                 }
             }
             // SAFETY: it waits for the screen to be drawn. (With nobody at it, it may not wait at all.)
@@ -779,7 +845,7 @@ mod there {
                         place(window, to);
                     }
                 } else {
-                    j.let_go = true;
+                    j.lost();
                 }
             }
             // (The last of a light going out is something to see too.)
@@ -897,17 +963,23 @@ mod there {
             let now: Vec<Lit> = new.iter().map(|(w, s)| (*w, *s, HELD, (0.0, 1.0))).collect();
             light(&now, &new);
             light(&[], &[]);
-            NEWS.notify_one();
+            goes_out();
         }
         to
     }
 
-    /// A share's window's: a click on it doesn't take the keyboard from whatever has it, and it stays as big as it is on a screen where
-    /// everything's another size.
+    /// A share's window's: a click on it doesn't take the keyboard from whatever has it, it hears whether the mouse's button's down, and it stays
+    /// as big as it is on a screen where everything's another size.
     unsafe extern "system" fn shares(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, id: usize) -> LRESULT {
         // SAFETY: as above.
         unsafe {
             match msg {
+                WM_LBUTTONDOWN => hear(Heard::Pressed { told: button() }),
+                WM_LBUTTONUP => hear(Heard::LetGo),
+                // (Another window has the mouse now.)
+                WM_CAPTURECHANGED if l.0 != h.0 as isize => hear(Heard::LetGo),
+                // (MK_LBUTTON.)
+                WM_MOUSEMOVE => hear(Heard::Over { down: w.0 & 1 != 0 }),
                 WM_MOUSEACTIVATE => {
                     if BOARD.lock().out.iter().any(|o| o.id == id as u64 && o.quiet && !o.full) {
                         return LRESULT(MA_NOACTIVATE as isize);
@@ -928,6 +1000,36 @@ mod there {
             }
             DefSubclassProc(h, msg, w, l)
         }
+    }
+
+    /// (Tests.) What's done with a real window of a share's, which is far off every screen.
+    #[cfg(test)]
+    pub(super) fn with_a_window(with: impl FnOnce(u64, isize)) {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SW_SHOWNA, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
+        use windows::core::w;
+        const ID: u64 = u64::MAX;
+        // SAFETY: a window of a class that's Windows' own, made and gone on this thread.
+        unsafe {
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, -30000, -30000, 320, 180, None, None, None, None).expect("a window");
+            let _ = ShowWindow(h, SW_SHOWNA);
+            dress(ID, h.0 as isize, true, egui::Color32::BLACK);
+            with(ID, h.0 as isize);
+            gone(ID);
+            let _ = DestroyWindow(h);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn held() -> bool {
+        DOWN.load(Ordering::Relaxed)
+    }
+
+    /// (Tests.) The slim window's left side is pulled to a little off the edge of the first screen there is. Whether that has it, and it's lit.
+    #[cfg(test)]
+    pub(super) fn pulled_to_an_edge() -> bool {
+        let Some((_, free)) = screens().first().copied() else { return false };
+        let to = sized(Rect::from_min_size(free.min + Vec2::new(6.0, 60.0), Vec2::new(510.0, 700.0)), 1);
+        to.min.x == free.min.x && super::anything_lit()
     }
 }
 
@@ -1163,6 +1265,56 @@ mod tests {
         while glow(FRAME) {}
     }
 
+    /// What's lit goes out whatever becomes of the window: the share's over with it held at an edge, or it has another shape there and is sent
+    /// where that goes. (It stayed lit, and lit's drawn sixty times a second, for good.)
+    #[test]
+    fn nothing_stays_lit() {
+        let _one = alone();
+        let from = Rect::from_min_size(pos2(600.0, 700.0), vec2(960.0, 540.0));
+        let to = vec2(-600.0 + 12.0 * 1.5, 40.0);
+        let held = || {
+            let mut job = Job::new(Who::Share(1), What::Move, from, Vec::new(), screen(), Vec::new());
+            for i in 1..60 {
+                let (by, down) = along(&[(0.0, Vec2::ZERO), (0.3, to), (9.0, to)], i as f32 * FRAME);
+                job.step(by, down, FRAME);
+                glow(FRAME);
+            }
+            assert!(lights(Who::Share(1)).0[0].how > 0.6 && !job.done());
+            job
+        };
+        let dark = |jobs: &mut Vec<Job>| {
+            for _ in 0..240 {
+                for j in jobs.iter_mut() {
+                    j.step(to, true, FRAME);
+                }
+                glow(FRAME);
+                jobs.retain(|j| !j.done());
+            }
+            jobs.is_empty() && !anything_lit()
+        };
+        let mut lost = held();
+        lost.lost();
+        assert!(dark(&mut vec![lost]), "its window's gone: {:?}", lights(Who::Share(1)));
+        let mut jobs = vec![held()];
+        takes_over(&mut jobs, Job::new(Who::Share(1), What::Go(Rect::from_min_size(pos2(0.0, 740.0), vec2(720.0, 720.0))), from, Vec::new(), screen(), Vec::new()));
+        assert!(jobs.len() == 1 && dark(&mut jobs), "it's another shape: {:?}", lights(Who::Share(1)));
+    }
+
+    /// The button's down as long as Windows says so when it's asked. While that says nothing (a program that's run as administrator is in front)
+    /// it's down from the press a share's window hears till it hears otherwise, and never for good.
+    #[test]
+    fn the_button_as_a_window_hears_it() {
+        let after = |all: &[Heard]| all.iter().fold(false, |held, h| holds(held, *h));
+        let (press, over) = (Heard::Pressed { told: false }, Heard::Over { down: true });
+        assert!(after(&[press]) && after(&[press, over, over]));
+        assert!(!after(&[press, over, Heard::LetGo]) && !after(&[press, over, Heard::LetGo, over]));
+        // (Let go of where nobody told me.)
+        assert!(!after(&[press, over, Heard::Over { down: false }]) && !after(&[press, Heard::Over { down: false }, over]));
+        // Asked, it says so: then it's only that.
+        assert!(!after(&[Heard::Pressed { told: true }, over]));
+        assert!(!after(&[over]), "pressed somewhere else");
+    }
+
     /// Sent somewhere, it glides there and is there, and nothing's lit.
     #[test]
     fn sent_somewhere() {
@@ -1187,6 +1339,47 @@ mod tests {
         assert_eq!(along(&p, 0.75), (vec2(-100.0, 30.0), true));
         assert_eq!(along(&p, 2.0), (vec2(-100.0, 40.0), false));
         assert_eq!(along(&[], 0.0), (Vec2::ZERO, false));
+    }
+
+    /// (On Windows itself, with a window that's far off every screen.) What the slim window's edge lights as it's pulled goes out by itself, with
+    /// no share ever out; a share's window hears the button; and one that's been minimized is there again once it's asked for.
+    #[cfg(windows)]
+    #[test]
+    fn a_real_window() {
+        let _one = alone();
+        let goes_out = || {
+            (0..400).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                !anything_lit()
+            })
+        };
+        assert!(there::pulled_to_an_edge(), "the screen's edge has it, and it's lit there");
+        assert!(goes_out());
+        there::with_a_window(|id, window| {
+            use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_SHOWMINNOACTIVE, SendMessageW, ShowWindow, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+            let h = HWND(window as *mut std::ffi::c_void);
+            // SAFETY: this thread's own window.
+            let tell = |msg: u32, w: usize| unsafe { SendMessageW(h, msg, Some(WPARAM(w)), Some(LPARAM(0))) };
+            // Pressed, moved and let go of; and pressed, and let go of somewhere else. (Whoever's at this PC may be clicking just now, and Windows
+            // says so: once more, then.)
+            let hears = || {
+                [(WM_LBUTTONDOWN, 1), (WM_MOUSEMOVE, 1), (WM_LBUTTONUP, 0), (WM_LBUTTONDOWN, 1), (WM_MOUSEMOVE, 0)].map(|(msg, w)| {
+                    tell(msg, w);
+                    there::held()
+                })
+            };
+            assert!((0..100).any(|_| hears() == [true, true, false, true, false] || {
+                std::thread::sleep(Duration::from_millis(50));
+                false
+            }));
+            // SAFETY: as above.
+            let _ = unsafe { ShowWindow(h, SW_SHOWMINNOACTIVE) };
+            assert!(unsafe { IsIconic(h) }.as_bool() && rect(Who::Share(id)).is_none());
+            front(id);
+            assert!(!unsafe { IsIconic(h) }.as_bool() && rect(Who::Share(id)).is_some());
+        });
+        assert!(goes_out());
     }
 
     #[test]

@@ -1471,6 +1471,15 @@ impl PyrApp {
                     self.ui.focus = Some(key);
                 }
                 self.popped.wishes(key, on);
+                if !on {
+                    // (Back into a window that's minimized, or by the clock: nobody would know where it went.)
+                    #[cfg(windows)]
+                    crate::tray::unhide();
+                    #[cfg(not(windows))]
+                    if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    }
+                }
                 let settings = e.state().settings.clone();
                 if settings.compact_popped != on {
                     e.update_settings(pyr_engine::config::Settings { compact_popped: on, ..settings });
@@ -2133,6 +2142,7 @@ impl eframe::App for PyrApp {
         // (An update just started installing: from the next frame on, "Updating Pyr" is all
         // that's drawn.)
         if self.updating.is_some() {
+            self.popped_close();
             ctx.request_repaint();
             return;
         }

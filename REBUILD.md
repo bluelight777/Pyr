@@ -706,6 +706,10 @@ only the first time, and adds to the Keeper's list after.
     the boxes with different colors have so much going on, can you keep the second design but make it more simplified like the first". Everything on the bar's flat now, and the board's frame and
     ledge are drawn, slim, in one tone each (`board_art.rs`); `the_toolbar_stays_plain` holds it there. "better."
   - From him to anything like it: a toolbar's plain and flat, two controls beside each other don't share a shape, and nothing in a dark set is bright white.
+  - What two outside readers of it found, mended before it went out: pasted twice in a row, the second picture never came; a board was offered on whoever's Pyr is too old to have any, and
+    nobody knew (each says it has them now, and an open board names who can't see it); a full board began anew for a newcomer at every stroke, and never got there; writing pulled bigger had
+    every size of every letter kept on the graphics card (six sizes are, and the rest is made of those: `draw::words`); a changed Pyr could put any board out of reach with a number from far
+    ahead, or fill it. `nobody_can_spoil_a_board`, `a_full_board_gets_there`, `its_known_whose_pyr_has_them`, `whoevers_muted_cant_draw`, `words_of_any_size_take_little_room`.
 - **Escape gets me out of the share I'm watching** (`esc.rs`; Blue, Dec 27: "when I am in someone's screenshare I want to be able to hit escape to get out of the screen share"). From the full
   screen it's in the window again, as before; in the window the next press stops watching, and the call goes on. One step a press, however long it's held; whatever's open over it goes first (a
   menu, a card, a picker, a dialog, the pen), and so does a message that's being typed. Whatever closes on Escape takes the key (`esc::pressed`), which a test reads the source for.
@@ -738,6 +742,11 @@ only the first time, and adds to the Keeper's list after.
   - Drawn small, letters stay letters: the card makes the picture just as small as it's shown first, out of all of it (`eframe::video::Texture::shown`, `vendor/egui-wgpu/PYR.md`). Drawn straight
     from 1080p at a quarter of its size, half of every letter was left out. The same for a share in the slim window itself; in the full one, and for cameras, it's drawn as it was.
   - Pyr's own window isn't painted for its pictures, nor it for Pyr's: `App::paint_again` is asked for each window by itself (`vendor/eframe/PYR.md`).
+  - What the readers found of this: with a program that's run as administrator in front it couldn't be dragged (Windows says no button's down; its own window hears of it: `hands::holds`); two
+    that came out together lay on each other (one goes after the other: `next_out`); words written on it set off shortcuts that are one key (`Engine::set_typing_aside`); a light at the slim
+    window's edge that nobody put out (`goes_out`, `nothing_stays_lit`); out of full screen to a screen that's been unplugged (`before`); not to be seen for a while after a small update that
+    didn't go in (`popped_close`); the strip held still for a while before it's dragged lost the magnet (`drags`); minimized with everything else (Win+M) it couldn't be had back, and "Back into
+    Pyr" with Pyr minimized put it where nobody looks (`hands::front`, `tray::unhide`).
 - **The casino's pages keep up with its server** (`casino::to_open`, `ServerView::logins`; found while a jackpot was filmed over a server's restart). What a page asks for once (the casino's
   state, the jackpot) it asks for again each time I've come in there anew: one that stood open while its server was started again went on showing the old jackpot, and heard of nobody's big wins,
   till the lobby had been opened.

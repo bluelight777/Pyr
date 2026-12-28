@@ -191,6 +191,9 @@ pub struct Shared {
     /// One of Pyr's own boxes to type in has the keys (a key on its own that's a shortcut then
     /// just types; see `hotkey::going_off`). Set from the app's frames.
     pub typing: AtomicBool,
+    /// The same of the app's other windows (0.17.3, a share that's out in one of its own): which of them it is, by its number, and 0
+    /// for none. Whichever has the keys is in front, and Pyr's own isn't.
+    typing_aside: AtomicU64,
     /// The conversation that's open is scrolled up to what's older (0.17.1): what comes in below isn't seen. Set from the app's frames.
     pub(crate) reading_older: AtomicBool,
     /// Asks the system directly whether the window is in front (`None`: it can't tell). The app
@@ -493,6 +496,11 @@ impl Shared {
             return seen;
         }
         self.window_focused.load(Ordering::Relaxed)
+    }
+
+    /// Whether what's pressed now is being typed in Pyr. (Pyr's own box has the keys only while its window's in front.)
+    pub fn typing_now(&self) -> bool {
+        self.typing_aside.load(Ordering::Relaxed) != 0 || self.typing.load(Ordering::Relaxed) && self.window_in_front()
     }
 
     /// (0.16.25) A server said which Pyr it runs. One newer than this: the updater's told, the first time
@@ -1126,6 +1134,7 @@ impl Engine {
             reading_older: AtomicBool::new(false),
             newer_pyr: Mutex::new((None, None)),
             typing: AtomicBool::new(false),
+            typing_aside: AtomicU64::new(0),
             focus_probe: Mutex::new(None),
             video_gen: [AtomicU64::new(0), AtomicU64::new(0)],
             video_rates: Arc::default(),
@@ -1186,9 +1195,8 @@ impl Engine {
         } else {
             None
         };
-        // (Pyr's own box has the keys only while its window's in front.)
         let s2 = shared.clone();
-        let typing: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || s2.typing.load(Ordering::Relaxed) && s2.window_in_front());
+        let typing: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || s2.typing_now());
         let keys = if opts.push_to_talk {
             let combos = anywhere_combos(&shared.state.read_recursive().settings);
             let s2 = shared.clone();
@@ -2995,6 +3003,16 @@ impl Engine {
     /// Whether one of Pyr's own boxes to type in has the keys (see `Shared::typing`).
     pub fn set_typing(&self, typing: bool) {
         self.shared.typing.store(typing, Ordering::Relaxed);
+    }
+
+    /// The same of the app's `window`th other window, which has the keys (or hasn't any more: another may by now).
+    pub fn set_typing_aside(&self, window: u64, typing: bool) {
+        let aside = &self.shared.typing_aside;
+        if typing {
+            aside.store(window, Ordering::Relaxed);
+        } else {
+            let _ = aside.compare_exchange(window, 0, Ordering::Relaxed, Ordering::Relaxed);
+        }
     }
 
     /// Push to talk's key held in Pyr's own window (the app says, each frame): heard on Wayland,

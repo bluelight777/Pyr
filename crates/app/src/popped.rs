@@ -123,6 +123,8 @@ struct Inside {
     lights: u64,
     /// (Linux) push to talk's key is held down in it.
     talks: bool,
+    /// Something's being typed in it.
+    types: bool,
     /// (Elsewhere than on Windows) since when it's been this big, and whether it's been put in the share's shape since.
     fitted: Option<(Vec2, Instant, bool)>,
 }
@@ -236,6 +238,15 @@ fn other(a: f32, b: f32) -> bool {
     (a - b).abs() > 0.006 * a.max(b)
 }
 
+/// Which of `wanted` goes out next, with those that are out already (`true`: and on their way still). One at a time: where the next one goes
+/// depends on where this one comes to rest, and two that went together would come to rest on the same spot.
+fn next_out(wanted: &[VideoKey], out: &[(VideoKey, bool)]) -> Option<VideoKey> {
+    if out.iter().any(|o| o.1) {
+        return None;
+    }
+    wanted.iter().copied().find(|k| !out.iter().any(|o| o.0 == *k))
+}
+
 // ---- Where it goes ----
 
 /// What's kept of where the last one was: its window (left, top, width, height), and which side of Pyr's own it was stuck to.
@@ -287,6 +298,11 @@ fn opens(around: &Around, kept: Kept, shape: f32) -> Rect {
     Rect::from_min_size(r.min.round(), r.size())
 }
 
+/// Where one that filled a screen goes when it's done with that: where it was before. (That screen's been unplugged since: where one opens.)
+fn before(around: &Around, was: Rect, shape: f32) -> Rect {
+    if around.again(was, shape).is_some() { was } else { opens(around, Kept { at: Some(was), on: None }, shape) }
+}
+
 /// (Development builds, for a film of them: `dev_film`.) Each of Pyr's windows that's to be seen by its name there, and where the mouse is while it
 /// has hold of one.
 #[cfg(debug_assertions)]
@@ -300,17 +316,22 @@ pub(crate) fn seen_now() -> (Vec<(String, Rect)>, Option<egui::Pos2>) {
 }
 
 /// Pyr's slim window's strip is held down: once that's gone as far as a share's picture has to, the hand has the window (hands.rs), and has it
-/// till the button's let go of. `false`: it hasn't (yet), or moving it is the desktop's to do.
+/// till the button's let go of. `false`: moving it is the desktop's to do. (Not while it's only held still, however long: moved after that,
+/// it's the hand's all the same.)
 pub(crate) fn drag_pyr(ctx: &egui::Context) -> bool {
+    drags(ctx, hands::rect(Who::Pyr).is_some(), |at, ppp| hands::take(Who::Pyr, What::Move, at.to_vec2() * ppp, ppp))
+}
+
+/// `can`: the hand can move it.
+fn drags(ctx: &egui::Context, can: bool, take: impl FnOnce(Pos2, f32) -> bool) -> bool {
     let (since, from, at) = ctx.input(|i| (i.pointer.press_start_time(), i.pointer.press_origin(), i.pointer.latest_pos()));
-    let (Some(since), Some(from), Some(at)) = (since.filter(|_| ctx.input(|i| i.pointer.primary_down())), from, at) else { return false };
+    let (Some(since), Some(from), Some(at)) = (since.filter(|_| can && ctx.input(|i| i.pointer.primary_down())), from, at) else { return false };
     // (Which press it was that took it: it's taken once.)
     let id = egui::Id::new("pyr-in-hand");
-    if ctx.data(|d| d.get_temp::<f64>(id)) == Some(since) {
+    if ctx.data(|d| d.get_temp::<f64>(id)) == Some(since) || !magnet::taken(from, at, 1.0) {
         return true;
     }
-    let ppp = ctx.pixels_per_point();
-    let took = magnet::taken(from, at, 1.0) && hands::take(Who::Pyr, What::Move, at.to_vec2() * ppp, ppp);
+    let took = take(at, ctx.pixels_per_point());
     if took {
         ctx.data_mut(|d| d.insert_temp(id, since));
     }
@@ -364,11 +385,13 @@ impl PyrApp {
             stays
         });
         if settled {
-            for key in &wanted {
-                if !out.iter().any(|o| o.key == *key) && let Some(f) = self.engine.video_frame(*key) {
-                    out.push(self.pop_out(*key, shape(&f), on_top));
-                    ctx.request_repaint();
-                }
+            let going: Vec<(VideoKey, bool)> = out.iter().map(|o| (o.key, matches!(o.stage, Stage::Made(_)) || hands::busy(Who::Share(o.id)))).collect();
+            let has: Vec<VideoKey> = wanted.iter().copied().filter(|k| self.engine.video_frame(*k).is_some()).collect();
+            if let Some(key) = next_out(&has, &going)
+                && let Some(f) = self.engine.video_frame(key)
+            {
+                out.push(self.pop_out(key, shape(&f), on_top));
+                ctx.request_repaint();
             }
         }
         self.keep_popped(ctx, &mut out);
@@ -407,6 +430,7 @@ impl PyrApp {
             leaves: false,
             lights: 0,
             talks: false,
+            types: false,
             fitted: None,
         };
         Out {
@@ -513,7 +537,8 @@ impl PyrApp {
                             hands::send(who, to, ppp);
                             o.stage = Stage::Leaving { since, sent: Some(Instant::now()) };
                         }
-                        None if waited > FINDS => return false,
+                        // (Pyr's own window may only just be coming up for it.)
+                        None if waited > if hands::rect(Who::Pyr).is_some() { FINDS } else { LEAVES } => return false,
                         None => {}
                     },
                 }
@@ -574,7 +599,16 @@ impl PyrApp {
             hands::full(o.id, false);
         }
         self.fps.insert(o.key, i.fps);
+        self.engine.set_typing_aside(o.id, false);
         hands::gone(o.id);
+    }
+
+    /// Nothing of Pyr's own window but that it's putting an update in is drawn from now on, and their windows are gone with that. (If it doesn't go in
+    /// after all, they're made anew: what's wished stays.)
+    pub(crate) fn popped_close(&mut self) {
+        for o in std::mem::take(&mut self.popped.out) {
+            self.popped_gone(&o);
+        }
     }
 
     /// One's come to rest somewhere: that's where the next one opens.
@@ -704,6 +738,11 @@ impl Inside {
         }
         #[cfg(target_os = "linux")]
         self.hears_the_key(ctx, &engine);
+        // (A shortcut that's a key on its own only types here, as it does in Pyr's own boxes.)
+        let types = ctx.wants_keyboard_input() && ctx.input(|i| i.viewport().focused == Some(true));
+        if std::mem::replace(&mut self.types, types) != types {
+            engine.set_typing_aside(self.id, types);
+        }
         if !hands::MOVES {
             self.fits(ctx, area.size(), size);
         }
@@ -920,7 +959,9 @@ impl Inside {
             hands::full(self.id, true);
             hands::send(who, all, k);
         } else if let Some(was) = self.full.take() {
-            hands::send(who, was, k);
+            let (w, h) = self.on.size;
+            let shape = if w > 0 && h > 0 { w as f32 / h as f32 } else { was.aspect_ratio() };
+            hands::send(who, before(&hands::room(who, k), was, shape), k);
             hands::full(self.id, false);
         }
     }
@@ -1088,6 +1129,80 @@ mod tests {
     fn its_room_folds_up() {
         assert_eq!((left(0.0), left(FOLDS), left(9.0)), (1.0, 0.0, 0.0));
         assert!(left(FOLDS * 0.5) < 0.2);
+    }
+
+    /// Two that are to go out together go one after the other: the second only once the first is where it goes, and so it comes to rest clear of
+    /// that. (They landed on the same spot.)
+    #[test]
+    fn one_goes_out_after_the_other() {
+        let key = |session| VideoKey { session, track: track::SCREEN };
+        let (a, b) = (key(3), key(4));
+        assert_eq!(next_out(&[a, b], &[]), Some(a));
+        assert_eq!(next_out(&[a, b], &[(a, true)]), None, "it's on its way");
+        assert_eq!(next_out(&[a, b], &[(a, false)]), Some(b));
+        assert_eq!(next_out(&[a, b], &[(a, false), (b, true)]), None);
+        assert_eq!(next_out(&[a, b], &[(b, false), (a, false)]), None);
+        assert_eq!(next_out(&[], &[]), None);
+        // Wherever the last one was left, and with nothing of that known.
+        for kept in [Kept::default(), Kept { at: Some(r(900.0, 500.0, 960.0, 540.0)), on: None }] {
+            let mut there = around(Some(r(200.0, 300.0, 480.0, 1100.0)));
+            let first = opens(&there, kept, 16.0 / 9.0);
+            there.shares.push(first);
+            let second = opens(&there, kept, 16.0 / 9.0);
+            assert!(!second.shrink(1.0).intersects(first), "{first:?} {second:?}");
+        }
+    }
+
+    /// Out of full screen it's where it was, to the pixel; and with that screen unplugged meanwhile, on one that's there.
+    #[test]
+    fn out_of_full_screen_it_can_be_seen() {
+        let on = |a: &Around, at: Rect| a.screens.iter().any(|s| s.1.contains_rect(at));
+        let both = around(None);
+        for was in [r(4100.0, 200.0, 960.0, 540.0), r(-300.0, 1700.0, 961.0, 541.0)] {
+            assert_eq!(before(&both, was, 16.0 / 9.0), was);
+        }
+        let mut one = around(Some(r(200.0, 300.0, 480.0, 1100.0)));
+        one.screens.truncate(1);
+        let to = before(&one, r(4100.0, 200.0, 960.0, 540.0), 16.0 / 9.0);
+        assert!(on(&one, to), "{to:?}");
+    }
+
+    /// The slim window's strip pressed and held still for as long as anybody likes, and then dragged: it's the hand's, magnet and all, and
+    /// never the desktop's own dragging. And where the hand can't, that has it at once.
+    #[test]
+    fn held_still_its_still_the_hands() {
+        let press = |down| egui::Event::PointerButton { pos: pos2(60.0, 12.0), button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() };
+        for can in [true, false] {
+            let ctx = egui::Context::default();
+            let took = std::cell::Cell::new(0);
+            let mut desktops = 0;
+            let mut frame = |time: f64, events: Vec<egui::Event>| {
+                let input = egui::RawInput { time: Some(time), events, screen_rect: Some(r(0.0, 0.0, 340.0, 600.0)), ..Default::default() };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        // (As in titlebar.rs.)
+                        let drag = ui.interact(r(0.0, 0.0, 300.0, 28.0), ui.id().with("drag"), Sense::click_and_drag());
+                        let mine = drag.is_pointer_button_down_on()
+                            && drags(ctx, can, |_, _| {
+                                took.set(took.get() + 1);
+                                true
+                            });
+                        desktops += usize::from(!mine && drag.drag_started_by(egui::PointerButton::Primary));
+                    });
+                });
+            };
+            frame(0.0, vec![egui::Event::PointerMoved(pos2(60.0, 12.0))]);
+            frame(0.1, vec![press(true)]);
+            // (Longer than any click is.)
+            for i in 1..80 {
+                frame(0.1 + i as f64 * 0.1, Vec::new());
+            }
+            for i in 1..30 {
+                frame(9.0 + i as f64 * 0.016, vec![egui::Event::PointerMoved(pos2(60.0 + i as f32 * 3.0, 12.0 + i as f32))]);
+            }
+            frame(10.0, vec![press(false)]);
+            assert_eq!((took.get(), desktops), if can { (1, 0) } else { (0, 1) }, "{can}");
+        }
     }
 
     /// The same picture smaller isn't another shape; one that's turned is.

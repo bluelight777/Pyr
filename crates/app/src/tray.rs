@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GetCursorPos, GetForegroundWindow, GetIconInfo, GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO,
     IMAGE_ICON, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR,
     LoadImageW, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow,
     SetMenuDefaultItem, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_MOUSEMOVE, WM_NULL, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -664,6 +664,23 @@ fn hide_main_now() {
         // Programs open inside Pyr hide with it.
         crate::plugins::programs::hide_all();
     }
+}
+
+/// Pyr's window is there to be seen again, if it was minimized or hidden in the tray. (0.17.3: a share goes back into it.) The keyboard stays with
+/// whatever has it.
+pub fn unhide() {
+    let Some((main, ctx)) = with_state(|s| (s.main, s.ctx.clone())) else { return };
+    // SAFETY: this thread's own window.
+    unsafe {
+        let how = match (IsIconic(main).as_bool(), IsWindowVisible(main).as_bool()) {
+            (true, _) => SW_SHOWNOACTIVATE,
+            (_, false) => SW_SHOWNA,
+            _ => return,
+        };
+        let _ = ShowWindow(main, how);
+        refresh_pointer(main);
+    }
+    ctx.request_repaint();
 }
 
 fn show_main() {
