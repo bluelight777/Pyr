@@ -247,22 +247,17 @@ class Film:
         return Image.fromarray((np.clip(2.6 - np.abs(d - r), 0, 1) * (1 - k) * 210).astype(np.uint8), 'L')
 
     def says(self, o, said, a):
-        l, t, r, b = self.font.getbbox(said)
-        w, h = r - l, b - t
-        im = Image.new('L', (w + 80, h + 60))
-        ImageDraw.Draw(im).text((40 - l, 30 - t), said, 255, self.font)
-        at = ((self.w - im.width) // 2, self.h - 92 - h // 2)
-        soft = kept(('said', said), lambda: Image.fromarray((np.clip(blur(np.asarray(im).astype(np.float32), 9) * 1.5, 0, 235)).astype(np.uint8), 'L'))
-        o.paste((8, 6, 16), (at[0], at[1] + 3), soft.point(lambda v: int(v * a)))
+        l, _, r, _ = self.font.getbbox(said)
+        w = r - l
+        # (On a plate of its own: a window that fills the screen has words of its own under these.)
+        high = self.font.getbbox('Hg')
+        plate = (w + 64, high[3] - high[1] + 34)
+        at = ((self.w - plate[0]) // 2, self.h - 66 - plate[1] // 2 - 14)
+        shape = kept(('plate', plate), lambda: Image.fromarray(corners(plate, plate[1] // 2), 'L'))
+        o.paste((10, 9, 16), at, shape.point(lambda v: int(v * a * .90)))
+        im = Image.new('L', plate)
+        ImageDraw.Draw(im).text((32 - l, 17 - high[1]), said, 255, self.font)
         o.paste((255, 250, 242), at, im.point(lambda v: int(v * a)))
-
-
-def blur(a, s):
-    x = np.arange(-3 * s, 3 * s + 1)
-    k = np.exp(-x * x / (2 * s * s))
-    k /= k.sum()
-    a = np.apply_along_axis(lambda v: np.convolve(v, k, 'same'), 0, a)
-    return np.apply_along_axis(lambda v: np.convolve(v, k, 'same'), 1, a)
 
 
 FILM = None

@@ -15,6 +15,11 @@ use crate::{icons, theme};
 const BUTTON: f32 = 30.0;
 const GAP: f32 = 4.0;
 const EDGE: f32 = 8.0;
+/// The plates its words and buttons lie on, so they're read on any picture: how dark (of 255), and how far in their ends are from what's on them.
+const PLATE: u8 = 150;
+const IN: f32 = 7.0;
+/// How dark it gets along the top and the bottom itself.
+const DARK: f32 = 110.0;
 /// How near its edge it's taken by that, and how far along the edges its corners go.
 pub(super) const GRIP: f32 = 7.0;
 pub(super) const CORNER: f32 = 18.0;
@@ -83,15 +88,16 @@ pub(super) fn places(area: Rect, sound: bool, pens: bool) -> Places {
     let buttons = [button(3), button(2), button(1), button(0)];
     let mid = area.top() + EDGE + BUTTON / 2.0;
     let word = area.width() >= 300.0;
-    let live = Rect::from_center_size(pos2(area.left() + EDGE + if word { 21.0 } else { 7.0 }, mid), if word { vec2(38.0, 19.0) } else { Vec2::splat(9.0) });
-    let name = Rect::from_min_max(pos2(live.right() + 8.0, area.top() + EDGE), pos2(buttons[0].left() - 8.0, area.top() + EDGE + BUTTON));
+    let size = if word { vec2(38.0, 19.0) } else { Vec2::splat(9.0) };
+    let live = Rect::from_center_size(pos2(area.left() + EDGE + IN + size.x / 2.0, mid), size);
+    let name = Rect::from_min_max(pos2(live.right() + 8.0, area.top() + EDGE), pos2(buttons[0].left() - GAP - IN, area.top() + EDGE + BUTTON));
     let low = area.bottom() - EDGE - BUTTON;
     let speaker = Rect::from_min_size(pos2(area.left() + EDGE, low), Vec2::splat(BUTTON));
     let slider = Rect::from_min_size(pos2(speaker.right() + 7.0, low), vec2((area.width() * 0.2).clamp(52.0, 110.0), BUTTON));
     let pen = Rect::from_min_size(pos2(area.right() - EDGE - BUTTON, low), Vec2::splat(BUTTON));
     let zoom = if pens { pen.left() - GAP } else { pen.right() };
-    let left = if sound { slider.right() + 12.0 } else { area.left() + EDGE + 2.0 };
-    let eye = Rect::from_min_size(pos2(left, low), vec2(46.0, BUTTON));
+    let left = if sound { slider.right() + 1.0 + GAP } else { area.left() + EDGE };
+    let eye = Rect::from_min_size(pos2(left, low), vec2(50.0, BUTTON));
     let eye = (eye.right() <= zoom - BUTTON - GAP).then_some(eye);
     Places { live, word, name, buttons, speaker, slider, eye, pen, zoom }
 }
@@ -132,13 +138,13 @@ impl Look {
         ctx.animate_bool_with_time(egui::Id::new(("popped-shows", ctx.viewport_id())), on, if on { COMES } else { GOES })
     }
 
-    /// Darker along the top and the bottom, for what's to be read there. (Under the drawings on it, and the pen's tools.)
+    /// A little darker along the top and the bottom, for what lies there to stand out from the picture. (Under the drawings on it, and the pen's tools.)
     pub fn shades(&self, ui: &egui::Ui, area: Rect, a: f32) {
         if a > 0.0 {
             // (Each no more than half of it, in a small one.)
             let high = 62.0f32.min(area.height() * 0.5);
-            shade(ui.painter(), Rect::from_min_max(area.min, pos2(area.right(), area.top() + high)), 175.0 * a, 0.0);
-            shade(ui.painter(), Rect::from_min_max(pos2(area.left(), area.bottom() - high), area.max), 0.0, 175.0 * a);
+            shade(ui.painter(), Rect::from_min_max(area.min, pos2(area.right(), area.top() + high)), DARK * a, 0.0);
+            shade(ui.painter(), Rect::from_min_max(pos2(area.left(), area.bottom() - high), area.max), 0.0, DARK * a);
         }
     }
 
@@ -158,27 +164,29 @@ impl Look {
         if let Some(on) = says.on_top.filter(|_| !says.full) {
             let c = if on { theme::EMBER2() } else { Color32::WHITE };
             let tip = if on { "Always on top. Click to turn that off" } else { "Keep on top" };
-            if click(ui, top, "on-top", tip, a, false, |p, r| icons::pin(p, r, c.gamma_multiply(a), on)) {
+            if click(ui, top, "on-top", tip, a, On::Itself, |p, r| icons::pin(p, r, c.gamma_multiply(a), on)) {
                 did = Some(Did::OnTop(!on));
             }
         }
-        if click(ui, back, "back", "Back into Pyr", a, false, |p, r| icons::pop_in(p, r, Color32::WHITE.gamma_multiply(a))) {
+        if click(ui, back, "back", "Back into Pyr", a, On::Itself, |p, r| icons::pop_in(p, r, Color32::WHITE.gamma_multiply(a))) {
             did = Some(Did::Back);
         }
         let tip = if says.full { "Out of full screen (Esc)" } else { "Full screen (double-click)" };
-        if click(ui, full, "full", tip, a, false, |p, r| icons::fullscreen(p, r, Color32::WHITE.gamma_multiply(a), says.full)) {
+        if click(ui, full, "full", tip, a, On::Itself, |p, r| icons::fullscreen(p, r, Color32::WHITE.gamma_multiply(a), says.full)) {
             did = Some(Did::Full);
         }
-        if click(ui, stop, "stop", "Stop watching", a, true, |p, r| icons::close(p, r, Color32::WHITE.gamma_multiply(a))) {
+        if click(ui, stop, "stop", "Stop watching", a, On::Red, |p, r| icons::close(p, r, Color32::WHITE.gamma_multiply(a))) {
             did = Some(Did::Stop);
         }
         if let Some(volume) = says.sound {
             did = self.sound(ui, &p, &at, volume, a).or(did);
         }
         if let Some(r) = at.eye.filter(|_| !says.viewers.is_empty()) {
-            let c = Color32::WHITE.gamma_multiply(0.85 * a);
-            icons::eye(&p, Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(17.0, 15.0)), c);
-            p.text(pos2(r.left() + 23.0, r.center().y + 0.5), Align2::LEFT_CENTER, says.viewers.len(), theme::bold_font(12.5), c);
+            let c = Color32::WHITE.gamma_multiply(0.9 * a);
+            let n = p.layout_no_wrap(says.viewers.len().to_string(), theme::bold_font(12.5), c);
+            plate(&p, Rect::from_min_max(r.min, pos2(r.left() + 27.0 + n.size().x + IN, r.bottom())), a);
+            icons::eye(&p, Rect::from_center_size(pos2(r.left() + 14.5, r.center().y), vec2(17.0, 15.0)), c);
+            p.galley(pos2(r.left() + 27.0, r.center().y - n.size().y / 2.0 + 0.5), n, c);
             ui.interact(r, ui.id().with("viewers"), Sense::hover()).on_hover_text(format!("Watching:\n{}", says.viewers.join("\n")));
         }
         did
@@ -187,6 +195,9 @@ impl Look {
     /// Whose it is, and how it's going.
     fn said(&self, ui: &mut egui::Ui, p: &Painter, at: &Places, says: &Says, a: f32) {
         let white = Color32::WHITE.gamma_multiply(a);
+        // (Its plate goes under all of it, as long as that comes to be.)
+        let under = p.add(Shape::Noop);
+        let lies = |to: f32| p.set(under, plated(Rect::from_min_max(pos2(at.live.left() - IN, at.name.top()), pos2(to + IN, at.name.bottom())), a));
         if at.word {
             p.rect_filled(at.live, theme::r(5), theme::LIVE().gamma_multiply(a));
             p.text(at.live.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, "LIVE", theme::bold_font(11.0), white);
@@ -198,11 +209,13 @@ impl Look {
         let font = theme::bold_font(14.0);
         let fits = p.layout_no_wrap(whole.clone(), font.clone(), white).size().x <= at.name.width();
         let named = crate::emoji::paint_text(p, pos2(at.name.left(), mid), Align2::LEFT_CENTER, if fits { &whole } else { says.name }, font, white, Some(at.name.width()));
+        lies(named.right());
         let Some((label, held, more)) = &says.going else { return };
         let c = if *held { theme::EMBER2() } else { Color32::from_white_alpha(190) };
         let g = p.layout_no_wrap(label.clone(), theme::font(12.0), c.gamma_multiply(a));
         let r = Rect::from_min_size(pos2(named.right() + 10.0, mid - g.size().y / 2.0), g.size());
         if fits && r.right() <= at.name.right() {
+            lies(r.right());
             p.galley(r.min, g, c);
             // (Its tip's six lines long: there has to be room for them.)
             if ui.max_rect().width() >= 420.0 && ui.max_rect().height() >= 220.0 {
@@ -217,8 +230,9 @@ impl Look {
         let now = self.turning.unwrap_or(volume);
         let off = now <= 0.001;
         let tip = if off { "Turn its sound on" } else { "Turn its sound off, for you" };
+        plate(p, Rect::from_min_max(at.speaker.min, pos2(at.slider.right() + 1.0, at.speaker.bottom())), a);
         let icon = |p: &Painter, r: Rect| if off { icons::speaker_off(p, r, theme::LIVE().gamma_multiply(a)) } else { icons::speaker(p, r, Color32::WHITE.gamma_multiply(a)) };
-        if click(ui, at.speaker, "speaker", tip, a, false, icon) {
+        if click(ui, at.speaker, "speaker", tip, a, On::Plate, icon) {
             let to = if off { self.before.take().unwrap_or(1.0) } else { 0.0 };
             if !off {
                 self.before = Some(now);
@@ -296,18 +310,36 @@ fn handle(area: Rect, g: Grip) -> Vec<Pos2> {
     }
 }
 
-/// One of its buttons, as Pyr's others on a picture are. (`red`: it ends something.)
-fn click(ui: &mut egui::Ui, r: Rect, name: &str, tip: &str, a: f32, red: bool, icon: impl FnOnce(&Painter, Rect)) -> bool {
+/// A dark plate, `a` of the way there.
+fn plated(r: Rect, a: f32) -> Shape {
+    egui::epaint::RectShape::filled(r, theme::r(6), Color32::from_black_alpha(PLATE).gamma_multiply(a)).into()
+}
+
+fn plate(p: &Painter, r: Rect, a: f32) {
+    p.add(plated(r, a));
+}
+
+/// What a button lies on: a plate of its own, one that's there already, or its own and it ends something (red under the pointer).
+#[derive(Clone, Copy, PartialEq)]
+enum On {
+    Itself,
+    Plate,
+    Red,
+}
+
+/// One of its buttons, as Pyr's others on a picture are.
+fn click(ui: &mut egui::Ui, r: Rect, name: &str, tip: &str, a: f32, on: On, icon: impl FnOnce(&Painter, Rect)) -> bool {
     let resp = ui.interact(r, ui.id().with(("popped", name)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let ground = match (resp.hovered(), red) {
-        (true, true) => Color32::from_rgb(0xd8, 0x3b, 0x3b),
-        (true, false) => Color32::from_black_alpha(225),
-        _ => Color32::from_black_alpha(120),
+    let ground = match (resp.hovered(), on) {
+        (true, On::Red) => Color32::from_rgb(0xd8, 0x3b, 0x3b),
+        (true, _) => Color32::from_black_alpha(225),
+        (false, On::Plate) => Color32::TRANSPARENT,
+        (false, _) => Color32::from_black_alpha(PLATE),
     };
     let p = ui.painter();
-    p.rect_filled(r, theme::r(7), ground.gamma_multiply(a));
-    if resp.hovered() && !red {
-        p.rect_stroke(r, theme::r(7), Stroke::new(1.0f32, Color32::from_white_alpha(60).gamma_multiply(a)), StrokeKind::Inside);
+    p.rect_filled(r, theme::r(6), ground.gamma_multiply(a));
+    if resp.hovered() && on != On::Red {
+        p.rect_stroke(r, theme::r(6), Stroke::new(1.0f32, Color32::from_white_alpha(60).gamma_multiply(a)), StrokeKind::Inside);
     }
     icon(p, Rect::from_center_size(r.center(), Vec2::splat(16.0)));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
