@@ -781,11 +781,10 @@ mod tests {
         assert!(n > 5_000, "{n}");
     }
 
-    /// How close it really is, played by the hundred million ([`lab::Proved`]).
-    const PROVED: Proved = Proved("", &[]);
+    /// How close it really is, played by the hundred million ([`lab::Proved`]). (Out of 640 million rounds of each way for the two that are spun, and 80 million for each of the others.)
+    const PROVED: Proved = Proved("ec47c7f8c3937692", &[0.98982, 0.98967, 0.99062, 0.99038, 0.99005]);
 
     #[test]
-    #[ignore = "his numbers aren't all right yet"]
     fn it_pays_back_what_it_says() {
         lab::pays_back(&PLAYS, 3, format!("{RULES:?}{STRIPS:?}{:?}", PLAYS.map(|p| p.price)), &PROVED, move |play, way, kept, d| round(&RULES, play, way, kept, d));
     }

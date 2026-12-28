@@ -227,13 +227,19 @@ impl Room {
         let side = beside.then(|| {
             let x = 1102.0 + spare * 0.70;
             let logo = Rect::from_center_size(at(x, 128.0 - more * 0.45), vec2(300.0, 228.2) * u);
-            Side { logo, bird: Rect::from_min_size(at(x - 320.0, 184.0), Vec2::splat(640.0 * u)), plate: Rect::from_center_size(at(x, 640.0), vec2(272.0, 80.0) * u) }
+            // (Whoever has the highest hat on is under the plate, even as they hop about laughing.)
+            Side { logo, bird: Rect::from_min_size(at(x - 320.0, 140.0), Vec2::splat(640.0 * u)), plate: Rect::from_center_size(at(x, 591.0), vec2(272.0, 80.0) * u) }
         });
-        let apart = if beside { 176.0 * (w / u / PAGE.x).clamp(1.0, 1.2) } else { (w / u / 7.15).min(176.0) } * u;
+        // The seven of them: from the page's left edge at the most to where the app's button stands up into it, for whoever's the furthest right has a name too.
+        let span = (crate::beside_the_button(area) - area.left()) / u;
+        let most = if span > 1167.0 { (span - 177.0) / 6.0 } else { span / 7.073 };
+        let apart = if beside { 176.0 * (w / u / PAGE.x).clamp(1.0, 1.2) } else { 176.0 }.min(most) * u;
+        let small = (apart / (165.0 * u)).min(1.0);
+        let first = (area.center().x - 3.0 * apart).min(area.left() + (span - 80.0 * small) * u - 6.0 * apart);
         let near = area.bottom() - (39.0 * u).max(20.0);
         let felt = near - 35.0 * u;
         let cake = pos2((head.left() + TIN.0 * f * u - 74.0 * u).max(area.left() + 74.0 * u), head.top() + 268.0 * u);
-        Room { u, head, side, rail: felt - 15.0 * u, felt, near, first: area.center().x - 3.0 * apart, apart, wide: 196.0 * u * (apart / (165.0 * u)).min(1.0), cake, iced: 140.0 * u }
+        Room { u, head, side, rail: felt - 15.0 * u, felt, near, first, apart, wide: 196.0 * u * small, cake, iced: 140.0 * u }
     }
 
     /// How big a dot of his head's picture is, and where one is.
@@ -1260,7 +1266,7 @@ impl Bluff {
         }
         let glows = 0.20 + 0.05 * (now as f32 * 1.3).sin();
         pic(p, fx.id(), uv(bit::SOFT), heart, vec2(330.0, 420.0) * u, 0.0, light(EMBER, glows));
-        pic(p, fx.id(), uv(bit::SOFT), pos2(bird.center().x, room.rail - 34.0 * u), vec2(230.0, 44.0) * u, 0.0, ink(Color32::BLACK, 0.55));
+        pic(p, fx.id(), uv(bit::SOFT), pos2(bird.center().x, room.rail - 76.0 * u), vec2(230.0, 44.0) * u, 0.0, ink(Color32::BLACK, 0.55));
         if !k.actor.draws(p, bird, now, Color32::WHITE) {
             if let Some(him) = k.art.here("him", How::AsItIs) {
                 pic(p, him.id(), WHOLE, bird.center(), bird.size(), 0.0, Color32::WHITE);
@@ -1779,7 +1785,7 @@ impl Bluff {
             pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(120.0 * u), 0.0, light(GOLD, 0.55 * a));
             pic(p, parts.id(), piece_uv(CHIPS2), at + vec2(0.0, 6.0 * u), sized(CHIPS2, 48.0 * u), 0.0, ink(Color32::WHITE, a));
             let text = if c.times > 1 { format!("{}x{}", c.times, c.text) } else { c.text.clone() };
-            k.number(p, &text, at - vec2(0.0, 32.0 * u), 36.0 * u, a);
+            k.number(p, &text, at - vec2(0.0, 32.0 * u), 36.0 * u, a * smooth(s, 0.14, 0.28));
         }
         for (i, since) in &self.folds {
             let t = (clock - since) as f32;
@@ -2651,6 +2657,8 @@ mod tests {
     /// All of him is on the page, whatever its size, as he stands and as he's leaned over for his cake; nothing's over his mouth or over what he's won; nobody's hat is; and what's beside him is there whole.
     #[test]
     fn everything_stands_on_its_page() {
+        let (plain, merry) = (sheet("guests"), sheet("laughs"));
+        let people: Vec<Rect> = (0..NAMES.len()).map(|n| seen(&plain, guest_uv(n)).union(seen(&merry, guest_uv(n)))).collect();
         for size in PAGES {
             let area = page(size);
             for lean in [0.0, 1.0] {
@@ -2665,7 +2673,11 @@ mod tests {
                 // (Whoever has the highest hat on is as high as their picture.)
                 let hats = r.rail + 10.0 * u - r.wide * 438.0 / 448.0;
                 assert!(hats > win.bottom() + 20.0 * u && hats > sum.bottom() - 6.0 * u, "{size:?}, {lean}: a hat at {hats}, his mouth's to {}, his chin to {}", win.bottom(), sum.bottom());
-                assert!(r.seat(0) - r.wide * 0.40 > area.left() && r.seat(SEATS - 1) + r.wide * 0.40 < area.right() + 1.0, "{size:?}: the table's too long");
+                assert!(r.seat(0) - r.wide * 0.485 > area.left() && r.seat(SEATS - 1) + r.wide * 0.485 < area.right() + 1.0, "{size:?}: the table's too long");
+                // (The app's button is over the page's lower right corner: nobody's name is under it, nor on the next one's.)
+                let names: Vec<Rect> = (0..SEATS).map(|i| r.named(i, area.bottom())).collect();
+                assert!(names[0].left() > area.left() && names[SEATS - 1].right() < crate::beside_the_button(area), "{size:?}: {names:?}, and there's room to {}", crate::beside_the_button(area));
+                assert!(names.windows(2).all(|n| n[0].right() < n[1].left()), "{size:?}: {names:?}");
                 assert!(r.near < area.bottom() && r.named(0, area.bottom()).height() >= 13.0, "{size:?}: {:?}", r.named(0, area.bottom()));
                 assert!(r.cake.x - r.iced / 2.0 >= area.left() - 0.5 && r.cake.x + r.iced / 2.0 < win.left(), "{size:?}, {lean}: the cake's at {:?}", r.cake);
                 assert!(wick(r.cake, r.iced, 3, 0).y - r.iced * 0.2 > area.top(), "{size:?}: the candles");
@@ -2680,6 +2692,15 @@ mod tests {
                 let bird = Rect::from_min_size(s.bird.min + s.bird.size() * vec2(0.383, 0.175), s.bird.size() * vec2(0.244, 0.763));
                 assert!(bird.left() > ball.x && bird.top() > s.logo.bottom() - 14.0 * u && bird.right() < area.right(), "{size:?}: the phoenix's at {bird:?}, the logo's to {}", s.logo.bottom());
                 assert!(s.logo.left() > r.on(HAT_AT).x + WIDE.hat * f * 0.5, "{size:?}: the logo's on his hat");
+                // Nobody's hat is over the jackpot, not even while they hop about laughing.
+                for (i, whole) in (0..SEATS).flat_map(|i| (1..=GUESTS[i]).map(move |who| (i, who))).map(|(i, who)| (i, people[whose(i, who)])) {
+                    let own = Rect::from_center_size(pos2(r.seat(i), 0.0), Vec2::splat(r.wide));
+                    if own.left() + own.width() * whole.right() < s.plate.left() || own.left() + own.width() * whole.left() > s.plate.right() {
+                        continue;
+                    }
+                    let top = r.rail + (10.0 - 9.0) * u - r.wide * 1.007 * (438.0 / 448.0 - whole.top());
+                    assert!(top > s.plate.bottom(), "{size:?}: a hat at seat {i} is up to {top}, and the jackpot's to {}", s.plate.bottom());
+                }
             }
         }
     }

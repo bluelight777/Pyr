@@ -1203,6 +1203,9 @@ fn main() {
                 let area = Rect::from_min_max(all.min, pos2(all.right(), all.bottom() - bar));
                 ready = game.show(ui, area, t, &mut lab);
                 ui.painter().rect_filled(Rect::from_min_max(pos2(all.left(), area.bottom()), all.max), 0.0, Color32::from_rgb(14, 14, 28));
+                // (Where the app's button is, that stands up into the page.)
+                let (c, r) = pyr_stage::button(area);
+                ui.painter().circle(c, r, Color32::from_rgb(30, 30, 52), egui::Stroke::new(2.0f32, Color32::from_rgb(120, 90, 40)));
             });
         });
         for (id, delta) in std::mem::take(&mut res.textures_delta.set) {

@@ -403,8 +403,7 @@ impl PyrApp {
         self.show_heard(s, now);
         self.show_speakers();
 
-        let high = (area.height() * 0.115).clamp(66.0, 108.0).min(area.width() * 0.115).max(52.0);
-        let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high);
+        let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high(area.size()));
         let u = &mut self.poker.casino.show;
         let jackpots = if n == rules::BLUFF { [u.pool.unwrap_or(s.poker.casino.jackpot), 0, 0] } else { u.jackpots(s.poker.casino.pots.get(&(n, u.bet)).copied().unwrap_or_default()) };
         let (mut said, mut pulled) = (None, false);
@@ -612,8 +611,7 @@ impl PyrApp {
         }
 
         // From the other side: the button, and spins that go by themselves.
-        let rad = 58.0 * k;
-        let c = pos2(bar.right() - rad - 16.0 * k, cy - 15.0 * k);
+        let (c, rad) = button_at(bar, k);
         let auto = Rect::from_center_size(pos2(c.x - rad - 40.0 * k, cy), Vec2::splat(46.0 * k));
         self.show_auto(ui, auto, k, is);
         let middle = Rect::from_min_max(pos2(x, bar.top()), pos2(auto.left() - 14.0 * k, bar.bottom()));
@@ -927,6 +925,16 @@ fn more_of(price: u64) -> String {
     format!("+{}%", price.saturating_sub(100))
 }
 
+/// How high the bar is, under a page with which it's that big.
+fn high(both: Vec2) -> f32 {
+    (both.y * 0.115).clamp(66.0, 108.0).min(both.x * 0.115).max(52.0)
+}
+
+/// Where the button is, and how far round. (The stage knows it too: nothing that's to be read on a page lies under it.)
+fn button_at(bar: Rect, k: f32) -> (Pos2, f32) {
+    (pos2(bar.right() - 74.0 * k, bar.center().y - 15.0 * k), 58.0 * k)
+}
+
 /// How the bar's things go in its width.
 #[derive(Clone, Copy, Debug)]
 struct Fit {
@@ -1146,6 +1154,18 @@ mod tests {
         }
         // (On his screen the names are there, with room for what's won.)
         assert!(!Fit::of(vec2(2_300.0, 108.0), true, true).badges && Fit::of(vec2(620.0, 80.0), true, true).badges);
+    }
+
+    /// (Dec 28) The button stands up into the page, and lay on Pyr Sevens' seventh name: a machine lays itself out beside it, so where the stage takes it to be is where it's drawn.
+    #[test]
+    fn the_stage_knows_where_the_button_is() {
+        for (w, h) in [(2_560.0, 1_400.0), (1_900.0, 1_000.0), (1_288.0, 918.0), (1_100.0, 700.0), (866.0, 570.0), (640.0, 780.0), (500.0, 460.0), (430.0, 700.0)] {
+            let area = Rect::from_min_size(pos2(292.0, 74.0), vec2(w, h));
+            let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high(area.size()));
+            let (c, r) = button_at(bar, Fit::of(bar.size(), true, true).k);
+            let (at, round) = pyr_stage::button(page);
+            assert!((c - at).length() < 0.6 && (r - round).abs() < 0.3, "{w} by {h}: it's at {c:?} and {r}, and the stage has it at {at:?} and {round}");
+        }
     }
 
     /// (Dec 28) To the Moon's flights have names of their own, and its badge took them for jackpots. A badge promises jackpots only where a round can win one.

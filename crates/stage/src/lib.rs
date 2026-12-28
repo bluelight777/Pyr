@@ -129,6 +129,21 @@ pub trait Game {
     }
 }
 
+/// The round button the app has beside a page's foot: its middle, and how far round. (It's the bar's, that's under the page, but it stands up into that a little way.)
+pub fn button(page: egui::Rect) -> (egui::Pos2, f32) {
+    // (The bar's .115 of the two together, within reason; and its things are as big as it is high, or as it is long.)
+    let high = (page.height() * 0.115 / 0.885).clamp(66.0, 108.0).min(page.width() * 0.115).max(52.0);
+    let k = (high / 92.0).min(page.width() / 636.0);
+    (egui::pos2(page.right() - 74.0 * k, page.bottom() + high / 2.0 - 15.0 * k), 58.0 * k)
+}
+
+/// How far to the right there's room at the foot of a page: what's to be read there ends before that button.
+pub fn beside_the_button(page: egui::Rect) -> f32 {
+    let (c, r) = button(page);
+    let under = (c.y - page.bottom()).clamp(0.0, r);
+    c.x - (r * r - under * under).sqrt()
+}
+
 /// Machine `n` (as the rules number them), on its stage.
 pub fn open(n: u8) -> Option<Box<dyn Game>> {
     match n {
