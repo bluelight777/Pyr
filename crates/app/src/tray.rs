@@ -47,7 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadImageW, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
     SetMenuDefaultItem, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_MOUSEMOVE, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_MOUSEMOVE, WM_NULL, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -253,6 +253,7 @@ impl Tray {
         });
         TRAY.store(tray.0 as isize, Ordering::Relaxed);
         *REST.lock().unwrap_or_else(|e| e.into_inner()) = unsafe { icon_pixels(icon) }.filter(|(_, w, h)| w == h).map(|(px, w, _)| (px, w));
+        crate::goes_on::listen(main, engine.clone());
         watch_unread(engine.clone());
         watch_voice(engine);
         if add_icon() {
@@ -788,7 +789,10 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
         let _ = SetForegroundWindow(tray);
         let align = if GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0 { TPM_RIGHTALIGN } else { TPM_LEFTALIGN };
         let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | align;
+        // (Pyr goes on under it, and push to talk's key is nothing to it.)
+        let on = crate::goes_on::GoesOn::under_a_menu(tray, &engine);
         let cmd = TrackPopupMenu(menu, flags, x, y, None, tray, None).0 as usize;
+        drop(on);
         let _ = PostMessageW(Some(tray), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         cmd
@@ -971,6 +975,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_PYR_QUIT => quit_now("asked to by another launch, like the installer"),
+        WM_TIMER if crate::goes_on::ticked(msg, wparam) => LRESULT(0),
         WM_ENDSESSION if wparam.0 != 0 => {
             // Windows is signing out or shutting down: save what quitting would save.
             if let Some(engine) = with_state(|s| s.engine.clone()) {

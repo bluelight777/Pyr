@@ -45,6 +45,15 @@ pub fn at(when: Instant) {
     }
 }
 
+/// (0.17.3) Has the event loop look at what's due, though nothing new's been asked for. (For the app, now and then
+/// while Windows runs a loop of its own on the window's thread, a menu's: nothing wakes winit in there when the
+/// time it sleeps till has come, and the windows stood still till the menu was closed.)
+pub fn look() {
+    if let Some(wake) = WAKE.lock().as_ref() {
+        wake();
+    }
+}
+
 struct Live(Box<dyn Fn() -> egui::Shape + Send + Sync>);
 
 /// A shape that's whatever `draw` makes of it each time the window's painted, in `rect`. (Plain shapes:

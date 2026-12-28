@@ -5,6 +5,7 @@
 //! 30,000 questions a second for the two or three keys that matter: 3% of a processor core, all day.
 
 use std::cell::RefCell;
+use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use device_query::Keycode;
@@ -15,7 +16,7 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2};
 use windows::core::{PCWSTR, PWSTR};
 
 /// Windows' number for a key (device_query's names; `None`: one it never says is held).
@@ -286,6 +287,30 @@ impl Keeper {
     }
 }
 
+/// Whether what Windows tells a window, or a menu, is of the key or the mouse's button that's called `name` ("Grave", "LAlt", "Mouse4"): that it's gone down, is still held, or is let go.
+pub fn is_of(name: &str, message: u32, wparam: usize, lparam: isize) -> bool {
+    match message {
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            let Some(n) = Keycode::from_str(name).ok().and_then(|k| number(&k)) else { return false };
+            let (place, right) = ((lparam >> 16) as u32 & 0xff, (lparam >> 24) & 1 != 0);
+            // (Both Shifts are one number here, and both Ctrls, and both Alts: where they are on the keyboard tells which it is.)
+            let which = |l: VIRTUAL_KEY, r: VIRTUAL_KEY, right: bool| if right { r } else { l };
+            let it = match VIRTUAL_KEY(wparam as u16) {
+                VK_SHIFT => which(VK_LSHIFT, VK_RSHIFT, place == 0x36),
+                VK_CONTROL => which(VK_LCONTROL, VK_RCONTROL, right),
+                VK_MENU => which(VK_LMENU, VK_RMENU, right),
+                other => other,
+            };
+            it.0 as i32 == n || n == VK_OEM_3.0 as i32 && place == LEFT_OF_1 && !right
+        }
+        WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK => {
+            let button = (wparam >> 16) as u16;
+            name == "Mouse4" && button == XBUTTON1 || name == "Mouse5" && button == XBUTTON2
+        }
+        _ => false,
+    }
+}
+
 /// The mouse's side buttons.
 pub fn side_button(forward: bool) -> bool {
     held(if forward { VK_XBUTTON2 } else { VK_XBUTTON1 }.0 as i32)
@@ -294,7 +319,6 @@ pub fn side_button(forward: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::str::FromStr;
 
     /// Every key device_query knows by a number Windows has, by that number: what it says is held is
     /// what's asked about.
@@ -327,6 +351,53 @@ mod tests {
         assert_eq!(called(LEFT_OF_1, HKL::default()), None, "one that isn't told");
         let signs: Vec<_> = super::super::KEY_CHOICES.iter().filter(|k| Keycode::from_str(k).ok().and_then(|k| number(&k)).is_some_and(|n| (0xba..=0xc0).contains(&n) || (0xdb..=0xdf).contains(&n) || n == 0xe2)).collect();
         assert_eq!(signs, [&"Grave"]);
+    }
+
+    /// A key's message is known for that key's, and no other's: each that can be picked for push to talk, as Windows says it (both Alts by one number, the ` key by its place).
+    #[test]
+    fn a_message_is_of_one_key() {
+        let at = |place: u32, right: bool| (place as isize) << 16 | (right as isize) << 24 | 1;
+        // (What Windows says of each, on an American keyboard: its number in a message, and where it is.)
+        let said = [
+            ("Grave", 0xc0, at(0x29, false)),
+            ("CapsLock", 0x14, at(0x3a, false)),
+            ("LControl", 0x11, at(0x1d, false)),
+            ("RControl", 0x11, at(0x1d, true)),
+            ("LAlt", 0x12, at(0x38, false)),
+            ("RAlt", 0x12, at(0x38, true)),
+            ("LShift", 0x10, at(0x2a, false)),
+            ("RShift", 0x10, at(0x36, false)),
+            ("Space", 0x20, at(0x39, false)),
+            ("Tab", 0x09, at(0x0f, false)),
+            ("V", 0x56, at(0x2f, false)),
+            ("B", 0x42, at(0x30, false)),
+            ("T", 0x54, at(0x14, false)),
+            ("F13", 0x7c, at(0x64, false)),
+            ("F14", 0x7d, at(0x65, false)),
+            ("F15", 0x7e, at(0x66, false)),
+            ("F8", 0x77, at(0x42, false)),
+            ("F9", 0x78, at(0x43, false)),
+            ("F10", 0x79, at(0x44, false)),
+        ];
+        let keys: Vec<_> = super::super::KEY_CHOICES.iter().filter(|k| !k.starts_with("Mouse")).collect();
+        assert!(keys.iter().all(|k| said.iter().any(|s| s.0 == **k)) && keys.len() == said.len(), "{keys:?}");
+        for (name, n, l) in said {
+            for message in [WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP] {
+                let whose: Vec<_> = super::super::KEY_CHOICES.iter().filter(|k| is_of(k, message, n, l)).collect();
+                assert_eq!(whose, [&name]);
+            }
+        }
+        // The ` key where the language calls it something else (German: ^).
+        assert!(is_of("Grave", WM_KEYDOWN, 0xdc, at(0x29, false)));
+        for (button, name) in [(1usize, "Mouse4"), (2, "Mouse5")] {
+            let whose: Vec<_> = super::super::KEY_CHOICES.iter().filter(|k| is_of(k, WM_XBUTTONDOWN, button << 16, 0)).collect();
+            assert_eq!(whose, [&name]);
+        }
+        // Nothing else is: an arrow, a letter that's typed, the pointer going about, a click.
+        for (message, w) in [(WM_KEYDOWN, 0x28), (0x0102, 0x56), (0x0200, 0), (0x0201, 1)] {
+            assert!(super::super::KEY_CHOICES.iter().all(|k| !is_of(k, message, w, at(0x50, true))), "{message:x}");
+        }
+        assert!(!is_of("no such key", WM_KEYDOWN, 0x56, 0));
     }
 
     /// Who keeps the keys from Pyr: not Pyr itself, nor what's opened as it is; what runs with more rights does, and it's called what it calls itself.

@@ -158,6 +158,7 @@ impl PttWatcher {
                     if pressed != was {
                         was = pressed;
                         down.store(pressed, Ordering::Relaxed);
+                        tracing::debug!("push to talk: {}", if pressed { "held" } else { "let go" });
                         on_change();
                     }
                     // (Once the key's been passed on: who's in front takes a look at their file, and the microphone isn't to be open for that long.)

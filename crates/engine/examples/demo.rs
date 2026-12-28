@@ -15,11 +15,14 @@
 //!       [--decline Rae] [--after 4] [--seconds 120]
 //!   cargo run -p pyr-engine --example demo -- say --invite "<invite link>" --to Friend \
 //!       [--from Mara] [--with Theo,Rae] --text "<message>"
+//!   cargo run -p pyr-engine --example demo -- ears --invite "<invite link>" --of Friend --out <file> \
+//!       [--seconds 600]
 //!
 //! `call`: one of the friends calls someone in a direct message (with `--with`, the group of
 //! them all, made if there isn't one), and stays in the call for a while. `pickup`: some of the friends come online and
 //! answer calls ringing for them (or, the ones in `--decline`, say no), a few seconds after
-//! they start ringing (`--after`, and two more for each one after the first).
+//! they start ringing (`--after`, and two more for each one after the first). `ears`: one more sits in the
+//! Lounge and writes down how loud they hear one of the others, ten times a second (for trials of push to talk).
 //!
 //! `setup` also has Sam join once (so someone's offline).
 //!
@@ -62,6 +65,17 @@ fn wait<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> Result<T>
 
 /// Someone, in `dir`; `voice`: their "microphone" talks with a tone now and then.
 fn person(dir: &Path, name: &str, voice: Option<f32>) -> Result<Engine> {
+    person_with_ears(dir, name, voice, None)
+}
+
+/// The time of day (UTC, as Pyr's own log has it).
+fn clock() -> String {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() % 86_400_000);
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+/// The same; `hears`: how loud what they hear is goes into that file, ten times a second.
+fn person_with_ears(dir: &Path, name: &str, voice: Option<f32>, hears: Option<PathBuf>) -> Result<Engine> {
     std::fs::create_dir_all(dir)?;
     let mut cfg = pyr_engine::config::load_config(dir);
     cfg.display_name = name.to_string();
@@ -91,7 +105,22 @@ fn person(dir: &Path, name: &str, voice: Option<f32>) -> Result<Engine> {
                     n += 1;
                 }
             }));
-            (input, AudioOutput::None)
+            let Some(to) = hears.clone() else { return (input, AudioOutput::None) };
+            let (mut sum, mut n) = (0.0f64, 0usize);
+            let ears = AudioOutput::Synthetic(Box::new(move |x| {
+                sum += x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>();
+                n += x.len();
+                // (Two channels, 48,000 a second.)
+                if n >= 9_600 {
+                    use std::io::Write;
+                    let db = 10.0 * (sum / n as f64).max(1e-9).log10();
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&to) {
+                        let _ = writeln!(f, "{} {db:.1}", clock());
+                    }
+                    (sum, n) = (0.0, 0);
+                }
+            }));
+            (input, ears)
         })),
         ..Default::default()
     })
@@ -467,6 +496,27 @@ fn pickup() -> Result<()> {
     Ok(())
 }
 
+/// One more in the Lounge, who hears one of the others and nobody else, and writes down how loud.
+fn ears() -> Result<()> {
+    let invite = arg("--invite").ok_or_else(|| anyhow!("--invite <invite link>"))?;
+    let of = arg("--of").ok_or_else(|| anyhow!("--of <name>"))?;
+    let out = arg("--out").ok_or_else(|| anyhow!("--out <file>"))?;
+    let secs: u64 = arg("--seconds").and_then(|s| s.parse().ok()).unwrap_or(600);
+    let e = person_with_ears(&dir_of("Ears"), "Ears", None, Some(out.into()))?;
+    let key = join(&e, &invite)?;
+    let lounge = channel(&e, &key, "Lounge").ok_or_else(|| anyhow!("no Lounge"))?;
+    e.join_voice(&key, lounge);
+    wait("voice", 15, || e.state().call.as_ref().map(|_| ()))?;
+    println!("demo: listening to {of} for {secs} s");
+    let until = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < until {
+        let others: Vec<String> = e.state().server(&key).map(|s| s.members.values().filter(|m| m.name != of).map(|m| m.user_id.clone()).collect()).unwrap_or_default();
+        others.iter().for_each(|who| e.set_user_volume(who, 0.0));
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("setup") => setup(),
@@ -474,6 +524,7 @@ fn main() -> Result<()> {
         Some("call") => call(),
         Some("pickup") => pickup(),
         Some("say") => say_dm(),
-        _ => bail!("usage: demo setup|live|call|pickup|say …"),
+        Some("ears") => ears(),
+        _ => bail!("usage: demo setup|live|call|pickup|say|ears …"),
     }
 }

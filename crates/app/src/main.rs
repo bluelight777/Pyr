@@ -37,6 +37,8 @@ mod fixes;
 mod forward;
 mod gallery;
 mod game_notice;
+#[cfg(windows)]
+mod goes_on;
 #[cfg(debug_assertions)]
 mod heap;
 mod game_bridge;

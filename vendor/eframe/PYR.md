@@ -72,6 +72,9 @@ show it, all the time. Now:
   sight, which on Wayland nothing else says. The browser that plays YouTube there stops drawing by it.
 - **Live shapes** (`again::live`): shapes drawn afresh each time the window's painted, either way, in
   their own place among the rest: voice meters.
+- **Under a menu of Windows' own** (`again::look`, 0.17.3): such a menu runs a loop of its own on the window's
+  thread till it's closed, and nothing in it wakes winit when the time it sleeps till has come: the window
+  stood still. The app calls this now and then meanwhile (`crates/app/src/goes_on.rs`), and what's due is done.
 - **The event loop sleeps, on every system** (`src/native/redraws.rs`, `run.rs`), as it has on Wayland
   since 0.16.21. It polled from asking winit for a redraw until it came, and Windows sends none to a
   hidden window: with Pyr in the tray, its window's thread went round and round, a whole core of the

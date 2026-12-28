@@ -712,8 +712,17 @@ only the first time, and adds to the Keeper's list after.
 - **"Stop sharing" is in every menu that's about me** (`app::stop_sharing`; Blue, Dec 27, with two pictures from gorpnostic's Pyr: "when he right clicks on himself, he cannot unshare his
   screen. when he right clicks on his name in the Tavern, same thing"): my tile in the call and my share's, my name in the voice channel (compact mode's too), in the member list and over what
   I wrote, and the share button's own menu, at its end (what was first there still is). Only while I share; the call goes on. `every_menu_of_mine_can_end_my_share` holds it there.
+- **Pyr goes on under a menu of Windows' own, and push to talk's key stays out of it** (`goes_on.rs`, `eframe::again::look`; Blue, Dec 27: "when someone right clicks on Pyr in the taskbar they
+  cannot hit push to talk while in that menu"). Tried on a real Windows 11 with a real Pyr in a call and somebody there who writes down how loud they hear it (`demo ears`):
+  - The voice went out a tenth of a second after the key with every menu open, as ever (V under each of them; under the taskbar button's own also `, Caps Lock, both Ctrls and Shifts, Space, Tab,
+    B, T, F8, Left Alt and the mouse's two side buttons). But with the menu of Pyr's icon by the clock open, not one dot of Pyr's window changed: Windows runs that menu in a loop on the window's
+    own thread, and nothing woke the window when its next picture was due. No ring, no bars: nothing to say that the key was down. And the key went to the menu as well, which does with it what
+    menus do (Alt closes it, a letter picks what begins with it, any other rings Windows' bell).
+  - A timer of Windows' own has the window look at what's due meanwhile, and what a menu's told goes by a listener first that keeps the talk key from it. The same under the window's own menu
+    (Alt + Space, Shift + right-click on the taskbar). The taskbar button's own menu is the taskbar's: Pyr went on under that already.
+  - Nothing of the call was touched. `the_talk_key_is_nothing_to_a_menu`, `pyr_goes_on_under_each_of_them` (on Windows).
 - Development builds: `PYR_DEV_HEARS=<file>` writes down how loud the call is (twice a second, nothing's played), and `PYR_DEV_SHARE=test:pattern` shares that picture as soon as the picker's
-  asked for, which never opens: a trial has no business with the PC's real screens.
+  asked for, which never opens: a trial has no business with the PC's real screens. With `RUST_LOG=…,pyr_engine=debug` the log says when push to talk's key is held and let go.
 
 0.17.2 (begun Dec 26, 2026; the slots made anew, 0.18.0, are on a copy of their own till they're all there):
 - **The mouse going over the window doesn't have it drawn over and over** (gorpnostic's pull request #12: `Redraws::pointed` in `vendor/eframe`, `vendor/egui`, `eguis_rest.rs`): egui drew
