@@ -146,6 +146,7 @@ pub const PLAYS: [super::Play; 5] = [
     super::Play { name: "The Gala", mark: "", says: "The bonus, right away.", price: 6_000, spins: false },
     super::Play { name: "Opening Night", mark: "HOT", says: "The bonus, with her note going up two at a time.", price: 15_000, spins: false },
 ];
+#[cfg(test)]
 const FRONT: usize = 1;
 const ENCORE: usize = 2;
 const HOT: usize = 4;

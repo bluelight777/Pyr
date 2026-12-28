@@ -13,7 +13,7 @@ use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, cover, ink, light, mix, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{commas, short};
 use crate::reels::{LEAP, Reels, Way};
 use crate::{House, Sound};
@@ -679,10 +679,7 @@ impl Scene for Fish {
             pic(p, syms.id(), sixteenth(SWIMS as usize + kind), at, Vec2::splat(big * r.width() * (1.0 + 0.05 * hot)), 0.10 * hop * if n % 2 == 0 { 1.0 } else { -1.0 }, ink(Color32::WHITE, a));
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(214, 230, 240));
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{} spins", RULES.spins[way]), 38.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.858, &format!("Gary pays x{} from the start", self.begins), 19.0 * z, false, ink(soft, a), house);
+        k.way(p, r, z, WAYS[way].0, &format!("{} spins", RULES.spins[way]), WAYS[way].1, &format!("Gary pays x{} from the start", self.begins), soft, a, house);
         for j in 0..3 {
             let at = pos2(r.center().x + (j as f32 - 1.0) * 40.0 * z, r.top() + r.height() * 0.925);
             let on = j <= way;

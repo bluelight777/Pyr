@@ -91,6 +91,7 @@ pub const PLAYS: [super::Play; 4] = [
 ];
 
 const DOUBLE: usize = 1;
+#[cfg(test)]
 const OVERTIME: usize = 2;
 const HOT: usize = 3;
 

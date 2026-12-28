@@ -13,7 +13,7 @@ use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, crackle, uv};
-use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins, ray};
 use crate::{House, Sound};
@@ -778,7 +778,7 @@ impl Scene for Ronin {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.window(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
@@ -825,13 +825,10 @@ impl Scene for Ronin {
             pic(p, syms.id(), sixteenth(which), at, Vec2::splat(big * r.width() * (1.0 + 0.05 * hot * (now as f32 * 9.0 + n as f32).sin())), 0.0, ink(Color32::WHITE, a));
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(222, 212, 240));
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{} rounds", RULES.rounds[way]), 38.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
         let most = RULES.blades[1 + way].iter().map(|b| b.0).max().unwrap_or(1);
-        line(p, r, 0.858, &format!("Blades of up to x{most}"), 19.0 * z, false, ink(soft, a), house);
+        k.way(p, r, z, WAYS[way].0, &format!("{} rounds", RULES.rounds[way]), WAYS[way].1, &format!("Blades of up to x{most}"), soft, a, house);
         if self.begins > 0 {
-            line(p, r, 0.901, "Two reels are yours already", 19.0 * z, true, ink(GOLD, a), house);
+            k.too(p, r, z, "Two reels are yours", a);
         }
     }
 

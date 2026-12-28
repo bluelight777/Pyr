@@ -11,9 +11,9 @@ use pyr_poker::casino::show::lives::{BLACK, BOOK, Beat, CAT, CELLS, COLS, KINDS,
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, flares, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cell, Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Cell, Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
@@ -233,7 +233,7 @@ impl Lives {
             pic(&q, syms.id(), sixteenth(kind as usize), at, Vec2::splat(side * 0.94 * pop), 0.0, Color32::WHITE);
             let b = 1.0 - over(t, 0.05, 0.40);
             if b > 0.0 {
-                pic(&q, white.id(), sixteenth(kind as usize), at, Vec2::splat(side * 0.94 * pop), 0.0, light(Color32::WHITE, 0.9 * b));
+                flares(&q, syms.id(), white.id(), sixteenth(kind as usize), at, Vec2::splat(side * 0.94 * pop), 0.0, b);
             }
         }
         p.rect_stroke(r, CornerRadius::same((8.0 * lay.k) as u8), Stroke::new((6.0 * lay.k).max(1.5), mix(GOLD, Color32::WHITE, 0.4 * (1.0 - over(t, 0.0, 0.5)))), StrokeKind::Inside);
@@ -292,7 +292,10 @@ impl Lives {
             let q = at - vec2(-8.0 * lay.k * (t * 7.0).sin(), out(u) * high * 0.95);
             let a = 0.85 * (1.0 - u * u);
             pic(p, fx.id(), uv(bit::SOFT), q, Vec2::splat(high * 1.5), 0.0, light(Color32::from_rgb(200, 220, 255), 0.45 * a));
-            pic(p, white.id(), sixteenth(CAT as usize), q, vec2(high * (1.0 - 0.25 * u), high * (1.0 + 0.10 * u)), 0.10 * (t * 7.0).sin(), light(Color32::from_rgb(214, 228, 255), a));
+            // (A ghost of her: her own face and stripes, in moonlight.)
+            let (size, turn) = (vec2(high * (1.0 - 0.25 * u), high * (1.0 + 0.10 * u)), 0.10 * (t * 7.0).sin());
+            pic(p, white.id(), sixteenth(CAT as usize), q, size, turn, ink(Color32::from_rgb(120, 146, 206), 0.62 * a));
+            pic(p, syms.id(), sixteenth(CAT as usize), q, size, turn, light(Color32::from_rgb(176, 206, 255), a));
             pic(p, fx.id(), uv(bit::HOOP), q - vec2(0.0, high * 0.60), vec2(high * 0.52, high * 0.17), 0.0, light(GOLD, a));
         }
         if self.left > LIVES {
@@ -768,12 +771,9 @@ impl Scene for Lives {
             pic(p, syms.id(), sixteenth(*i), pos2(x, r.top() + r.height() * 0.555), Vec2::splat(big * 1.04), 0.0, ink(Color32::WHITE, a));
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(238, 224, 204));
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{} lives", RULES.lives[usize::from(self.begins >= 3)][way]), 38.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.858, "A spin that pays costs none", 19.0 * z, false, ink(soft, a), house);
+        k.way(p, r, z, WAYS[way].0, &format!("{} lives", RULES.lives[usize::from(self.begins >= 3)][way]), WAYS[way].1, "A spin that pays costs none", soft, a, house);
         if self.begins > 1 {
-            line(p, r, 0.901, "Three things are chosen", 19.0 * z, true, ink(GOLD, a), house);
+            k.too(p, r, z, "Three things are chosen", a);
         }
     }
 

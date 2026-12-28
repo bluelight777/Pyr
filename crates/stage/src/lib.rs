@@ -486,7 +486,12 @@ mod tests {
                     let _ = ctx.run(egui::RawInput { screen_rect: Some(area), time: Some(now), max_texture_side: Some(8192), ..Default::default() }, |ctx| {
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| there = g.show(ui, area, now, ears));
                     });
-                    let all = put::all();
+                    let mut all = put::all();
+                    // (What's under the cards that ask for a way is in the dark.)
+                    let cards = all.iter().rposition(|p| p.what == "over");
+                    if let Some(i) = cards {
+                        all.drain(..=i);
+                    }
                     let shakes = all.iter().filter(|p| p.what == "shakes").map(|p| p.at.size().max_elem()).fold(0.0, f32::max) + 1.0;
                     let mut no = |what: String, p: &put::Put| {
                         let by = format!("{} at {w}x{h}, {doing}: {what}: {:?} {:?}", m.name, p.at, p.says);
@@ -497,7 +502,7 @@ mod tests {
                             no(format!("there's no letter for all of {:?}", p.says), p);
                         }
                         // (What's on its way in comes from somewhere else, and the cards that ask for a way wait under the page for theirs: only where a thing stands counts.)
-                        if p.what == "words" && p.at.top() >= area.bottom() || !before.iter().any(|q| q.what == p.what && q.says == p.says && (q.at.center() - p.at.center()).length() < shakes) {
+                        if cards.is_some() && p.at.top() >= area.bottom() || !before.iter().any(|q| q.what == p.what && q.says == p.says && (q.at.center() - p.at.center()).length() < shakes) {
                             continue;
                         }
                         if !area.expand(shakes).contains_rect(p.at) {

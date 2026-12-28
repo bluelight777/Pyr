@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, Vec2, pos2, vec2};
 
-use crate::brush::quad;
+use crate::brush::{ink, quad};
+use crate::slab::caps;
 
 /// Where each of them is in the picture, and how tall a line of them is there.
 pub struct Glyphs {
@@ -167,6 +168,41 @@ pub fn commas(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// Numbers in a machine's own numerals and the words between them in its letters, side by side about `at`, no wider than `room`: "12 spins", "5x to 100x".
+#[allow(clippy::too_many_arguments)]
+pub fn told(p: &Painter, (glyphs, numbers): (&Glyphs, &TextureHandle), (letters, sheet): (&Letters, &TextureHandle), text: &str, at: Pos2, high: f32, room: f32, a: f32) {
+    // (How high capitals are beside a number, and how far apart two of them stand.)
+    const CAPS: f32 = 0.60;
+    const APART: f32 = 0.26;
+    let counts = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
+    let wide = |w: &str, high: f32| if counts(w) { glyphs.wide(w, high) } else { letters.wide(w, high * CAPS) };
+    // (Words side by side are one.)
+    let mut parts = Vec::<String>::new();
+    for w in text.split(' ') {
+        let w = if counts(w) { w.to_string() } else { caps(w) };
+        match parts.last_mut() {
+            Some(l) if !counts(l) && !counts(&w) => *l = format!("{l} {w}"),
+            _ => parts.push(w),
+        }
+    }
+    let all = |high: f32| parts.iter().map(|w| wide(w, high)).sum::<f32>() + high * APART * (parts.len() - 1) as f32;
+    let high = high * (room / all(high).max(1.0)).min(1.0);
+    let mut x = at.x - all(high) / 2.0;
+    for w in &parts {
+        let own = wide(w, high);
+        let mid = pos2(x + own / 2.0, at.y);
+        if counts(w) {
+            glyphs.draw(p, numbers, w, mid + vec2(high * 0.05, high * 0.07), high * 1.03, ink(Color32::BLACK, 0.55 * a), |_| (1.0, Vec2::ZERO, 1.0));
+            glyphs.draw(p, numbers, w, mid, high, ink(Color32::WHITE, a), |_| (1.0, Vec2::ZERO, 1.0));
+        } else if letters.has(w) {
+            letters.draw(p, sheet, w, mid + vec2(0.0, high * 0.09), high * CAPS, 0.0, ink(Color32::WHITE, a));
+        } else {
+            crate::put::note("lacks", Rect::from_center_size(mid, vec2(own, high)), w);
+        }
+        x += own + high * APART;
+    }
 }
 
 #[cfg(test)]

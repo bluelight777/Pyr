@@ -15,7 +15,7 @@ use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{commas, short};
 use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
@@ -516,7 +516,7 @@ impl Moon {
     }
 
     /// What there is to be seen in the window: the reels, or what's out there.
-    fn window(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn window(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
         let ground = lay.reels.expand2(vec2(10.0, 8.0) * lay.k);
         let clip = p.with_clip_rect(ground.intersect(p.clip_rect()));
@@ -530,7 +530,7 @@ impl Moon {
         }
         if away > 0.0 {
             let r = ground.translate(vec2(0.0, -(1.0 - away) * ground.height()));
-            self.out_there(k, &clip, r, lay, now, house);
+            self.out_there(k, &clip, r, lay, now);
             if away < 1.0 {
                 // Where the one goes over into the other.
                 let q = Rect::from_center_size(pos2(r.center().x, r.bottom()), vec2(r.width(), 60.0 * lay.k));
@@ -722,7 +722,7 @@ impl Moon {
     }
 
     /// Out there: `r` is the window, as far as the camera's gone up to it. (What falls out of it is gone: it doesn't come down over the reels.)
-    fn out_there(&self, k: &Kit, p: &Painter, r: Rect, lay: &Lay, now: f64, house: &dyn House) {
+    fn out_there(&self, k: &Kit, p: &Painter, r: Rect, lay: &Lay, now: f64) {
         let p = &p.with_clip_rect(r.intersect(p.clip_rect()));
         let (Some(fx), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs)) else { return };
         let Some(v) = &self.voyage else {
@@ -791,8 +791,8 @@ impl Moon {
             let sway = 0.05 * (now as f32 * 1.9 + n as f32).sin() * (n > 0) as u8 as f32 + if falls { (pose.goes - FRAC_PI_4) * 0.35 * n as f32 } else { 0.0 };
             self.craft(k, p, c.red, at(pose.at.x, pose.at.y) + off - nose(pose.goes) * late, size, pose.goes + sway, pose.fire.max(0.9 * (1.0 - over(t, 0.0, 0.9))), now);
         }
-        self.offers(k, p, r, lay, now, house);
-        self.aboard(k, p, r, lay, house);
+        self.offers(k, p, r, lay, now);
+        self.aboard(k, p, r, lay);
         // The goldfish comes home whatever happens.
         if matches!(v.does, Does::Falls { .. }) && t > 0.30 {
             let u = over(t, 0.30, 2.6);
@@ -817,7 +817,7 @@ impl Moon {
     }
 
     /// What's aboard; and while it's asked where to, what it'd be at each of the stops, with what there is to press under it.
-    fn aboard(&self, k: &Kit, p: &Painter, r: Rect, lay: &Lay, house: &dyn House) {
+    fn aboard(&self, k: &Kit, p: &Painter, r: Rect, lay: &Lay) {
         let (Some(v), Some(fx), Some(n)) = (&self.voyage, k.art.here("fx", How::AsItIs), k.art.here("numbers", How::AsItIs)) else { return };
         let (clock, h) = (k.clock, r.height());
         let at = |x: f32, y: f32| r.min + r.size() * vec2(x, y);
@@ -859,7 +859,7 @@ impl Moon {
 
     /// What there is to press while it's asked: a card under each stop it can go to, and what it'd be there.
     #[allow(clippy::too_many_arguments)]
-    fn offers(&self, k: &Kit, p: &Painter, r: Rect, lay: &Lay, now: f64, house: &dyn House) {
+    fn offers(&self, k: &Kit, p: &Painter, r: Rect, lay: &Lay, now: f64) {
         let (Some(fx), Some(a)) = (k.art.here("fx", How::AsItIs), &self.asked) else { return };
         let (h, said) = (r.height(), k.picked());
         let at = |x: f32, y: f32| r.min + r.size() * vec2(x, y);
@@ -1047,7 +1047,7 @@ impl Moon {
     }
 
     /// The frame, and all that's on it.
-    fn frame(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn frame(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(sky), Some(f), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("sky", How::AsItIs), k.art.here("frame", How::AsItIs), k.art.here("symbols", How::AsItIs)) else { return };
         let (t, clock, d) = (now as f32, k.clock, smooth(self.deep, 0.0, 1.0));
         pic(p, f.id(), WHOLE, lay.frame.center(), lay.frame.size(), 0.0, Color32::WHITE);
@@ -1095,11 +1095,11 @@ impl Moon {
             }
             pic(p, sky.id(), sixteenth(RED_ONE), red + vec2(shake, -(1.0 - out(here)) * 220.0 * lay.k), Vec2::splat(RED_AT.1 * lay.k), 0.0, ink(Color32::WHITE, over(here, 0.0, 0.3)));
         }
-        self.tube(k, p, lay, now, house);
+        self.tube(k, p, lay, now);
 
         // Over the rest of it: where there is to go, or how many spins there are left.
         if d < 1.0 {
-            self.map(k, p, lay, now, 1.0 - d, house);
+            self.map(k, p, lay, now, 1.0 - d);
         }
         if d > 0.0 {
             if let Some(f) = &self.floats {
@@ -1134,7 +1134,7 @@ impl Moon {
     }
 
     /// The red one's fuel: how much there is, and how much it takes.
-    fn tube(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn tube(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(tube)) = (k.art.here("fx", How::AsItIs), k.art.here("tube", How::AsItIs)) else { return };
         let (glass, t) = (on_r(lay, GLASS), now as f32);
         let new = 1.0 - over((k.clock - self.poured) as f32, 0.0, 0.7);
@@ -1176,7 +1176,7 @@ impl Moon {
     }
 
     /// Where there is to go, where we are, and where we've been.
-    fn map(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, a: f32, house: &dyn House) {
+    fn map(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, a: f32) {
         let (Some(fx), Some(sky), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("sky", How::AsItIs), k.art.here("symbols", How::AsItIs)) else { return };
         let (r, flies) = (on_r(lay, MAP), self.voyage.as_ref().filter(|v| !v.over && self.away > 0.0));
         p.rect_filled(r, CornerRadius::same((26.0 * lay.k) as u8), ink(NIGHT, 0.60 * a));
@@ -2091,8 +2091,8 @@ impl Scene for Moon {
 
     fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
-        self.window(k, p, lay, now, house);
-        self.frame(k, p, lay, now, house);
+        self.window(k, p, lay, now);
+        self.frame(k, p, lay, now);
         // Its name, over her.
         k.logo(p, lay, vec2(1_300.0, 622.0), lay.frame.right() - 316.0 * lay.k, PLACE.top / PLACE.him.y, now);
         self.herself(k, p, lay, now);
@@ -2109,10 +2109,7 @@ impl Scene for Moon {
         let twice = 1 + u32::from(self.hot == Some(true));
         let worth = RULES.worth[way];
         let x = |w: u32| if w % 100 == 0 { format!("{}x", commas((w / 100) as u64)) } else { format!("{}.{}x", w / 100, w % 100 / 10) };
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{} to {}", x(worth[0].0 * twice), x(worth[worth.len() - 1].0 * twice)), 38.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, "for each thing that floats in", 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.858, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
+        k.way(p, r, z, WAYS[way].0, &format!("{} to {}", x(worth[0].0 * twice), x(worth[worth.len() - 1].0 * twice)), "for each thing that floats in", WAYS[way].1, soft, a, house);
         // How wild it is: as many comets of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {

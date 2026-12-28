@@ -56,10 +56,32 @@ pub fn ribbon(m: &mut Mesh, uv: Rect, way: &[(Pos2, f32, Color32)]) {
 /// The most white light there's on something that's struck or lit: with more, it's a white hole in the shape of it, and not what it is.
 pub const FLASH: f32 = 0.55;
 
-/// A thing that catches the light (`a`: 0 to 1): it's brighter in colours of its own, and only a little of it's white. (White alone made a flat white shape of whatever's pale.)
+/// A thing that catches the light (`a`: 0 to 1): it's brighter in colours of its own, and a little whiter. What's pale by itself is still to be seen for what it is. (White light alone made a flat white shape of it, and so did as
+/// much of its own as there was.)
 pub fn shines(things: &mut Mesh, whites: &mut Mesh, uv: Rect, at: Pos2, size: Vec2, turn: f32, a: f32) {
-    quad(things, uv, at, size, turn, light(Color32::WHITE, (1.25 * a).min(1.0)));
-    quad(whites, uv, at, size, turn, light(Color32::WHITE, 0.22 * a.min(1.0)));
+    let (own, white) = lit(a);
+    quad(things, uv, at, size, turn, own);
+    quad(whites, uv, at, size, turn, white);
+}
+
+/// The same for one that's drawn by itself; `things` and `whites`: the two sheets it's on.
+#[allow(clippy::too_many_arguments)]
+pub fn flares(p: &Painter, things: TextureId, whites: TextureId, uv: Rect, at: Pos2, size: Vec2, turn: f32, a: f32) {
+    let (own, white) = lit(a);
+    pic(p, things, uv, at, size, turn, own);
+    pic(p, whites, uv, at, size, turn, white);
+}
+
+/// How much of its own colours and how much white that is. (A gleam in passing is all there; a flash is held back.)
+fn lit(a: f32) -> (Color32, Color32) {
+    let a = a.clamp(0.0, 1.0);
+    (light(Color32::WHITE, 1.25 * a / (1.0 + 1.27 * a)), ink(Color32::WHITE, 0.20 * a))
+}
+
+/// A thing that goes (`a`: from 1 to nothing): it's there still, thinner and thinner, and brighter in colours of its own. (As light alone it was a flat white shape on whatever's bright already.)
+pub fn goes(things: &mut Mesh, uv: Rect, at: Pos2, size: Vec2, turn: f32, a: f32) {
+    quad(things, uv, at, size, turn, ink(Color32::WHITE, a));
+    quad(things, uv, at, size, turn, light(Color32::WHITE, 0.45 * a));
 }
 
 /// One picture.

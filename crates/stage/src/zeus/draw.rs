@@ -1,12 +1,14 @@
 //! How Zeus on Tilt looks at a given moment: back to front, the sky and its weather, the reels in the temple's front, Zeus, and what's won.
 
-use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, Context, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, Ui, Vec2, pos2, vec2};
 use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, ORB, RULES, ROWS, THRONE, level};
 
 use super::*;
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{crackle, lightning, uv};
+use crate::kit::{leaf, line, on_card};
+use crate::num::told;
 use crate::slab::caps;
 
 include!("../../assets/zeus/plate.rs");
@@ -108,7 +110,7 @@ impl Zeus {
         self.words(&all, &pics, &lay, house);
         self.fx.draw_flash(&all, area, now);
         self.ways(ui, &all, &pics, &lay, now, house);
-        self.party_shows(ui, &all, &pics, &lay, now, house);
+        self.party_shows(ui, &all, &pics, &lay, now);
         true
     }
 
@@ -219,8 +221,9 @@ impl Zeus {
         let clip = p.with_clip_rect(ground.intersect(p.clip_rect()));
         self.tease(&clip, pics, lay, now);
         self.fx.draw(&clip, pics.fx.id(), Layer::Under, now);
-        let lit = self.cells.iter().any(|c| c.lit.is_some() && !c.gone);
         let clock = self.clock;
+        let lit = self.cells.iter().any(|c| c.lit.is_some() && !c.gone);
+        let dusk = self.dusk.now(clock, lit);
         // The shadows and lights behind them, then the symbols: two textures, each drawn once.
         let mut under = Mesh::with_texture(pics.fx.id());
         let mut syms = Mesh::with_texture(pics.symbols.id());
@@ -254,8 +257,8 @@ impl Zeus {
                 let glow = if c.sym == THRONE { ROYAL } else { GLOWS[(c.sym as usize).min(8)][1] };
                 quad(&mut under, uv(bit::SOFT), at, Vec2::splat(side * (1.9 + 0.2 * breath)), 0.0, light(glow, 0.85 * over(t, 0.0, 0.12)));
                 quad(&mut under, uv(bit::RAYS), at, Vec2::splat(side * 1.9), t * 1.4 + i as f32, light(glow, 0.40 * over(t, 0.0, 0.12)));
-            } else if lit {
-                dim = 0.42;
+            } else {
+                dim = 1.0 - 0.58 * dusk;
             }
             if let Some(since) = c.struck {
                 let t = (clock - since) as f32;
@@ -285,7 +288,7 @@ impl Zeus {
         }
         for (at, sym, since) in &self.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            shines(&mut syms, &mut whites, sym_uv(*sym), *at, Vec2::splat(side * 1.05 * (1.14 + 0.55 * out(u))), 0.0, 0.8 * (1.0 - u));
+            goes(&mut syms, sym_uv(*sym), *at, Vec2::splat(side * 1.05 * (1.14 + 0.45 * out(u))), 0.0, 1.0 - u);
         }
         for m in [under, syms, whites] {
             if !m.is_empty() {
@@ -301,7 +304,7 @@ impl Zeus {
             let (y, _) = c.off(clock);
             let at = lay.at(i) + vec2(0.0, y * lay.cell.y);
             if c.sym == THRONE {
-                crackle(&clip, pics.fx.id(), at, side * 0.42, now, i as u64 * 13 + 5, 2, side * 0.006, SKY, if lit && c.lit.is_none() { 0.2 } else { 0.8 });
+                crackle(&clip, pics.fx.id(), at, side * 0.42, now, i as u64 * 13 + 5, 2, side * 0.006, SKY, if c.lit.is_none() { 0.8 - 0.6 * dusk } else { 0.8 });
                 continue;
             }
             let b = BALLS[ball(c.worth)];
@@ -547,10 +550,11 @@ impl Zeus {
         let Some(since) = self.choice else { return };
         let area = lay.area;
         let t = (self.clock - since) as f32;
+        crate::put::note("over", area, "");
         p.rect_filled(area, 0.0, ink(Color32::from_rgb(8, 8, 26), 0.80 * self.dark));
         // The sign, then the three of them one after another.
         let r = sign_uv(3);
-        let size = art_fit(vec2(r.width() * SHEET.x, r.height() * SHEET.y), vec2(area.width() * 0.62, area.height() * 0.15)) * back(over(t, 0.0, 0.3));
+        let size = art_fit(vec2(r.width() * SHEET.x, r.height() * SHEET.y), vec2(area.width() * 0.62, area.height() * 0.140)) * back(over(t, 0.0, 0.3));
         pic(p, pics.signs.id(), r, pos2(area.center().x, area.top() + area.height() * 0.105), size, 0.0, Color32::WHITE);
         let k = (area.width() / 1500.0).min(area.height() / 860.0);
         p.text(pos2(area.center().x, area.top() + area.height() * 0.205), Align2::CENTER_CENTER, "How rude is your goat? Each way is worth the same.", house.font(24.0 * k.max(0.55), false), ink(Color32::from_rgb(226, 222, 244), over(t, 0.15, 0.4)));
@@ -583,42 +587,42 @@ impl Zeus {
 
     #[allow(clippy::too_many_arguments)]
     fn way(&self, p: &Painter, pics: &Pics, r: Rect, i: usize, k: f32, hot: f32, a: f32, now: f64, house: &mut dyn House) {
-        let round = CornerRadius::same((26.0 * k) as u8);
         let glow = [Color32::from_rgb(120, 200, 255), ROYAL, Color32::from_rgb(255, 120, 110)][i];
-        pic(p, pics.fx.id(), uv(bit::SOFT), r.center(), r.size() * vec2(1.7, 1.45), 0.0, light(glow, (0.24 + 0.34 * hot) * a));
-        p.rect_filled(r, round, ink(Color32::from_rgb(28, 26, 62), 0.97 * a));
-        p.rect_stroke(r, round, Stroke::new((2.5 + 2.0 * hot) * k.max(0.6), ink(mix(GOLD, Color32::WHITE, 0.4 * hot), a)), StrokeKind::Inside);
+        leaf(p, pics.fx.id(), r, k, Color32::from_rgb(8, 6, 45), GOLD, glow, hot, a);
         // The goat, in a light of its own.
         let goat = vec2(732.0, 1100.0);
         let size = art_fit(goat, vec2(r.width() * 0.92, r.height() * 0.62));
         let at = pos2(r.center().x, r.top() + r.height() * 0.335 + 2.0 * (now as f32 * 1.4 + i as f32).sin() * k);
-        pic(p, pics.fx.id(), uv(bit::RAYS), at, Vec2::splat(r.width() * 1.5), now as f32 * 0.12, light(glow, 0.20 * a));
+        pic(&p.with_clip_rect(r.shrink(4.0 * k).intersect(p.clip_rect())), pics.fx.id(), uv(bit::RAYS), at, Vec2::splat(r.width() * 1.5), now as f32 * 0.12, light(glow, 0.20 * a));
         pic(p, pics.goats.id(), Rect::from_min_size(pos2(i as f32 / 3.0, 0.0), vec2(1.0 / 3.0, 1.0)), at, size * (1.0 + 0.03 * hot), 0.0, ink(Color32::WHITE, a));
         let (spins, bursts, ..) = RULES.seats[i];
-        let mut y = r.top() + r.height() * 0.685;
-        let mut line = |p: &Painter, text: String, size: f32, bold: bool, c: Color32, step: f32| {
-            p.text(pos2(r.center().x, y), Align2::CENTER_CENTER, text, house.font(size * k.max(0.55), bold), ink(c, a));
-            y += step * k.max(0.55);
-        };
-        line(p, WAYS[i].0.into(), 32.0, true, Color32::WHITE, 40.0);
-        line(p, format!("{spins} spins"), 38.0, true, GOLD, 40.0);
-        line(p, WAYS[i].1.into(), 19.0, false, Color32::from_rgb(214, 210, 236), 28.0);
+        // What it's called, on his own plate; what it gives; what the pile starts at; and how it feels, where there's room for that. (As on the other machines' cards: `Kit::way`.)
+        let (z, soft) = (k.max(0.55), ink(Color32::from_rgb(214, 210, 236), a));
+        let (on, count, lines) = on_card(r, z);
+        crate::put::note("plate", on, "");
+        SLAB.draw(p, pics.plate.id(), on, ink(Color32::WHITE, a));
+        let face = SLAB.face(on);
+        let name = caps(WAYS[i].0);
+        self.letters.draw(p, &pics.letters, &name, face.center(), self.letters.fits(&name, face.height() * 0.60, face.width() * 0.95), 0.0, ink(Color32::WHITE, a));
+        told(p, (&self.glyphs, &pics.numbers), (&self.letters, &pics.letters), &format!("{spins} spins"), pos2(r.center().x, r.top() + r.height() * count), 47.0 * z, r.width() * 0.88, a);
         let how = match (level(&RULES, 1, bursts), self.piles[i]) {
             (_, 0) => "The pile starts empty".to_string(),
             (_, n) => format!("The pile starts at {n}x"),
         };
-        line(p, how, 19.0, false, Color32::from_rgb(214, 210, 236), 32.0);
+        for (y, text) in lines.into_iter().zip([how.as_str(), WAYS[i].1]) {
+            line(p, r, y, text, 19.0 * z, false, soft, house);
+        }
         // How wild it is: as many bolts of three.
         for j in 0..3 {
-            let at = pos2(r.center().x + (j as f32 - 1.0) * 38.0 * k.max(0.55), y + 8.0 * k);
+            let at = pos2(r.center().x + (j as f32 - 1.0) * 38.0 * z, r.top() + r.height() * 0.925);
             let c = if j <= i { ink(Color32::WHITE, a) } else { ink(Color32::from_rgb(70, 70, 110), 0.7 * a) };
-            pic(p, pics.symbols.id(), sym_uv(14), at, Vec2::splat(40.0 * k.max(0.55)), 0.0, c);
+            pic(p, pics.symbols.id(), sym_uv(14), at, Vec2::splat(40.0 * z), 0.0, c);
         }
     }
 
     // ------------------------------------------------------------------ a big win
 
-    fn party_shows(&mut self, ui: &mut Ui, p: &Painter, pics: &Pics, lay: &Lay, now: f64, house: &mut dyn House) {
+    fn party_shows(&mut self, ui: &mut Ui, p: &Painter, pics: &Pics, lay: &Lay, now: f64) {
         let Some(party) = &self.party else { return };
         let area = lay.area;
         let t = (self.clock - party.since) as f32;

@@ -17,7 +17,7 @@ use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, line, on_card, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -133,6 +133,7 @@ const FACES: usize = 144;
 
 /// What there is in the sheet besides what pays, which comes first by its number: his siren, and what's there when nobody is.
 const LAMP_LIT: usize = 9;
+#[cfg(test)]
 const SOCKS: usize = 10;
 const POTATO: usize = 11;
 const CAKES: usize = 14;
@@ -2510,6 +2511,7 @@ impl Scene for Bluff {
     fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House) {
         let big = self.asked.unwrap_or(0) as usize;
         let (z, t, way) = (s.max(0.55), now as f32, way.min(2));
+        let (on, count, lines) = on_card(r, z);
         let (Some(fx), Some(parts)) = (k.art.here("fx", How::AsItIs), k.art.here("parts", How::AsItIs)) else { return };
         // The cake, with as many candles as that.
         let wide = (r.width() * 0.62).min(r.height() * 0.40);
@@ -2520,13 +2522,15 @@ impl Scene for Bluff {
         // What it's called, on brass.
         let name = ["ONE CANDLE", "TWO CANDLES", "THREE CANDLES"][way];
         if let (Some(plate), Some(letters)) = (k.art.here("plaque", How::AsItIs), k.art.here("capitals", How::AsItIs)) {
-            let own = Rect::from_center_size(pos2(r.center().x, r.top() + r.height() * 0.668), vec2(r.width() * 0.86, 52.0 * z));
+            let own = Rect::from_center_size(on.center(), vec2(r.width() * 0.88, 54.0 * z));
             brass(p, plate.id(), own, ink(Color32::WHITE, a));
             self.cut.draw(p, &letters, name, own.center(), self.cut.fits(name, own.height() * 0.56, own.width() * 0.76), 0.0, ink(Color32::WHITE, a));
         }
-        line(p, r, 0.757, &format!("{} chips each", commas(k.chips(mean(big, way)))), 33.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, "is what they have, on average", 19.0 * z, false, ink(CREAM, a), house);
-        line(p, r, 0.858, ["One pull with nobody ends it", "Two in a row with nobody end it", "Three in a row with nobody end it"][way], 19.0 * z, false, ink(CREAM, a), house);
+        k.gives(p, &format!("{} chips each", commas(k.chips(mean(big, way)))), pos2(r.center().x, r.top() + r.height() * count), 45.0 * z, r.width() * 0.88, a);
+        let ends = ["One pull with nobody ends it", "Two in a row with nobody end it", "Three in a row with nobody end it"][way];
+        for (y, text) in lines.into_iter().zip([ends, "is what they have, on average"]) {
+            line(p, r, y, text, 19.0 * z, false, ink(CREAM, a), house);
+        }
         // How wild it is: as many sevens of three.
         if let Some(syms) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {

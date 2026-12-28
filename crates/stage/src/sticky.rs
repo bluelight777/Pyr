@@ -14,7 +14,7 @@ use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas, short};
 use crate::{House, Sound};
 
@@ -239,8 +239,9 @@ pub struct Sticky {
     kind: u8,
     n: u32,
     times: u32,
-    /// They're being paid, since then.
+    /// They're being paid, since then; and how dark it is round them.
     paid: Option<f64>,
+    dusk: crate::kit::Dusk,
     /// The sack: how much is seen to be in it, how much there'll be, and when each thing that's on its way there gets to it.
     holds: u32,
     goal: u32,
@@ -539,6 +540,7 @@ impl Sticky {
         // (By night they're brass, and lined with red.)
         let looks = |day: usize, night: usize| [(day, if self.deep >= 1.0 { 0.0 } else { 1.0 }), (night, self.deep)].into_iter().filter(|(_, a)| *a > 0.0);
         let lit = self.paid.filter(|_| self.stuck() != 0).map(|s| (clock - s) as f32);
+        let dusk = self.dusk.now(clock, lit.is_some());
         for (i, d) in self.doors.iter().enumerate() {
             let mut b = whole(lay, i);
             let (mut open, mut what) = d.seen(clock);
@@ -609,7 +611,7 @@ impl Sticky {
                 let foot = pos2(at.x, hole.bottom() - side * 0.045);
                 quad(&mut under, uv(bit::SOFT), foot, vec2(s * 0.92, s * 0.26), 0.0, ink(Color32::BLACK, 0.55));
                 // (What isn't his steps back while he's paid for what is.)
-                let tint = if lit.is_some() && d.stuck.is_none() && what != KEY { Color32::from_gray(120) } else { Color32::WHITE };
+                let tint = if d.stuck.is_none() && what != KEY { Color32::from_gray((255.0 - 135.0 * dusk) as u8) } else { Color32::WHITE };
                 let sheet = sixteenth(what as usize - 1);
                 quad(&mut things, sheet, at, Vec2::splat(s * big), turn, tint);
                 // Now and then one of them catches the light.
@@ -675,7 +677,7 @@ impl Sticky {
     }
 
     /// The sack; or, by night, the lantern, for as long as there's oil in it. And how much there is.
-    fn hangs(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, house: &dyn House) {
+    fn hangs(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(sacks), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("sacks", How::AsItIs), k.art.here("symbols", How::AsItIs)) else { return };
         let r = part(lay, HANGS);
         let rope = |from: Pos2, to: Pos2| {
@@ -853,6 +855,7 @@ impl Scene for Sticky {
             n: 0,
             times: 1,
             paid: None,
+            dusk: Default::default(),
             holds: 0,
             goal: 0,
             coming: Vec::new(),
@@ -1326,7 +1329,7 @@ impl Scene for Sticky {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.wall(k, p, lay, now);
         if let Some(f) = k.art.here("frame", How::AsItIs) {
@@ -1339,7 +1342,7 @@ impl Scene for Sticky {
             crate::put::note("name", r, "");
             pic(p, l.id(), WHOLE, r.center() + vec2(tug.clamp(0.0, 7.0), 0.0), r.size(), 0.0, ink(Color32::WHITE, 1.0 - k.dark));
         }
-        self.hangs(k, p, lay, now, house);
+        self.hangs(k, p, lay, now);
         self.label(k, p, lay);
         self.himself(k, p, lay, now);
     }
@@ -1353,10 +1356,8 @@ impl Scene for Sticky {
         let (z, soft) = (s.max(0.55), Color32::from_rgb(240, 224, 206));
         let w = RULES.ways[way];
         let (first, big) = (w.first[usize::from(self.asked)], self.asked);
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{} spins", w.spins), 30.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, &format!("{first} {} to begin with", named(w.kind, first)), 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.858, &if big { format!("and {} raccoons", RULES.gang) } else { WAYS[way].1.to_string() }, 19.0 * z, false, ink(soft, a), house);
+        let begins = format!("{first} {} to begin with", named(w.kind, first));
+        k.way(p, r, z, WAYS[way].0, &format!("{} spins", w.spins), &if big { format!("{} raccoons, too", RULES.gang) } else { WAYS[way].1.to_string() }, &begins, soft, a, house);
         // How wild it is: as many paws of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {

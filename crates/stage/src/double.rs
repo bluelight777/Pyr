@@ -11,9 +11,9 @@ use pyr_poker::casino::show::double::{BAT, BLUE, Beat, CELLS, GREEN, HAT, JARS, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -53,7 +53,6 @@ const VIOLET: Color32 = Color32::from_rgb(178, 104, 255);
 const EMBER: Color32 = Color32::from_rgb(255, 138, 52);
 const MOONLIGHT: Color32 = Color32::from_rgb(150, 160, 255);
 const NIGHT: Color32 = Color32::from_rgb(24, 14, 34);
-const CREAM: Color32 = Color32::from_rgb(250, 238, 214);
 
 /// The two lights of each thing on the reels: what it breaks into.
 const GLOWS: [[Color32; 2]; 10] = [
@@ -437,7 +436,7 @@ impl Double {
         self.tease(k, &clip, lay, now);
         k.fx.draw(&clip, fx.id(), Layer::Under, now);
 
-        let lit = self.board.lit();
+        let (lit, dusk) = (self.board.lit(), self.board.dusk(clock));
         // (All that wins goes white at once, just before it bursts. Nothing bursts under the cauldrons.)
         let bursts = if self.wins.0.is_empty() { 0.0 } else { over((clock - self.wins.1) as f32, 0.40, 0.52) };
         let (mut under, mut all, mut whites) = (Mesh::with_texture(fx.id()), Mesh::with_texture(syms.id()), Mesh::with_texture(white.id()));
@@ -457,7 +456,7 @@ impl Double {
             let glow = GLOWS[sym.min(9)];
             if c.out.is_none() && y > -0.3 {
                 // (Each in a pool of its own light: a black cat's to be seen in the dark.)
-                quad(&mut under, uv(bit::SOFT), at, Vec2::splat(side * 1.35), 0.0, light(glow[1], if lit { 0.05 } else { 0.17 }));
+                quad(&mut under, uv(bit::SOFT), at, Vec2::splat(side * 1.35), 0.0, light(glow[1], 0.17 - 0.12 * dusk));
                 quad(&mut under, uv(bit::SOFT), at + vec2(side * 0.02, side * 0.40), vec2(side * 0.86, side * 0.26), 0.0, ink(Color32::BLACK, 0.50));
             }
             if let Some(since) = c.lit {
@@ -469,8 +468,8 @@ impl Double {
                 if t < 0.0 {
                     bright = 0.0;
                 }
-            } else if lit {
-                dim = 0.42;
+            } else {
+                dim = 1.0 - 0.58 * dusk;
             }
             if let Some(since) = c.struck {
                 let t = (clock - since) as f32;
@@ -496,7 +495,7 @@ impl Double {
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.08 + 0.42 * out(u))), 0.0, 0.8 * (1.0 - u));
+            goes(&mut all, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.08 + 0.42 * out(u))), 0.0, 1.0 - u);
         }
         clip.add(Shape::mesh(under));
         self.threads(k, &clip, lay, now);
@@ -515,7 +514,6 @@ impl Double {
             return;
         }
         let (t, side) = ((k.clock - self.wins.1) as f32, lay.side());
-        let mut m = Mesh::with_texture(fx.id());
         for w in &self.wins.0 {
             let c = GLOWS[w.kind as usize][1];
             for reel in 0..w.reels as usize - 1 {
@@ -526,17 +524,12 @@ impl Double {
                 let of = |reel: usize| each(w.at).filter(move |i| i / ROWS == reel);
                 for a in of(reel) {
                     for b in of(reel + 1) {
-                        let (a, b) = (lay.at(a), lay.at(b));
-                        let go = (b - a) * u;
-                        let (mid, long, turn) = (a + go / 2.0, go.length(), go.angle());
-                        let shine = 0.80 + 0.20 * (now as f32 * 21.0 + reel as f32).sin();
-                        quad(&mut m, uv(bit::BAND), mid, vec2(long, side * 0.30), turn, light(c, 0.42 * shine));
-                        quad(&mut m, uv(bit::CORE), mid, vec2(long, side * 0.20), turn, light(mix(c, Color32::WHITE, 0.5), 0.75 * shine));
+                        let shine = 0.88 + 0.12 * (now as f32 * 12.0 + reel as f32).sin();
+                        crate::reels::ray(p, fx.id(), &[lay.at(a), lay.at(b)], side * 0.038, c, 0.80 * shine, u, 2.0);
                     }
                 }
             }
         }
-        p.add(Shape::mesh(m));
     }
 
     /// The reels that could bring the third cauldron: lit while they're on their way.
@@ -1304,7 +1297,7 @@ impl Scene for Double {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.reels(k, p, lay, now);
         self.frame(k, p, lay, now);
@@ -1328,10 +1321,7 @@ impl Scene for Double {
         let (z, soft) = (s.max(0.55), Color32::from_rgb(226, 214, 240));
         let (spins, begins) = RULES.ways[way];
         let begins = (begins[usize::from(self.asked == Some(true))] + 500) / 1_000;
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{spins} spins"), 38.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, &format!("Her number starts at about x{begins}"), 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.858, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
+        k.way(p, r, z, WAYS[way].0, &format!("{spins} spins"), WAYS[way].1, &format!("Her number starts at about x{begins}"), soft, a, house);
         // How wild it is: as many cauldrons of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {

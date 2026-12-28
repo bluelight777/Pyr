@@ -12,9 +12,9 @@ use pyr_poker::casino::show::high::{ARIAS, Beat, CELLS, CRYSTAL, GLASS, Grid, HI
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -58,7 +58,6 @@ const MOONLIGHT: Color32 = Color32::from_rgb(136, 168, 255);
 const CANDLE: Color32 = Color32::from_rgb(255, 196, 110);
 const NIGHT: Color32 = Color32::from_rgb(34, 10, 20);
 const CREAM: Color32 = Color32::from_rgb(255, 242, 220);
-const WINE: Color32 = Color32::from_rgb(112, 16, 34);
 
 /// The two lights of each thing in the sheet: what it breaks into.
 const GLOWS: [[Color32; 2]; 11] = [
@@ -637,7 +636,7 @@ impl High {
         }
         k.fx.draw(&clip, fx.id(), Layer::Under, now);
 
-        let lit = self.board.lit();
+        let (lit, dusk) = (self.board.lit(), self.board.dusk(clock));
         // What they light up in: the lamps' gold, or the moon's silver.
         // (Three that burst are white; twenty would be a sheet of it, with what they pay lost in it.)
         let white_ = (5.0 / self.board.cells.iter().filter(|c| c.lit.is_some()).count().max(1) as f32).sqrt().clamp(0.40, 1.0);
@@ -669,8 +668,8 @@ impl High {
                 bright = 0.52 * (1.0 - over(u, 0.0, 0.20)) + if c.sym == ROSE { 0.0 } else { 0.72 * soon };
                 bright *= white_;
                 quad(&mut under, uv(bit::SOFT), at, Vec2::splat(side * 1.8), 0.0, light(GLOWS[sym][1], 0.85 * white_ * over(u, 0.0, 0.12)));
-            } else if lit {
-                dim = 0.42;
+            } else {
+                dim = 1.0 - 0.58 * dusk;
             }
             if let Some(since) = c.struck {
                 let u = (clock - since) as f32;
@@ -726,7 +725,7 @@ impl High {
         let ghosts_ = (4.0 / k.ghosts.len().max(1) as f32).sqrt().clamp(0.30, 1.0);
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.14 + 0.55 * out(u))), 0.0, 0.8 * ghosts_ * (1.0 - u));
+            goes(&mut all, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.14 + 0.55 * out(u))), 0.0, ghosts_ * (1.0 - u));
         }
         for m in [under, all, whites] {
             if !m.is_empty() {
@@ -737,7 +736,7 @@ impl High {
         for (at, r, n, dim) in medals {
             clip.circle_filled(at, r, mix(Color32::BLACK, tone(n), 0.35 + 0.65 * dim));
             clip.circle_stroke(at, r, Stroke::new((side * 0.018).max(1.0), mix(Color32::BLACK, GOLD, dim)));
-            self.writes(k, &clip, SHORT[n], at, r * if n == 7 { 1.10 } else { 0.86 }, Some(mix(Color32::BLACK, Color32::WHITE, 0.4 + 0.6 * dim)));
+            self.writes(k, &clip, SHORT[n], at, r * if n == 7 { 1.10 } else { 0.86 }, Some(mix(Color32::BLACK, Color32::WHITE, 0.4 + 0.6 * dim)), 1.0);
         }
         self.spot(k, &clip, lay, now);
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
@@ -829,6 +828,12 @@ impl High {
         (PLAQUE.width() - 2.0 * edge * w) / lerp(8.0, 15.0, w)
     }
 
+    /// What a note's worth as it's written on the plaque, and how high. (Fifteen of them would run into each other, each with its x: at the Gala only the one that counts has it. They go and come back between the two.)
+    fn worth(&self, i: usize) -> (String, f32) {
+        let (w, n) = (self.wide(), times(i as u8));
+        (if w < 0.5 { format!("x{n}") } else { n.to_string() }, lerp(49.0, 42.0, w))
+    }
+
     /// Where a note is, in the frame's own dots: the middle of its head.
     fn hangs(&self, i: f32, t: f32) -> Pos2 {
         let (w, x) = (self.wide(), self.along(i));
@@ -907,9 +912,10 @@ impl High {
             }
             let sung = i < self.note as usize;
             if w < 0.5 {
-                self.writes(k, p, SHORT[i], on(lay, x, 353.0), 26.0 * lay.k, Some(ink(tone(i), 1.0 - w * 2.0)));
+                self.writes(k, p, SHORT[i], on(lay, x, 353.0), 26.0 * lay.k, Some(tone(i)), 1.0 - w * 2.0);
             }
-            self.writes(k, p, &format!("x{}", times(i as u8)), on(lay, x, lerp(410.0, 394.0, w)), lerp(49.0, 38.0, w) * lay.k, if sung { Some(ink(Color32::from_rgb(196, 150, 104), there)) } else { None });
+            let (text, high) = self.worth(i);
+            self.writes(k, p, &text, on(lay, x, lerp(410.0, 394.0, w)), high * lay.k, sung.then_some(Color32::from_rgb(196, 150, 104)), there * (2.0 * w - 1.0).abs());
         }
         // And the one that counts.
         let x = self.along(self.sung);
@@ -927,9 +933,10 @@ impl High {
     }
 
     /// Something on her staff, or on a glass: as it's printed there, or in a colour of its own.
-    fn writes(&self, k: &Kit, p: &Painter, text: &str, at: Pos2, high: f32, c: Option<Color32>) {
+    #[allow(clippy::too_many_arguments)]
+    fn writes(&self, k: &Kit, p: &Painter, text: &str, at: Pos2, high: f32, c: Option<Color32>, a: f32) {
         if let Some(t) = k.art.here("wine", if c.is_some() { How::White } else { How::AsItIs }) {
-            self.wine.draw(p, &t, &text.to_uppercase().replace('X', "x"), at, high, 0.0, c.unwrap_or(Color32::WHITE));
+            self.wine.draw(p, &t, &text.to_uppercase().replace('X', "x"), at, high, 0.0, c.unwrap_or(Color32::WHITE).gamma_multiply(a));
         }
     }
 
@@ -1543,7 +1550,7 @@ impl Scene for High {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.reels(k, p, lay, now);
         self.comes_down(k, p, lay, now);
@@ -1569,10 +1576,8 @@ impl Scene for High {
         let (z, soft) = (s.max(0.55), Color32::from_rgb(244, 222, 214));
         let (twice, roses) = self.asked.unwrap_or((false, 3));
         let aria = ARIAS[way];
-        line(p, r, 0.690, aria.name, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{} songs", aria.with(roses)), 38.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, &format!("From {} on, so ×{} and up", NOTES[aria.note as usize], times(aria.note)), 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.858, if twice { "Two notes up at every win" } else { SAYS[way] }, 19.0 * z, false, ink(soft, a), house);
+        let from = format!("From {} on, so ×{} and up", NOTES[aria.note as usize], times(aria.note));
+        k.way(p, r, z, aria.name, &format!("{} songs", aria.with(roses)), if twice { "Two notes up at every win" } else { SAYS[way] }, &from, soft, a, house);
         // How wild it is: as many stars of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {
@@ -1631,3 +1636,26 @@ impl High {
 }
 
 const _: () = assert!(GLASS as usize == FLUTE && RULES.lamps as usize == LAMPS);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What each note is worth keeps clear of what the next one is, and of the plaque's ends: every evening, and at the Gala. (There the last six of them were one long word.)
+    #[test]
+    fn the_scale_can_be_read() {
+        let mut s = High::new();
+        for (deep, many) in [(0.0, 8), (1.0, 15)] {
+            s.deep = deep;
+            let ends: Vec<(f32, f32)> = (0..many)
+                .map(|i| {
+                    let ((text, high), x) = (s.worth(i), s.along(i as f32));
+                    let half = s.wine.wide(&text, high) / 2.0;
+                    (x - half, x + half)
+                })
+                .collect();
+            assert!(ends[0].0 > PLAQUE.left() + 20.0 && ends[many - 1].1 < PLAQUE.right() - 20.0, "{ends:?}");
+            assert!(ends.windows(2).all(|e| e[1].0 - e[0].1 > 16.0), "{ends:?}");
+        }
+    }
+}

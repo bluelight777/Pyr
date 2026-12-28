@@ -396,6 +396,7 @@ pub struct Zeus {
     says: Vec<Says>,
     /// What's just burst: its light, a moment longer than it (where, which, since when).
     ghosts: Vec<(Pos2, usize, f64)>,
+    dusk: crate::kit::Dusk,
     lay: Option<Lay>,
     dark: f32,
 }
@@ -484,6 +485,7 @@ impl Zeus {
             flights: Vec::new(),
             says: Vec::new(),
             ghosts: Vec::new(),
+            dusk: Default::default(),
             lay: None,
             dark: 0.0,
         };

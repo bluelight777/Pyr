@@ -15,7 +15,7 @@ use crate::actor::{Act, Actor, Cast, Mood};
 use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, on_card, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -1782,6 +1782,7 @@ impl Scene for Ember {
     fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House) {
         let (night, more) = self.asked.unwrap_or((false, 0));
         let (z, t) = (s.max(0.55), now as f32);
+        let (on, count, lines) = on_card(r, z);
         let own = &RULES.ways[way.min(2)];
         let (Some(fx), Some(coals), Some(chips)) = (k.art.here("fx", How::AsItIs), k.art.here("coals", How::AsItIs), k.art.here("chips", How::AsItIs)) else { return };
         // A bit of a fire, and him in it: as big as he'd be.
@@ -1811,12 +1812,14 @@ impl Scene for Ember {
         }
         let name = ["HATCHLING", "TODDLER", "SCHOOLBOY"][way.min(2)];
         if let Some(g) = k.art.here("letters", How::AsItIs) {
-            let own = Rect::from_center_size(pos2(r.center().x, r.top() + r.height() * 0.668), vec2(r.width() * 0.84, 54.0 * z));
+            let own = Rect::from_center_size(on.center(), vec2(r.width() * 0.84, 54.0 * z));
             self.glows.draw(p, &g, name, own.center(), self.glows.fits(name, 40.0 * z, own.width() * 0.92), 0.0, ink(Color32::WHITE, a));
         }
-        line(p, r, 0.755, &format!("{} spins", own.spins[usize::from(night)] + more), 34.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, ["He begins with one", "He's counted to two", "He's counted to four"][way.min(2)], 19.0 * z, false, ink(CREAM, a), house);
-        line(p, r, 0.858, if night { "Any chip will do: a spin more" } else { "Each number's a spin more" }, 19.0 * z, false, ink(CREAM, a), house);
+        k.gives(p, &format!("{} spins", own.spins[usize::from(night)] + more), pos2(r.center().x, r.top() + r.height() * count), 47.0 * z, r.width() * 0.88, a);
+        let feels = ["He begins with one", "He's counted to two", "He's counted to four"][way.min(2)];
+        for (y, text) in lines.into_iter().zip([if night { "Any chip will do: a spin more" } else { "Each number's a spin more" }, feels]) {
+            line(p, r, y, text, 19.0 * z, false, ink(CREAM, a), house);
+        }
         // How wild it is: as many embers of three.
         for j in 0..3 {
             let at = pos2(r.center().x + (j as f32 - 1.0) * 42.0 * z, r.top() + r.height() * 0.930);

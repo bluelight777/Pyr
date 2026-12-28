@@ -16,7 +16,6 @@ const RAMP: f64 = 0.13;
 /// The least it runs, however soon it's known what it comes to.
 const LEAST: f64 = 0.42;
 /// How long it takes to get dark round what wins, and light again (seconds).
-const DUSK: f32 = 0.12;
 /// How long the light of a line takes from one reel to the next: whoever's on it lights up as it comes by.
 pub const LEAP: f64 = 0.06;
 
@@ -42,8 +41,9 @@ pub struct Reels {
     runs: Vec<Run>,
     /// What runs past: a symbol (and a price on it) from a number.
     strip: fn(u64) -> (u8, u32),
-    /// When it was last seen, how dark it was round what won, and what that was.
-    dusk: std::cell::Cell<(f64, f32, u64)>,
+    /// How dark it is round what wins, and what that was (or is).
+    dusk: crate::kit::Dusk,
+    won: std::cell::Cell<u64>,
 }
 
 /// One symbol to be seen.
@@ -99,7 +99,7 @@ fn in_sight(since: f64, clock: f64) -> i64 {
 impl Reels {
     pub fn new(cols: usize, rows: usize, strip: fn(u64) -> (u8, u32), first: impl Fn(usize) -> (u8, u32)) -> Reels {
         let cells: Vec<Cell> = (0..cols * rows).map(|i| Cell { worth: first(i).1, ..Cell::of(first(i).0) }).collect();
-        Reels { cols, rows, old: cells.iter().map(|c| (c.sym, c.worth)).collect(), cells, runs: (0..cols as u64).map(|key| Run { since: -10.0, far: None, stands: true, stood: -10.0, seed: 1, key }).collect(), strip, dusk: Default::default() }
+        Reels { cols, rows, old: cells.iter().map(|c| (c.sym, c.worth)).collect(), cells, runs: (0..cols as u64).map(|key| Run { since: -10.0, far: None, stands: true, stood: -10.0, seed: 1, key }).collect(), strip, dusk: Default::default(), won: Default::default() }
     }
 
     /// They set off, from the left; but those that are held (a bit for each).
@@ -193,16 +193,12 @@ impl Reels {
     }
 
     /// How dark it is round what wins just now (0 to 1), and what that is (a bit for each place): it gets dark as the first of them lights up, and it's light again a moment after the last has gone out.
-    fn dusk(&self, clock: f64) -> (f32, u64) {
-        let (was, dusk, them) = self.dusk.get();
-        let gone = (clock - was) as f32 / DUSK;
+    pub fn dusk(&self, clock: f64) -> (f32, u64) {
         let lit = self.cells.iter().enumerate().filter(|(_, c)| c.lit.is_some_and(|since| clock >= since)).fold(0, |all, (i, _)| all | 1 << i);
-        let now = if lit != 0 { dusk + gone } else { dusk - gone };
-        // (After a while in which it wasn't drawn it's as it is.)
-        let now = if (0.0..4.0).contains(&gone) { now.clamp(0.0, 1.0) } else if lit != 0 { 1.0 } else { 0.0 };
-        let them = if lit != 0 { lit } else { them };
-        self.dusk.set((clock, now, them));
-        (now, them)
+        if lit != 0 {
+            self.won.set(lit);
+        }
+        (self.dusk.now(clock, lit != 0), self.won.get())
     }
 
     /// How far off its place a column is as it springs back, in rows.
@@ -325,7 +321,9 @@ impl Reels {
                 shines(all, whites, cell, s.at, Vec2::splat(big), turn, bright);
             }
         });
-        let lay_down = |three: [Mesh; 3]| three.into_iter().filter(|m| !m.is_empty()).for_each(|m| drop(p.add(Shape::mesh(m))));
+        let lay_down = |three: [Mesh; 3]| three.into_iter().filter(|m| !m.is_empty()).for_each(|m| {
+            p.add(Shape::mesh(m));
+        });
         lay_down(look_on);
         joins(p, fx.id());
         lay_down(win);
@@ -337,20 +335,34 @@ pub type Pays = (usize, usize, f64, Color32);
 
 /// The lines that pay: each a beam that runs from the first reel to the last of its symbols. `at`: where a line is on a reel.
 pub fn joins(p: &Painter, fx: TextureId, lay: &Lay, lines: &[Pays], clock: f64, at: impl Fn(usize, usize) -> Pos2) {
+    let ways: Vec<Vec<Pos2>> = lines.iter().map(|(l, reels, ..)| (0..*reels).map(|x| at(*l, x)).collect()).collect();
+    let mine = alone(lines, &ways, clock);
     // (One's as bright as it gets; twenty of them would be a sheet of light.)
-    let each = (3.0 / lines.len().max(1) as f32).sqrt().clamp(0.40, 1.0);
-    for (l, reels, since, c) in lines {
+    let each = (3.0 / mine.len().max(1) as f32).sqrt().clamp(0.40, 1.0);
+    for j in mine {
+        let ((_, reels, since, c), way) = (&lines[j], &ways[j]);
         let t = (clock - since) as f32;
-        if t < 0.0 || *reels < 2 {
-            continue;
-        }
-        let way: Vec<Pos2> = (0..*reels).map(|x| at(*l, x)).collect();
         let there = LEAP as f32 * (*reels - 1) as f32;
         let a = each * over(t, 0.0, 0.05) * (1.0 - 0.40 * smooth(t, 0.55, 0.95)) * (0.93 + 0.07 * (t * 9.0).sin());
         // (A gleam's at its head as it runs, and goes along it now and then after that.)
         let gleam = if t < there { 1.0 } else { ((t - there) / 0.9).fract() * 2.0 };
-        ray(p, fx, &way, lay.side() * 0.045, *c, a, over(t, 0.0, there), gleam);
+        ray(p, fx, way, lay.side() * 0.045, *c, a, over(t, 0.0, there), gleam);
     }
+}
+
+/// Those of them that are to be seen: one that goes where another goes too is in that one's light. (Two of them over each other, in two colours, were one white one.)
+fn alone(lines: &[Pays], ways: &[Vec<Pos2>], clock: f64) -> Vec<usize> {
+    let there = |j: usize| clock >= lines[j].2;
+    (0..lines.len())
+        .filter(|j| {
+            let covered = |m: usize| {
+                // (By an earlier one from the start; by a longer one that comes later, as soon as that's come as far.)
+                let by = lines[m].2 + LEAP * (ways[*j].len() - 1) as f64;
+                m != *j && ways[m].starts_with(&ways[*j]) && if m < *j { there(m) } else { ways[m].len() > ways[*j].len() && clock >= by }
+            };
+            ways[*j].len() > 1 && there(*j) && !(0..lines.len()).any(covered)
+        })
+        .collect()
 }
 
 /// A beam of light through the places it goes by, rounded off at its corners and soft at its ends: how wide its heart is, how far along its way it's come (0 to 1), and how far along that a gleam is (over 1: there's none).
@@ -458,6 +470,19 @@ mod tests {
             clock += 1.0;
             let there = see(&r, clock);
             assert!((0..5).all(|c| (0..4).all(|k| there[c][k].1 == grid[c * 4 + k] && (there[c][k].0 - 50.0 - 100.0 * k as f32).abs() < 0.2)), "{there:?}");
+        }
+    }
+
+    /// Lines that go the same way are one beam: the first of them, or the longest once it's come as far; and those that part from each other are both there.
+    #[test]
+    fn one_beam_for_one_way() {
+        let c = Color32::WHITE;
+        let on = |rows: &[usize]| -> Vec<Pos2> { rows.iter().enumerate().map(|(x, y)| pos2(100.0 * x as f32, 100.0 * *y as f32)).collect() };
+        // Two over the same three places, a third that goes on from there, and one that parts from them at its last.
+        let lines: Vec<Pays> = vec![(0, 3, 1.0, c), (1, 3, 1.1, c), (2, 5, 1.2, c), (3, 3, 1.3, c)];
+        let ways = [on(&[1, 0, 1]), on(&[1, 0, 1]), on(&[1, 0, 1, 2, 1]), on(&[1, 0, 0])];
+        for (clock, seen) in [(0.9, vec![]), (1.05, vec![0]), (1.15, vec![0]), (1.21, vec![0, 2]), (1.2 + 2.0 * LEAP, vec![2, 3]), (9.0, vec![2, 3])] {
+            assert_eq!(alone(&lines, &ways, clock), seen, "at {clock}");
         }
     }
 

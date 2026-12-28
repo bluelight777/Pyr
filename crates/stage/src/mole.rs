@@ -11,9 +11,9 @@ use pyr_poker::casino::show::mole::{BLOCK, BLOCKS, Beat, COLS, DRILL, Ground, HA
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{WHOLE, back, cover, flares, ink, light, mix, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Doing, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Board, Doing, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -92,7 +92,7 @@ pub(crate) const PLACE: Place = Place {
 };
 
 /// The three galleries, as they're said.
-const WAYS: [(&str, &str, &str); 3] = [("The wide gallery", "Wood and iron, soon opened.", "Small chests, often"), ("The old mine", "A bit of everything.", "Some of each"), ("The mother lode", "Hard ground. Gold and diamond.", "Big ones, if you get there")];
+const WAYS: [(&str, &str, &str); 3] = [("The wide gallery", "Wood and iron, soon opened.", "Small chests, often"), ("The old mine", "A bit of everything.", "Some of each"), ("The mother lode", "Hard ground. Gold and diamond.", "Big ones, deep down")];
 
 /// How long a tool takes to fall, a blow to land, a block to go to pieces, a chest to be looked at, and the shaft to go on down (seconds).
 const FALLS: f64 = 0.20;
@@ -403,7 +403,7 @@ impl Mole {
                 let cellof = if open.is_some() || old { OPEN } else { SHUT } + kind;
                 pic(&inner, syms.id(), sixteenth(cellof), at - vec2(0.0, size * if open.is_some() { 0.07 } else { 0.0 }), Vec2::splat(size), shake, Color32::WHITE);
                 if let Some(t) = open.filter(|t| *t < 0.22) {
-                    pic(&inner, white.id(), sixteenth(cellof), at, Vec2::splat(size), 0.0, light(Color32::WHITE, 0.9 * (1.0 - t / 0.22)));
+                    flares(&inner, syms.id(), white.id(), sixteenth(cellof), at - vec2(0.0, size * 0.07), Vec2::splat(size), 0.0, 1.0 - t / 0.22);
                 }
             }
             if c > 0 {
@@ -880,11 +880,8 @@ impl Scene for Mole {
             pic(p, syms.id(), sixteenth(if hot > 0.5 { OPEN } else { SHUT } + kind), at - vec2(0.0, side * 0.06 * hot), Vec2::splat(side * (1.05 + 0.12 * hot)), 0.02 * hot * (now as f32 * 24.0 + i as f32).sin(), ink(Color32::WHITE, a));
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(236, 220, 206));
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, WAYS[way].2, 21.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
         let begins = if self.begins > 1 { format!("Everything x{} from the start", self.begins) } else { "Every chest: x1 more, 3 more spins".to_string() };
-        line(p, r, 0.858, &begins, 18.0 * z, false, ink(soft, a), house);
+        k.way(p, r, z, WAYS[way].0, WAYS[way].2, WAYS[way].1, &begins, soft, a, house);
         for j in 0..3 {
             let at = pos2(r.center().x + (j as f32 - 1.0) * 38.0 * z, r.top() + r.height() * 0.925);
             let on = j <= way;

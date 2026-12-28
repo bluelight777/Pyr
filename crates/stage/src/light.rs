@@ -12,9 +12,9 @@ use pyr_poker::casino::show::light::{BLAZES, Beat, CELLS, HOTTEST, Heat, KINDS, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -548,7 +548,9 @@ impl LastLight {
         let ground = r.expand(10.0 * lay.k);
         p.rect_filled(ground, 0.0, Color32::from_rgb(9, 11, 18));
         let clip = p.with_clip_rect(ground.intersect(p.clip_rect()));
-        let wins = self.board.lit();
+        let (wins, dusk) = (self.board.lit(), self.board.dusk(clock));
+        // (How light one place of the wall is, and what's in it.)
+        let day = |i: usize| if self.board.cells[i].lit.is_none() { 1.0 - 0.45 * dusk } else { 1.0 };
         let gray = |a: f32| Color32::from_gray((255.0 * a.clamp(0.0, 1.0)) as u8);
         let glow: [f32; CELLS] = std::array::from_fn(|i| self.glow(i, clock, now));
 
@@ -556,7 +558,7 @@ impl LastLight {
         let (mut stone, mut glows) = (Mesh::with_texture(walls.id()), Mesh::with_texture(fx.id()));
         for i in 0..CELLS {
             let (at, l) = (lay.at(i), glow[i]);
-            let dim = if wins && self.board.cells[i].lit.is_none() { 0.55 } else { 1.0 };
+            let dim = day(i);
             let size = lay.cell * 1.004;
             quad(&mut stone, niche(i, false), at, size, 0.0, gray((0.62 + 0.38 * l) * dim));
             if l > 0.01 {
@@ -607,15 +609,15 @@ impl LastLight {
                 bright = 0.75 * (1.0 - over(t, 0.0, 0.20)) + 0.10 + 0.08 * (now as f32 * 9.0).sin();
                 dim = 1.0;
                 quad(&mut under, uv(bit::SOFT), lay.at(i), Vec2::splat(side * 1.7), 0.0, light(GLOWS[sym][1], 0.75 * over(t, 0.0, 0.12)));
-            } else if wins {
-                dim *= 0.42;
-            } else if let Some(since) = c.struck {
+            } else if let Some(since) = c.struck.filter(|_| !wins) {
                 // It was something else a moment ago.
                 let t = (clock - since) as f32;
                 grown = 1.0 + 0.16 * (1.0 - back(over(t, 0.0, 0.30)));
                 bright = 0.95 * (1.0 - over(t, 0.0, 0.34));
                 dim = 1.0;
                 quad(&mut under, uv(bit::SOFT), lay.at(i), Vec2::splat(side * 1.6), 0.0, light(SUN, 0.42 + 0.40 * (1.0 - over(t, 0.0, 0.4))));
+            } else {
+                dim *= 1.0 - 0.58 * dusk;
             }
             // (It gives as it lands, from its foot up too.)
             let (at, big) = lies(lay, i, sym, grown);
@@ -636,7 +638,7 @@ impl LastLight {
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(side * LIES[*sym][0] * (1.08 + 0.55 * out(u))), 0.0, 0.8 * (1.0 - u));
+            goes(&mut all, sixteenth(*sym), *at, Vec2::splat(side * LIES[*sym][0] * (1.08 + 0.55 * out(u))), 0.0, 1.0 - u);
         }
         for m in [under, all, whites] {
             if !m.is_empty() {
@@ -644,7 +646,7 @@ impl LastLight {
             }
         }
         self.rims(&clip, lay, clock, fx.id());
-        self.candles(k, &clip, lay, now, wins, [syms.id(), fx.id(), bits.id()]);
+        self.candles(k, &clip, lay, now, dusk, [syms.id(), fx.id(), bits.id()]);
         self.sunlight(k, &clip, lay, fx.id(), now);
 
         // What each niche is worth in the night, in its corner.
@@ -657,7 +659,7 @@ impl LastLight {
             let wide = k.glyphs.wide(&text, high);
             let at = lay.at(i) + vec2(side * 0.455 - wide / 2.0, side * 0.335);
             pic(&clip, fx.id(), uv(bit::SOFT), at, vec2(wide * 1.9, high * 2.4), 0.0, ink(Color32::BLACK, 0.70));
-            k.number(&clip, &text, at, high, if comes { 0.25 } else if wins && self.board.cells[i].lit.is_none() { 0.55 } else { 1.0 });
+            k.number(&clip, &text, at, high, if comes { 0.25 } else { day(i) });
         }
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
     }
@@ -741,12 +743,12 @@ impl LastLight {
     }
 
     /// The candles, before what lies there; with storm glass over those that burn.
-    fn candles(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, wins: bool, [syms, fx, bits]: [egui::TextureId; 3]) {
+    fn candles(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64, dusk: f32, [syms, fx, bits]: [egui::TextureId; 3]) {
         let clock = k.clock;
         let (mut feet, mut wax, mut domes) = (Mesh::with_texture(fx), Mesh::with_texture(syms), Mesh::with_texture(bits));
         for i in 0..CELLS {
             let ((at, size), f, from) = (stands(lay, i), self.flame[i], hash(i as u64, 31) * 20.0);
-            let dim = if wins && self.board.cells[i].lit.is_none() { 0.55 } else { 1.0 };
+            let dim = if self.board.cells[i].lit.is_none() { 1.0 - 0.45 * dusk } else { 1.0 };
             quad(&mut feet, uv(bit::SOFT), at + vec2(0.0, size * 0.42), vec2(size * 0.85, size * 0.26), 0.0, ink(Color32::BLACK, 0.60));
             let gray = |c: Color32| mix(Color32::BLACK, c, dim);
             let flare = self.flares(i, clock);
@@ -1474,9 +1476,6 @@ impl Scene for LastLight {
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(226, 220, 212));
         let (spins, up) = RULES.ways[way];
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{spins} spins"), 38.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
         // What its numbers begin at, by the candles there are.
         let words = match self.asked {
             Some((Some(l), _)) => {
@@ -1487,7 +1486,7 @@ impl Scene for LastLight {
             Some((None, true)) => format!("Most numbers begin at x{}", times(up + 2)),
             _ => format!("Numbers begin at x{} to x{}", times(up), times(up + 2)),
         };
-        line(p, r, 0.858, &words, 19.0 * z, false, ink(soft, a), house);
+        k.way(p, r, z, WAYS[way].0, &format!("{spins} spins"), WAYS[way].1, &words, soft, a, house);
         // How hot it is: as many flames of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             let mut m = Mesh::with_texture(t.id());

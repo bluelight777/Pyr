@@ -169,7 +169,9 @@ impl Fx {
     /// Something breaks: splinters of its colours, dust, a ring of light.
     pub fn smash(&mut self, now: f64, at: Pos2, size: f32, c: [Color32; 2], many: usize) {
         self.add(Bit { at, size: (size * 1.0, size * 3.6), born: now, life: 0.34, cell: bit::RING, c: c[1], a: 0.75, layer: Layer::Board, ..Default::default() });
-        self.add(Bit { at, size: (size * 4.4, size * 2.0), born: now, life: 0.24, cell: bit::SOFT, c: c[1], a: 1.0, layer: Layer::Board, ..Default::default() });
+        // (The paler its light, the less there is of it: five of them side by side were one white hole.)
+        let pale = c[1].r().min(c[1].g()).min(c[1].b()) as f32 / 255.0;
+        self.add(Bit { at, size: (size * 4.4, size * 2.0), born: now, life: 0.24, cell: bit::SOFT, c: c[1], a: 0.85 - 0.45 * pale, layer: Layer::Board, ..Default::default() });
         let turn = self.dice().range(0.0, 3.0);
         self.add(Bit { at, size: (size * 2.6, size * 4.0), turn, born: now, life: 0.20, cell: bit::RAYS, c: c[1], a: 0.6, layer: Layer::Board, ..Default::default() });
         for k in 0..2 {

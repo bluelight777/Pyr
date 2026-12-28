@@ -12,9 +12,9 @@ use pyr_poker::casino::show::grind::{Beat, CELLS, Desk, GOLDEN, Places, RULES, S
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas};
 use crate::slab::caps;
 use crate::{House, Sound};
@@ -602,7 +602,7 @@ impl Grind {
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(s * (1.10 + 0.45 * out(u))), 0.0, 0.8 * (1.0 - u));
+            goes(&mut all, sixteenth(*sym), *at, Vec2::splat(s * (1.10 + 0.45 * out(u))), 0.0, 1.0 - u);
         }
         for m in [under, all, whites, steam] {
             if !m.is_empty() {
@@ -1407,13 +1407,11 @@ impl Scene for Grind {
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(240, 222, 204));
         let (first, cups, begins) = RULES.ways[way];
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{first} cups, then {cups} a spin"), 30.0 * z, true, ink(GOLD, a), house);
         // (To the nearest quarter of an hour.)
         let quarters = (begins[usize::from(self.asked)] + 250) / 500;
         let (h, m) = (quarters / 4, quarters % 4 * 15);
-        line(p, r, 0.815, &format!("He starts about {h}:{m:02} AM"), 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.858, if self.asked { "Every spin is an hour" } else { WAYS[way].1 }, 19.0 * z, false, ink(soft, a), house);
+        let from = format!("He starts about {h}:{m:02} AM");
+        k.way(p, r, z, WAYS[way].0, &format!("{first} cups, then {cups} a spin"), if self.asked { "Every spin is an hour" } else { WAYS[way].1 }, &from, soft, a, house);
         // How wild it is: as many cups of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {

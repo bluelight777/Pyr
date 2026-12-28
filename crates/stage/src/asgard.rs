@@ -15,7 +15,7 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::crossing::Crossing;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, rises, sixteenth};
+use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::Reels;
 use crate::{House, Sound};
@@ -594,7 +594,7 @@ impl Asgard {
         let (Some(fx), Some(syms), Some(white)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs), k.art.here("symbols", How::White)) else { return };
         let p = &p.with_clip_rect(lay.reels.expand(4.0 * lay.k).intersect(p.clip_rect()));
         let (mut under, mut all, mut whites) = (Mesh::with_texture(fx.id()), Mesh::with_texture(syms.id()), Mesh::with_texture(white.id()));
-        let (side, clock, t, lit) = (lay.side(), k.clock, now as f32, self.reels.lit());
+        let (side, clock, t, (dusk, them)) = (lay.side(), k.clock, now as f32, self.reels.dusk(k.clock));
         self.reels.each(lay, clock, |s| {
             // (The feast's trees stand before whatever runs by.)
             if self.hidden(&s) {
@@ -614,8 +614,8 @@ impl Asgard {
                     let glow = GLOWS[s.sym.min(9) as usize];
                     (bright, flash) = (0.55 * (1.0 - over(u, 0.0, 0.25)), glow[0]);
                     quad(&mut under, uv(bit::SOFT), s.at, lay.cell * vec2(1.45, 1.55), 0.0, light(glow[1], 0.55 * over(u, 0.0, 0.2)));
-                } else if lit {
-                    dim = 0.36;
+                } else if s.i.is_none_or(|i| them >> i & 1 == 0) {
+                    dim = 1.0 - 0.64 * dusk;
                 }
                 if let Some(since) = c.struck {
                     let u = (clock - since) as f32;
@@ -1615,12 +1615,15 @@ impl Scene for Asgard {
             pic(p, g.id(), Rect::from_min_size(pos2(way as f32 / 3.0, 0.0), vec2(1.0 / 3.0, 1.0)).shrink(1.0 / 2048.0), at, Vec2::splat(size * (1.0 + 0.03 * hot)), 0.0, ink(Color32::WHITE, a));
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(222, 230, 248));
+        let (on, count, lines) = on_card(r, z);
         if let Some(t) = k.art.here("gilded", How::AsItIs) {
-            self.gilt.draw(p, &t, &GODS[way].to_uppercase(), pos2(r.center().x, r.top() + r.height() * 0.655), 34.0 * z, 0.0, ink(Color32::WHITE, a));
+            self.gilt.draw(p, &t, &GODS[way].to_uppercase(), on.center(), 36.0 * z, 0.0, ink(Color32::WHITE, a));
         }
-        line(p, r, 0.735, &format!("{} spins", FEASTS[way].with(horns)), 34.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.800, STAYS[way], 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.845, if golden { "Golden: pairs all over the reels" } else { "Every horn there: one more spin" }, 19.0 * z, false, ink(soft, a), house);
+        k.gives(p, &format!("{} spins", FEASTS[way].with(horns)), pos2(r.center().x, r.top() + r.height() * count), 47.0 * z, r.width() * 0.88, a);
+        // (What stays there is what sets one god's feast apart: that's said, however small the page is.)
+        for (y, text) in lines.into_iter().zip([STAYS[way], if golden { "Golden: pairs all over the reels" } else { "Every horn there: one more spin" }]) {
+            line(p, r, y, text, 19.0 * z, false, ink(soft, a), house);
+        }
         // How wild it is: as many horns of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {

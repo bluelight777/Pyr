@@ -15,7 +15,7 @@ use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, rises, sixteenth};
+use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::{Reels, Seen};
 use crate::{House, Sound};
@@ -710,7 +710,7 @@ impl Garden {
     fn symbols(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(syms), Some(white)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs), k.art.here("symbols", How::White)) else { return };
         let (mut under, mut all, mut whites) = (Mesh::with_texture(fx.id()), Mesh::with_texture(syms.id()), Mesh::with_texture(white.id()));
-        let (side, clock, t, lit) = (lay.side(), k.clock, now as f32, self.reels.lit());
+        let (side, clock, t, (dusk, them)) = (lay.side(), k.clock, now as f32, self.reels.dusk(k.clock));
         self.reels.each(lay, clock, |s: Seen| {
             if s.sym == STONE || self.covered(s.col) || s.i.is_some_and(|i| self.stay[i] != NONE) {
                 return;
@@ -730,8 +730,8 @@ impl Garden {
                     turn += 0.055 * (u * 9.0).sin() * over(u, 0.0, 0.3);
                     bright = 0.50 * (1.0 - over(u, 0.0, 0.25));
                     quad(&mut under, uv(bit::SOFT), s.at, lay.cell * vec2(1.45, 1.40), 0.0, light(glow[1], 0.50 * over(u, 0.0, 0.2)));
-                } else if lit {
-                    dim = 0.36;
+                } else if s.i.is_none_or(|i| them >> i & 1 == 0) {
+                    dim = 1.0 - 0.64 * dusk;
                 }
                 if sym == SUN {
                     quad(&mut under, uv(bit::RAYS), s.at, Vec2::splat(side * 1.55), t * 0.35, light(SUNNY, 0.62));
@@ -767,7 +767,7 @@ impl Garden {
     /// The daisies that stay, each on its cushion of grass; and those of the round before, as they go.
     fn grove(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(fx), Some(syms), Some(turf)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs), k.art.here("grass", How::AsItIs)) else { return };
-        let (side, clock, t, lit) = (lay.side(), k.clock, now as f32, self.reels.lit());
+        let (side, clock, t, (dusk, them)) = (lay.side(), k.clock, now as f32, self.reels.dusk(k.clock));
         let (mut grass, mut under, mut all) = (Mesh::with_texture(turf.id()), Mesh::with_texture(fx.id()), Mesh::with_texture(syms.id()));
         let gone = self.went.map(|(g, since)| (g, over((clock - since) as f32, 0.0, 0.26))).filter(|g| g.1 < 1.0);
         for i in 0..CELLS {
@@ -786,7 +786,7 @@ impl Garden {
             let u = (clock - self.grew[i]) as f32;
             let c = &self.reels.cells[i];
             let won = c.lit.map(|since| (clock - since) as f32);
-            let dim = if lit && won.is_none() { 0.50 } else { 1.0 };
+            let dim = if won.is_none() && them >> i & 1 == 0 { 1.0 - 0.50 * dusk } else { 1.0 };
             let grey = Color32::from_gray((255.0 * dim) as u8);
             quad(&mut grass, grass_uv(i), at, lay.cell * 1.10 * back(over(u, 0.0, 0.24)).max(0.02), 0.0, grey);
             let sway = 0.045 * (t * 1.4 + i as f32 * 1.7).sin();
@@ -1620,6 +1620,7 @@ impl Scene for Garden {
     fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House) {
         let rich = self.asked.unwrap_or(false);
         let (z, n) = (s.max(0.55), way + 1);
+        let (on, count, lines) = on_card(r, z);
         let (Some(fx), Some(stones), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("stones", How::AsItIs), k.art.here("symbols", How::AsItIs)) else { return };
         // As many as come, side by side, on a bit of grass.
         let tall = (r.height() * 0.50).min(r.width() * 0.88 / (3.0 * SHAPE * 0.92));
@@ -1641,14 +1642,16 @@ impl Scene for Garden {
         // Its name, burnt into a piece of oak.
         let name = ["THE OLD ONE", "TWO FRIENDS", "THREE IN A ROW"][way.min(2)];
         if let (Some(plank), Some(burnt)) = (k.art.here("plank", How::AsItIs), k.art.here("letters", How::AsItIs)) {
-            let own = Rect::from_center_size(pos2(r.center().x, r.top() + r.height() * 0.655), vec2(r.width() * 0.84, 54.0 * z));
+            let own = Rect::from_center_size(on.center(), vec2(r.width() * 0.86, 56.0 * z));
             oak(p, &plank, own, 0.0, a);
             self.burnt.draw(p, &burnt, name, own.center(), self.burnt.fits(name, 33.0 * z, own.width() * 0.88), 0.0, ink(Color32::WHITE, a));
         }
         let own = &RULES.ways[way.min(2)];
-        line(p, r, 0.755, &format!("{} spins", own.spins[usize::from(rich)]), 34.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, ["One stone, up and down the beds", "Two side by side", "Three side by side"][way.min(2)], 19.0 * z, false, ink(CREAM, a), house);
-        line(p, r, 0.858, if rich { "Every daisy's a double one" } else { "A daisy more wherever they've been" }, 19.0 * z, false, ink(CREAM, a), house);
+        k.gives(p, &format!("{} spins", own.spins[usize::from(rich)]), pos2(r.center().x, r.top() + r.height() * count), 47.0 * z, r.width() * 0.88, a);
+        let feels = ["One stone, up and down the beds", "Two side by side", "Three side by side"][way.min(2)];
+        for (y, text) in lines.into_iter().zip([if rich { "Every daisy's a double one" } else { "Daisies grow wherever they've been" }, feels]) {
+            line(p, r, y, text, 19.0 * z, false, ink(CREAM, a), house);
+        }
         // How wild it is: as many flowers of three.
         for j in 0..3 {
             let at = pos2(r.center().x + (j as f32 - 1.0) * 42.0 * z, r.top() + r.height() * 0.930);

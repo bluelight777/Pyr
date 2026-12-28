@@ -138,6 +138,7 @@ pub const PLAYS: [super::Play; 5] = [
     super::Play { name: "Zero gravity", mark: "", says: "The bonus, right away.", price: 7_500, spins: false },
     super::Play { name: "Close to the Sun", mark: "HOT", says: "The bonus, with everything in it worth twice as much.", price: 20_000, spins: false },
 ];
+#[cfg(test)]
 const BOOSTED: usize = 1;
 const LAUNCH: usize = 2;
 const HOT: usize = 4;

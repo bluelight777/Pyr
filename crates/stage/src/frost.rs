@@ -13,7 +13,7 @@ use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, on_card, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins, ray};
 use crate::{House, Sound};
@@ -296,7 +296,8 @@ impl Frost {
         // (White as it freezes, and as it grows.)
         let b = (1.0 - over(t, 0.0, 0.38)).max(if grew >= 0.0 { 0.8 * (1.0 - over(grew, 0.0, 0.32)) } else { 0.0 });
         if b > 0.0 {
-            pic(p, white.id(), sixteenth(BLOCK), at, Vec2::splat(size * 1.05 * form.max(0.6)), 0.0, light(SNOW, 0.95 * b));
+            pic(p, syms.id(), sixteenth(BLOCK), at, Vec2::splat(size * 1.05 * form.max(0.6)), 0.0, light(SNOW, 0.50 * b));
+            pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(size * (1.25 + 0.75 * (1.0 - b))), 0.0, light(ICE, 0.90 * b));
         }
         if h.ice.size > 1 {
             let pop = if grew >= 0.0 { 1.0 + 0.90 * (1.0 - back(over(grew, 0.0, 0.42))) } else { 1.0 };
@@ -738,22 +739,20 @@ impl Scene for Frost {
 
     fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House) {
         let (Some(syms), Some(fx)) = (k.art.here("symbols", How::AsItIs), k.art.here("fx", How::AsItIs)) else { return };
-        let mid = pos2(r.center().x, r.top() + r.height() * 0.27);
+        let mid = pos2(r.center().x, r.top() + r.height() * 0.250);
         pic(p, fx.id(), uv(bit::SOFT), mid, vec2(r.width() * 1.3, r.height() * 0.55), 0.0, light([EMBER, ICE, GOLD][way], (0.24 + 0.12 * hot) * a));
         pic(p, syms.id(), sixteenth(WAYS[way].2), mid, Vec2::splat(r.width() * (0.74 + 0.05 * hot)), 0.03 * (now as f32 * 1.6 + way as f32).sin(), ink(Color32::WHITE, a));
         // What a crystal's like there as it freezes.
-        let at = pos2(r.center().x, r.top() + r.height() * 0.545);
-        let big = r.width() * 0.30;
+        let big = (r.width() * 0.30).min(r.height() * 0.165);
+        let at = pos2(r.center().x, on_card(r, s.max(0.55)).0.top() - big * 0.53);
         if a > 0.5 {
             let size = RULES.sizes[way];
             self.frozen_at(k, p, at, big, &Held { ice: Ice { row: 0, size, left: HOLDS }, was: size, ..NONE }, 9.0, true, way as u64, now);
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(214, 228, 246));
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{} spins", RULES.spins[way]), 38.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.858, &if RULES.sizes[way] == 1 { "Crystals freeze as they are".to_string() } else { format!("Crystals freeze {} times as big", RULES.sizes[way]) }, 19.0 * z, false, ink(soft, a), house);
-        line(p, r, 0.901, if self.begins > 1 { "Two are frozen already" } else { "Nothing thaws" }, 19.0 * z, true, ink(GOLD, a), house);
+        let how = if RULES.sizes[way] == 1 { "Crystals freeze as they are".to_string() } else { format!("Crystals freeze {} times as big", RULES.sizes[way]) };
+        k.way(p, r, z, WAYS[way].0, &format!("{} spins", RULES.spins[way]), WAYS[way].1, &how, soft, a, house);
+        k.too(p, r, z, if self.begins > 1 { "Two are frozen already" } else { "Nothing thaws" }, a);
     }
 
     fn home(&self, k: &Kit, p: &Painter, r: Rect, now: f32, a: f32) {

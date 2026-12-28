@@ -12,7 +12,7 @@ use crate::actor::{Actor, Cast};
 use crate::art::{Art, How};
 use crate::brush::{WHOLE, back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::fx::{Fx, Layer, bit, uv};
-use crate::num::{Glyphs, Letters, commas};
+use crate::num::{Glyphs, Letters, commas, told};
 use crate::slab::{Slab, caps};
 use crate::{Game, House, Is, Sound};
 
@@ -243,11 +243,31 @@ impl Cell {
     }
 }
 
+/// How dark it is round what wins: it gets dark as the first of them lights up, and it's light again a moment after the last has gone out.
+#[derive(Default)]
+pub struct Dusk(std::cell::Cell<(f64, f32)>);
+
+/// How long that takes, in seconds.
+const DUSK: f32 = 0.12;
+
+impl Dusk {
+    /// How dark it is by now, 0 to 1. (`lit`: whether anything's winning.)
+    pub fn now(&self, clock: f64, lit: bool) -> f32 {
+        let (was, dusk) = self.0.get();
+        let gone = (clock - was) as f32 / DUSK;
+        // (After a while in which it wasn't drawn it's as it is.)
+        let now = if (0.0..4.0).contains(&gone) { (dusk + if lit { gone } else { -gone }).clamp(0.0, 1.0) } else { lit as u8 as f32 };
+        self.0.set((clock, now));
+        now
+    }
+}
+
 /// Columns of them.
 pub struct Board {
     pub cols: usize,
     pub rows: usize,
     pub cells: Vec<Cell>,
+    dusk: Dusk,
 }
 
 /// What's just come to rest: the columns that are whole now, and each by itself.
@@ -259,7 +279,7 @@ pub struct Landed {
 
 impl Board {
     pub fn new(cols: usize, rows: usize, first: impl Fn(usize) -> u8) -> Board {
-        Board { cols, rows, cells: (0..cols * rows).map(|i| Cell::of(first(i))).collect() }
+        Board { cols, rows, cells: (0..cols * rows).map(|i| Cell::of(first(i))).collect(), dusk: Dusk::default() }
     }
 
     /// Puts a whole new grid over its places, column after column (`late`: how much later than that each column comes, in seconds). How long till it all lies there.
@@ -341,6 +361,11 @@ impl Board {
     /// Whether anything here is winning just now.
     pub fn lit(&self) -> bool {
         self.cells.iter().any(|c| c.lit.is_some() && !c.gone)
+    }
+
+    /// How dark it is round what wins just now, 0 to 1.
+    pub fn dusk(&self, clock: f64) -> f32 {
+        self.dusk.now(clock, self.cells.iter().any(|c| !c.gone && c.lit.is_some_and(|since| clock >= since)))
     }
 }
 
@@ -965,6 +990,36 @@ impl Kit {
         }
     }
 
+    /// Numbers in the machine's own numerals and the words between them in its letters, side by side about `at`, no wider than `room`: "12 spins", "5x to 100x".
+    pub fn gives(&self, p: &Painter, text: &str, at: Pos2, high: f32, room: f32, a: f32) {
+        let Some((name, letters)) = &self.letters else { return };
+        if let (Some(n), Some(l)) = (self.art.here("numbers", How::AsItIs), self.art.here(name, How::AsItIs)) {
+            told(p, (&self.glyphs, &n), (letters, &l), text, at, high, room, a);
+        }
+    }
+
+    /// What's written on a card that asks for a way to go on: what it's called, on the machine's own plate; what it gives; how it feels, where there's room for that; and what else is to be known.
+    #[allow(clippy::too_many_arguments)]
+    pub fn way(&self, p: &Painter, r: Rect, z: f32, name: &str, gives: &str, feels: &str, says: &str, soft: Color32, a: f32, house: &dyn House) {
+        let (on, count, lines) = on_card(r, z);
+        if let Some(face) = self.slab(p, on, a)
+            && let Some((lines, high, _)) = self.laid(name, face.height() * 1.10, face.width() * 0.95)
+        {
+            self.lines(p, &lines, face, high, a);
+        }
+        // (What it gives has a number in it, mostly: words alone are smaller.)
+        let high = if gives.contains(|c: char| c.is_ascii_digit()) { 47.0 } else { 33.0 };
+        self.gives(p, gives, pos2(r.center().x, r.top() + r.height() * count), high * z, r.width() * 0.88, a);
+        for (y, text) in lines.into_iter().zip([says, feels]) {
+            line(p, r, y, text, 19.0 * z, false, ink(soft, a), house);
+        }
+    }
+
+    /// And a last line at the foot of it, in the machine's letters, for what's special.
+    pub fn too(&self, p: &Painter, r: Rect, z: f32, text: &str, a: f32) {
+        self.painted(p, text, Rect::from_center_size(pos2(r.center().x, r.top() + r.height() * 0.921), vec2(r.width() * 0.88, 30.0 * z)), 18.0 * z, a);
+    }
+
     /// Where the machine's name goes: over the head of whoever stands there (`top`: how far down in their pictures that is), from `left` to the page's right edge. As big as there's room for, and all of it on the page.
     pub fn name(&self, lay: &Lay, size: Vec2, left: f32, top: f32, now: f64) -> Option<Rect> {
         let him = lay.him?;
@@ -1411,8 +1466,9 @@ impl<S: Scene> Show<S> {
         let Some(since) = k.choice else { return };
         let Some(fx) = k.art.here("fx", How::AsItIs) else { return };
         let t = (k.clock - since) as f32;
+        crate::put::note("over", area, "");
         p.rect_filled(area, 0.0, ink(k.look.night, 0.82 * k.dark));
-        k.sign(p, self.scene.sign(k), pos2(area.center().x, area.top() + area.height() * 0.105), vec2(area.width() * 0.62, area.height() * 0.15), back(over(t, 0.0, 0.3)), 1.0);
+        k.sign(p, self.scene.sign(k), pos2(area.center().x, area.top() + area.height() * 0.105), vec2(area.width() * 0.62, area.height() * 0.140), back(over(t, 0.0, 0.3)), 1.0);
         let s = (area.width() / 1500.0).min(area.height() / 860.0);
         p.text(pos2(area.center().x, area.top() + area.height() * 0.205), Align2::CENTER_CENTER, k.look.asks, house.font(24.0 * s.max(0.55), false), ink(Color32::from_rgb(232, 228, 246), over(t, 0.15, 0.4)));
         let gap = 34.0 * s;
@@ -1432,12 +1488,9 @@ impl<S: Scene> Show<S> {
             }
             if a > 0.02 {
                 let r = Rect::from_center_size(mid, card * big);
-                let round = CornerRadius::same((26.0 * s) as u8);
                 let glow = k.look.lights[[1, 2, 4][i]];
-                pic(p, fx.id(), uv(bit::SOFT), r.center(), r.size() * vec2(1.7, 1.45), 0.0, light(glow, (0.24 + 0.34 * hot) * a));
-                p.rect_filled(r, round, ink(mix(k.look.night, Color32::WHITE, 0.08), 0.97 * a));
-                p.rect_stroke(r, round, Stroke::new((2.5 + 2.0 * hot) * s.max(0.6), ink(mix(k.look.gold, Color32::WHITE, 0.4 * hot), a)), StrokeKind::Inside);
-                pic(p, fx.id(), uv(bit::RAYS), pos2(r.center().x, r.top() + r.height() * 0.335), Vec2::splat(r.width() * 1.5), now as f32 * 0.12, light(glow, 0.20 * a));
+                leaf(p, fx.id(), r, s, k.look.night, k.look.gold, glow, hot, a);
+                pic(&p.with_clip_rect(r.shrink(4.0 * s).intersect(p.clip_rect())), fx.id(), uv(bit::RAYS), pos2(r.center().x, r.top() + r.height() * 0.335), Vec2::splat(r.width() * 1.5), now as f32 * 0.12, light(glow, 0.20 * a));
                 self.scene.card(k, p, r, i, s, hot, a, now, house);
             }
             if resp.clicked() && t > 0.35 && k.picked.is_none() {
@@ -1450,8 +1503,48 @@ impl<S: Scene> Show<S> {
     }
 }
 
+/// The card itself: dark, with a glow of its own at the top and a gold edge, and a finer one inside that.
+#[allow(clippy::too_many_arguments)]
+pub fn leaf(p: &Painter, fx: egui::TextureId, r: Rect, s: f32, night: Color32, gold: Color32, glow: Color32, hot: f32, a: f32) {
+    let round = |d: f32| CornerRadius::same((26.0 * s - d).clamp(1.0, 120.0) as u8);
+    let edge = (2.5 + 2.0 * hot) * s.max(0.6);
+    pic(p, fx, uv(bit::SOFT), r.center() + vec2(0.0, 16.0 * s), r.size() * vec2(1.35, 1.22), 0.0, ink(Color32::BLACK, 0.55 * a));
+    pic(p, fx, uv(bit::SOFT), r.center(), r.size() * vec2(1.7, 1.45), 0.0, light(glow, (0.24 + 0.34 * hot) * a));
+    p.rect_filled(r, round(0.0), ink(mix(night, Color32::WHITE, 0.08), 0.97 * a));
+    // (Its own light falls on it from above, and it's darker towards its foot.)
+    let inside = r.shrink(edge);
+    let own = p.with_clip_rect(inside.intersect(p.clip_rect()));
+    pic(&own, fx, uv(bit::SOFT), pos2(r.center().x, r.top() + r.height() * 0.30), r.size() * vec2(1.8, 1.1), 0.0, light(glow, (0.16 + 0.10 * hot) * a));
+    let deep = |a: f32| ink(mix(night, Color32::BLACK, 0.72), a);
+    let foot = Rect::from_min_max(pos2(inside.left(), r.top() + r.height() * 0.52), pos2(inside.right(), inside.bottom() - 24.0 * s));
+    let mut m = Mesh::default();
+    for (y, c) in [(foot.top(), deep(0.0)), (foot.bottom(), deep(0.62 * a))] {
+        m.colored_vertex(pos2(foot.left(), y), c);
+        m.colored_vertex(pos2(foot.right(), y), c);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(1, 2, 3);
+    p.add(Shape::mesh(m));
+    let last = CornerRadius { nw: 0, ne: 0, ..round(edge) };
+    p.rect_filled(Rect::from_min_max(foot.left_bottom(), inside.max), last, deep(0.62 * a));
+    p.rect_stroke(r, round(0.0), Stroke::new(edge, ink(mix(gold, Color32::WHITE, 0.4 * hot), a)), StrokeKind::Inside);
+    let fine = 8.0 * s.max(0.5);
+    p.rect_stroke(r.shrink(fine), round(fine), Stroke::new(1.0_f32, ink(gold, (0.30 + 0.25 * hot) * a)), StrokeKind::Inside);
+}
+
+/// Where things are on a card that asks for a way to go on, `z` big: the plate its name's on; how far down what it gives is, and the line under that and the one between them. (On a small page there's no room for that last one. On one that's narrow and tall the cards are, too: a name goes on two lines there.)
+pub fn on_card(r: Rect, z: f32) -> (Rect, f32, Vec<f32>) {
+    let slim = r.height() > r.width() * 2.2;
+    let both = r.height() * 0.043 > 19.0 * z * 1.25;
+    let on = Rect::from_center_size(pos2(r.center().x, r.top() + r.height() * 0.656), vec2(r.width() * 0.92, if slim { 84.0 } else { 58.0 } * z));
+    if both { (on, 0.752, vec![0.862, 0.819]) } else { (on, 0.766, vec![0.856]) }
+}
+
 /// A line on a card, about its middle: how far down (a fraction of it), how big, how it's coloured.
 pub fn line(p: &Painter, r: Rect, y: f32, text: &str, size: f32, bold: bool, c: Color32, house: &dyn House) {
+    // (No wider than the card: smaller, then.)
+    let wide = p.layout_no_wrap(text.into(), house.font(size, bold), c).size().x;
+    let size = size * (r.width() * 0.93 / wide.max(1.0)).min(1.0);
     p.text(pos2(r.center().x, r.top() + r.height() * y), Align2::CENTER_CENTER, text, house.font(size, bold), c);
 }
 

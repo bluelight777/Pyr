@@ -10,9 +10,9 @@ use pyr_poker::casino::show::candy::{Beat, CELLS, Ground, HOTTEST, MACHINE, Plac
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, sixteenth};
+use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
@@ -47,7 +47,6 @@ const PINK: Color32 = Color32::from_rgb(255, 88, 160);
 const MINT: Color32 = Color32::from_rgb(96, 236, 206);
 const LAVA: Color32 = Color32::from_rgb(255, 128, 52);
 const NIGHT: Color32 = Color32::from_rgb(34, 15, 20);
-const CREAM: Color32 = Color32::from_rgb(255, 236, 214);
 
 /// The two lights of each sweet: what it breaks into.
 const GLOWS: [[Color32; 2]; 8] = [
@@ -179,7 +178,8 @@ impl Candy {
         let ground = r.expand2(vec2(16.0, 14.0) * lay.k);
         p.rect_filled(ground, 0.0, Color32::from_rgb(38, 18, 16));
         let clip = p.with_clip_rect(ground.intersect(p.clip_rect()));
-        let lit = self.board.lit();
+        let (lit, dusk) = (self.board.lit(), self.board.dusk(clock));
+        let tile = Color32::from_gray((255.0 - 105.0 * dusk) as u8);
         // The tiles, each as hot as it is.
         let (mut tiles, mut glows) = (Mesh::with_texture(syms.id()), Mesh::with_texture(fx.id()));
         for i in 0..CELLS {
@@ -193,9 +193,9 @@ impl Candy {
                 h => 2.0 + ((h - 4.0) / 2.5).min(1.0),
             };
             let (low, up) = (look.floor(), look.fract());
-            quad(&mut tiles, sixteenth(TILE + low as usize), at, size, 0.0, if lit { Color32::from_gray(150) } else { Color32::WHITE });
+            quad(&mut tiles, sixteenth(TILE + low as usize), at, size, 0.0, tile);
             if up > 0.01 {
-                quad(&mut tiles, sixteenth(TILE + low as usize + 1), at, size, 0.0, ink(if lit { Color32::from_gray(150) } else { Color32::WHITE }, up));
+                quad(&mut tiles, sixteenth(TILE + low as usize + 1), at, size, 0.0, ink(tile, up));
             }
             let new = 1.0 - over((clock - self.hotter[i]) as f32, 0.0, 0.7);
             if h > 1.0 || new > 0.0 {
@@ -236,8 +236,8 @@ impl Candy {
                 turn = 0.09 * (t * 24.0).sin() * (1.0 - over(t, 0.1, 0.42));
                 bright = 0.75 * (1.0 - over(t, 0.0, 0.20)) + 0.9 * over(t, 0.34, 0.45);
                 quad(&mut under, uv(bit::SOFT), at, Vec2::splat(side * 1.8), 0.0, light(GLOWS[sym.min(7)][1], 0.9 * over(t, 0.0, 0.12)));
-            } else if lit {
-                dim = 0.45;
+            } else {
+                dim = 1.0 - 0.55 * dusk;
             }
             if let Some(since) = c.struck {
                 let t = (clock - since) as f32;
@@ -263,7 +263,7 @@ impl Candy {
         }
         for (at, sym, since) in &k.ghosts {
             let u = over((now - since) as f32, 0.0, 0.17);
-            shines(&mut all, &mut whites, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.14 + 0.55 * out(u))), 0.0, 0.8 * (1.0 - u));
+            goes(&mut all, sixteenth(*sym), *at, Vec2::splat(side * 0.90 * (1.14 + 0.55 * out(u))), 0.0, 1.0 - u);
         }
         for m in [under, all, whites] {
             if !m.is_empty() {
@@ -282,7 +282,7 @@ impl Candy {
             let high = side * if n >= 100 { 0.27 } else { 0.32 } * pop;
             let at = lay.at(i) + vec2(side * 0.44 - k.glyphs.wide(&text, high) / 2.0, side * 0.33);
             pic(&clip, fx.id(), uv(bit::SOFT), at, vec2(k.glyphs.wide(&text, high) * 1.9, high * 2.3), 0.0, ink(Color32::BLACK, 0.60));
-            k.number(&clip, &text, at, high, if lit && self.board.cells[i].lit.is_none() { 0.55 } else { 1.0 });
+            k.number(&clip, &text, at, high, if self.board.cells[i].lit.is_none() { 1.0 - 0.45 * dusk } else { 1.0 });
         }
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
     }
@@ -768,16 +768,13 @@ impl Scene for Candy {
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(240, 216, 206));
         let (spins, _, how) = RULES.ways[way];
-        line(p, r, 0.690, WAYS[way].0, 32.0 * z, true, ink(Color32::WHITE, a), house);
-        line(p, r, 0.755, &format!("{spins} spins"), 38.0 * z, true, ink(GOLD, a), house);
-        line(p, r, 0.815, WAYS[way].1, 19.0 * z, false, ink(soft, a), house);
         let tiles = self.hot[way];
         let ground = match (tiles, times(how)) {
             (0, _) => "The ground is whole".to_string(),
             (n, 0) => format!("{n} tiles are cracked already"),
             (n, x) => format!("{n} tiles are x{x} already"),
         };
-        line(p, r, 0.858, &ground, 19.0 * z, false, ink(soft, a), house);
+        k.way(p, r, z, WAYS[way].0, &format!("{spins} spins"), WAYS[way].1, &ground, soft, a, house);
         // How wild it is: as many hot tiles of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {
