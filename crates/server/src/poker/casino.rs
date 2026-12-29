@@ -1061,10 +1061,8 @@ mod tests {
         let ask = |req: CasinoReq| ask_new(&hub, "alice", req);
         // (Everything that's kept of theirs, and of the house's.)
         let books = || (hub.db.poker_record("alice"), Poker::kept(&hub, "alice"), hub.db.get_meta(&format!("{SHOWS}alice")), Poker::jackpot(&hub), hub.db.get_meta(POTS), Poker::big_wins(&hub));
-        let mut most = 0;
-        let bought = show::MACHINES.iter().zip(show::FIRST..).flat_map(|(m, n)| m.plays.iter().zip(0u8..).filter(|p| !p.0.spins).map(move |p| (n, p.1)));
-        // (With the first way there is to say, and with the last: that's the one that may be asked again, on To the Moon's flight and on Asgard's bridge.)
-        for (m, play, last) in bought.flat_map(|(m, play)| [(m, play, false), (m, play, true)]) {
+        // One that's bought, to its end, with the first way there is to say all the way, or with the last: after how many words.
+        let goes = |m: u8, play: u8, last: bool| -> u32 {
             let req = begins(&hub, "alice", m, play);
             let CasinoReq::Play { bet, .. } = &req else { panic!("a round's begun") };
             let bought = hub.db.poker_record("alice").0.chips - bet.total();
@@ -1097,7 +1095,6 @@ mod tests {
                     assert_eq!((*chips, then.0.0.chips), (was.0.0.chips, was.0.0.chips), "it's paid when it's over");
                 }
             }
-            most = most.max(words);
             let CasinoRes::Round { round } = res else { panic!("{res:?}") };
             // (Some of what's bought asks for no word at all, and is over at once.)
             assert_eq!(books().0.0.chips, bought + round.outcome.paid(), "{m} {play}");
@@ -1106,8 +1103,16 @@ mod tests {
             // The server's stopped and started again: it knows nothing of it any more, and says how things are.
             hub.poker.state.lock().casino.players.clear();
             assert!(matches!(ask(CasinoReq::Stands { machine: m, round: round.commit }).unwrap(), CasinoRes::State { view } if view.shows.is_empty()));
+            words
+        };
+        for (m, n) in show::MACHINES.iter().zip(show::FIRST..) {
+            for (_, play) in m.plays.iter().zip(0u8..).filter(|p| !p.0.spins) {
+                goes(n, play, false);
+                goes(n, play, true);
+            }
         }
-        assert!(most > 1, "some of them ask more than once");
+        // (On To the Moon's flight the last way is to fly on, and it's asked again at the next stop if it gets there: with the seeds the house picks, one of so many does.)
+        assert!((0..100).any(|_| goes(show::FIRST + 9, 2, true) > 1), "one of them's asked more than once");
     }
 
     /// (Dec 29) The server can't write it down (its disk is full, say): then it hasn't happened. The round waits as it did, and nothing's taken from anybody or put in a jackpot.

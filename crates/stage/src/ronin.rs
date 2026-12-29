@@ -152,7 +152,6 @@ pub struct Ronin {
 }
 
 impl Ronin {
-    /// He's won so many in a row.
     /// So many in a row, as it was kept for me.
     fn remembers(&mut self, k: &Kit) {
         self.kept = k.kept;
@@ -164,6 +163,7 @@ impl Ronin {
         self.run as u64
     }
 
+    /// He's won so many in a row.
     fn runs(&mut self, k: &Kit, run: u32) {
         self.run = run;
         if self.times.0 != sharp(run) {

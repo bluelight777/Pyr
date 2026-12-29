@@ -271,7 +271,7 @@ impl Packs {
             Err(e) => {
                 self.full.store(true, Relaxed);
                 tracing::warn!("{} can't be kept: {e}", path.display());
-                if c.wanted.load(Relaxed) { Ok(Some(Box::leak(bytes.into_boxed_slice()))) } else { Err("there's no room for it".into()) }
+                if c.wanted.load(Relaxed) { Ok(Some(Box::leak(bytes.into_boxed_slice()))) } else { Err("it waits till it's opened".into()) }
             }
         }
     }
