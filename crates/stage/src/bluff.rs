@@ -119,8 +119,12 @@ const LEANS: f32 = 0.06;
 const RESTS: (Vec2, f32) = (Vec2 { x: -70.0, y: 1080.0 }, 0.10);
 const RAISED: (Vec2, f32) = (Vec2 { x: -110.0, y: -40.0 }, 0.50);
 const STRIKES: (Vec2, f32) = (Vec2 { x: 118.0, y: 70.0 }, 1.75);
-/// How long after he's begun to he hits himself.
+/// How long after he's begun to he hits himself; and how long before that his hand's on its way up already: as the last drum stands, and it's a near thing.
 const HITS: f64 = 0.30;
+const RISES: f64 = 0.39;
+/// His head's on a spring, and his hat's on one of its own: how hard each of them pulls, and how soon it's still. (He bobs two and a half times a second: a tin head any quicker than that shivers.)
+const NODS: (f32, f32) = (240.0, 11.5);
+const HATS: (f32, f32) = (150.0, 6.5);
 
 /// The drums: how much of one there is to be seen each way from the line (62 degrees), from one picture on it to the next (46 of them), and how many of those go by in a second.
 const ROUND: f32 = 1.0821;
@@ -556,8 +560,9 @@ pub struct Bluff {
     sad: f64,
     /// Till when there are sevens in his eyes.
     dazzled: f64,
-    /// His left hand: where, and how it's turned.
+    /// His left hand: where, and how it's turned; and how fast that goes.
     hand: (Vec2, f32),
+    hands: (Vec2, f32),
     /// What the phoenix is worth, as it's shown.
     pool: f64,
     /// Where the pointer is, and since when it's been there.
@@ -582,6 +587,14 @@ const TAKEN: f32 = 0.45;
 /// How far down it is with its ball that much lower than where it stands (in parts of how high it stands over its hub).
 fn reaches(low: f32) -> f32 {
     (1.0 - low.max(0.0)).clamp(SWINGS.cos(), 1.0).acos() / SWINGS
+}
+
+/// A step on the way there: it sets off gently and comes to rest gently, and never goes past it.
+fn glides(at: &mut f32, speed: &mut f32, to: f32, fast: f32, dt: f32) {
+    let (off, fades) = (*at - to, (-fast * dt).exp());
+    let on = (*speed + fast * off) * dt;
+    *at = to + (off + on) * fades;
+    *speed = (*speed - fast * on) * fades;
 }
 
 /// From 0 to 1, how much of the light there is on a drum that far round from its line.
@@ -668,8 +681,8 @@ fn worth_waiting(l: [u8; REELS]) -> Option<(f64, f64, f32)> {
 
 /// How long his siren goes, how long it takes a guest to come up behind the table and to go again, and how long two red cards are in the air.
 const SIRENS: f64 = 2.3;
-const COMES: f32 = 0.36;
-const GOES: f32 = 0.30;
+const COMES: f32 = 0.50;
+const GOES: f32 = 0.42;
 const THROWN: f32 = 0.34;
 
 /// Where a bulb burns in each of the two pictures behind him, and where the mirror ball is in the second (in parts of their width and height).
@@ -934,7 +947,7 @@ impl Bluff {
         for d in &mut self.drums {
             d.turns(clock + 0.08, 1.0);
         }
-        self.nods += vec2(30.0, 34.0);
+        self.nods += vec2(22.0, 25.0);
         house.sound(Sound { name: "runs", loud: 0.85, pan: 0.0, cents: 0 });
         // (Somebody's just done it for him, or has hold of it: it only springs back.)
         match self.arm {
@@ -950,7 +963,7 @@ impl Bluff {
     /// How far down his lever is.
     fn down(&self, clock: f64) -> f32 {
         let t = (clock - self.levered) as f32;
-        let own = smooth(t, 0.0, 0.17) * (1.0 - back(over(t, 0.30, 0.74)));
+        let own = smooth(t, 0.0, 0.22) * (1.0 - back(over(t, 0.34, 0.86)));
         let hand = match self.arm {
             Arm::Own => 0.0,
             Arm::Held(much) => much,
@@ -1037,7 +1050,7 @@ impl Bluff {
             Due::Stands(i) => {
                 let at = drum_at(lay.reels, i);
                 house.sound(Sound { name: "stop", loud: 0.85, pan: pan(i), cents: 100 * i as i32 });
-                self.nods += vec2((i as f32 - 1.0) * 12.0, 30.0);
+                self.nods += vec2((i as f32 - 1.0) * 9.0, 22.0);
                 self.waits = None;
                 if self.faced {
                     let v = self.shown[i];
@@ -1093,7 +1106,7 @@ impl Bluff {
                 let hit = room.head.min + (STRIKES.0 + vec2(46.0, 24.0)) * room.f();
                 k.fx.sparks(now, hit, 22, 460.0 * u, 13.0 * u, CREAM, 0.5, Layer::Over);
                 k.fx.add(Bit { at: hit, size: (24.0 * u, 170.0 * u), born: now, life: 0.35, cell: bit::RING, c: CREAM, a: 0.8, layer: Layer::Over, ..Default::default() });
-                self.nods += vec2(170.0, 110.0);
+                self.nods += vec2(124.0, 80.0);
                 (self.blink, self.look) = (clock, Some((drum_at(lay.reels, i), clock + 0.8)));
                 house.sound(Sound { name: "nudge", loud: 1.0, pan: -0.30, cents: 0 });
                 self.later(clock + 0.12, Due::Plays("stop", 0.95, pan(i), -200));
@@ -1118,7 +1131,7 @@ impl Bluff {
                 house.sound(Sound { name: "slam", loud: 1.0, pan: 0.0, cents: 0 });
                 k.fx.shake(now, 9.0, 0.36);
                 k.fx.flash(now, GOLD, 0.16, 0.3);
-                self.nods += vec2(0.0, 150.0);
+                self.nods += vec2(0.0, 110.0);
                 for i in 0..REELS {
                     k.fx.sparks(now, drum_at(lay.reels, i), 12, side * 5.0, side * 0.16, GOLD, 0.5, Layer::Board);
                     if on_line(self.stops)[i] == SEVEN {
@@ -1681,12 +1694,12 @@ impl Bluff {
             if up <= 0.0 {
                 continue;
             }
-            let laughs = s.laughs.map_or(0.0, |(a, b)| smooth((clock - a) as f32, 0.0, 0.10) * (1.0 - smooth((clock - b) as f32, -0.18, 0.0)));
-            let folded = s.folds.map_or(0.0, |f| smooth((clock - f) as f32, 0.55, 0.85));
+            let laughs = s.laughs.map_or(0.0, |(a, b)| smooth((clock - a) as f32, 0.0, 0.20) * (1.0 - smooth((clock - b) as f32, -0.32, 0.0)));
+            let folded = s.folds.map_or(0.0, |f| smooth((clock - f) as f32, 0.55, 1.05));
             let t = now as f32 + i as f32 * 1.7;
             // They breathe; they shake as they laugh; and whoever's out of it leans back.
-            let (hop, squash) = ((t * 10.5).sin().abs() * laughs, 1.0 + 0.007 * (t * 1.5).sin());
-            let foot = pos2(room.seat(i) + 1.6 * u * (t * 0.55).sin(), room.rail + (10.0 + 12.0 * folded - 9.0 * hop) * u + (1.0 - up) * wide);
+            let (hop, squash) = ((0.5 - 0.5 * (t * 14.8).cos()) * laughs, 1.0 + 0.007 * (t * 1.5).sin());
+            let foot = pos2(room.seat(i) + 1.6 * u * (t * 0.55).sin(), room.rail + (10.0 + 12.0 * folded - 8.0 * hop) * u + (1.0 - up) * wide);
             let size = vec2(wide / squash.sqrt(), wide * squash);
             let mid = foot - vec2(0.0, size.y * (438.0 / 448.0 - 0.5));
             let own = Color32::from_gray((255.0 - 135.0 * folded) as u8);
@@ -1931,6 +1944,7 @@ impl Scene for Bluff {
             sad: -10.0,
             dazzled: -10.0,
             hand: RESTS,
+            hands: (Vec2::ZERO, 0.0),
             pool: 0.0,
             mouse: None,
             papers: Vec::new(),
@@ -2046,8 +2060,12 @@ impl Scene for Bluff {
                     self.later(told, Due::Ends(i, *stop, last, slow, 1.0));
                 }
                 self.stops = *stops;
-                let after = if matches!(next.front(), Some(Beat::Nudge { .. } | Beat::Hold { .. } | Beat::Bluff { .. })) { 0.34 } else { 0.14 };
-                (last + after - since) as f32 + 0.05
+                let after = if matches!(next.front(), Some(Beat::Nudge { .. } | Beat::Hold { .. } | Beat::Bluff { .. })) { RISES } else { 0.19 };
+                // (A blow takes longer to raise than to land.)
+                if matches!(next.front(), Some(Beat::Nudge { .. })) {
+                    self.bangs = last + after;
+                }
+                (last + after - since) as f32
             }
             Beat::Nudge { reel, stops } => {
                 (self.bangs, self.stops, self.held) = (since, *stops, [None; REELS]);
@@ -2062,7 +2080,7 @@ impl Scene for Bluff {
                 self.held = std::array::from_fn(|i| (i != r).then_some(since));
                 self.calls(k, if again { 8 } else { 1 }, 0.80, lay);
                 house.sound(Sound { name: "hold", loud: 1.0, pan: -pan(r), cents: if again { 200 } else { 0 } });
-                self.nods += vec2(0.0, 60.0);
+                self.nods += vec2(0.0, 44.0);
                 self.drums[r].turns(since + 0.16, 1.0);
                 self.look = Some((drum_at(lay.reels, r), since + 1.3));
                 self.later(since + 0.46, Due::Ends(r, stops[r], since + 1.14, 0.44, 1.0));
@@ -2077,7 +2095,7 @@ impl Scene for Bluff {
                 house.sound(Sound { name: "siren", loud: 1.0, pan: 0.0, cents: 0 });
                 k.fx.flash(now, RED, 0.10, 0.4);
                 k.fx.shake(now, 5.0, 0.6);
-                self.nods += vec2(60.0, -120.0);
+                self.nods += vec2(44.0, -88.0);
                 self.later(since + 0.08, Due::Says("bluff", 1.0, 0));
                 self.later(since + 0.34, Due::Whirls(*stops, since + 1.30));
                 1.30 + 0.22
@@ -2123,7 +2141,7 @@ impl Scene for Bluff {
                     k.fx.flash(now, GOLD, 0.14, 0.28);
                     k.fx.shake(now, 3.0 + worth.sqrt().min(7.0), 0.30);
                     house.sound(Sound { name: "coins", loud: 0.9, pan: 0.0, cents: 0 });
-                    self.nods += vec2(0.0, 80.0);
+                    self.nods += vec2(0.0, 58.0);
                 }
                 if line.kind == SEVEN {
                     self.dazzled = since + 2.6;
@@ -2258,7 +2276,7 @@ impl Scene for Bluff {
                 self.later(since + 0.16 + PAYS as f64 * 0.92, Due::Counts);
                 self.later(since + 0.16 + PAYS as f64 * 0.92, Due::Plays("coins", 0.55, 0.0, 0));
                 self.strews(k, now, room.face(i) - vec2(0.0, room.wide * 0.2), 10, u, 0.8);
-                self.nods += vec2(0.0, -46.0);
+                self.nods += vec2(0.0, -34.0);
                 self.glad = since + 1.0;
                 let long = if matches!(next.front(), Some(Beat::Folds { .. })) { 0.62 } else { 0.98 };
                 if *caught { long + 0.45 } else { long }
@@ -2329,7 +2347,7 @@ impl Scene for Bluff {
     }
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
-        let spreads = |after| Some(Cue { act: SPREADS, after, waited: false });
+        let spreads = |after| Some(Cue { act: SPREADS, after, waited: 0.0 });
         match beat {
             Beat::Pays { line, .. } if line.kind == PHOENIX => spreads(0.55),
             Beat::Party { .. } => spreads(0.70),
@@ -2429,17 +2447,17 @@ impl Scene for Bluff {
         let was = self.speaks;
         self.speaks = self.said.map_or(0.0, |(since, at)| at.iter().map(|s| (now - since) as f32 - s).map(|t| smooth(t, -0.02, 0.03) * (1.0 - smooth(t, 0.06, 0.21))).fold(0.0, f32::max));
         if self.speaks > 0.5 && was <= 0.5 {
-            self.nods += vec2(0.0, 58.0);
+            self.nods += vec2(0.0, 42.0);
         }
 
         // His head's on a spring; what's on it is on one of its own.
         let trembles = self.waits.map_or(0.0, |w| w.1) * 620.0 + if self.siren.is_some() { 700.0 } else { 0.0 };
         for _ in 0..2 {
             let h = dt / 2.0;
-            let pull = self.nod * -560.0 - self.nods * 13.0 + vec2((clock * 61.0).sin() as f32, (clock * 47.0).cos() as f32) * trembles;
+            let pull = self.nod * -NODS.0 - self.nods * NODS.1 + vec2((clock * 61.0).sin() as f32, (clock * 47.0).cos() as f32) * trembles;
             self.nods += pull * h;
             self.nod += self.nods * h;
-            self.hats += (-self.hat * 250.0 - self.hats * 6.0 - pull.x * 0.011 - pull.y * 0.004) * h;
+            self.hats += (-self.hat * HATS.0 - self.hats * HATS.1 - pull.x * 0.013 - pull.y * 0.005) * h;
             self.hat = (self.hat + self.hats * h).clamp(-0.5, 0.5);
         }
 
@@ -2447,7 +2465,7 @@ impl Scene for Bluff {
         let room = self.room(lay.area);
         let eyes = room.on(pos2(1149.0, 14.0));
         let idle = |s: &Bluff| {
-            let n = (now / 1.9) as u64;
+            let n = (now / 2.7) as u64;
             match (hash(n, 71) * 6.0) as usize {
                 0 => s.seats.iter().position(|s| s.who > 0).map(|i| room.face(i)),
                 1 => room.side.map(|s| s.bird.min + s.bird.size() * vec2(0.45, 0.25)),
@@ -2468,7 +2486,7 @@ impl Scene for Bluff {
             let d = (at - eyes) / (vec2(380.0, 330.0) * room.u);
             d / d.length().max(1.0)
         });
-        self.gaze += (to - self.gaze) * (1.0 - (-15.0 * dt).exp());
+        self.gaze += (to - self.gaze) * (1.0 - (-11.0 * dt).exp());
 
         // His lids: he keeps a straight face, as far as he can.
         let (up, down) = match () {
@@ -2489,16 +2507,18 @@ impl Scene for Bluff {
         let holds = ((room.cake + vec2(0.0, 27.0 * room.u) - room.head.min) / own, 0.0);
         let sways = (RESTS.0 + vec2((now * 0.9).sin() as f32 * 12.0, (now * 0.7).cos() as f32 * 9.0), RESTS.1 + 0.05 * (now * 0.8).sin() as f32);
         let (to, fast) = match t {
-            t if t < HITS - 0.09 => (RAISED, 17.0),
-            t if t < HITS + 0.05 => (STRIKES, 46.0),
-            t if t < HITS + 0.26 => (RAISED, 12.0),
-            _ if on => (holds, 10.0),
-            _ if clock < self.dazzled => ((RAISED.0 + vec2(-60.0, 90.0 + 60.0 * (clock * 9.0).sin() as f32), -0.25 + 0.30 * (clock * 9.0).cos() as f32), 9.0),
-            _ => (sways, 7.0),
+            t if (-RISES..HITS - 0.11).contains(&t) => (RAISED, 9.0),
+            t if (0.0..HITS + 0.05).contains(&t) => (STRIKES, 45.0),
+            t if (0.0..HITS + 0.34).contains(&t) => (RAISED, 10.0),
+            _ if on => (holds, 13.0),
+            _ if clock < self.dazzled => ((RAISED.0 + vec2(-60.0, 90.0 + 60.0 * (clock * 6.3).sin() as f32), -0.25 + 0.30 * (clock * 6.3).cos() as f32), 8.0),
+            _ => (sways, 5.5),
         };
-        let u = 1.0 - (-fast * dt).exp();
-        self.hand.0 += (to.0 - self.hand.0) * u;
-        self.hand.1 += (to.1 - self.hand.1) * u;
+        // (By the game's own clock: a blow lands when it's to at any pace.)
+        let step = dt * k.pace();
+        glides(&mut self.hand.0.x, &mut self.hands.0.x, to.0.x, fast, step);
+        glides(&mut self.hand.0.y, &mut self.hands.0.y, to.0.y, fast, step);
+        glides(&mut self.hand.1, &mut self.hands.1, to.1, fast, step);
 
         // Paper comes down, for as long as there's a party.
         for c in &mut self.papers {
@@ -2620,7 +2640,7 @@ impl Scene for Bluff {
                 if teeth(was) != teeth(to) {
                     house.sound(Sound { name: "tooth", loud: 0.65, pan: 0.3, cents: 70 * teeth(to) });
                 }
-                self.nods += vec2(0.0, 260.0 * (to - was));
+                self.nods += vec2(0.0, 190.0 * (to - was));
                 self.arm = Arm::Held(to);
                 self.look = Some((room.ball(to).0, k.clock + 0.2));
             }

@@ -13,7 +13,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, back, comes, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Cue, Doing, Flies, Flight, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{MOMENT, Board, Cell, Cue, Doing, Flies, Flight, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
@@ -616,7 +616,7 @@ impl Scene for Candy {
     }
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
-        matches!(beat, Beat::Strike { .. }).then_some(Cue { act: 0, after: STRIKES, waited: true })
+        matches!(beat, Beat::Strike { .. }).then_some(Cue { act: 0, after: STRIKES, waited: MOMENT })
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
@@ -661,7 +661,7 @@ impl Scene for Candy {
             }
             Beat::Strike { at, into } => {
                 if d.step == 0 {
-                    if k.waits(t, now) {
+                    if k.waits(now) {
                         return false;
                     }
                     (d.step, d.since) = (1, k.clock);

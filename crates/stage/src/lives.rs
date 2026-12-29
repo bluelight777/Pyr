@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, along, back, comes, flares, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cell, Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{MOMENT, Cell, Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
@@ -708,7 +708,7 @@ impl Scene for Lives {
     }
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
-        matches!(beat, Beat::Wakes { .. }).then_some(Cue { act: 0, after: STRIKES, waited: true })
+        matches!(beat, Beat::Wakes { .. }).then_some(Cue { act: 0, after: STRIKES, waited: MOMENT })
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
@@ -786,7 +786,7 @@ impl Scene for Lives {
             Beat::Wakes { kind, reels, pays } => {
                 let all: Vec<usize> = (0..COLS).filter(|c| reels & 1 << c != 0).collect();
                 if d.step == 0 {
-                    if k.waits(t, now) || t < STRIKES {
+                    if k.waits(now) || t < STRIKES {
                         return false;
                     }
                     // Now.

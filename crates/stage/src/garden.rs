@@ -16,7 +16,7 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
+use crate::kit::{BLINK, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::{Reels, Seen};
 use crate::{House, Sound};
@@ -1458,9 +1458,9 @@ impl Scene for Garden {
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         // (His foot's coming down as the step begins, and his can's over the beds as the watering does: what comes of it waits for that.)
         match beat {
-            Beat::Stamps { .. } => Some(Cue { act: STAMPS, after: 0.20, waited: true }),
-            Beat::Waters { .. } => Some(Cue { act: WATERS, after: 0.25, waited: true }),
-            Beat::Spring { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: false }),
+            Beat::Stamps { .. } => Some(Cue { act: STAMPS, after: 0.20, waited: BLINK }),
+            Beat::Waters { .. } => Some(Cue { act: WATERS, after: 0.25, waited: BLINK }),
+            Beat::Spring { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: 0.0 }),
             _ => None,
         }
     }
@@ -1483,14 +1483,14 @@ impl Scene for Garden {
         match &d.beat {
             // What comes of it comes as his foot does.
             Beat::Stamps { right, at, stay, home, wall, .. } => {
-                if d.step == 0 && !k.waits(t, now) && t >= 0.12 {
+                if d.step == 0 && !k.waits(now) && t >= 0.12 {
                     d.step = 1;
                     d.long = t + self.treads(k, *right, *at, stay, *home, *wall, now, lay, house);
                 }
                 t >= d.long
             }
             Beat::Waters { at, grid } => {
-                if d.step == 0 && !k.waits(t, now) && t >= 0.12 {
+                if d.step == 0 && !k.waits(now) && t >= 0.12 {
                     d.step = 1;
                     let clock = k.clock;
                     house.sound(Sound { name: "water", loud: 1.0, pan: 0.3, cents: 0 });

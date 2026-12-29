@@ -372,9 +372,23 @@ mod tests {
         }
     }
 
-    /// Nobody's there to see it; and what's heard is written down.
+    /// The letters Pyr writes with (`app/src/theme.rs`): they're wider than egui's own.
+    fn letters(ctx: &egui::Context) {
+        let mut fonts = egui::FontDefinitions::default();
+        for (name, family, file) in [
+            ("inter", egui::FontFamily::Proportional, &include_bytes!("../../app/assets/fonts/Inter-Regular.otf")[..]),
+            ("inter-semibold", egui::FontFamily::Name("bold".into()), &include_bytes!("../../app/assets/fonts/Inter-SemiBold.otf")[..]),
+        ] {
+            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(file)));
+            let others = fonts.families[&egui::FontFamily::Proportional].clone();
+            fonts.families.entry(family).or_insert(others).insert(0, name.into());
+        }
+        ctx.set_fonts(fonts);
+    }
+
+    /// Nobody's there to see it; and what's heard is written down. (The other: whether it's written with Pyr's letters: [`letters`].)
     #[derive(Default)]
-    struct Ears(Vec<&'static str>);
+    struct Ears(Vec<&'static str>, bool);
     impl House for Ears {
         fn film(&mut self, _name: &'static str) -> Option<Box<dyn Film>> {
             None
@@ -383,8 +397,8 @@ mod tests {
             self.0.push(s.name);
         }
         fn music(&mut self, _name: Option<&'static str>) {}
-        fn font(&self, size: f32, _bold: bool) -> egui::FontId {
-            egui::FontId::proportional(size)
+        fn font(&self, size: f32, bold: bool) -> egui::FontId {
+            egui::FontId::new(size, if bold && self.1 { egui::FontFamily::Name("bold".into()) } else { egui::FontFamily::Proportional })
         }
     }
 
@@ -504,6 +518,8 @@ mod tests {
         /// It's won so much already; and what it shows of that, as soon as that's stopped counting.
         fn had(&mut self, x100: u64);
         fn shown(&self) -> u64;
+        /// Whoever stands beside it.
+        fn who(&self) -> &actor::Actor;
     }
 
     impl<S: kit::Scene> Goes for kit::Show<S> {
@@ -520,6 +536,9 @@ mod tests {
         fn shown(&self) -> u64 {
             self.kit.counted()
         }
+        fn who(&self) -> &actor::Actor {
+            &self.kit.actor
+        }
     }
 
     impl Goes for zeus::Zeus {
@@ -534,6 +553,9 @@ mod tests {
         }
         fn shown(&self) -> u64 {
             self.counted()
+        }
+        fn who(&self) -> &actor::Actor {
+            &self.actor
         }
     }
 
@@ -631,6 +653,90 @@ mod tests {
             assert!(told >= 9, "{}: only {told}", m.name);
             println!("{}: {told} told, the longest of them {longest:.0} s", m.name);
         }
+    }
+
+    /// (Dec 29) Whoever stands beside a machine moves at a pace of their own, and the machine doesn't wait for them: they're told early, and set out sooner. So the same rounds take hardly longer than
+    /// they would if nobody was waited for at all, and it never stands still for more than a moment; and what they do lands on what it's for, not a tenth of a second early, and hardly ever late.
+    #[test]
+    fn the_reels_dont_wait_for_them() {
+        use pyr_poker::casino::show::{Bet, FIRST, MACHINES, Open, part_seed, round, to_hex};
+        let mut wrong = Vec::new();
+        for (m, n) in MACHINES.iter().zip(FIRST..) {
+            let bonus = m.plays.iter().position(|p| !p.spins).unwrap();
+            let seed = |i: u64| {
+                let mut s = [n ^ 0x71; 32];
+                s[..8].copy_from_slice(&i.to_le_bytes());
+                s
+            };
+            if !unseen(n).who().finds_home() {
+                println!("{:<18} has the film from before", m.name);
+                continue;
+            }
+            for quick in [false, true] {
+                let (mut took, mut held, mut stood, mut asked, mut hits) = ([0.0f64; 2], 0.0f64, 0.0f64, 0, Vec::new());
+                for (k, waits) in [true, false].into_iter().enumerate() {
+                    actor::WAITS.set(waits);
+                    actor::HELD.take();
+                    actor::ASKED.set(0);
+                    actor::HITS.take();
+                    let (mut g, mut ears, mut now, mut kept) = (unseen(n), Ears::default(), 0.0, 0);
+                    // A hundred and twenty spins, and three bonuses among them.
+                    for i in 0..123u64 {
+                        let play = if i % 41 == 40 { bonus } else { 0 };
+                        let bet = Bet { machine: n, bet: 100, play: play as u8, kept };
+                        let mut said = Vec::new();
+                        let end = loop {
+                            let s = round(&bet, &seed(i), &said).unwrap();
+                            if s.asks == 0 {
+                                break s;
+                            }
+                            said.push((i as usize + said.len()) as u8 % s.asks);
+                        };
+                        let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed(i), k))).collect();
+                        let parts = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said, since: None }.told().unwrap().0;
+                        g.sets(100, kept, 0, quick);
+                        if play == bonus { g.buys(m.plays[bonus].price, &mut ears) } else { g.spins(&mut ears) }
+                        let from = now;
+                        let mut parts = Some(parts);
+                        while g.is() != Is::Still {
+                            // (The house takes a moment to answer.)
+                            if now - from > 0.08 {
+                                parts.take().into_iter().flatten().for_each(|p| g.comes(p));
+                            }
+                            now += 1.0 / 60.0;
+                            g.goes(now, &mut ears);
+                            assert!(now - from < 1_500.0, "{}: {i}: it's never over", m.name);
+                        }
+                        kept = end.kept;
+                    }
+                    took[k] = now;
+                    if waits {
+                        (asked, hits) = (actor::ASKED.get() as usize, actor::HITS.take());
+                        let (mut from, mut last) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+                        for t in actor::HELD.take() {
+                            if t - last > 0.05 {
+                                from = t;
+                            }
+                            (last, stood) = (t, stood + 1.0 / 60.0);
+                            held = held.max(t - from);
+                        }
+                    }
+                }
+                actor::WAITS.set(true);
+                let more = took[0] / took[1];
+                let (early, late) = hits.iter().fold((0.0f64, 0.0f64), |(a, b), h| (a.min(h.1), b.max(h.1)));
+                // (Ember's young dragon is told of his bites by himself, as if they were all in the first beat.)
+                let (there, on_it) = (hits.iter().filter(|h| h.0 > 1).count(), hits.iter().filter(|h| h.1 <= 0.1).count());
+                let what = format!("{:<18} {} {:6.0} s, {more:.3} times what it's with nobody waited for; it stood still for {stood:.1} s of that, {held:.2} s at the most; they were there for {there} of {asked}, and {on_it} of {} hits landed to a tenth of a second ({early:+.2} to {late:+.2})", m.name, if quick { "quick" } else { "     " }, took[0], hits.len());
+                println!("{what}");
+                // (Where every spin's quick there isn't the time for all of it.)
+                let (longer, all) = if quick { (1.06, 0.40) } else { (1.03, 0.80) };
+                if more > longer || held > kit::MOMENT as f64 + 0.05 || early < -0.1 || late > kit::MOMENT as f64 + 0.1 || (there as f64) < all * asked as f64 || (on_it as f64) < 0.75 * hits.len() as f64 {
+                    wrong.push(what);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "the reels wait for them, or they aren't there:\n{}", wrong.join("\n"));
     }
 
     /// (Dec 29) A round that's come to the most there is pays that, and that's what every machine shows: not what its last win would have made it.
@@ -871,11 +977,12 @@ mod tests {
     #[test]
     fn whats_read_can_be_read() {
         use pyr_poker::casino::show::{Bet, FIRST, MACHINES, part, part_seed};
-        const PAGES: [(f32, f32); 10] = [(640.0, 870.0), (1288.0, 813.0), (1269.0, 768.0), (866.0, 506.0), (1100.0, 620.0), (1900.0, 900.0), (2560.0, 1300.0), (1200.0, 900.0), (640.0, 700.0), (500.0, 400.0)];
+        const PAGES: [(f32, f32); 11] = [(640.0, 870.0), (1288.0, 813.0), (1269.0, 768.0), (866.0, 506.0), (1100.0, 620.0), (1900.0, 900.0), (2560.0, 1300.0), (1200.0, 900.0), (640.0, 700.0), (760.0, 475.0), (500.0, 400.0)];
         let only = std::env::var("ONLY").ok();
         let look = |i: usize| -> Vec<String> {
             let (n, m) = (FIRST + i as u8, &MACHINES[i]);
-            let (ctx, mut g, mut ears, mut now) = (egui::Context::default(), open(n).unwrap(), Ears::default(), 0.0f64);
+            let (ctx, mut g, mut ears, mut now) = (egui::Context::default(), open(n).unwrap(), Ears(Vec::new(), true), 0.0f64);
+            letters(&ctx);
             let mut wrong = std::collections::BTreeMap::<(usize, String), String>::new();
             for (page, (w, h)) in PAGES.into_iter().enumerate() {
                 let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
@@ -905,9 +1012,9 @@ mod tests {
                         if p.what == "lacks" {
                             no(format!("there's no letter for all of {:?}", p.says), p);
                         }
-                        // (Dec 29: what's said on the cards that ask for a way, on half of Pyr's own page too: two games side by side.)
+                        // (Dec 29: what's said on the cards that ask for a way, on half of Pyr's own page too, two games side by side; and on a quarter of it, four at once.)
                         if p.what == "says" {
-                            if w >= 600.0 && h >= 700.0 && p.says.parse::<f32>().unwrap() < kit::READ {
+                            if w >= 600.0 && (h >= 700.0 || w >= 760.0) && p.says.parse::<f32>().unwrap() < kit::READ {
                                 no(format!("what's said on a card is written {} high", p.says), p);
                             }
                             continue;

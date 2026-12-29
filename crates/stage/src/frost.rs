@@ -663,7 +663,7 @@ impl Scene for Frost {
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         // (He drinks to it as it's lit.)
-        (matches!(beat, Beat::Bridge) && self.night.is_none()).then_some(Cue { act: DRINKS, after: LIT + 0.15, waited: false })
+        (matches!(beat, Beat::Bridge) && self.night.is_none()).then_some(Cue { act: DRINKS, after: LIT + 0.15, waited: 0.0 })
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {

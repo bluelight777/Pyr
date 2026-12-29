@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
 
-use crate::actor::{Actor, BRISK, Cast, LATE};
+use crate::actor::{Actor, BRISK, Cast};
 use crate::art::{Art, How};
 use crate::brush::{WHOLE, back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::fx::{Fx, Layer, bit, uv};
@@ -517,20 +517,21 @@ pub struct Doing<B> {
     pub step: u32,
 }
 
-/// Something whoever stands there does in a beat: which of theirs, and how long after its beginning (by the clock) they come to what that's about; and whether the beat waits for them ([`Kit::waits`]). If it doesn't, they
-/// do it only if they can be there in time: what's shown goes on without them, and nobody's hammer comes down a second after its thunder.
+/// Something whoever stands there does in a beat: which of theirs, and how long after its beginning (by the clock) they come to what that's about; and for how long the beat waits for them at the most, in seconds
+/// ([`Kit::waits`]; 0: not at all). They do it only if they can be there in time: what's shown goes on without them, and nobody's hammer comes down a second after its thunder.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cue {
     pub act: usize,
     pub after: f32,
-    pub waited: bool,
+    pub waited: f32,
 }
 
+/// For how long whoever stands there is waited for: in what comes again and again, no longer than a blink; and in what's rare, and all about them, for a moment.
+pub(crate) const BLINK: f32 = 0.40;
+pub(crate) const MOMENT: f32 = 2.0;
 /// How much later than what's shown somebody may come to it who isn't waited for.
-const MISSED: f64 = 0.30;
-
-/// How long, by the clock, something of whoever stands there is waited for; and how far ahead they're told of it.
-pub(crate) const PATIENCE: f32 = 2.2;
+pub(crate) const MISSED: f64 = 0.30;
+/// How far ahead, by the clock, they're told of it.
 pub(crate) const AHEAD: f32 = 4.0;
 
 /// Which beat this is, of all there've been; and of which whoever stands there has been told.
@@ -543,12 +544,15 @@ pub(crate) struct Told {
 impl Told {
     /// They're told of what they do in the `nth` beat, that's to come to what it's about `when`; or, if they know it, that it's then now.
     pub(crate) fn of(&mut self, nth: u64, cue: Cue, when: f64, now: f64, actor: &mut Actor) {
+        #[cfg(test)]
+        if nth == self.nth && cue.waited > 0.0 {
+            crate::actor::ASKED.set(crate::actor::ASKED.get() + 1);
+        }
         if self.called == nth {
-            actor.moves(when);
+            actor.moves(nth, when);
         } else if !actor.told() {
-            if cue.waited { actor.does(cue.act, when) } else { actor.would(cue.act, when, MISSED, now) }
             // (Who couldn't be in time is asked again as it's nearer: it may come later than it seemed.)
-            if actor.busy() {
+            if if cue.waited > 0.0 { actor.does(nth, cue.act, when, cue.waited as f64, now) } else { actor.would(nth, cue.act, when, MISSED, now) } {
                 self.called = nth;
             }
         }
@@ -595,6 +599,8 @@ pub struct Kit {
     told: Option<u8>,
     /// What comes after the beat that's being shown is here already; and it was as it would have been asked how it goes on: there's nothing to pick then.
     more: bool,
+    /// Which beat's on, of all there've been.
+    pub(crate) beat: u64,
     known: bool,
     party: Option<Party>,
     /// What was paid for the bonus this time, in hundredths of the bet (0: it came by itself, or it's a spin).
@@ -656,6 +662,7 @@ impl Kit {
             picked: None,
             told: None,
             more: false,
+            beat: 0,
             known: false,
             party: None,
             cost: 0,
@@ -715,14 +722,24 @@ impl Kit {
         self.actor.bows(act, when, now);
     }
 
-    /// What's shown, `t` after its beginning, still waits for whoever stands there to come to what they're about. (Not for long, and not at all where it's hurried on: it goes on without them, then.)
-    pub(crate) fn waits(&mut self, t: f32, now: f64) -> bool {
-        self.waits_for(0.0, t, now)
+    /// What's shown still waits for whoever stands there to come to what's theirs in it. (For no longer than its [`Cue`] says, and not at all where it's hurried on: it goes on without them, then.)
+    pub(crate) fn waits(&mut self, now: f64) -> bool {
+        self.waits_for(0.0, now)
     }
 
     /// The same, of something that takes so `long` itself till it's where they come to it (what's thrown is on its way for a moment).
-    pub(crate) fn waits_for(&mut self, long: f32, t: f32, now: f64) -> bool {
-        self.actor.waited(long / self.pace(), self.hurry || t > PATIENCE, now)
+    pub(crate) fn waits_for(&mut self, long: f32, now: f64) -> bool {
+        self.actor.waited(self.beat, long / self.pace(), self.hurry, now)
+    }
+
+    /// The next beat waits for them, before it begins: till it's no more than so `long` to what's theirs in that.
+    pub(crate) fn next_waits(&mut self, long: f32, now: f64) -> bool {
+        self.actor.waited(self.beat + 1, long / self.pace(), self.hurry, now)
+    }
+
+    /// How long it is, in seconds, till they come to what's theirs in this beat (0: they have, or they don't do anything).
+    pub(crate) fn left(&self, now: f64) -> f32 {
+        self.actor.left(self.beat, now)
     }
 
     /// Nothing's won yet in this spin.
@@ -1528,6 +1545,7 @@ impl<S: Scene> Show<S> {
             let Some(beat) = self.beats.pop_front() else { break };
             let since = self.kit.clock;
             self.told.nth += 1;
+            self.kit.beat = self.told.nth;
             if let Some(cue) = self.scene.does(&self.kit, &beat).filter(|_| !before.as_ref().is_some_and(|b| self.scene.same(b, &beat))) {
                 self.tells(self.told.nth, cue, 0.0, now);
             }
@@ -1722,30 +1740,41 @@ pub fn says_on(p: &Painter, r: Rect, z: f32, count: f32, lines: &[f32], all: [&s
     let one = all.iter().map(|text| size * (wide / p.layout_no_wrap(text.to_string(), house.font(size, false), c).size().x.max(1.0)).min(1.0)).fold(size, f32::min);
     if one < READ {
         let (top, foot) = (r.top() + r.height() * count + 26.0 * z, r.top() + r.height() * 0.925 - 24.0 * z);
-        let mut size = size.max(13.0);
-        while size > one + 0.4 {
-            let own: Vec<_> = all
-                .iter()
-                .rev()
-                .map(|text| {
-                    let mut job = egui::text::LayoutJob::simple(text.to_string(), house.font(size, false), c, wide);
-                    job.halign = egui::Align::Center;
-                    p.layout_job(job)
-                })
-                .collect();
-            let gap = size * 0.25;
-            let high = own.iter().map(|g| g.size().y).sum::<f32>() + gap * (own.len() as f32 - 1.0);
-            if high <= foot - top && own.iter().all(|g| g.rows.len() <= 2 && g.size().x <= wide + 0.5) {
-                let mut y = (top + foot - high) / 2.0;
-                for g in own {
-                    let at = pos2(r.center().x, y);
-                    y += g.size().y + gap;
-                    crate::put::note("says", g.rect.translate(at.to_vec2()), &size.to_string());
-                    p.galley(at, g, c);
+        let gap = |size: f32| size * 0.25;
+        // The biggest they fit in, on two lines each at the most.
+        let biggest = |all: &[&str]| {
+            let mut size = size.max(13.0);
+            while size > one + 0.4 {
+                let own: Vec<_> = all
+                    .iter()
+                    .rev()
+                    .map(|text| {
+                        let mut job = egui::text::LayoutJob::simple(text.to_string(), house.font(size, false), c, wide);
+                        job.halign = egui::Align::Center;
+                        p.layout_job(job)
+                    })
+                    .collect();
+                let high = own.iter().map(|g| g.size().y).sum::<f32>() + gap(size) * (own.len() as f32 - 1.0);
+                if high <= foot - top && own.iter().all(|g| g.rows.len() <= 2 && g.size().x <= wide + 0.5) {
+                    return Some((size, high, own));
                 }
-                return;
+                size -= 0.5;
             }
-            size -= 0.5;
+            None
+        };
+        // (With four games open at once there isn't room for both: then it's what it does that's said, and not how it feels. What only goes on from the first, in small letters, stays with it.)
+        let apart = all.len() == 2 && all[1].starts_with(char::is_uppercase);
+        let both = biggest(all);
+        let best = if apart && both.as_ref().is_none_or(|b| b.0 < READ) { biggest(&all[..1]).or(both) } else { both };
+        if let Some((size, high, own)) = best {
+            let mut y = (top + foot - high) / 2.0;
+            for g in own {
+                let at = pos2(r.center().x, y);
+                y += g.size().y + gap(size);
+                crate::put::note("says", g.rect.translate(at.to_vec2()), &size.to_string());
+                p.galley(at, g, c);
+            }
+            return;
         }
     }
     for (y, text) in lines.iter().zip(all) {

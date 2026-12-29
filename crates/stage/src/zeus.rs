@@ -15,7 +15,7 @@ use crate::art::Art;
 use crate::brush::out;
 use crate::files::kept;
 use crate::fx::{Bit, Fx, Layer, bit};
-use crate::kit::{AHEAD, Cue, PATIENCE, Told};
+use crate::kit::{AHEAD, BLINK, Cue, MOMENT, Told};
 use crate::num::{Glyphs, Letters, commas};
 use crate::{House, Is, Sound};
 
@@ -239,7 +239,8 @@ static CAST: Cast = Cast {
 };
 const THROWS: usize = 0;
 
-/// Where his hand is as he lets go, in each mood (a fraction of the picture).
+/// Where his hand is as he lets go, in each mood (a fraction of the picture); and for about how long it's up there.
+const UP: f64 = 1.0;
 const HANDS: [Vec2; 3] = [Vec2 { x: 0.35, y: 0.32 }, Vec2 { x: 0.12, y: 0.59 }, Vec2 { x: 0.15, y: 0.53 }];
 
 /// How the bonus stands.
@@ -351,7 +352,7 @@ pub struct Zeus {
     letters: Letters,
     stone: Letters,
     titles: Vec<Rect>,
-    actor: Actor,
+    pub(crate) actor: Actor,
     cells: [Cell; CELLS],
     beats: VecDeque<Beat>,
     /// What he's been told of already.
@@ -715,20 +716,26 @@ impl Zeus {
                 break;
             }
             if let Some(after) = Self::throws(beat) {
-                next = Some((self.cues.nth + 1 + i as u64, t + after));
+                next = Some((self.cues.nth + 1 + i as u64, t + after, Self::holds(beat)));
                 break;
             }
             t += Self::lasts(beat, before);
             before = beat;
         }
-        if let Some((nth, long)) = next {
-            self.tells(nth, long, now);
+        if let Some((nth, long, waited)) = next {
+            self.tells(nth, long, waited, now);
         }
     }
 
-    fn tells(&mut self, nth: u64, long: f32, now: f64) {
+    /// For how long what he throws in that beat is waited for: his fits for a moment; and the bolts for a blink. (One after another they'd have the reels stand still for him again and again: he throws those he
+    /// can be in time for, and the others come from the sky by themselves.)
+    fn holds(beat: &Beat) -> f32 {
+        if matches!(beat, Beat::Bolts { .. }) { BLINK } else { MOMENT }
+    }
+
+    fn tells(&mut self, nth: u64, long: f32, waited: f32, now: f64) {
         let when = now + (long / self.pace()) as f64;
-        self.cues.of(nth, Cue { act: THROWS, after: 0.0, waited: true }, when, now, &mut self.actor);
+        self.cues.of(nth, Cue { act: THROWS, after: 0.0, waited }, when, now, &mut self.actor);
     }
 
     /// What he's in the mood for, as angry as that. (He can feel it coming, if he's about to lose it.)
@@ -736,9 +743,9 @@ impl Zeus {
         if self.beats.iter().take(6).any(|b| matches!(b, Beat::Storm { .. })) { FURIOUS } else { mood_of(level) }
     }
 
-    /// What's shown still waits for his hand, `t` after its beginning.
-    fn waits(&mut self, t: f32, now: f64) -> bool {
-        self.actor.waited(0.0, self.hurry || t > PATIENCE, now)
+    /// What's shown still waits for his hand.
+    fn waits(&mut self, now: f64) -> bool {
+        self.actor.waited(self.cues.nth, 0.0, self.hurry, now)
     }
 
     /// The next beat begins.
@@ -746,7 +753,7 @@ impl Zeus {
         let since = self.clock;
         self.cues.nth += 1;
         if let Some(after) = Self::throws(&beat) {
-            self.tells(self.cues.nth, after, now);
+            self.tells(self.cues.nth, after, Self::holds(&beat), now);
         }
         let mut step = 0;
         let long = match &beat {
@@ -876,7 +883,7 @@ impl Zeus {
             }
             Beat::Fit { at, into } => {
                 if d.step == 0 {
-                    if self.waits(t, now) {
+                    if self.waits(now) {
                         return false;
                     }
                     (d.step, d.since) = (1, self.clock);
@@ -900,7 +907,7 @@ impl Zeus {
             }
             Beat::Bolts { hits } => {
                 if d.step == 0 {
-                    if self.waits(t, now) {
+                    if self.waits(now) {
                         return false;
                     }
                     (d.step, d.since) = (1, self.clock);
@@ -922,7 +929,7 @@ impl Zeus {
             }
             Beat::Storm { at } => {
                 if d.step == 0 {
-                    if self.waits(t, now) {
+                    if self.waits(now) {
                         return false;
                     }
                     (d.step, d.since) = (1, self.clock);
@@ -1087,8 +1094,8 @@ impl Zeus {
         }
         self.threw.1 = now;
         let from = match lay.him {
-            // (Calm as he is he points at the sky, once, and his arm's down again: what else there is comes from up there.)
-            Some(_) if self.actor.mood == 0 && now - self.threw.0 > 0.10 => pos2(to.x + lay.side() * (crate::kit::hash(i as u64, 97) - 0.5) * 3.0, lay.area.top() - 12.0),
+            // (Calm as he is he points at the sky, once, and his arm's down again: what else there is comes from up there. And so does whatever comes while his hand isn't up.)
+            Some(_) if self.actor.came_ago(now) > UP || self.actor.mood == 0 && now - self.threw.0 > 0.10 => pos2(to.x + lay.side() * (crate::kit::hash(i as u64, 97) - 0.5) * 3.0, lay.area.top() - 12.0),
             Some(r) => r.min + HANDS[self.actor.mood] * r.size(),
             None => pos2(lay.reels.right() + 40.0, lay.reels.top() - 30.0),
         };

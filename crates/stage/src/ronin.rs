@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, back, comes, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, crackle, uv};
-use crate::kit::{Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{MOMENT, Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins, ray};
 use crate::{House, Sound};
@@ -705,7 +705,7 @@ impl Scene for Ronin {
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         // (He draws as they face each other, and cuts in the first of the duels: that one waits for him.)
-        matches!(beat, Beat::Faces { .. }).then_some(Cue { act: 0, after: FACES + SLOW[2], waited: true })
+        matches!(beat, Beat::Faces { .. }).then_some(Cue { act: 0, after: FACES + SLOW[2], waited: MOMENT })
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
@@ -748,7 +748,7 @@ impl Scene for Ronin {
                 }
                 if d.step == 2 && t >= cut {
                     // (He cuts when he cuts: the numbers wait for him.)
-                    if k.waits(t, now) {
+                    if k.waits(now) {
                         self.duel = Some(Duel { since: k.clock - cut as f64, ..duel });
                         return false;
                     }

@@ -827,7 +827,7 @@ impl Scene for Mole {
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         // (As the last lamp's lit.)
-        matches!(beat, Beat::Lamps { .. }).then_some(Cue { act: CHEERS, after: 1.0, waited: false })
+        matches!(beat, Beat::Lamps { .. }).then_some(Cue { act: CHEERS, after: 1.0, waited: 0.0 })
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {

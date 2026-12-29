@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{BLINK, Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -176,8 +176,6 @@ pub struct Double {
     deep: f32,
     /// When what's being shown is over, where that hangs on what falls.
     until: f64,
-    /// What she's to throw waits for her hand, since then.
-    held: Option<f64>,
 }
 
 /// How much of her picture's width she takes up at midnight, with her arms out: from there, to there; how far down it her hat begins; and how far off the page's foot it is as she floats.
@@ -821,7 +819,6 @@ impl Scene for Double {
             asked: None,
             deep: 0.0,
             until: 0.0,
-            held: None,
         }
     }
 
@@ -921,7 +918,6 @@ impl Scene for Double {
                 let (j, fast) = (*potion as usize, if self.night.is_some() { FASTER } else { 1.0 });
                 self.pours.retain(|x| x.jar != j);
                 self.pours.push(Pours { jar: j, since, fast, full: (self.level[j] / self.holds(k) as f32).clamp(0.12, 1.0) });
-                self.held = None;
                 house.sound(Sound { name: "jarfull", loud: 0.95, pan: -0.5 + 0.3 * j as f32, cents: 0 });
                 f32::INFINITY
             }
@@ -986,8 +982,8 @@ impl Scene for Double {
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         match beat {
-            Beat::Pour { .. } => Some(Cue { act: SPELL, after: THROWN / if self.night.is_some() { FASTER } else { 1.0 }, waited: true }),
-            Beat::Pots { .. } => Some(Cue { act: CACKLE, after: 0.95, waited: false }),
+            Beat::Pour { .. } => Some(Cue { act: SPELL, after: THROWN / if self.night.is_some() { FASTER } else { 1.0 }, waited: BLINK }),
+            Beat::Pots { .. } => Some(Cue { act: CACKLE, after: 0.95, waited: 0.0 }),
             _ => None,
         }
     }
@@ -1089,8 +1085,7 @@ impl Scene for Double {
                 }
                 if d.step == 4 && u >= THROWN - 0.20 {
                     // (Her hand isn't there yet: it all stands still for that moment.)
-                    let held = (k.clock - *self.held.get_or_insert(k.clock)) as f32;
-                    if k.waits_for(0.22 / fast, held, now) {
+                    if k.waits_for(0.22 / fast, now) {
                         d.since = k.clock - ((THROWN - 0.20) / fast) as f64;
                         return false;
                     }

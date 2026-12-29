@@ -10,12 +10,12 @@ use egui::{Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Str
 use pyr_poker::casino::show::Beats;
 use pyr_poker::casino::show::high::{ARIAS, Beat, CELLS, CRYSTAL, GLASS, Grid, HID, HIGH_C, NOTES, Open, Places, REELS, ROSE, ROWS, RULES, times, ways};
 
-use crate::actor::{Act, Cast, Mood};
+use crate::actor::{ASIDE, Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{BLINK, Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -1340,7 +1340,7 @@ impl Scene for High {
                 if !sung {
                     // (That's all of it. After her high C she'd like to hear them, once she's sung it to its end.)
                     if std::mem::take(&mut self.proud) {
-                        k.actor.would(CHEERS, now + 1.0, 3.0, now);
+                        k.actor.would(ASIDE, CHEERS, now + 1.0, 3.0, now);
                     }
                     return long + 0.12;
                 }
@@ -1451,9 +1451,9 @@ impl Scene for High {
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         match beat {
             // (The first of them waits for her breath. From then on it's one long note, or as many as she has the time for.)
-            Beat::Wins { .. } | Beat::Breaks { .. } => Some(Cue { act: SINGS, after: 0.20, waited: !self.sang }),
-            Beat::Encore { .. } => Some(Cue { act: CHEERS, after: 0.70, waited: false }),
-            Beat::Gala { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: false }),
+            Beat::Wins { .. } | Beat::Breaks { .. } => Some(Cue { act: SINGS, after: 0.20, waited: if self.sang { 0.0 } else { BLINK } }),
+            Beat::Encore { .. } => Some(Cue { act: CHEERS, after: 0.70, waited: 0.0 }),
+            Beat::Gala { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: 0.0 }),
             _ => None,
         }
     }
@@ -1488,10 +1488,10 @@ impl Scene for High {
                     k.fx.shake(now, 6.0, 0.5);
                     house.sound(Sound { name: "house", loud: 1.0, pan: 0.0, cents: 0 });
                 }
-                // (She has her breath before the first note of it.)
-                t >= d.long && !(self.breath && k.waits(t - d.long, now))
+                // (She has her breath before the first note of it: that comes so much after what's next has begun.)
+                t >= d.long && !(self.breath && k.next_waits(0.20, now))
             }
-            Beat::Mood { .. } => t >= d.long && !(self.breath && k.waits(t - d.long, now)),
+            Beat::Mood { .. } => t >= d.long && !(self.breath && k.next_waits(0.20, now)),
             Beat::Wins { wins, at, note, paid } => {
                 let mid = middle(lay, *at);
                 // What her note makes of it comes down from the plaque.

@@ -16,7 +16,7 @@ use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, p
 use crate::crossing::Crossing;
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
-use crate::kit::{Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
+use crate::kit::{BLINK, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::Reels;
 use crate::{House, Sound};
@@ -1450,14 +1450,14 @@ impl Scene for Asgard {
 
     fn does(&self, k: &Kit, beat: &Beat) -> Option<Cue> {
         // Whoever's there winds up while the reels still run: a look at them tells that something's really coming. (And the thunder waits for the hammer: `goes_on`.)
-        let power = |after| Some(Cue { act: POWER, after, waited: false });
-        let cheers = |after| Some(Cue { act: CHEERS, after, waited: false });
+        let power = |after| Some(Cue { act: POWER, after, waited: 0.0 });
+        let cheers = |after| Some(Cue { act: CHEERS, after, waited: 0.0 });
         match beat {
             Beat::Steps { .. } => power(0.55),
             Beat::Turn { linked, .. } if *linked > 1 && *linked as usize > self.steps.0 => power(0.20),
             Beat::Turn { wild, .. } if *wild as usize > self.trees.0 => power(0.14),
             Beat::Rides { .. } if self.feast.is_none() => power(0.10),
-            Beat::Strikes { .. } if k.clock - self.struck > 1.4 => Some(Cue { act: POWER, after: 0.0, waited: true }),
+            Beat::Strikes { .. } if k.clock - self.struck > 1.4 => Some(Cue { act: POWER, after: 0.0, waited: BLINK }),
             Beat::Feast { .. } => cheers(0.75),
             Beat::Over { won } if *won > 0 => cheers(0.55),
             _ => None,
@@ -1484,7 +1484,7 @@ impl Scene for Asgard {
         let t = (k.clock - d.since) as f32;
         let side = lay.side();
         match &d.beat {
-            Beat::Wins { .. } if self.thunder => t >= d.long && !k.waits(t, now),
+            Beat::Wins { .. } if self.thunder => t >= d.long && !k.next_waits(0.0, now),
             Beat::Horns { at } => {
                 let n = (t / 0.28) as u32;
                 while d.step <= n && d.step < at.count_ones() {

@@ -1706,7 +1706,7 @@ impl Scene for Moon {
     }
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
-        let does = |act, after| Some(Cue { act, after, waited: false });
+        let does = |act, after| Some(Cue { act, after, waited: 0.0 });
         match beat {
             // She sees them off,
             Beat::Red { .. } => does(SEES, COUNTS + 0.55),

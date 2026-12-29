@@ -1113,7 +1113,7 @@ impl Scene for Sticky {
     }
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
-        let does = |act, after| Some(Cue { act, after, waited: false });
+        let does = |act, after| Some(Cue { act, after, waited: 0.0 });
         match beat {
             // (Where it's worth having: his arms full of it at once, or a good deal by now.)
             Beat::Grabs { at, n, .. } if at.count_ones() >= 4 || *n >= 7 => does(GRABS, 0.45),

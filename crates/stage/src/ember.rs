@@ -16,7 +16,7 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cue, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, on_card, says_on, sixteenth};
+use crate::kit::{BLINK, MOMENT, Cue, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, on_card, says_on, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -167,6 +167,9 @@ const EACH: f64 = 0.085;
 /// How long he's in the air: into the hearth and out of it, and from one number to the next; how long it takes him to grow; and when he's small again after he's filled it all.
 const CLIMB: f32 = 0.62;
 const HOP: f32 = 0.40;
+/// How much later than he gets there the young one may still bite, and is waited for; and that's from one hop to the next, whatever beat it's told in.
+const BITES: f64 = 0.60;
+const BITE: u64 = 1;
 const GROW: f32 = 0.28;
 const FILLS: f32 = 1.20;
 
@@ -1374,7 +1377,7 @@ impl Scene for Ember {
                     self.later(since + (long + more - 0.50).max(0.0) as f64, Due::Plays("draws", 0.85, 0.45, 0));
                 }
                 if matches!(next.front(), Some(Beat::Hops { .. })) {
-                    self.baby.does(SNAPS, real(long + HOP + 0.06));
+                    self.baby.does(BITE, SNAPS, real(long + HOP + 0.06), BITES, now);
                 }
                 long
             }
@@ -1383,7 +1386,7 @@ impl Scene for Ember {
                     c.lit = None;
                 }
                 // (He hasn't drawn breath for this one yet. Two of them go in one, if the second's there as well.)
-                if k.actor.left(now) > 0.10 && !std::mem::take(&mut self.draws) {
+                if k.left(now) > 0.10 && !std::mem::take(&mut self.draws) {
                     house.sound(Sound { name: "draws", loud: 0.85, pan: 0.45, cents: 0 });
                 }
                 f32::INFINITY
@@ -1521,7 +1524,7 @@ impl Scene for Ember {
             Beat::Hops { .. } => {
                 self.hops = matches!(next.front(), Some(Beat::Hops { .. }));
                 if !self.baby.busy() {
-                    self.baby.does(SNAPS, real(HOP + 0.06));
+                    self.baby.does(BITE, SNAPS, real(HOP + 0.06), BITES, now);
                 }
                 f32::INFINITY
             }
@@ -1560,10 +1563,10 @@ impl Scene for Ember {
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         match beat {
             // (He can smell it already as it comes down, and draws breath.)
-            Beat::Counts { .. } => Some(Cue { act: BLOWS, after: 0.10, waited: true }),
-            Beat::Nine { .. } => Some(Cue { act: ROARS, after: 0.20, waited: true }),
-            Beat::Wins { wins, .. } if self.meal.is_none() && wins.iter().any(|w| w.kind == EMBER) => Some(Cue { act: ROARS, after: 0.45, waited: false }),
-            Beat::Bells { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: false }),
+            Beat::Counts { .. } => Some(Cue { act: BLOWS, after: 0.10, waited: BLINK }),
+            Beat::Nine { .. } => Some(Cue { act: ROARS, after: 0.20, waited: MOMENT }),
+            Beat::Wins { wins, .. } if self.meal.is_none() && wins.iter().any(|w| w.kind == EMBER) => Some(Cue { act: ROARS, after: 0.45, waited: 0.0 }),
+            Beat::Bells { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: 0.0 }),
             _ => None,
         }
     }
@@ -1593,14 +1596,14 @@ impl Scene for Ember {
         match &d.beat {
             // They come as he breathes out.
             Beat::Counts { n, embers } => {
-                if d.step == 0 && t >= 0.10 && !k.waits(t, now) {
+                if d.step == 0 && t >= 0.10 && !k.waits(now) {
                     d.step = 1;
                     d.long = t + self.breathes(k, *n, embers, lay, house);
                 }
                 t >= d.long
             }
             Beat::Nine { embers, .. } => {
-                if d.step == 0 && t >= 0.20 && !k.waits(t, now) {
+                if d.step == 0 && t >= 0.20 && !k.waits(now) {
                     d.step = 1;
                     house.sound(Sound { name: "roar", loud: 1.0, pan: 0.4, cents: 0 });
                     k.fx.shake(now, 10.0, 0.8);
@@ -1631,7 +1634,7 @@ impl Scene for Ember {
                 let Some(m) = &mut self.meal else { return true };
                 let clock = k.clock;
                 // He's off, so that he comes down with his mouth open.
-                if d.step == 0 && (self.baby.left(now) <= HOP / k.pace() || t >= 1.6) {
+                if d.step == 0 && self.baby.left(BITE, now) <= HOP / k.pace() {
                     d.step = 1;
                     let was = m.on;
                     let on = Seat { at: around(*chip as usize, was.big), big: was.big };
@@ -1688,7 +1691,7 @@ impl Scene for Ember {
                     d.long = t + if *n == NINE { 0.70 } else { 0.62 };
                     // (And there's another one: he's his mouth open for that before he's off.)
                     if self.hops {
-                        self.baby.does(SNAPS, now + ((0.62 + HOP + 0.06) / k.pace()) as f64);
+                        self.baby.does(BITE, SNAPS, now + ((0.62 + HOP + 0.06) / k.pace()) as f64, BITES, now);
                     }
                 }
                 d.step == 2 && t >= d.long
@@ -1753,7 +1756,7 @@ impl Scene for Ember {
             self.idle = now;
         } else if now - self.idle > 24.0 {
             self.idle = now;
-            k.actor.does(YAWNS, now + 1.7);
+            k.glad(YAWNS, 1.7, now);
         }
 
         let eases = |at: &mut f32, to: f32, fast: f32| {

@@ -15,7 +15,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{BLINK, Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -1167,9 +1167,9 @@ impl Scene for LastLight {
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         match beat {
             // (The lantern's on its way up already as the last of an empty spin lands.)
-            Beat::Lit { .. } | Beat::Flares { .. } => Some(Cue { act: LIGHTS, after: 0.0, waited: true }),
-            Beat::AllLit => Some(Cue { act: CHEERS, after: 0.95, waited: false }),
-            Beat::Dawn { .. } => Some(Cue { act: CHEERS, after: HUSH, waited: false }),
+            Beat::Lit { .. } | Beat::Flares { .. } => Some(Cue { act: LIGHTS, after: 0.0, waited: BLINK }),
+            Beat::AllLit => Some(Cue { act: CHEERS, after: 0.95, waited: 0.0 }),
+            Beat::Dawn { .. } => Some(Cue { act: CHEERS, after: HUSH, waited: 0.0 }),
             _ => None,
         }
     }
@@ -1251,7 +1251,7 @@ impl Scene for LastLight {
             Beat::Lit { cells, higher, out: ran, lights } => {
                 if d.step == 0 {
                     // (As the lantern's held up.)
-                    if k.waits(t, now) {
+                    if k.waits(now) {
                         return false;
                     }
                     (d.step, d.since) = (1, k.clock);
@@ -1394,7 +1394,7 @@ impl Scene for LastLight {
             }
             Beat::Flares { cells, heat } => {
                 if d.step == 0 {
-                    if k.waits(t, now) {
+                    if k.waits(now) {
                         return false;
                     }
                     (d.step, d.since) = (1, k.clock);

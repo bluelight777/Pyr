@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, comes, ink, light, mix, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{BLINK, Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{commas, short};
 use crate::reels::{LEAP, Reels, Way};
 use crate::{House, Sound};
@@ -603,7 +603,7 @@ impl Scene for Fish {
     }
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
-        matches!(beat, Beat::Eats { .. }).then_some(Cue { act: 0, after: BITES, waited: true })
+        matches!(beat, Beat::Eats { .. }).then_some(Cue { act: 0, after: BITES, waited: BLINK })
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
@@ -650,11 +650,11 @@ impl Scene for Fish {
                     d.step = 1;
                     // (All of them there in the last quarter of a second before he shuts it: whenever that is.)
                     let all: Vec<usize> = each(*fish).collect();
-                    let there = k.clock + ((k.actor.left(now) * k.pace()).max(BITES - t) - 0.04) as f64;
+                    let there = k.clock + ((k.left(now) * k.pace()).max(BITES - t) - 0.04) as f64;
                     self.flies = all.iter().enumerate().map(|(n, i)| (lay.at(*i), which(self.reels.cells[*i].worth) as u8, self.reels.cells[*i].worth, there - 0.46 - 0.24 * (all.len() - 1 - n) as f64 / all.len() as f64)).collect();
                 }
                 if d.step == 1 {
-                    if k.waits(t, now) || t < BITES - 0.05 {
+                    if k.waits(now) || t < BITES - 0.05 {
                         return false;
                     }
                     (d.step, d.since) = (2, k.clock);
