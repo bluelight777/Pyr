@@ -1761,7 +1761,7 @@ mod tests {
             pyr.on('call', say)
             try { pyr.on('people', say); pyr.on('heard', (d, from) => { heard.push(`${from.name}:${d.key}`); say() }) } catch {}
             addEventListener('keydown', e => e.key === 'x' ? nobody() : e.target.localName !== 'input' && pyr.together.send({ key: e.key }))
-            for (const [on, says] of [['pointerdown', 'down'], ['pointermove', 'held'], ['pointerup', 'up']]) addEventListener(on, e => { if (on !== 'pointermove' || e.buttons) console.log(`${says} ${Math.round(e.clientX)} ${Math.round(e.clientY)}`) })
+            for (const [on, says] of [['pointerdown', 'down'], ['pointermove', 'held'], ['pointerup', 'up']]) addEventListener(on, e => { const all = on === 'pointermove' && e.getCoalescedEvents?.() || []; if (on !== 'pointermove' || e.buttons) for (const at of all.length ? all : [e]) console.log(`${says} ${Math.round(at.clientX)} ${Math.round(at.clientY)}`) })
             console.log('begun')
         </script>"#).unwrap();
         let s = Stage::open(&egui::Context::default(), p.clone(), p.about(), rae(), Place::default());

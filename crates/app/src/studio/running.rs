@@ -1243,12 +1243,12 @@ mod tests {
             return;
         }
         let page = r#"<!doctype html><body style="margin:0;background:#123"><script>
+            addEventListener('pointermove', () => console.log('hears'), { once: true })
             for (const on of ['pointerdown', 'pointerup', 'contextmenu']) addEventListener(on, e => console.log(`${on} ${e.clientX} ${e.clientY}`))
         </script>"#;
         let ctx = egui::Context::default();
         let m: Manifest = serde_json::from_str(r#"{"name":"Draws","version":"1"}"#).unwrap();
         let mut r = Running::start(&ctx, &[("index.html".into(), page.into())], m, around(), Saves::nowhere(json!({})), Disk::new(), vec2(300.0, 200.0));
-        // (A press on a page that has only just been drawn may go nowhere.)
         till(&mut r, "it's there", &|r| r.ready && r.settled() && r.pictures() > 0);
         let place = Rect::from_min_size(pos2(40.0, 30.0), vec2(300.0, 200.0));
         let mut frame = |r: &mut Running, events: Vec<egui::Event>| {
@@ -1259,14 +1259,25 @@ mod tests {
         };
         let to = |x: f32, y: f32| egui::Event::PointerMoved(pos2(40.0 + x, 30.0 + y));
         let button = |x: f32, y: f32, pressed: bool| egui::Event::PointerButton { pos: pos2(40.0 + x, 30.0 + y), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        // (A press on a page that has only just been drawn may go nowhere, and beside seven others that are beginning too that goes on for a while: it stopped 0.17.3's release once.
+        // So the pointer goes over it till the page says that it hears.)
+        let t = Instant::now();
+        while r.log.is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(40), "it never heard the pointer: {:?}", r.ran());
+            for x in [10.0, 20.0] {
+                frame(&mut r, vec![to(x, 20.0)]);
+            }
+            r.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
         frame(&mut r, vec![to(20.0, 20.0)]);
         frame(&mut r, vec![to(50.0, 50.0), button(50.0, 50.0, true), to(80.0, 50.0), button(80.0, 50.0, false), to(120.0, 90.0), button(120.0, 90.0, true)]);
         frame(&mut r, vec![to(150.0, 90.0), button(150.0, 90.0, false), to(500.0, 90.0), button(500.0, 90.0, true)]);
         frame(&mut r, vec![button(500.0, 90.0, false)]);
-        till(&mut r, "both", &|r| r.log.len() >= 4);
+        till(&mut r, "both", &|r| r.log.len() >= 5);
         std::thread::sleep(Duration::from_millis(200));
         r.step();
-        assert_eq!(r.log, ["pointerdown 50 50", "pointerup 80 50", "pointerdown 120 90", "pointerup 150 90"]);
+        assert_eq!(r.log, ["hears", "pointerdown 50 50", "pointerup 80 50", "pointerdown 120 90", "pointerup 150 90"]);
     }
 
     /// "Play again" is `location.reload()` in many a game, and one of several pages goes from one to the next: what's been saved is there, and who's in it, whichever page of it
