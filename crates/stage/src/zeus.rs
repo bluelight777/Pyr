@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
-use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, Grid, ORB, Places, ROWS, THRONE};
+use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, Grid, ORB, Places, ROWS, RULES, THRONE};
 
 use crate::actor::{Act, Actor, Cast, Mood};
 use crate::art::Art;
@@ -366,6 +366,8 @@ pub struct Zeus {
     hurry: bool,
     /// Chips a spin.
     pub bet: u64,
+    /// What the round on the stage is played for: its sums stay what they are, whatever I set for the next one while they stand there.
+    at: u64,
     level: u8,
     storm: f32,
     storm_to: f32,
@@ -466,6 +468,7 @@ impl Zeus {
             quick: false,
             hurry: false,
             bet: 100,
+            at: 100,
             level: 0,
             storm: 0.0,
             storm_to: 0.0,
@@ -533,7 +536,7 @@ impl Zeus {
         if self.seat.take().is_some() {
             house.music(Some("calm"));
         }
-        self.asked = true;
+        (self.asked, self.at) = (true, self.bet);
         self.fresh();
         (self.paid, self.cost, self.count, self.party, self.partied) = (0, 0, (0, 0, self.clock, 0.01), None, true);
         (self.choice, self.picked, self.told) = (None, None, None);
@@ -551,6 +554,10 @@ impl Zeus {
 
     /// What came of it, or of what was picked.
     pub fn comes(&mut self, beats: impl IntoIterator<Item = Beat>) {
+        // (Out of nowhere, as the lab has them.)
+        if Zeus::is(self) == Is::Still {
+            self.at = self.bet;
+        }
         self.asked = false;
         self.partied = false;
         self.beats.extend(beats);
@@ -654,9 +661,9 @@ impl Zeus {
         self.says.push(Says { text: text.into(), at, since: self.clock, big, c });
     }
 
-    /// So many hundredths of the bet, in chips.
+    /// So many hundredths of the bet, in chips: of what the round on the stage is played for.
     pub fn chips(&self, x100: u64) -> u64 {
-        ((x100 as u128 * self.bet as u128 + 50) / 100) as u64
+        pyr_poker::casino::show::chips(self.at, x100)
     }
 
     fn orbs(&self) -> usize {
@@ -764,6 +771,9 @@ impl Zeus {
                 1.1
             }
             Beat::Most => {
+                // (That's all it pays, so it's all that's shown.)
+                self.paid = (self.paid + std::mem::take(&mut self.won)).min(RULES.most);
+                self.counts(self.paid, 0.1);
                 step = 1;
                 0.4
             }
@@ -971,11 +981,14 @@ impl Zeus {
                 }
                 if d.step == 1 && t >= 0.6 {
                     d.step = 2;
-                    self.choice = Some(self.clock);
-                    house.sound(Sound { name: "goat", loud: 1.0, pan: 0.0, cents: 0 });
+                    // (Unless it's known already: it was said on another page, or it was heard as my connection went.)
+                    if self.beats.is_empty() {
+                        self.choice = Some(self.clock);
+                        house.sound(Sound { name: "goat", loud: 1.0, pan: 0.0, cents: 0 });
+                    }
                 }
-                // (It's over once it's picked, and what comes of that has come.)
-                self.picked.is_some_and(|(_, at)| self.clock - at > 0.55) && !self.beats.is_empty()
+                // (It's over once it's picked and that's had its moment, and what comes of it has come.)
+                d.step == 2 && !self.beats.is_empty() && self.picked.is_none_or(|(_, at)| self.clock - at > 0.55)
             }
             Beat::Sits { .. } => {
                 if d.step == 0 {
@@ -1026,12 +1039,18 @@ impl Zeus {
         self.fx.strike(now, to, lay.side() * 0.55, c);
     }
 
+    /// (For the tests: a step of it, on a page as big as that, with nobody to see it.)
+    #[cfg(test)]
+    pub(crate) fn goes(&mut self, area: Rect, now: f64, house: &mut dyn House) {
+        self.steps(now, &Lay::of(area), house);
+    }
+
     fn counts(&mut self, to: u64, long: f32) {
         self.count = (self.counted(), to, self.clock, long);
     }
 
     /// What the sum says just now.
-    fn counted(&self) -> u64 {
+    pub(crate) fn counted(&self) -> u64 {
         let (a, b, since, long) = self.count;
         let u = out(((self.clock - since) as f32 / long).clamp(0.0, 1.0));
         if u >= 1.0 { b } else { (a as f64 + (b as f64 - a as f64) * u as f64) as u64 }
@@ -1186,6 +1205,10 @@ impl crate::Game for Zeus {
     }
     fn show(&mut self, ui: &mut egui::Ui, area: Rect, now: f64, house: &mut dyn House) -> bool {
         Zeus::show(self, ui, area, now, house)
+    }
+    fn forgets(&mut self) {
+        self.art.forgets();
+        self.actor.forgets();
     }
     fn music(&self) -> &'static str {
         if self.seat.is_some() { "storm" } else { "calm" }

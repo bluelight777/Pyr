@@ -323,6 +323,20 @@ pub fn machine(n: u8) -> Option<&'static Machine> {
     MACHINES.get(n.checked_sub(FIRST)? as usize)
 }
 
+/// Which numbers each is played by: its first are 1, and it's one more whenever anything changes about how a round comes out (`tests::changed_numbers_say_so` sees to that).
+const NUMBERS: [u16; MACHINES.len()] = [1; MACHINES.len()];
+
+/// The numbers machine `n` is played by. My Pyr plays every round again from its seeds, to show it and to check it: with others than the house's it'd show something else than what's paid. So
+/// it doesn't play a machine the house has other numbers for ([`CasinoView::numbers`][crate::net::CasinoView::numbers]); and a round that waits when they change can't be gone on with: what was paid for it goes back.
+pub fn numbers(n: u8) -> u16 {
+    n.checked_sub(FIRST).and_then(|i| NUMBERS.get(i as usize)).copied().unwrap_or(0)
+}
+
+/// Those that aren't their first, as they're told.
+pub fn changed() -> Vec<(u8, u16)> {
+    (FIRST..).zip(NUMBERS).filter(|n| n.1 != 1).collect()
+}
+
 /// A round of one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bet {
@@ -601,6 +615,56 @@ mod tests {
 
     fn seed(n: u64) -> [u8; 32] {
         crate::fair::seed_from(n)
+    }
+
+    /// (Dec 29) What a machine's rounds came out as when it got the numbers it has. If this one fails, something's changed about how they come out: one more in [`NUMBERS`] for that machine, and what
+    /// it says here. (A Pyr with the old numbers would show, and check, something else than what the house pays.)
+    #[test]
+    fn changed_numbers_say_so() {
+        const CAME_OUT: [(u16, &str); MACHINES.len()] = [
+            (1, "9c66d1eb013f"),
+            (1, "f608cc7bcc2b"),
+            (1, "7a887a241d15"),
+            (1, "0f4ec67093be"),
+            (1, "5fcc3a2fe675"),
+            (1, "43b19871fa06"),
+            (1, "76017ecc2397"),
+            (1, "92f914e67b44"),
+            (1, "2cd6b0c62913"),
+            (1, "e1b88ffa343d"),
+            (1, "8da6427c1d58"),
+            (1, "3862005fbe94"),
+            (1, "1a970ccd4071"),
+            (1, "007c7ac04e8a"),
+            (1, "07d995cfafa9"),
+            (1, "8c6100c296a6"),
+            (1, "51d26dc4a3ae"),
+        ];
+        let mut found = Vec::new();
+        for (i, m) in MACHINES.iter().enumerate() {
+            let mut all = Sha256::new();
+            for (play, n) in (0..m.plays.len()).flat_map(|p| (0..400u64).map(move |n| (p, n))) {
+                let mut kept = if m.ground { 0 } else { n % 290 };
+                // (Three rounds in a row, each with what the one before it left.)
+                for turn in 0..3u64 {
+                    let b = Bet { machine: FIRST + i as u8, bet: 100, play: play as u8, kept };
+                    let (all_of_it, mut said) = (seed(n * 3 + turn + 77_000_000), Vec::new());
+                    let s = loop {
+                        let s = round(&b, &all_of_it, &said).unwrap();
+                        all.update(format!("{s:?}"));
+                        if s.asks == 0 {
+                            break s;
+                        }
+                        said.push(((n + said.len() as u64) % s.asks as u64) as u8);
+                    };
+                    kept = s.kept;
+                }
+            }
+            found.push((numbers(FIRST + i as u8), to_hex(&all.finalize().into())[..12].to_string()));
+        }
+        let now: Vec<(u16, &str)> = found.iter().map(|f| (f.0, f.1.as_str())).collect();
+        assert_eq!(now, CAME_OUT);
+        assert_eq!((numbers(FIRST - 1), numbers(200), changed()), (0, 0, Vec::new()));
     }
 
     /// The server plays a round without telling it, and the player's Pyr part by part with every beat: both come out the same, whatever's said; and what's told so far says

@@ -368,6 +368,11 @@ impl High {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        self.lamps as u64
+    }
+
     /// The machine as it was kept for me.
     fn remembers(&mut self, k: &Kit) {
         self.kept = (k.kept, k.play);
@@ -614,7 +619,7 @@ impl High {
     }
 
     /// Whether what lies there is to be seen, and how much its curtain has to do with it.
-    fn seen(&self, i: usize, clock: f64) -> bool {
+    fn in_sight(&self, i: usize, clock: f64) -> bool {
         (i % ROWS) as f32 + 0.45 > self.drapes[i / ROWS].hid(clock)
     }
 
@@ -890,7 +895,7 @@ impl High {
         // The glasses that wait for one of them stand under it, on the beam.
         let mut waits = [false; 8];
         for (i, c) in self.board.cells.iter().enumerate() {
-            if !c.gone && is_glass(c.sym) && self.seen(i, k.clock) {
+            if !c.gone && is_glass(c.sym) && self.in_sight(i, k.clock) {
                 waits[(c.sym - GLASS) as usize] = true;
             }
         }
@@ -1238,6 +1243,8 @@ impl Scene for High {
             (self.asked, self.encore, self.high) = (None, false, false);
             self.remembers(k);
             self.goes_to(0, k.clock);
+        } else if (k.kept, k.play) != self.kept {
+            self.remembers(k);
         }
     }
 
@@ -1375,7 +1382,7 @@ impl Scene for High {
                 for n in 1..=*note {
                     self.later(since + 1.15 + 0.17 * n as f64, Due::Note(n));
                 }
-                self.later(since + 1.75, Due::Lamps(if k.play > 1 { self.lamps } else { *lamps }));
+                self.later(since + 1.75, Due::Lamps(if k.cost > 0 { self.lamps } else { *lamps }));
                 1.85
             }
             Beat::Roses { at } => {
@@ -1517,7 +1524,7 @@ impl Scene for High {
             let Some((at, what)) = self.due.pop_front() else { break };
             self.happens(k, at, what, now, lay, house);
         }
-        if (k.kept, k.play) != self.kept && self.gala.is_none() && self.asked.is_none() && self.due.is_empty() {
+        if k.still && (k.kept, k.play) != self.kept && self.gala.is_none() && self.asked.is_none() && self.due.is_empty() {
             self.remembers(k);
         }
         let want = if self.gala.is_some() { 1.0 } else { 0.0 };

@@ -842,6 +842,8 @@ mod tests {
             let sevens = on_line(stops) == [SEVEN; REELS];
             assert_eq!(big, if sevens { Some(BIG) } else if play != CAUGHT && table.iter().all(|w| *w > 0) { Some(0) } else { None }, "{i}");
             assert_eq!((s.asks > 0, matches!(tape.last(), Some(Beat::Party { .. }))), (big.is_some(), big.is_some()));
+            // (Nobody comes with three of them, and he never bluffs with them: a round with the jackpot in it is over at once, and the house takes it out of the pool as it's won.)
+            assert!(!phoenixes || big.is_none());
             assert_eq!(s.kept, if play == CAUGHT { before } else { pack(table) });
             assert!(play != CAUGHT || paid > 0, "it's a win for sure");
             (n[5], n[6]) = (n[5] + u32::from(big == Some(0)), n[6] + u32::from(big == Some(BIG)));

@@ -904,6 +904,11 @@ impl LastLight {
         pic(p, bits.id(), part, at + vec2(0.0, big * flat * 0.5), vec2(big * (1.0 + flat), big * (1.0 - flat)), 0.10 * (k.clock as f32 * 17.0).sin(), Color32::WHITE);
     }
 
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        pyr_poker::casino::show::light::pack(&self.lights)
+    }
+
     /// The hall's as the machine kept it for me.
     fn remembers(&mut self, k: &Kit) {
         self.kept = k.kept;
@@ -1163,7 +1168,10 @@ impl Scene for LastLight {
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.2
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -1420,7 +1428,7 @@ impl Scene for LastLight {
         }
         k.actor.feels(if night { 2 } else { usize::from(n >= 12) });
         // (Another bet has a hall of its own: it's there as soon as that's looked at.)
-        if self.kept != k.kept && !night && self.asked.is_none() && !self.board.cells.iter().any(|c| !c.landed || c.gone || c.out.is_some()) {
+        if k.still && self.kept != k.kept && !night && self.asked.is_none() && !self.board.cells.iter().any(|c| !c.landed || c.gone || c.out.is_some()) {
             self.remembers(k);
         }
         let side = lay.side();

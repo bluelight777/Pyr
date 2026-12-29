@@ -104,6 +104,8 @@ pub trait Game {
     fn seated(&self) -> bool;
     /// Draws it, and hears what's clicked in it. Whether there's something to see yet (its pictures take a moment, the first time).
     fn show(&mut self, ui: &mut egui::Ui, area: egui::Rect, now: f64, house: &mut dyn House) -> bool;
+    /// The graphics card was opened again with nothing on it: what there was of the machine's pictures there is made again as it's next shown.
+    fn forgets(&mut self);
     /// The name of its music as things are.
     fn music(&self) -> &'static str;
     /// The colour that goes with it.
@@ -456,6 +458,290 @@ mod tests {
         plays::<garden::Garden>(GARDEN);
         plays::<ember::Ember>(EMBER);
         plays::<bluff::Bluff>(BLUFF);
+    }
+
+    /// (Dec 29) The graphics card's driver was started again, and there's nothing on the card any more: whatever a machine draws from then on it has put there since. (It drew what was gone: a page of
+    /// bright patches with a bar under it, till another machine was opened.)
+    #[test]
+    fn a_card_thats_opened_again_has_its_pictures_anew() {
+        for i in 0..pyr_poker::casino::show::MACHINES.len() as u8 {
+            let (n, ctx) = (ZEUS + i, egui::Context::default());
+            let (mut g, mut ears, mut now) = (open(n).unwrap(), Ears::default(), 0.0);
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 420.0));
+            // What it puts there till it's to be seen, and what it's drawn with then.
+            let mut comes = |g: &mut Box<dyn Game>| {
+                let (mut put, by) = (std::collections::HashSet::new(), std::time::Instant::now() + std::time::Duration::from_secs(60));
+                loop {
+                    assert!(std::time::Instant::now() < by, "machine {n}: its pictures don't come");
+                    now += 1.0 / 60.0;
+                    let mut there = false;
+                    let out = ctx.run(egui::RawInput { screen_rect: Some(area), time: Some(now), max_texture_side: Some(8192), ..Default::default() }, |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| there = g.show(ui, area, now, &mut ears));
+                    });
+                    put.extend(out.textures_delta.set.iter().map(|t| t.0));
+                    if there {
+                        let with = ctx.tessellate(out.shapes, 1.0).into_iter().filter_map(|p| if let egui::epaint::Primitive::Mesh(m) = p.primitive { Some(m.texture_id) } else { None });
+                        return (put, with.filter(|t| *t != egui::TextureId::default()).collect::<std::collections::HashSet<_>>());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            };
+            let (put, with) = comes(&mut g);
+            assert!(with.len() > 2 && with.is_subset(&put), "machine {n}: {with:?}");
+            g.forgets();
+            let (anew, with) = comes(&mut g);
+            assert!(with.len() > 2 && with.is_subset(&anew), "machine {n}: it's drawn with {:?}, and that's gone", with.difference(&anew).collect::<Vec<_>>());
+        }
+    }
+
+    /// The page nobody sees it on, about as big as Pyr's own window has it.
+    const PAGE: egui::Rect = egui::Rect { min: egui::Pos2::ZERO, max: egui::pos2(1288.0, 813.0) };
+
+    /// A machine that's told of a round with nobody there to see it.
+    trait Goes: Game {
+        /// A moment of it.
+        fn goes(&mut self, now: f64, ears: &mut Ears);
+        /// So many hundredths of its round's bet, in chips.
+        fn sum(&self, x100: u64) -> u64;
+        /// It's won so much already; and what it shows of that, as soon as that's stopped counting.
+        fn had(&mut self, x100: u64);
+        fn shown(&self) -> u64;
+    }
+
+    impl<S: kit::Scene> Goes for kit::Show<S> {
+        fn goes(&mut self, now: f64, ears: &mut Ears) {
+            let lay = self.scene.lays(PAGE);
+            self.steps(now, &lay, ears);
+        }
+        fn sum(&self, x100: u64) -> u64 {
+            self.kit.chips(x100)
+        }
+        fn had(&mut self, x100: u64) {
+            self.kit.paid += x100;
+        }
+        fn shown(&self) -> u64 {
+            self.kit.counted()
+        }
+    }
+
+    impl Goes for zeus::Zeus {
+        fn goes(&mut self, now: f64, ears: &mut Ears) {
+            zeus::Zeus::goes(self, PAGE, now, ears);
+        }
+        fn sum(&self, x100: u64) -> u64 {
+            self.chips(x100)
+        }
+        fn had(&mut self, x100: u64) {
+            self.paid += x100;
+        }
+        fn shown(&self) -> u64 {
+            self.counted()
+        }
+    }
+
+    fn unseen(n: u8) -> Box<dyn Goes> {
+        fn on<S: kit::Scene + 'static>() -> Box<dyn Goes> {
+            Box::new(kit::Show::<S>::new())
+        }
+        match n {
+            ZEUS => Box::new(zeus::Zeus::new()),
+            CANDY => on::<candy::Candy>(),
+            MOLE => on::<mole::Mole>(),
+            FISH => on::<fish::Fish>(),
+            RONIN => on::<ronin::Ronin>(),
+            LIVES => on::<lives::Lives>(),
+            FROST => on::<frost::Frost>(),
+            LIGHT => on::<light::LastLight>(),
+            DOUBLE => on::<double::Double>(),
+            MOON => on::<moon::Moon>(),
+            HIGH => on::<high::High>(),
+            GRIND => on::<grind::Grind>(),
+            STICKY => on::<sticky::Sticky>(),
+            ASGARD => on::<asgard::Asgard>(),
+            GARDEN => on::<garden::Garden>(),
+            EMBER => on::<ember::Ember>(),
+            BLUFF => on::<bluff::Bluff>(),
+            _ => panic!("there's no machine {n}"),
+        }
+    }
+
+    /// (Dec 29) How a round goes on may be known before the stage has asked, or while it's asking: it was said on another page of mine, or it was heard as my connection went. Then it goes on by itself,
+    /// on every machine, however it was come by. It ends with what it paid; and that stays what it is, whatever's set for the next one.
+    #[test]
+    fn a_round_goes_on_wherever_it_was_said() {
+        use pyr_poker::casino::show::{Bet, FIRST, MACHINES, Open, part_seed, round, to_hex};
+        for (m, n) in MACHINES.iter().zip(FIRST..) {
+            let (mut told, mut longest) = (0, 0.0f64);
+            for (play, way) in m.plays.iter().enumerate() {
+                let bet = Bet { machine: n, bet: 100, play: play as u8, kept: 0 };
+                let seed = |i: u64| {
+                    let mut s = [n ^ 0x5a; 32];
+                    s[..8].copy_from_slice(&i.to_le_bytes());
+                    s
+                };
+                // (A few that wait for a word: every one that's bought does, and one in a hundred spins or so.)
+                let rounds = (0..if way.spins { 6_000 } else { 4 }).filter(|i| round(&bet, &seed(*i), &[]).unwrap().asks > 0).take(3);
+                for i in rounds {
+                    let mut said: Vec<u8> = Vec::new();
+                    let end = loop {
+                        let s = round(&bet, &seed(i), &said).unwrap();
+                        if s.asks == 0 {
+                            break s;
+                        }
+                        said.push((i as usize + said.len()) as u8 % s.asks);
+                    };
+                    let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed(i), k))).collect();
+                    let open = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said: said.clone(), since: None };
+                    let (parts, stand) = open.told().unwrap();
+                    assert_eq!(stand, end, "{}", m.name);
+                    // As I say it, a part at a time; all of it at once; and with the rest of it there while it's asking.
+                    for how in 0..3 {
+                        let (mut g, mut ears, mut left) = (unseen(n), Ears::default(), parts.clone().into_iter());
+                        g.sets(100, 0, if way.spins { play as u8 } else { 0 }, false);
+                        if way.spins { g.spins(&mut ears) } else { g.buys(way.price, &mut ears) }
+                        let mut words = said.iter();
+                        left.by_ref().take(if how == 1 { parts.len() } else { 1 }).for_each(|p| g.comes(p));
+                        let (mut now, mut asked) = (0.0, 0);
+                        while g.is() != Is::Still {
+                            if g.is() == Is::Asks {
+                                asked += 1;
+                                if how == 0 {
+                                    let way = *words.next().unwrap();
+                                    g.picks(way as usize, &mut ears);
+                                    assert_eq!((g.said(), g.said(), g.is()), (Some(way), None, Is::Going), "{}", m.name);
+                                    g.comes(left.next().unwrap());
+                                } else {
+                                    left.by_ref().for_each(|p| g.comes(p));
+                                }
+                            }
+                            now += 1.0 / 30.0;
+                            g.goes(now, &mut ears);
+                            assert!(now < 1_500.0, "{} {}: {i}: it's never over", m.name, way.name);
+                        }
+                        assert_eq!((asked, left.len()), ([said.len(), 0, 1][how], 0), "{} {}: {i}, {said:?}, told as {how}", m.name, way.name);
+                        assert_eq!(g.paid(), end.paid, "{} {}: {i}, told as {how}", m.name, way.name);
+                        // (Another bet's set: what's there is the round's. The next one's is what's set then.)
+                        g.sets(5_000, 0, 0, false);
+                        g.goes(now + 0.1, &mut ears);
+                        assert_eq!(g.sum(250), 250, "{}", m.name);
+                        g.spins(&mut ears);
+                        assert_eq!(g.sum(250), 12_500, "{}", m.name);
+                        (told, longest) = (told + 1, longest.max(now));
+                    }
+                }
+            }
+            assert!(told >= 9, "{}: only {told}", m.name);
+            println!("{}: {told} told, the longest of them {longest:.0} s", m.name);
+        }
+    }
+
+    /// (Dec 29) A round that's come to the most there is pays that, and that's what every machine shows: not what its last win would have made it.
+    #[test]
+    fn the_most_there_is_is_the_most_thats_shown() {
+        use pyr_poker::casino::show::{self as rules, Beats, FIRST, MACHINES};
+        for (m, n) in MACHINES.iter().zip(FIRST..) {
+            let most = match n {
+                ZEUS => Beats::Zeus(vec![rules::zeus::Beat::Most]),
+                CANDY => Beats::Candy(vec![rules::candy::Beat::Most]),
+                MOLE => Beats::Mole(vec![rules::mole::Beat::Most]),
+                FISH => Beats::Fish(vec![rules::fish::Beat::Most]),
+                RONIN => Beats::Ronin(vec![rules::ronin::Beat::Most]),
+                LIVES => Beats::Lives(vec![rules::lives::Beat::Most]),
+                FROST => Beats::Frost(vec![rules::frost::Beat::Most]),
+                LIGHT => Beats::Light(vec![rules::light::Beat::Most]),
+                DOUBLE => Beats::Double(vec![rules::double::Beat::Most]),
+                MOON => Beats::Moon(vec![rules::moon::Beat::Most]),
+                HIGH => Beats::High(vec![rules::high::Beat::Most]),
+                GRIND => Beats::Grind(vec![rules::grind::Beat::Most]),
+                STICKY => Beats::Sticky(vec![rules::sticky::Beat::Most]),
+                ASGARD => Beats::Asgard(vec![rules::asgard::Beat::Most]),
+                GARDEN => Beats::Garden(vec![rules::garden::Beat::Most]),
+                EMBER => Beats::Ember(vec![rules::ember::Beat::Most]),
+                BLUFF => Beats::Bluff(vec![rules::bluff::Beat::Most]),
+                _ => panic!("there's no machine {n}"),
+            };
+            let (mut g, mut ears) = (unseen(n), Ears::default());
+            g.sets(100, 0, 0, false);
+            g.spins(&mut ears);
+            g.had(m.most * 100 + 777);
+            g.comes(most);
+            let mut now = 0.0;
+            while g.is() != Is::Still {
+                now += 1.0 / 30.0;
+                g.goes(now, &mut ears);
+                assert!(now < 240.0, "{}: it's never over", m.name);
+            }
+            assert_eq!((g.paid(), g.shown()), (m.most * 100, m.most * 100), "{}", m.name);
+        }
+    }
+
+    /// (Dec 29) What a machine keeps for me is there as soon as I look at it, at every bet, and not only once I've spun; and as a bonus goes home it's what's kept since: what there was before that isn't
+    /// there again for a moment. (The jar was empty till the first spin, the cat had all her lives.)
+    #[test]
+    fn whats_kept_is_seen_at_once() {
+        use pyr_poker::casino::show::{Bet, Open, machine, part_seed, round, to_hex};
+        fn on<S: kit::Scene>(n: u8, seen: fn(&S) -> u64) {
+            let m = machine(n).unwrap();
+            let seed = |i: u64| {
+                let mut s = [n ^ 0x33; 32];
+                s[..8].copy_from_slice(&i.to_le_bytes());
+                s
+            };
+            // Two that are kept after a few spins, and that aren't the same.
+            let mut kept: Vec<u64> = Vec::new();
+            let mut last = 0;
+            for i in 0..4_000 {
+                let s = round(&Bet { machine: n, bet: 100, play: 0, kept: last }, &seed(i), &[]).unwrap();
+                if s.asks == 0 {
+                    last = s.kept;
+                    if last > 0 && !kept.contains(&last) {
+                        kept.push(last);
+                    }
+                }
+                if kept.len() == 2 {
+                    break;
+                }
+            }
+            let [was, is] = kept[..] else { panic!("{}: {kept:?}", m.name) };
+            let (mut g, mut ears) = (kit::Show::<S>::new(), Ears::default());
+            let lay = g.scene.lays(PAGE);
+            let mut now = 0.0;
+            for k in [was, is, was] {
+                now += 1.0 / 60.0;
+                g.sets(100, k, 0, false);
+                g.steps(now, &lay, &mut ears);
+                assert_eq!(seen(&g.scene), k, "{}: at once", m.name);
+            }
+            // A bonus that's bought, to its end: the house has told what's kept since as it told of that.
+            let (play, way) = m.plays.iter().enumerate().find(|p| !p.1.spins).unwrap();
+            let bet = Bet { machine: n, bet: 100, play: play as u8, kept: was };
+            let mut said = Vec::new();
+            while round(&bet, &seed(9), &said).unwrap().asks > 0 {
+                said.push(0);
+            }
+            let open = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds: (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed(9), k))).collect(), said, since: None };
+            g.buys(way.price, &mut ears);
+            open.told().unwrap().0.into_iter().for_each(|p| g.comes(p));
+            let from = now;
+            while g.is() != Is::Still || now - from < 0.5 {
+                now += 1.0 / 60.0;
+                g.sets(100, is, 0, false);
+                g.steps(now, &lay, &mut ears);
+                assert!(!g.is_home() || seen(&g.scene) == is, "{}: {} s: what was there before the bonus is back", m.name, now - from);
+                assert!(now - from < 1_500.0, "{}: it's never over", m.name);
+            }
+            assert!(g.is_home() && seen(&g.scene) == is, "{}", m.name);
+        }
+        on(CANDY, candy::Candy::seen);
+        on(MOLE, mole::Mole::seen);
+        on(FISH, fish::Fish::seen);
+        on(RONIN, ronin::Ronin::seen);
+        on(LIVES, lives::Lives::seen);
+        on(FROST, frost::Frost::seen);
+        on(LIGHT, light::LastLight::seen);
+        on(DOUBLE, double::Double::seen);
+        on(MOON, moon::Moon::seen);
+        on(HIGH, high::High::seen);
     }
 
     /// (Dec 28) What's to be read on a machine's page can be read, on any page and all through a round: its name and its plates are whole on it, out from under the app's round button, and none lies on another;

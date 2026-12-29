@@ -240,7 +240,7 @@ impl Crossing {
 
     /// What's in hand after so many steps, in chips.
     fn worth(&self, k: &Kit, step: usize) -> u64 {
-        in_hand(k.bet, step, self.was.unwrap_or(k.pots))
+        in_hand(k.at, step, self.was.unwrap_or(k.pots))
     }
 
     /// What's written on the plate at our feet. (At a gate it's that jackpot; between two of them it's been more than the last one for a while.)
@@ -299,7 +299,7 @@ impl Crossing {
         (self.step, self.there) = (step, 1.0);
         self.was = Some(k.pots);
         // (As it's paid: to the nearest chip by itself.)
-        self.extra = k.chips(grown(k.pots)[jackpot]) * 100 / k.bet.max(1);
+        self.extra = k.chips(grown(k.pots)[jackpot]) * 100 / k.at.max(1);
         self.is(What::Takes { jackpot, paid }, k.clock);
         k.crowned = Some((1 + jackpot, [2, 4, 5][jackpot]));
         k.actor.does(CHEERS, now + 0.8 / k.pace() as f64);
@@ -952,7 +952,7 @@ mod tests {
     fn whats_taken_is_theirs() {
         use crate::kit::Scene;
         let mut k = Kit::new(const { &Asgard::LOOK }, const { &Asgard::CAST });
-        (k.bet, k.pots) = (100, [251, 5_611, 33_011]);
+        (k.at, k.pots) = (100, [251, 5_611, 33_011]);
         for (step, asks, says, is) in [(0, "TAKE THE MINI", "THE MINI IS YOURS", 1_502), (4, "TAKE IT HOME", "IT'S YOURS", 4_752), (6, "TAKE THE MAJOR", "THE MAJOR IS YOURS", 12_620), (12, "TAKE THE GRAND", "THE GRAND IS YOURS", 123_810)] {
             let mut c = Crossing::new(0.0);
             c.step = step;

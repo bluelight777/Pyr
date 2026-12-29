@@ -1303,7 +1303,7 @@ impl Bluff {
         let mid = pos2(r.center().x, r.top() + r.height() * 0.62);
         let worth = (self.pool / 1000.0) as u64;
         if worth > 0 {
-            let text = commas(k.chips(worth));
+            let text = commas(k.stake(worth));
             let high = 41.0 * u;
             let high = high.min(high * own.width() * 0.90 / k.glyphs.wide(&text, high));
             k.number(p, &text, mid, high, 1.0);

@@ -787,7 +787,7 @@ impl Grind {
             let c = mix(mix(CHALK, GOLD, if hours > 1 { 0.75 } else { 0.0 }), Color32::WHITE, lit.max(new));
             let x100 = RULES.made[size as usize - 2] as u64 * hours as u64;
             let left = r.left() + row * 1.06;
-            text(pos2(r.right() - w * 0.03, mid), true, &commas(k.chips(x100)), row * 0.38 * pop * (1.0 + 0.2 * new), r.right() - w * 0.03 - left, c);
+            text(pos2(r.right() - w * 0.03, mid), true, &commas(k.stake(x100)), row * 0.38 * pop * (1.0 + 0.2 * new), r.right() - w * 0.03 - left, c);
         }
         // (What more of them at once are worth lights up when they are.)
         let t = (k.clock - self.triple.0) as f32;
@@ -1110,7 +1110,10 @@ impl Scene for Grind {
                 k.fx.add(Bit { at: lay.meter.center(), size: (side, side * 4.0), born: now, life: 0.6, cell: bit::RING, c: LAMP, ..Default::default() });
                 1.75
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 

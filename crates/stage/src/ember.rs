@@ -1862,6 +1862,10 @@ impl Scene for Ember {
         true
     }
 
+    fn forgets(&mut self) {
+        self.baby.forgets();
+    }
+
     fn seated(&self) -> bool {
         self.meal.is_some()
     }

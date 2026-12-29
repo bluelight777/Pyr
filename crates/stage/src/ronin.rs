@@ -132,6 +132,8 @@ pub struct Ronin {
     /// How many he's won in a row; how many times over his number's worth, and since when that's so.
     run: u32,
     times: (u32, f64),
+    /// (What was kept as that was looked at last.)
+    kept: u64,
     won: [Won; COLS],
     /// Reels that somebody wants to fight for, since then; and the one that's fought for now.
     faces: (u8, f64),
@@ -151,6 +153,17 @@ pub struct Ronin {
 
 impl Ronin {
     /// He's won so many in a row.
+    /// So many in a row, as it was kept for me.
+    fn remembers(&mut self, k: &Kit) {
+        self.kept = k.kept;
+        self.runs(k, k.kept as u32);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        self.run as u64
+    }
+
     fn runs(&mut self, k: &Kit, run: u32) {
         self.run = run;
         if self.times.0 != sharp(run) {
@@ -508,7 +521,7 @@ impl Scene for Ronin {
     fn new() -> Ronin {
         // (Something to look at before the first spin.)
         const FIRST: [u8; CELLS] = [8, 5, 0, 7, 3, 6, 2, 9, 4, 8, 1, 7, 10, 5, 0, 3, 9, 6, 11, 7, 5, 8, 2, 4, 6];
-        Ronin { reels: Reels::new(COLS, ROWS, strip, |i| (FIRST[i], 0)), run: 0, times: (1, -10.0), won: [Won::default(); COLS], faces: (0, 0.0), duel: None, falls: Vec::new(), lines: Vec::new(), dojo: None, inside: 0.0, scene: 0.0, begins: 0 }
+        Ronin { reels: Reels::new(COLS, ROWS, strip, |i| (FIRST[i], 0)), run: 0, times: (1, -10.0), kept: 0, won: [Won::default(); COLS], faces: (0, 0.0), duel: None, falls: Vec::new(), lines: Vec::new(), dojo: None, inside: 0.0, scene: 0.0, begins: 0 }
     }
 
     fn beats(b: Beats) -> Vec<Beat> {
@@ -548,7 +561,7 @@ impl Scene for Ronin {
         if self.dojo.take().is_some() {
             house.music(Some("street"));
         }
-        self.runs(k, k.kept as u32);
+        self.remembers(k);
         if spun {
             self.reels.spins(k.clock, 0);
             house.sound(Sound { name: "spin", loud: 0.7, pan: 0.0, cents: 0 });
@@ -682,7 +695,10 @@ impl Scene for Ronin {
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.1
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -818,6 +834,10 @@ impl Scene for Ronin {
         let want = if self.dojo.is_some() { 1.0 } else { 0.0 };
         self.inside += (want - self.inside) * (1.0 - (-2.2 * dt).exp());
         self.scene = comes(self.scene, want, dt * k.pace());
+        // (Another bet has a run of its own: it's there as soon as that's looked at.)
+        if k.still && self.kept != k.kept && self.dojo.is_none() {
+            self.remembers(k);
+        }
         let clock = k.clock;
         self.falls.retain(|f| clock - f.2 < 0.6);
         let side = lay.side();

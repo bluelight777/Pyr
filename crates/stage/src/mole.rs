@@ -139,6 +139,8 @@ pub struct Mole {
     yard: Board,
     tools: Yard,
     ground: Ground,
+    /// (What was kept as that was looked at last.)
+    kept: u64,
     work: [Shaftwork; COLS],
     /// Done with: a tool that flies off (where, which, since when).
     flung: Vec<(Pos2, usize, f64, f32)>,
@@ -156,11 +158,27 @@ pub struct Mole {
     till: f64,
 }
 
+/// Something to look at before the first spin at a bet.
+fn untouched() -> Ground {
+    std::array::from_fn(|c| Shaft { chest: [0, 1, 0, 2, 1, 0][c], sort: (c % 4) as u8, blows: [4, 0, 9, 2, 6, 0][c], deep: false })
+}
+
 fn chest(r: &Shaft) -> usize {
     r.chest as usize & 3
 }
 
 impl Mole {
+    /// The ground's as it was kept for me.
+    fn remembers(&mut self, k: &Kit) {
+        self.kept = k.kept;
+        self.ground = unpack(k.kept).unwrap_or_else(untouched);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        pyr_poker::casino::show::mole::pack(&self.ground)
+    }
+
     /// The steps of each shaft get their times, one after another, from `from` on. When all of it's over.
     fn works(&mut self, steps: &[Vec<Step>], from: f64, quick: f64, falls: bool) -> f64 {
         let mut all = from;
@@ -637,15 +655,10 @@ impl Scene for Mole {
     const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/mole/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cheers", 31)]), Act(&[("laughs", 31)])] };
 
     fn new() -> Mole {
-        // (Something to look at before the first spin.)
-        let ground: Ground = std::array::from_fn(|c| {
-            let s = Shaft { chest: [0, 1, 0, 2, 1, 0][c], sort: (c % 4) as u8, blows: 0, deep: false };
-            Shaft { blows: [4, 0, 9, 2, 6, 0][c], ..s }
-        });
         let tools: Yard = std::array::from_fn(|i| [0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 6, 0, 0, 0, 1, 0, 3, 0][i]);
         let mut yard = Board::new(COLS, HATCH, |i| tools[i]);
         yard.cells.iter_mut().filter(|c| c.sym == NONE).for_each(|c| *c = NOTHING);
-        Mole { yard, tools, ground, work: Default::default(), flung: Vec::new(), deep: None, down: 0.0, scene: 0.0, begins: 1, sings: None, till: 0.0 }
+        Mole { yard, tools, ground: untouched(), kept: 0, work: Default::default(), flung: Vec::new(), deep: None, down: 0.0, scene: 0.0, begins: 1, sings: None, till: 0.0 }
     }
 
     fn beats(b: Beats) -> Vec<Beat> {
@@ -689,9 +702,7 @@ impl Scene for Mole {
             house.music(Some("day"));
         }
         // (Back up: the ground's as it was left.)
-        if let Some(g) = unpack(k.kept) {
-            self.ground = g;
-        }
+        self.remembers(k);
         self.sings = None;
         if spun {
             self.yard.leaves(k.clock);
@@ -795,7 +806,10 @@ impl Scene for Mole {
                 house.sound(Sound { name: "again", loud: 0.9, pan: 0.0, cents: climb((*times as usize).min(9)) / 2 });
                 0.95
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -876,7 +890,10 @@ impl Scene for Mole {
         self.down += (want - self.down) * (1.0 - (-2.2 * dt).exp());
         self.scene = comes(self.scene, want, dt * k.pace());
         self.flung.retain(|f| now - f.2 < 0.42);
-        // (With nothing going on it's the ground I left at this bet.)
+        // (Another bet has ground of its own: it's there as soon as that's looked at.)
+        if k.still && self.kept != k.kept && self.deep.is_none() && self.work.iter().all(|w| w.then.is_empty()) {
+            self.remembers(k);
+        }
         for c in 0..COLS {
             while let Some(t) = self.work[c].then.front().copied().filter(|t| t.at <= k.clock) {
                 self.work[c].then.pop_front();

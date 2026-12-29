@@ -140,6 +140,11 @@ impl Frost {
     }
 
     /// That's what's frozen now, whatever was. (One that's new comes up, and one that isn't there any more is gone.)
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        pyr_poker::casino::show::frost::pack(&self.ice.map(|h| h.ice))
+    }
+
     fn becomes(&mut self, ice: &Frozen, clock: f64) {
         for (h, i) in self.ice.iter_mut().zip(ice) {
             if h.ice.size != i.size || h.ice.row != i.row {
@@ -652,7 +657,10 @@ impl Scene for Frost {
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.1
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -753,7 +761,7 @@ impl Scene for Frost {
         let cold = (self.frozen() as f32 / COLS as f32).powf(1.6);
         self.cold += (cold - self.cold) * (1.0 - (-3.0 * dt).exp());
         // (Another bet has ice of its own: it's there as soon as that's looked at.)
-        if self.kept != k.kept && self.night.is_none() && !self.reels.running() {
+        if k.still && self.kept != k.kept && self.night.is_none() && !self.reels.running() {
             self.kept = k.kept;
             self.becomes(&unpack(k.kept).unwrap_or_default(), k.clock);
             self.behind(CRYSTAL);

@@ -102,6 +102,8 @@ pub struct Fish {
     reels: Reels,
     /// What he's had, as the house keeps it; and at low tide how often he's eaten.
     eaten: u32,
+    /// (What was kept as that was looked at last.)
+    kept: u64,
     meals: Option<usize>,
     /// How many times over he pays, and since when that's so.
     times: (u32, f64),
@@ -394,6 +396,19 @@ impl Fish {
     }
 }
 
+impl Fish {
+    /// He's had what's been kept for me.
+    fn remembers(&mut self, k: &Kit) {
+        (self.kept, self.eaten) = (k.kept, k.kept as u32);
+        self.pays(k, SIZES[size(self.eaten)].1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        self.eaten as u64
+    }
+}
+
 impl Scene for Fish {
     type Beat = Beat;
     const LOOK: Look = Look {
@@ -416,7 +431,7 @@ impl Scene for Fish {
     fn new() -> Fish {
         // (Something to look at before the first spin.)
         const FIRST: [(u8, u32); CELLS] = [(5, 0), (8, 50), (0, 0), (7, 0), (4, 0), (3, 0), (8, 200), (6, 0), (2, 0), (9, 0), (1, 0), (4, 0), (8, 1_000), (5, 0), (7, 0), (3, 0), (6, 0), (10, 0), (8, 2_500), (2, 0)];
-        Fish { reels: Reels::new(COLS, ROWS, strip, |i| FIRST[i]), eaten: 0, meals: None, times: (1, -10.0), big: (0.80, 0.0), tide: None, out: 0.0, scene: 0.0, lies: 0, flies: Vec::new(), spits: Vec::new(), begins: 1 }
+        Fish { reels: Reels::new(COLS, ROWS, strip, |i| FIRST[i]), eaten: 0, kept: 0, meals: None, times: (1, -10.0), big: (0.80, 0.0), tide: None, out: 0.0, scene: 0.0, lies: 0, flies: Vec::new(), spits: Vec::new(), begins: 1 }
     }
 
     fn beats(b: Beats) -> Vec<Beat> {
@@ -457,8 +472,7 @@ impl Scene for Fish {
             self.meals = None;
             house.music(Some("pier"));
         }
-        self.eaten = k.kept as u32;
-        self.pays(k, SIZES[size(self.eaten)].1);
+        self.remembers(k);
         if spun {
             self.reels.spins(k.clock, 0);
             house.sound(Sound { name: "spin", loud: 0.7, pan: 0.0, cents: 0 });
@@ -582,7 +596,10 @@ impl Scene for Fish {
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.1
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -685,6 +702,10 @@ impl Scene for Fish {
         let want = if self.tide.is_some() { 1.0 } else { 0.0 };
         self.out += (want - self.out) * (1.0 - (-1.8 * dt).exp());
         self.scene = comes(self.scene, want, dt * k.pace());
+        // (He's as fat as I've fed him, at each bet: that's seen as soon as that's looked at.)
+        if k.still && self.kept != k.kept && self.tide.is_none() {
+            self.remembers(k);
+        }
         // (He's a spring: he bulges, and settles to what he's come to be.)
         let to = self.wants();
         self.big.1 += ((to - self.big.0) * 62.0 - self.big.1 * 9.0) * dt;

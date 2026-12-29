@@ -628,6 +628,12 @@ impl Db {
         Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None) })
     }
 
+    /// (For the tests: whatever's to be tried on it.)
+    #[cfg(test)]
+    pub fn run(&self, sql: &str) {
+        self.conn.lock().execute_batch(sql).unwrap();
+    }
+
     pub fn get_meta(&self, key: &str) -> Option<String> {
         self.conn
             .lock()
@@ -740,8 +746,14 @@ impl Db {
     /// Writes a player's record, unless the one kept can't be read by this Pyr: that one is left
     /// as it is (nothing a newer server kept is lost; the change is, and it's in the log).
     pub fn set_poker_record(&self, uid: &str, rec: &pyr_poker::progress::Record, held: u64) -> Result<()> {
+        self.set_poker_record_and(uid, rec, held, &Default::default())
+    }
+
+    /// The same, and what changes with it (`set_meta`, each of these): all of it at once, or none of it, whenever the server stops.
+    pub fn set_poker_record_and(&self, uid: &str, rec: &pyr_poker::progress::Record, held: u64, also: &std::collections::BTreeMap<String, String>) -> Result<()> {
         let json = serde_json::to_string(rec)?;
-        let c = self.conn.lock();
+        let mut conn = self.conn.lock();
+        let c = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let kept: Option<String> = c.query_row("SELECT record FROM poker_records WHERE uid = ?1", [uid], |r| r.get(0)).optional()?;
         if let Some(k) = kept
             && serde_json::from_str::<pyr_poker::progress::Record>(&k).is_err()
@@ -753,6 +765,10 @@ impl Db {
             "INSERT INTO poker_records(uid, record, held) VALUES (?1, ?2, ?3) ON CONFLICT(uid) DO UPDATE SET record = excluded.record, held = excluded.held",
             params![uid, json, held as i64],
         )?;
+        for (key, value) in also {
+            c.execute("INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])?;
+        }
+        c.commit()?;
         Ok(())
     }
 
@@ -3212,6 +3228,31 @@ mod tests {
         }
         db.audit_add("u1", AuditAction::ServerUpdate, "", "", &[]).unwrap();
         assert_eq!(db.audit_list(None, None, None, 10).0.len(), 1, "the two before are more than AUDIT_KEEP_MAX ago");
+    }
+
+    /// (Dec 29) What a round changes is written all at once: a record that can't be written leaves everything else as it was too, whichever way it can't.
+    #[test]
+    fn a_record_and_what_goes_with_it() {
+        let db = Db::open_in_memory().unwrap();
+        let mut rec = pyr_poker::progress::Record::new();
+        let also = |n: u32| std::collections::BTreeMap::from([("a".to_string(), n.to_string()), ("b".to_string(), "x".to_string())]);
+        let now = || (db.poker_record("mara").0.chips, db.get_meta("a"), db.get_meta("b"));
+        rec.chips = 5;
+        db.set_poker_record_and("mara", &rec, 0, &also(1)).unwrap();
+        let was = (5, Some("1".to_string()), Some("x".to_string()));
+        assert_eq!(now(), was);
+        rec.chips = 7;
+        // The last of it can't be written: neither is what came before.
+        db.run("CREATE TRIGGER full BEFORE UPDATE ON meta WHEN NEW.key = 'b' BEGIN SELECT RAISE(ABORT, 'no room'); END;");
+        assert!(db.set_poker_record_and("mara", &rec, 0, &also(2)).is_err());
+        assert_eq!(now(), was);
+        db.run("DROP TRIGGER full;");
+        db.set_poker_record_and("mara", &rec, 0, &also(2)).unwrap();
+        assert_eq!(now(), (7, Some("2".to_string()), Some("x".to_string())));
+        // One that can't be read is left alone, and so is what would have gone with the new one.
+        db.run("UPDATE poker_records SET record = 'not a record';");
+        assert!(db.set_poker_record_and("mara", &rec, 0, &also(3)).is_err());
+        assert_eq!(db.get_meta("a").as_deref(), Some("2"));
     }
 
     /// What a server can't read in `meta` (a newer Pyr's, or 0.13.28's with what this one

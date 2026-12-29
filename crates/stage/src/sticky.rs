@@ -1109,7 +1109,10 @@ impl Scene for Sticky {
                 k.actor.does(CHEERS, now + long(0.8));
                 f32::INFINITY
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -1538,7 +1541,7 @@ mod tests {
         // What he has, by day and by night, at the least and the most there is to bet.
         let nights = [None, Some(1), Some(2), Some(9)].map(|w| w.map(|walls| Heist { spins: 10, left: 5, walls, since: 0.0 }));
         for bet in [10, 100, 1_000_000] {
-            k.bet = bet;
+            k.at = bet;
             for night in nights.iter() {
                 s.night = *night;
                 for (kind, n, times) in (TEAPOT..=CROWN).flat_map(|kind| (0..=BOXES as u32).flat_map(move |n| [1, 2, 4, 12].map(|t| (kind, n, t)))) {

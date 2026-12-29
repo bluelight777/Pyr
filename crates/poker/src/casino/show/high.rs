@@ -426,7 +426,11 @@ pub fn starts(r: &Rules, play: usize, kept: u64, d: &mut impl Draw, tape: &mut i
             paid = s.sings(d, tape);
         }
     }
+    // (Three of them are told of while they lie there: an encore has a stage of its own.)
     let roses = places(&s.grid, |x| x == ROSE);
+    if roses.count_ones() >= 3 && paid < r.most {
+        tape.add(|| Beat::Roses { at: roses });
+    }
     let mut lamps = s.lamps.unwrap_or(0);
     while lamps >= r.lamps && paid < r.most {
         lamps -= r.lamps;
@@ -435,7 +439,6 @@ pub fn starts(r: &Rules, play: usize, kept: u64, d: &mut impl Draw, tape: &mut i
     }
     lamps = lamps.min(r.lamps - 1);
     if roses.count_ones() >= 3 && paid < r.most {
-        tape.add(|| Beat::Roses { at: roses });
         return asks(paid, false, roses.count_ones(), lamps as u64, tape);
     }
     ends(r, paid, lamps as u64, tape)
@@ -904,7 +907,7 @@ mod tests {
                     Beat::Encore { .. } => (seen[2], encore) = (seen[2] + 1, true),
                     Beat::Climbs { note: HIGH_C, .. } => seen[3] += 1,
                     Beat::Roses { at } => {
-                        assert!(*at == places(&is.grid, |s| s == ROSE) || encore);
+                        assert_eq!(*at, places(&is.grid, |s| s == ROSE), "they lie there as they're told of");
                         assert!(at.count_ones() >= 3);
                         seen[4] += 1;
                     }

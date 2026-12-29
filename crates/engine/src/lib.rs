@@ -1441,11 +1441,18 @@ impl Engine {
         stage_sound::StageSound::new(self.shared.clone())
     }
 
-    /// Which way my round on one of the new slots goes on.
-    pub fn casino_say(&self, key: &str, machine: u8, way: u8) {
+    /// Which way my round on one of the new slots goes on: that one, by its fingerprint, after so many words of mine.
+    pub fn casino_say(&self, key: &str, machine: u8, round: [u8; 32], after: u32, way: u8) {
         use pyr_poker::net::{CasinoReq, ToServer};
         self.poker_later(key, |p| p.casino.busy = true);
-        self.poker(key, ToServer::Casino { req: CasinoReq::Say { machine, way } });
+        self.poker(key, ToServer::Casino { req: CasinoReq::Say { machine, round, after, way } });
+    }
+
+    /// What's become of a round of mine there that isn't waiting any more, as far as I've heard.
+    pub fn casino_stands(&self, key: &str, machine: u8, round: [u8; 32]) {
+        use pyr_poker::net::{CasinoReq, ToServer};
+        self.poker_later(key, |p| p.casino.busy = true);
+        self.poker(key, ToServer::Casino { req: CasinoReq::Stands { machine, round } });
     }
 
     /// My seed for a slot on a server: one made up at random the first time (sixteen letters
@@ -1617,8 +1624,12 @@ impl Engine {
     pub fn poker(&self, key: &str, msg: pyr_poker::net::ToServer) {
         let k = key.to_string();
         let Some(h) = self.handle(key) else {
-            // (Not inline: the app calls this while drawing, holding the state.)
-            self.poker_later(key, |p| p.error = Some("Not connected to that server right now.".into()));
+            // (Not inline: the app calls this while drawing, holding the state. That's an answer too: a game's page waited ten seconds for one.)
+            let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
+            self.poker_later(key, move |p| {
+                p.error = Some("Not connected to that server right now.".into());
+                p.casino.answers += u64::from(casino);
+            });
             return;
         };
         let about = msg.table();
@@ -1667,7 +1678,17 @@ impl Engine {
                 }
             }
             if resync && let Some(h) = shared.servers.lock().get(&k).cloned() {
-                let _ = h.request(Request::Poker { msg: pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Open } });
+                // (Dec 29: and what it answers is taken in. That was let go of before, and the next round was as far out of step as this one.)
+                let asked = h.request(Request::Poker { msg: pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Open } });
+                let (shared, k) = (shared.clone(), k.clone());
+                shared.rt.clone().spawn(async move {
+                    if let Ok(Event::Poker { msg }) = asked.await {
+                        if let Some(s) = shared.state.write().server_mut(&k) {
+                            s.poker.apply(msg, std::time::Instant::now());
+                        }
+                        (shared.repaint)();
+                    }
+                });
             }
             if let Some(sd) = seed
                 && let Some(h) = shared.servers.lock().get(&k).cloned()
@@ -2927,6 +2948,11 @@ impl Engine {
     /// me there: it's my turn, my time's running out.)
     pub fn hush_games(&self, on: bool) {
         self.games_hushed.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether they are just now.
+    pub fn games_hushed(&self) -> bool {
+        self.games_hushed.load(Ordering::Relaxed)
     }
 
     /// A poker table's sound (heard here only; through the call when in one), `pan` -1 to 1.

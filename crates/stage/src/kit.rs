@@ -536,11 +536,13 @@ pub struct Kit {
     /// Every spin's quick.
     pub quick: bool,
     hurry: bool,
-    /// Chips a spin.
+    /// Chips a spin, as it's set now; and what the round on the stage is played for: its sums stay what they are, whatever I set for the next one while they stand there.
     pub bet: u64,
-    /// What the machine keeps for me at that, as the house last said; and which of the ways to spin that goes with.
+    pub at: u64,
+    /// What the machine keeps for me at that, and which of the ways to spin that goes with. (What the house has said since a round began is in `next`: that's what it is once that's been seen.)
     pub kept: u64,
     pub play: u8,
+    next: u64,
     /// Wins in a row, for the sounds that climb.
     pub chain: usize,
     /// What this spin's won by itself, and times what; and what the whole round's paid (hundredths of the bet).
@@ -553,9 +555,12 @@ pub struct Kit {
     choice: Option<f64>,
     picked: Option<(usize, f64)>,
     told: Option<u8>,
+    /// What comes after the beat that's being shown is here already; and it was as it would have been asked how it goes on: there's nothing to pick then.
+    more: bool,
+    known: bool,
     party: Option<Party>,
     /// What was paid for the bonus this time, in hundredths of the bet (0: it came by itself, or it's a spin).
-    cost: u64,
+    pub cost: u64,
     /// Whether what this round comes to has been celebrated.
     partied: bool,
     asked: bool,
@@ -600,7 +605,9 @@ impl Kit {
             quick: false,
             hurry: false,
             bet: 100,
+            at: 100,
             kept: 0,
+            next: 0,
             play: 0,
             chain: 0,
             won: 0,
@@ -610,6 +617,8 @@ impl Kit {
             choice: None,
             picked: None,
             told: None,
+            more: false,
+            known: false,
             party: None,
             cost: 0,
             partied: true,
@@ -631,9 +640,14 @@ impl Kit {
         }
     }
 
-    /// So many hundredths of the bet, in chips.
+    /// So many hundredths of the bet, in chips: of what the round on the stage is played for.
     pub fn chips(&self, x100: u64) -> u64 {
-        ((x100 as u128 * self.bet as u128 + 50) / 100) as u64
+        pyr_poker::casino::show::chips(self.at, x100)
+    }
+
+    /// And of what's set for the next one: what there is to be won on the machine.
+    pub fn stake(&self, x100: u64) -> u64 {
+        pyr_poker::casino::show::chips(self.bet, x100)
     }
 
     pub fn pace(&self) -> f32 {
@@ -722,22 +736,28 @@ impl Kit {
         self.counts(self.paid, long);
     }
 
-    /// The cards come up: how it goes on is asked.
+    /// The round's come to the most there is: that's what it pays, so it's all that's shown, whatever that last win would have made it.
+    pub fn most(&mut self, x100: u64) {
+        self.paid = (self.paid + std::mem::take(&mut self.won)).min(x100);
+        self.counts(self.paid, 0.1);
+    }
+
+    /// The cards come up: how it goes on is asked. (Not if that's here already. It was said on another page, or it was heard as my connection went.)
     pub fn asks(&mut self) {
-        self.choice = Some(self.clock);
+        (self.choice, self.known) = if self.more { (None, true) } else { (Some(self.clock), false) };
     }
 
     pub fn asking(&self) -> bool {
         self.choice.is_some()
     }
 
-    /// One's been picked, and it's had its moment.
+    /// One's been picked, and it's had its moment; or what comes of it is here without that.
     pub fn answered(&self) -> bool {
-        self.picked.is_some_and(|(_, at)| self.clock - at > 0.55)
+        self.known || self.choice.is_some() && self.picked.map_or(self.more, |(_, at)| self.clock - at > 0.55)
     }
 
     pub fn cards_down(&mut self) {
-        (self.choice, self.picked) = (None, None);
+        (self.choice, self.picked, self.known) = (None, None, false);
     }
 
     /// For how long it's been asked.
@@ -1294,6 +1314,8 @@ pub trait Scene: Sized + 'static {
     fn button(&self, _k: &Kit) -> Option<(&'static str, usize)> {
         None
     }
+    /// What it has on the graphics card besides the kit's isn't there any more ([`Game::forgets`]).
+    fn forgets(&mut self) {}
     /// What there is to press on the machine itself while nothing's asked (no more than [`WAYS`]).
     fn presses(&self, _k: &Kit, _lay: &Lay) -> Vec<Rect> {
         Vec::new()
@@ -1357,6 +1379,10 @@ impl<S: Scene> Show<S> {
 
     /// (For the lab, which has beats of its own.)
     pub fn told(&mut self, beats: impl IntoIterator<Item = S::Beat>) {
+        // (Out of nowhere, as the lab has them.)
+        if self.is() == Is::Still {
+            self.kit.at = self.kit.bet;
+        }
         (self.kit.asked, self.kit.partied) = (false, false);
         self.homed = false;
         self.beats.extend(beats);
@@ -1364,7 +1390,7 @@ impl<S: Scene> Show<S> {
 
     fn begins(&mut self, spun: bool, cost: u64, house: &mut dyn House) {
         let k = &mut self.kit;
-        k.asked = true;
+        (k.asked, k.at) = (true, k.bet);
         k.fresh();
         (k.paid, k.cost, k.party, k.partied) = (0, cost, None, true);
         k.counts_from(0);
@@ -1377,6 +1403,12 @@ impl<S: Scene> Show<S> {
         let k = &mut self.kit;
         (k.picked, k.told, k.asked) = (Some((way, k.clock)), Some(way as u8), true);
         house.sound(Sound { name: "pick", loud: 1.0, pan: 0.0, cents: way as i32 * 200 });
+    }
+
+    /// (For the tests.) It's all over, and what stood as it did in a bonus has gone home.
+    #[cfg(test)]
+    pub(crate) fn is_home(&self) -> bool {
+        self.homed
     }
 
     /// Goes on to `now`: the beats, and all that's moving.
@@ -1392,6 +1424,7 @@ impl<S: Scene> Show<S> {
         // (Several may be over between one frame and the next.)
         for _ in 0..8 {
             if let Some(mut d) = self.doing.take() {
+                self.kit.more = !self.beats.is_empty();
                 if !self.scene.goes_on(&mut self.kit, &mut d, !self.beats.is_empty(), now, lay, house) {
                     self.doing = Some(d);
                     break;
@@ -1402,6 +1435,10 @@ impl<S: Scene> Show<S> {
             let since = self.kit.clock;
             let long = self.scene.begins(&mut self.kit, &beat, &self.beats, now, lay, house);
             self.doing = Some(Doing { beat, since, long, step: 0 });
+        }
+        if self.doing.is_none() && self.beats.is_empty() && !self.kit.asked {
+            // (All of it's been seen: what's kept is what there is now. A bonus went home to how it was before it, for a moment.)
+            self.kit.kept = self.kit.next;
         }
         if self.doing.is_none() && self.beats.is_empty() && !self.kit.asked && !self.kit.partied {
             self.kit.partied = true;
@@ -1626,6 +1663,12 @@ impl<S: Scene> Game for Show<S> {
         self.kit.alone = on;
     }
 
+    fn forgets(&mut self) {
+        self.kit.art.forgets();
+        self.kit.actor.forgets();
+        self.scene.forgets();
+    }
+
     fn pots(&mut self, since: [u64; 3]) {
         self.kit.pots = since;
     }
@@ -1644,7 +1687,7 @@ impl<S: Scene> Game for Show<S> {
     }
 
     fn sets(&mut self, bet: u64, kept: u64, play: u8, quick: bool) {
-        (self.kit.bet, self.kit.quick) = (bet, quick);
+        (self.kit.bet, self.kit.quick, self.kit.next) = (bet, quick, kept);
         if self.is() == Is::Still {
             (self.kit.kept, self.kit.play) = (kept, play);
         }

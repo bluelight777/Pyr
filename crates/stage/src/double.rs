@@ -342,6 +342,11 @@ impl Double {
         self.count = self.to;
     }
 
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        pyr_poker::casino::show::double::pack(&self.to)
+    }
+
     /// The jars are as the machine kept them for me.
     fn remembers(&mut self, k: &Kit) {
         self.kept = (k.kept, k.play);
@@ -972,7 +977,10 @@ impl Scene for Double {
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.15
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -1238,7 +1246,7 @@ impl Scene for Double {
         let (clock, side) = (k.clock, lay.side());
         self.pours.retain(|x| ((clock - x.since) as f32 * x.fast) < HOME);
         // (Another bet, or another way to spin, has jars of its own.)
-        let still = self.night.is_none() && self.asked.is_none() && self.drops.is_empty() && self.pours.is_empty();
+        let still = k.still && self.night.is_none() && self.asked.is_none() && self.drops.is_empty() && self.pours.is_empty();
         if self.kept != (k.kept, k.play) && still && !self.board.cells.iter().any(|c| !c.landed || c.gone || c.out.is_some()) {
             self.remembers(k);
         }

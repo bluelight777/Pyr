@@ -98,6 +98,8 @@ pub struct Candy {
     jar: f32,
     jar_to: f32,
     jar_at: f64,
+    /// (What was kept as that was looked at last.)
+    kept: u64,
     /// It's tipping over, since then.
     tips: Option<f64>,
     /// Which spin it is down there, of how many.
@@ -420,6 +422,21 @@ fn pile() -> Vec<(f32, f32)> {
     all
 }
 
+impl Candy {
+    /// The jar's as full as it was kept for me.
+    fn remembers(&mut self, k: &Kit) {
+        self.kept = k.kept;
+        if self.jar_to != k.kept as f32 {
+            (self.jar, self.jar_to) = (k.kept as f32, k.kept as f32);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        self.jar_to as u64
+    }
+}
+
 impl Scene for Candy {
     type Beat = Beat;
     const LOOK: Look = Look {
@@ -449,6 +466,7 @@ impl Scene for Candy {
             hotter: [-10.0; CELLS],
             jar: 0.0,
             jar_to: 0.0,
+            kept: 0,
             jar_at: -10.0,
             tips: None,
             mine: None,
@@ -496,7 +514,7 @@ impl Scene for Candy {
             house.music(Some("top"));
         }
         self.ground = [0; CELLS];
-        (self.jar, self.jar_to) = (k.kept as f32, k.kept as f32);
+        self.remembers(k);
         if spun {
             self.board.leaves(k.clock);
             house.sound(Sound { name: "spin", loud: 0.7, pan: 0.0, cents: 0 });
@@ -592,7 +610,10 @@ impl Scene for Candy {
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.1
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -764,6 +785,10 @@ impl Scene for Candy {
         let want = if self.mine.is_some() { 1.0 } else { 0.0 };
         self.deep += (want - self.deep) * (1.0 - (-2.6 * dt).exp());
         self.scene = comes(self.scene, want, dt * k.pace());
+        // (Another bet has a jar of its own: it's there as soon as that's looked at.)
+        if k.still && self.kept != k.kept && self.mine.is_none() {
+            self.remembers(k);
+        }
         for (h, to) in self.heat.iter_mut().zip(self.ground) {
             // (Hotter at once, and cool again by and by.)
             let to = to as f32;

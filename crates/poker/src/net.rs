@@ -1042,8 +1042,22 @@ pub enum CasinoReq {
     /// Someone's big win, while its moment lasts (0.13.7, `BigWin::cheer`): Congrats! to the
     /// winner, or a drink (`CHEER_DRINK_CHIPS` of mine, to them).
     Cheer { cheer: u64, drink: bool },
-    /// Which way my round on one of the new slots goes on (0.18, `CasinoRes::Show`).
-    Say { machine: u8, way: u8 },
+    /// Which way my round on one of the new slots goes on (0.18, `CasinoRes::Show`): that round, by its fingerprint, and after how many words of mine. (One that's sent twice, or from two
+    /// of my Pyrs, is heard once; and none is ever taken for another round's.)
+    Say {
+        machine: u8,
+        #[serde(with = "hex32")]
+        round: [u8; 32],
+        after: u32,
+        way: u8,
+    },
+    /// What's become of a round of mine there that waited for a word, and doesn't any more (0.18: my connection went with the answer, or another Pyr of mine said it): as far as it's gone, or the
+    /// end of it once more. Nothing's changed by it.
+    Stands {
+        machine: u8,
+        #[serde(with = "hex32")]
+        round: [u8; 32],
+    },
 }
 
 /// A drink bought for someone's big win: this many of the buyer's chips, to the winner
@@ -1168,6 +1182,9 @@ pub struct CasinoView {
     /// And the jackpots there that grow (at the bets somebody's played at).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pots: Vec<Pots>,
+    /// The machines there that aren't played by their first numbers any more, and which they are (`casino::show::numbers`). A Pyr that has others doesn't play them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub numbers: Vec<(u8, u16)>,
 }
 
 /// How many of those playing a game are told by name.
@@ -1223,6 +1240,9 @@ pub struct RoundView {
     /// A machine with jackpots that grow: what they stand at after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pots: Option<Pots>,
+    /// It's told once more (`CasinoReq::Stands`): it was paid and counted when it was over.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub again: bool,
 }
 
 /// Someone's big win, for the floor's ticker.
@@ -2220,10 +2240,24 @@ mod tests {
             }],
             kept: vec![(crate::casino::show::FIRST, 100, 0, 41), (crate::casino::show::FIRST, 5_000, 1, 299)],
             pots: vec![(crate::casino::show::ASGARD, 100, [3, 40, 500])],
+            numbers: vec![(crate::casino::show::FIRST, 2)],
         };
         let m = ToApp::Casino { res: CasinoRes::State { view } };
         let j = serde_json::to_string(&m).unwrap();
         assert_eq!(serde_json::from_str::<ToApp>(&j).unwrap(), m, "{j}");
+    }
+
+    /// (Dec 29) What's asked about a round on one of the new slots says which round it is.
+    #[test]
+    fn a_word_says_which_round_its_for() {
+        let (m, round) = (crate::casino::show::FIRST, "0a".repeat(32));
+        for (req, says) in [
+            (CasinoReq::Say { machine: m, round: [10; 32], after: 1, way: 2 }, format!(r#"{{"do":"say","machine":12,"round":"{round}","after":1,"way":2}}"#)),
+            (CasinoReq::Stands { machine: m, round: [10; 32] }, format!(r#"{{"do":"stands","machine":12,"round":"{round}"}}"#)),
+        ] {
+            assert_eq!(serde_json::to_string(&req).unwrap(), says);
+            assert_eq!(serde_json::from_str::<CasinoReq>(&says).unwrap(), req);
+        }
     }
 
     /// The casino's state as 0.13.28's server sends it (taken off the wire, trimmed): its

@@ -440,6 +440,11 @@ pub struct Moon {
 }
 
 impl Moon {
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        self.tank as u64
+    }
+
     /// The tank's as the machine kept it for me.
     fn remembers(&mut self, k: &Kit) {
         self.kept = (k.kept, k.play);
@@ -1455,6 +1460,8 @@ impl Scene for Moon {
             self.leaves(k, false, house);
             // (What's there stays there, this time.)
             self.reels.cells.iter_mut().for_each(|c| c.struck = None);
+        } else if (k.kept, k.play) != self.kept {
+            self.remembers(k);
         }
     }
 
@@ -1704,7 +1711,10 @@ impl Scene for Moon {
                 house.sound(Sound { name: "gather", loud: 0.7, pan: 0.0, cents: 0 });
                 0.9
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -1828,11 +1838,14 @@ impl Scene for Moon {
                 let bought = self.voyage.as_ref().is_some_and(|v| v.crafts.iter().all(|c| !c.red && c.from.is_none()));
                 if d.step == 0 && there && t >= if bought && *stop == 0 { 1.15 } else { 0.08 } {
                     d.step = 1;
-                    self.asked = Some(Asked { since: clock, legs: *legs, stop: *stop, cargo: *cargo });
                     k.asks();
-                    house.sound(Sound { name: "asks", loud: 0.7, pan: 0.0, cents: 0 });
+                    // (Unless it's known already.)
+                    if k.asking() {
+                        self.asked = Some(Asked { since: clock, legs: *legs, stop: *stop, cargo: *cargo });
+                        house.sound(Sound { name: "asks", loud: 0.7, pan: 0.0, cents: 0 });
+                    }
                 }
-                k.picked().is_some_and(|(_, u)| u > 0.30) && more
+                d.step == 1 && more && k.picked().is_none_or(|(_, u)| u > 0.30)
             }
             Beat::There { stop, cargo } | Beat::Lost { stop, cargo } => {
                 let comes = matches!(d.beat, Beat::There { .. });
@@ -2057,7 +2070,7 @@ impl Scene for Moon {
         if self.deep == 0.0 && !self.seated {
             self.floats = None;
         }
-        if (k.kept, k.play) != self.kept {
+        if k.still && (k.kept, k.play) != self.kept {
             self.remembers(k);
         }
         self.loose.retain(|l| clock - l.since < 2.2);
@@ -2098,7 +2111,7 @@ impl Scene for Moon {
         }
     }
 
-    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, house: &mut dyn House) {
+    fn draws(&mut self, k: &mut Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64, _house: &mut dyn House) {
         self.backdrop(k, p, lay, hall, now);
         self.window(k, p, lay, now);
         self.frame(k, p, lay, now);

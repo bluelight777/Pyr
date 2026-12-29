@@ -42,6 +42,16 @@ fn on_the_beat(clock: f64, wait: Duration, frame: Duration) -> Duration {
     frame + crate::images::beat_in(clock, left.saturating_sub(Duration::from_millis(29)), 2)
 }
 
+/// The time it is (`time`, egui's) on the beat this page is laid out on, sixty to the second: the nearest one to now.
+pub fn beat(time: f64) -> f64 {
+    nearest(time, crate::images::clock())
+}
+
+/// (`clock`: that's what the beats are counted by.)
+fn nearest(time: f64, clock: f64) -> f64 {
+    time + (clock * 60.0).round() / 60.0 - clock
+}
+
 /// When something last went on in the window.
 #[derive(Default)]
 pub struct Stirred {
@@ -75,6 +85,17 @@ impl Stirred {
 mod tests {
     use super::*;
     use eframe::egui::{self, Event, pos2};
+
+    /// (Dec 29) Laid out a little early or a little late, a page at rest is a sixtieth of a second further each time: whoever moves on it doesn't falter.
+    #[test]
+    fn each_beat_is_as_long_as_the_last() {
+        let late = [0.0, 0.003, -0.002, 0.0061, 0.001, -0.004, 0.0, 0.0075, -0.0075, 0.002];
+        // (egui's time and the beats' began at different moments.)
+        let at: Vec<f64> = (0..200).map(|i| (12.0 + i as f64 / 60.0 + late[i % late.len()], i)).map(|(clock, _)| nearest(clock - 3.217, clock)).collect();
+        for w in at.windows(2) {
+            assert!((w[1] - w[0] - 1.0 / 60.0).abs() < 1e-9, "{w:?}");
+        }
+    }
 
     /// A page at rest is laid out on every other beat (a slot, with its own lights, on each), however far into a frame it asks for it; one that moves, as often as the screen can.
     #[test]

@@ -92,7 +92,7 @@ impl Soon {
     }
 
     /// Whether that game's playing by itself on this page.
-    fn by_itself(self, c: &super::CasinoUi) -> bool {
+    pub(super) fn by_itself(self, c: &super::CasinoUi) -> bool {
         match self {
             Soon::Slots(_) => c.slots.auto.on(),
             Soon::Dragon(_) => c.dragon.auto.on(),
@@ -135,9 +135,14 @@ impl Split {
         for memory in &mut self.memory {
             memory.remove_by_type::<egui::TextureHandle>();
         }
-        for page in self.kept.iter_mut().flatten() {
+        for page in self.others_mut() {
             page.cloth = None;
+            page.casino.show.forget_pictures();
         }
+    }
+
+    pub(super) fn others_mut(&mut self) -> impl Iterator<Item = &mut PokerUi> {
+        self.kept.iter_mut().flatten().map(|b| &mut **b)
     }
 
     /// What the pages that aren't being drawn, or that I'm not at, keep.

@@ -343,6 +343,11 @@ impl Actor {
         true
     }
 
+    /// Their picture isn't on the graphics card any more. (Their film goes too: one that stands on a picture would never give that one again.)
+    pub fn forgets(&mut self) {
+        (self.tex, self.film) = (None, None);
+    }
+
     /// Has the picture of them made that's wanted.
     pub fn films(&mut self, ctx: &Context, now: f64, house: &mut dyn House) {
         // (Nobody's seen them yet: they begin at the beginning. A film that's opened anywhere else has to be read up to there first, a good third of a second in which nobody stood there.)

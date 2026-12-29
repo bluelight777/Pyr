@@ -164,7 +164,7 @@ pub fn of_flushes(had: u8, got: u8) -> Option<News> {
 /// What I asked for hasn't been done, and why: the house's own "no", or only the way there lost for a moment, which is nobody's no and mends itself.
 pub fn of_no(why: &str) -> News {
     if pyr_engine::server::only_lost(why) {
-        return News::new(Kind::Closed, "Lost touch with the casino", "Getting you back in").about("Your chips are where you left them.");
+        return News::new(Kind::Closed, "Lost touch with the casino", "Getting you back in").about("Your chips are safe with the house.");
     }
     News::new(Kind::No, "A word from the house", why)
 }

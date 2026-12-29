@@ -862,7 +862,8 @@ impl Asgard {
             let (name, gap) = (size * 1.55, size * 0.75);
             let tall = gap * 2.0 + name + gap + text.size().y + gap + size * 1.5;
             let from = part(lay, PANEL).right() + 14.0 * lay.k + 8.0 * (1.0 - a);
-            let mid = on(lay, DISCS[god].x, DISCS[god].y).y.clamp(lay.reels.top() + tall / 2.0, lay.reels.bottom() - tall / 2.0);
+            // (On a very small page it's higher than the reels are: its top's there, then.)
+            let mid = on(lay, DISCS[god].x, DISCS[god].y).y.min(lay.reels.bottom() - tall / 2.0).max(lay.reels.top() + tall / 2.0);
             let r = Rect::from_min_size(pos2(from, mid - tall / 2.0), vec2(wide, tall));
             let round = CornerRadius::same((size * 0.6) as u8);
             p.add(egui::Shadow { offset: [0, 5], blur: 18, spread: 2, color: ink(Color32::BLACK, 0.6 * a) }.as_shape(r, round));

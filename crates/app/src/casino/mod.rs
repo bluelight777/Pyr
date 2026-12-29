@@ -399,6 +399,12 @@ impl CasinoUi {
         rise::AFTER_A_ROUND + if self.game == Some(Game::Plinko) { self.plinko.falling() } else { Duration::ZERO }
     }
 
+    /// I've gone back to the lobby: whatever played by itself has stopped, and stands still when I'm back. (It began again as soon as its page was open, with my chips.)
+    fn stops(&mut self) {
+        let autos = [&mut self.slots.auto, &mut self.dragon.auto, &mut self.row.auto, &mut self.show.auto, &mut self.reels.auto, &mut self.dice.auto, &mut self.keno.auto, &mut self.plinko.auto];
+        autos.into_iter().for_each(|a| a.stop());
+    }
+
     /// The round's on the table: the win goes on the balance now.
     pub fn settle_balance(&mut self) {
         self.hold = None;
@@ -978,6 +984,7 @@ impl PyrApp {
             self.poker.casino.game = None;
             self.poker.casino.hold = None;
             self.poker.casino.soon = None;
+            self.poker.casino.stops();
             self.poker.to_the_games();
             self.bj_table_leave();
             self.craps_table_leave();

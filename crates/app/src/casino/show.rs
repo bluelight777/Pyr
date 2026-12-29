@@ -4,13 +4,14 @@
 //! What a round comes to is the house's, and my Pyr plays it again to be sure. Here it's asked for, told to the stage as it comes, and put on my chips once it's been seen. A round
 //! that waits for me to say how it goes on is kept by the house: it's taken up where it was left, today or next week.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pyr_engine::clip::reel::Reel;
 use pyr_engine::stage_sound::StageSound;
-use pyr_engine::state::ServerView;
+use pyr_engine::state::{ConnStatus, ServerView};
 use pyr_poker::casino::show::{self as rules, Open};
 use pyr_poker::casino::{self, Bet, Outcome};
 use pyr_poker::net::RoundView;
@@ -31,6 +32,11 @@ const MUSIC: f32 = 0.55;
 const UNDER_VOICES: f32 = 0.30;
 /// The house is given this long to say no before what's on the reels comes back.
 const REFUSED: Duration = Duration::from_millis(300);
+/// And this long to say what's become of a round of mine, before it's asked again.
+const ASKED: Duration = Duration::from_secs(5);
+/// Nobody's looked at a machine for this long: it's let go of, like the casino's other pictures (`sharp`). And one that's in the middle of a round, which is how long my chips wait for that too.
+const LEFT: Duration = Duration::from_secs(60);
+const WAITS: Duration = Duration::from_secs(1_200);
 /// The button's held down for this long (seconds), and it spins by itself till it's let go.
 const HELD: f64 = 0.42;
 /// The bar's as high as this at its full size (points), and all on it goes by that.
@@ -149,6 +155,16 @@ pub(super) fn made_anew(s: &ServerView, id: &str) -> bool {
     here(s).any(|(_, m)| m.was == Some(id))
 }
 
+/// What the stage has been told of a round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Told {
+    /// Which one: its fingerprint.
+    round: [u8; 32],
+    /// How many of its parts; and that's all of them.
+    parts: usize,
+    all: bool,
+}
+
 /// What the page has.
 pub struct ShowUi {
     /// Which one's open (as the rules number them; 0: none has been).
@@ -163,8 +179,11 @@ pub struct ShowUi {
     next_at: Option<Instant>,
     /// The house was asked, then.
     waiting: Option<Instant>,
-    /// Which round's on the stage, and how many of its parts have been told to that.
-    told: Option<(u64, usize)>,
+    /// Which round's on the stage; and what it's played for, chips a spin (what's been won is counted by that, whatever I set for the next one meanwhile).
+    told: Option<Told>,
+    at: u64,
+    /// It asks how that goes on, and the house has it waiting no longer: what's become of it was asked then, when I'd been told so many times how everything stands there.
+    lost: Option<(Instant, u64)>,
     /// All of the round's here: once the stage is still, it's on my chips.
     ends: bool,
     /// What the last round paid, in chips.
@@ -188,6 +207,9 @@ pub struct ShowUi {
     turn: (f32, f32, f64),
     /// It had to be fetched (`packs`): its poster's there till it's on.
     fetched: bool,
+    /// When its page was last on the screen, and what time it was then for the machine.
+    seen: Option<Instant>,
+    clock: f64,
 }
 
 impl Default for ShowUi {
@@ -203,6 +225,8 @@ impl Default for ShowUi {
             next_at: None,
             waiting: None,
             told: None,
+            at: 100,
+            lost: None,
             ends: false,
             paid: 0,
             since: None,
@@ -216,6 +240,8 @@ impl Default for ShowUi {
             short: None,
             turn: (0.0, 0.0, 0.0),
             fetched: false,
+            seen: None,
+            clock: 0.0,
         }
     }
 }
@@ -225,9 +251,32 @@ impl ShowUi {
     fn sets_up(&mut self, n: u8) {
         // (Not without its pictures: those may have to be fetched first.)
         let on = if stage::files::pack(n).is_none_or(|p| p.is_here()) { stage::open(n) } else { None };
-        let fetched = self.fetched && self.machine == n;
-        *self = ShowUi { machine: n, on, here: Here { machine: n, ..Here::default() }, bet: self.bet, quick: self.quick, turn: self.turn, fetched, ..ShowUi::default() };
+        let (fetched, play) = if self.machine == n { (self.fetched, self.play) } else { (false, 0) };
+        *self = ShowUi { machine: n, on, here: Here { machine: n, ..Here::default() }, bet: self.bet, play, quick: self.quick, turn: self.turn, fetched, ..ShowUi::default() };
         self.here.music = self.on.as_ref().map(|g| g.music());
+    }
+
+    /// The graphics card was opened again with nothing on it: the machine's pictures are made again.
+    pub(crate) fn forget_pictures(&mut self) {
+        if let Some(on) = self.on.as_mut() {
+            on.forgets();
+        }
+    }
+
+    /// Asked now and then, whatever's on the screen: a machine that's been left goes after a while, with its pictures, its films and its speakers, and nothing plays on by itself once I'm back. In
+    /// the middle of a round it's kept, for as long as my chips would wait for that: it goes on where it was.
+    fn rests(&mut self, now: Instant) {
+        let left = self.seen.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        if self.on.is_some() && left > if self.is() == Is::Still { LEFT } else { WAITS } {
+            *self = ShowUi { machine: self.machine, bet: self.bet, play: self.play, quick: self.quick, turn: self.turn, ..ShowUi::default() };
+        }
+    }
+
+    /// The time for the machine, at `time` (`beat`: the one it's drawn on, sixty to the second). With nothing going on it's drawn no oftener than that, and it goes by those: whoever stands there is
+    /// one picture further each time, however early or late in it that was. It never goes back.
+    fn time(&mut self, time: f64, beat: f64) -> f64 {
+        self.clock = if self.is() == Is::Still { beat } else { time }.max(self.clock);
+        self.clock
     }
 
     /// It's as if the button had been let go: what's come is to be looked at. (It has to be pressed anew.)
@@ -257,11 +306,22 @@ impl ShowUi {
         if self.waiting.is_some() { Is::Going } else { self.on.as_ref().map_or(Is::Still, |g| g.is()) }
     }
 
-    /// What's come of a round, as far as it's gone: whatever of it the stage hasn't been told, it's told now.
-    fn tells(&mut self, open: &Open) {
-        let Some((parts, _)) = open.told() else { return };
-        let Some(on) = self.on.as_mut() else { return };
-        let had = self.told.filter(|t| t.0 == open.nonce).map_or(0, |t| t.1);
+    /// Whether the stage is to be told of a round: it's had a part of that one, and there's more of it; or it's done with whatever it had before. (`parts`: as far as it's gone. None: to its end.)
+    fn hears_of(&self, round: [u8; 32], parts: Option<usize>) -> bool {
+        match self.told {
+            Some(t) if t.round == round => !t.all && parts.is_none_or(|n| n > t.parts),
+            Some(t) if !t.all && self.is() != Is::Still => false,
+            _ => self.waiting.is_some() || self.is() == Is::Still,
+        }
+    }
+
+    /// What's come of a round, as far as it's gone (`all`: that's to its end): whatever of it the stage hasn't been told, it's told now. Whether it could be.
+    fn tells(&mut self, open: &Open, all: bool) -> bool {
+        let (Some((parts, _)), Some(on)) = (open.told(), self.on.as_mut()) else { return false };
+        let had = self.told.filter(|t| t.round == open.commit).map_or(0, |t| t.parts);
+        if had == 0 {
+            (self.at, self.lost) = (open.bet.bet, None);
+        }
         if had == 0 && self.waiting.is_none() {
             // (One from before: it's taken up where it was left.)
             self.bet = open.bet.bet;
@@ -271,13 +331,19 @@ impl ShowUi {
             on.sets(self.bet, open.bet.kept, self.play, self.quick);
             on.buys(open.bet.bought(), &mut self.here);
         }
-        self.told = Some((open.nonce, parts.len()));
+        self.told = Some(Told { round: open.commit, parts: parts.len(), all });
         if let Some(since) = open.since.filter(|_| self.since.is_none()) {
             (self.since, self.mine) = (Some(since), since);
         }
         parts.into_iter().skip(had).for_each(|p| on.comes(p));
         self.waiting = None;
+        true
     }
+}
+
+/// How loud a machine is, and its music of that. (Beside the one I'm at it goes on unheard, `hushed`: two of them at once were a din, and it's this one's button I press.)
+fn loud(volume: f32, hushed: bool, no_music: bool, voices: bool) -> (f32, f32) {
+    (if hushed { 0.0 } else { volume }, if no_music { 0.0 } else if voices { UNDER_VOICES } else { 1.0 })
 }
 
 /// What a machine's kept for me, where I play it so.
@@ -288,6 +354,11 @@ fn kept(s: &ServerView, machine: u8, bet: u64, play: u8) -> u64 {
 /// The ways to spin that cost more than a plain one: those are chosen in the bar. (Whoever's to fight for me in Asgard is called on the machine itself, and costs nothing.)
 fn dearer(m: &rules::Machine) -> impl Iterator<Item = (usize, &rules::Play)> {
     m.plays.iter().enumerate().filter(|(_, w)| w.spins && w.price > m.plays[0].price)
+}
+
+/// Whether the house plays a machine by the numbers this Pyr has for it, as far as it's said. (If it doesn't, what I'd see wouldn't be what I'm paid.)
+fn as_here(s: &ServerView, machine: u8) -> bool {
+    !s.poker.casino.open || s.poker.casino.plays_as_mine(machine) == Ordering::Equal
 }
 
 /// The ones the server plays.
@@ -349,18 +420,18 @@ impl PyrApp {
     pub(super) fn show_round(&mut self, r: &RoundView) {
         let Outcome::Show(o) = &r.outcome else { return };
         let c = &mut self.poker.casino;
-        if c.show.machine != o.bet.machine {
-            return;
+        // (Another machine's, say, that I've left since: there's nothing of it to be seen here, so there's nothing to wait for either.)
+        if c.show.machine != o.bet.machine || !c.show.hears_of(r.commit, None) || !c.show.tells(&whole(r, o), true) {
+            return c.settle_balance();
         }
         // (What I've taken is what's counted: the house has the last word on what there still was.)
         if let Some(j) = o.jackpot().filter(|j| rules::chips(o.bet.bet, rules::asgard::grown(c.show.mine)[*j]) != o.pot) {
             c.show.mine = rules::asgard::since_for(o.bet.bet, j, o.pot);
         }
         c.show.pool = o.phoenix().then(|| rules::bluff::pool_of(o.bet.bet, o.pot));
-        c.show.tells(&whole(r, o));
         (c.show.ends, c.show.paid) = (true, o.paid);
         // (The balance waits as long as the bonus goes on: that can be minutes.)
-        c.settle_at(Instant::now() + Duration::from_secs(1_200));
+        c.settle_at(Instant::now() + WAITS);
     }
 
     /// Plays one: `play` is which of the machine's ways.
@@ -369,6 +440,9 @@ impl PyrApp {
         let Some(m) = rules::machine(n) else { return };
         let Some(way) = m.plays.get(play as usize) else { return };
         let u = &self.poker.casino.show;
+        if !as_here(s, n) {
+            return;
+        }
         let bet = rules::Bet { machine: n, bet: u.bet, play, kept: kept(s, n, u.bet, play) };
         // (A bonus that's bought: what's seen is still the way's that's picked.)
         let seen = if way.spins { bet.kept } else { kept(s, n, u.bet, u.play) };
@@ -391,7 +465,7 @@ impl PyrApp {
         on.sets(u.bet, seen, u.play, u.quick);
         if way.spins { on.spins(&mut u.here) } else { on.buys(way.price, &mut u.here) }
         (u.waiting, u.ends, u.paid, u.next_at, u.buys, u.sure) = (Some(Instant::now()), false, 0, None, None, None);
-        (u.since, u.pool) = (None, None);
+        (u.since, u.pool, u.told, u.at) = (None, None, None, u.bet);
         u.turn.1 = 13.0;
         c.end_celebration();
         c.pending = Some(Instant::now());
@@ -405,6 +479,11 @@ impl PyrApp {
         let (now, ctx) = (Instant::now(), ui.ctx().clone());
         let time = ctx.input(|i| i.time);
         let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high(area.size()));
+        if !as_here(s, n) {
+            // (Where its bar will be there's nothing yet.)
+            ui.painter().rect_filled(bar, 0.0, Color32::from_rgb(10, 9, 22));
+            return elsewhere(ui, page, m, s.poker.casino.plays_as_mine(n) == Ordering::Greater);
+        }
         if let Some(pack) = stage::files::pack(n)
             && let Some(seen) = packs::the(&self.engine.shared.config_dir).wants(pack, now)
         {
@@ -419,16 +498,17 @@ impl PyrApp {
             } else if fetches(ui, page, m, seen) {
                 packs::the(&self.engine.shared.config_dir).again(pack);
             }
-            ctx.request_repaint();
             return;
         }
         if self.poker.casino.show.machine != n || self.poker.casino.show.on.is_none() {
             self.poker.casino.show.sets_up(n);
         }
+        self.poker.casino.show.seen = Some(now);
         self.show_heard(s, now);
         self.show_speakers();
 
         let u = &mut self.poker.casino.show;
+        let time = u.time(time, super::pace::beat(time));
         let jackpots = if n == rules::BLUFF { [u.pool.unwrap_or(s.poker.casino.jackpot), 0, 0] } else { u.jackpots(s.poker.casino.pots.get(&(n, u.bet)).copied().unwrap_or_default()) };
         let (mut said, mut pulled) = (None, false);
         if let Some(on) = u.on.as_mut() {
@@ -454,16 +534,16 @@ impl PyrApp {
             self.show_pressed(s);
         }
         let u = &mut self.poker.casino.show;
-        if let Some(way) = said {
+        if let Some((way, t)) = said.zip(u.told) {
             u.waiting = Some(now);
             self.poker.casino.pending = Some(now);
-            self.engine.casino_say(&s.key, n, way);
+            self.engine.casino_say(&s.key, n, t.round, t.parts as u32 - 1, way);
         }
         // It's been seen: it's on my chips, and the next one goes, if they go by themselves.
         let u = &mut self.poker.casino.show;
         if u.ends && u.is() == Is::Still {
             (u.ends, u.since, u.pool) = (false, None, None);
-            let (paid, big) = (u.paid, u.paid >= u.bet * 15);
+            let (paid, big) = (u.paid, u.paid >= u.at * 15);
             if big {
                 u.lets_go();
             }
@@ -493,23 +573,56 @@ impl PyrApp {
             self.poker.casino.show.next_at = None;
             self.show_play(s, play);
         }
-        ctx.request_repaint();
+        // (While something's going on, as often as the screen can. At rest it's as `casino_game` asks for it.)
+        let u = &self.poker.casino.show;
+        if u.is() != Is::Still || u.auto.on() || u.held.is_some() {
+            ctx.request_repaint();
+        }
     }
 
-    /// What the house has said since: a round that waits for me, or a no.
+    /// The machines that have been left, on this page of the casino's and the others ([`ShowUi::rests`]).
+    pub(crate) fn slots_rest(&mut self, now: Instant) {
+        self.poker.casino.show.rests(now);
+        self.split.others_mut().for_each(|p| p.casino.show.rests(now));
+    }
+
+    /// What the house has said since: the end of the round that's on the stage, or another part of it; one that waits for me; or a no.
     fn show_heard(&mut self, s: &ServerView, now: Instant) {
+        let house = &s.poker.casino;
+        // (It may have been said how it goes on by another page of mine, or by one of my other Pyrs, or its end came while I was in the lobby.)
+        if let Some(t) = self.poker.casino.show.told.filter(|t| !t.all)
+            && let Some(r) = house.rounds.iter().rev().find(|r| r.commit == t.round)
+        {
+            self.poker.casino.hold = Some((super::chips_now(s).saturating_sub(r.outcome.paid()), now + Duration::from_secs(40)));
+            self.show_round(r);
+        }
         let pending = self.poker.casino.pending.is_some();
         let u = &mut self.poker.casino.show;
-        if let Some(open) = s.poker.casino.shows.get(&u.machine)
-            && u.told != Some((open.nonce, open.seeds.len()))
-        {
-            u.tells(open);
+        let waits = house.shows.get(&u.machine);
+        if let Some(open) = waits.filter(|o| u.hears_of(o.commit, Some(o.seeds.len()))) {
+            u.tells(open, false);
         }
         if !pending && u.waiting.is_some_and(|t| now.duration_since(t) > REFUSED) {
             u.waiting = None;
             u.auto.stop();
             if let Some(on) = u.on.as_mut() {
                 on.refused();
+            }
+        }
+        // It asks me how a round goes on that isn't waiting there any more: that was heard, and what came of it never got to me. It's asked for; and if there's nothing known of it any longer (whatever it
+        // came to is on my chips), the machine's ready for the next one.
+        let Some(t) = u.told.filter(|t| !t.all && !pending && u.is() == Is::Asks) else { return };
+        if s.status != ConnStatus::Connected || waits.is_some_and(|o| o.commit == t.round) {
+            return;
+        }
+        match u.lost {
+            Some((_, views)) if house.views > views => u.sets_up(u.machine),
+            Some((at, _)) if now.duration_since(at) < ASKED => {}
+            _ => {
+                u.lost = Some((now, house.views));
+                let n = u.machine;
+                self.poker.casino.pending = Some(now);
+                self.engine.casino_stands(&s.key, n, t.round);
             }
         }
     }
@@ -521,7 +634,7 @@ impl PyrApp {
             self.poker.casino.show.here.out = None;
             return;
         }
-        let (volume, music) = (c.games_volume, if self.poker.casino.no_music { 0.0 } else if self.poker.casino.voices { UNDER_VOICES } else { 1.0 });
+        let (volume, music) = loud(c.games_volume, self.engine.games_hushed(), c.no_music, c.voices);
         if c.show.here.out.is_none() {
             self.poker.casino.show.here.out = Some(self.engine.stage_sound());
             self.poker.casino.show.here.plays_music();
@@ -737,7 +850,7 @@ impl PyrApp {
             return;
         }
         let u = &self.poker.casino.show;
-        let won = u.on.as_ref().map_or(0, |g| rules::chips(u.bet, g.paid()));
+        let won = u.on.as_ref().map_or(0, |g| rules::chips(u.at, g.paid()));
         let c = r.center();
         if u.short.is_some_and(|t| now.duration_since(t) < Duration::from_secs(4)) {
             words(p, c - vec2(0.0, 10.0 * k), "That takes more chips", 18.0 * k, r.width(), col::LOSE);
@@ -1140,9 +1253,8 @@ fn comes(p: &Painter, r: Rect, name: &str, time: f64) {
     look::fill(p, line, 2.0 * k, 40, |x, _| mix(Color32::from_rgb(40, 34, 60), col::GOLD2, (1.0 - (x - at).abs() * 5.0).max(0.0)));
 }
 
-/// It's being fetched, which it is once: its poster with its name, and under that how much of it has come; or that it couldn't be had, and a button to ask for it again. Whether that was
-/// pressed.
-fn fetches(ui: &mut egui::Ui, r: Rect, m: &rules::Machine, seen: Seen) -> bool {
+/// Its poster with its name on it, in the middle of a page that has nothing else yet: what that's drawn with, how big it is, and where there's a line under it.
+fn on_its_poster(ui: &mut egui::Ui, r: Rect, m: &rules::Machine) -> (Painter, f32, Rect) {
     let (p, ctx) = (ui.painter().with_clip_rect(r.intersect(ui.clip_rect())), ui.ctx().clone());
     p.rect_filled(r, 0.0, Color32::from_rgb(10, 9, 22));
     // (All of it goes by this: how big it is on a page of the usual size.)
@@ -1155,7 +1267,21 @@ fn fetches(ui: &mut egui::Ui, r: Rect, m: &rules::Machine, seen: Seen) -> bool {
     let (shown, _) = super::lobby::poster(&p, &ctx, &resp, card, super::floor::poster(&art), col::GOLD);
     super::floor::name_on(&p, shown, &art, 18.0 * k);
 
-    let line = Rect::from_min_size(pos2(card.left(), card.bottom() + 50.0 * k), vec2(card.width(), 12.0 * k));
+    (p, k, Rect::from_min_size(pos2(card.left(), card.bottom() + 50.0 * k), vec2(card.width(), 12.0 * k)))
+}
+
+/// It's played there by other numbers than this Pyr has for it: newer ones, or older. Its poster, and when it's to be played again.
+fn elsewhere(ui: &mut egui::Ui, r: Rect, m: &rules::Machine, newer: bool) {
+    let (p, k, line) = on_its_poster(ui, r, m);
+    let (what, when) = if newer { ("There's a newer one here", "It's yours to play once Pyr's updated") } else { ("Yours is newer than this one", "It's yours to play once the server's updated") };
+    p.text(pos2(line.center().x, line.top() - 14.0 * k), Align2::CENTER_CENTER, what, theme::bold_font(19.0 * k), col::TEXT);
+    p.text(pos2(line.center().x, line.top() + 13.0 * k), Align2::CENTER_CENTER, when, theme::font(15.5 * k), look::QUIET);
+}
+
+/// It's being fetched, which it is once: its poster with its name, and under that how much of it has come; or that it couldn't be had, and a button to ask for it again. Whether that was
+/// pressed.
+fn fetches(ui: &mut egui::Ui, r: Rect, m: &rules::Machine, seen: Seen) -> bool {
+    let (p, k, line) = on_its_poster(ui, r, m);
     let words = line.top() - 17.0 * k;
     if let Seen::No(secs) = seen {
         p.text(pos2(line.center().x, words), Align2::CENTER_CENTER, "The download stopped.", theme::bold_font(17.0 * k), col::TEXT);
@@ -1166,7 +1292,7 @@ fn fetches(ui: &mut egui::Ui, r: Rect, m: &rules::Machine, seen: Seen) -> bool {
     }
     let come = if let Seen::Comes(c) = seen { c.clamp(0.0, 1.0) } else { 0.0 };
     // (It comes in pieces: the bar goes on smoothly between them.)
-    let come = ctx.animate_value_with_time(resp.id.with("come"), come, 0.25);
+    let come = ui.ctx().animate_value_with_time(ui.id().with(("come", m.id)), come, 0.25);
     p.text(pos2(line.left(), words), Align2::LEFT_CENTER, "Getting it ready", theme::bold_font(17.0 * k), col::TEXT);
     p.text(pos2(line.right(), words), Align2::RIGHT_CENTER, format!("{:.0}%", come * 100.0), theme::bold_font(17.0 * k), col::GOLD2);
     look::progress(&p, line, come, col::GOLD);
@@ -1205,6 +1331,96 @@ mod tests {
                 assert_eq!(all.len(), 3);
                 assert!(all.iter().enumerate().all(|(i, a)| all[..i].iter().all(|b| !a.intersects(*b))), "{size}: {words:?}");
                 assert_eq!(said("Try again").is_some(), matches!(seen, Seen::No(_)));
+            }
+        }
+    }
+
+    /// (Dec 29) A machine that's been left goes after a while, with all it has; it plays no more by itself then, and it's set up as I had it when I'm back. In the middle of a round it waits for
+    /// me, as long as my chips do.
+    #[test]
+    fn a_machine_thats_left_is_let_go_of() {
+        let (n, t) = (rules::FIRST, Instant::now());
+        let sat = || {
+            let mut u = ShowUi { bet: 500, quick: true, ..Default::default() };
+            u.sets_up(n);
+            (u.play, u.auto.left, u.seen) = (1, 50, Some(t));
+            u
+        };
+        let after = |u: &mut ShowUi, wait: Duration| {
+            u.rests(t + wait);
+            u.on.is_some()
+        };
+        let second = Duration::from_secs(1);
+        let mut u = sat();
+        assert!(after(&mut u, LEFT) && u.auto.on(), "a look at the chat is no leaving");
+        assert!(!after(&mut u, LEFT + second) && !u.auto.on());
+        u.sets_up(n);
+        assert_eq!((u.on.is_some(), u.bet, u.play, u.quick, u.auto.on()), (true, 500, 1, true, false));
+        u.sets_up(n + 1);
+        assert_eq!((u.bet, u.play), (500, 0), "another machine has other ways to play");
+        // A round that's still going on.
+        let mut u = sat();
+        u.waiting = Some(t);
+        assert!(after(&mut u, LEFT * 5) && after(&mut u, WAITS) && !after(&mut u, WAITS + second));
+        // One that nobody's seen yet.
+        let mut u = sat();
+        u.seen = None;
+        assert!(after(&mut u, WAITS * 2));
+    }
+
+    /// (Dec 29) Back in the lobby nothing plays by itself any more, whichever game it was: it began again as its page was opened.
+    #[test]
+    fn a_game_thats_left_has_stopped() {
+        let mut c = super::super::CasinoUi::default();
+        let games = [Soon::Slots(Default::default()), Soon::Dragon(Default::default()), Soon::Row(Default::default()), Soon::Show(0), Soon::Reels(false), Soon::Dice, Soon::Keno, Soon::Plinko];
+        for a in [&mut c.slots.auto, &mut c.dragon.auto, &mut c.row.auto, &mut c.show.auto, &mut c.reels.auto, &mut c.dice.auto, &mut c.keno.auto, &mut c.plinko.auto] {
+            a.left = super::super::auto::FOREVER;
+        }
+        assert!(games.iter().all(|g| g.by_itself(&c)));
+        c.stops();
+        assert!(!games.iter().any(|g| g.by_itself(&c)));
+    }
+
+    /// (Dec 29) A machine beside the one I'm at is unheard and goes on; and its time never goes back, whether it goes by the screen's or by the beat.
+    #[test]
+    fn a_machine_beside_mine_is_unheard() {
+        assert_eq!(loud(0.8, false, false, false), (0.8, 1.0));
+        assert_eq!(loud(0.8, true, false, false).0, 0.0);
+        assert_eq!((loud(0.8, false, true, true).1, loud(0.8, false, false, true).1), (0.0, UNDER_VOICES));
+        let mut u = ShowUi::default();
+        let mut last = 0.0;
+        for i in 0..240 {
+            // (At rest, then something goes on, then it's at rest again.)
+            u.waiting = (80..160).contains(&i).then(Instant::now);
+            let time = 7.0 + i as f64 / 119.0;
+            let (now, beat) = (time, (time * 60.0).round() / 60.0);
+            let t = u.time(now, beat);
+            assert!(t >= last && (t - time).abs() < 0.0085, "{i}: {last} to {t} at {time}");
+            last = t;
+        }
+    }
+
+    /// (Dec 29) A machine that's played by other numbers there: its poster, and when it's back, all of it on the page and to be read.
+    #[test]
+    fn what_plays_elsewhere_is_said_on_its_page() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for m in &rules::MACHINES {
+            for size in [vec2(1288.0, 813.0), vec2(640.0, 420.0), vec2(420.0, 900.0), vec2(2560.0, 1300.0), vec2(340.0, 360.0)] {
+                for newer in [true, false] {
+                    let mut out = None;
+                    for _ in 0..2 {
+                        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), max_texture_side: Some(8192), ..Default::default() };
+                        out = Some(ctx.run(input, |ctx| {
+                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| elsewhere(ui, ui.max_rect(), m, newer));
+                        }));
+                    }
+                    let words: Vec<(String, Rect)> = out.unwrap().shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
+                    let page = Rect::from_min_size(Pos2::ZERO, size);
+                    assert!(words.len() >= 2 && words.iter().all(|w| page.contains_rect(w.1)), "{}, {size}: {words:?}", m.name);
+                    assert!(words.iter().enumerate().all(|(i, a)| words[..i].iter().all(|b| !a.1.intersects(b.1))), "{}, {size}: {words:?}", m.name);
+                    assert_eq!(words.iter().any(|w| w.0.contains("once Pyr's updated")), newer);
+                }
             }
         }
     }
@@ -1380,11 +1596,25 @@ mod tests {
             u.sets_up(rules::FIRST);
             u.waiting = Some(Instant::now());
             let first = Open { seeds: open.seeds[..1].to_vec(), said: vec![], ..open.clone() };
-            u.tells(&first);
-            assert_eq!((u.told, u.waiting.is_none(), u.is()), (Some((n, 1)), true, Is::Going));
-            u.tells(&first);
-            u.tells(&open);
-            assert_eq!(u.told, Some((n, 2)));
+            assert!(u.hears_of(r.commit, Some(1)) && u.tells(&first, false));
+            let told = |parts, all| Some(Told { round: r.commit, parts, all });
+            assert_eq!((u.told, u.waiting.is_none(), u.is(), u.at), (told(1, false), true, Is::Going, 100));
+            // (No more than once; and another one isn't put on top of it, whether that waits or it's over.)
+            assert!(!u.hears_of(r.commit, Some(1)) && u.hears_of(r.commit, Some(2)) && u.hears_of(r.commit, None));
+            assert!(!u.hears_of([9; 32], Some(1)) && !u.hears_of([9; 32], None));
+            u.bet = 5_000;
+            assert!(u.tells(&open, true));
+            assert_eq!((u.told, u.at), (told(2, true), 100), "it's still what it was played for");
+            assert!(!u.hears_of(r.commit, None) && !u.hears_of(r.commit, Some(2)));
+            assert!(!u.hears_of([9; 32], Some(1)), "this one's to be seen first");
+            // The next one that's asked for is; and one that waited is taken up where nothing's going on, for what it's played for.
+            (u.told, u.waiting) = (None, Some(Instant::now()));
+            assert!(u.hears_of([9; 32], Some(1)) && u.hears_of([9; 32], None));
+            let mut u = ShowUi::default();
+            u.sets_up(rules::FIRST);
+            u.bet = 5_000;
+            assert!(u.hears_of(r.commit, Some(1)) && u.tells(&first, false));
+            assert_eq!((u.bet, u.at), (100, 100));
         }
         assert!(asked >= 2 && plain > 800, "{asked} {plain}");
     }

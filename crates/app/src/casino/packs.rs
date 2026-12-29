@@ -29,10 +29,10 @@ const STALLED: Duration = Duration::from_secs(20);
 fn pace(wanted: bool, others_wait: bool, call: bool) -> Option<u64> {
     match (wanted, others_wait, call) {
         (true, _, false) => None,
-        (true, _, true) => Some(8_000_000),
+        (true, _, true) => Some(3_000_000),
         (false, true, _) => Some(100_000),
         (false, false, false) => Some(4_000_000),
-        (false, false, true) => Some(1_000_000),
+        (false, false, true) => Some(400_000),
     }
 }
 
@@ -71,11 +71,13 @@ struct Coming {
     fetched: AtomicBool,
     /// I'm waiting for it.
     wanted: AtomicBool,
+    /// One before it stalled: if this one does too, that's said.
+    again: bool,
 }
 
 impl Coming {
-    fn new(wanted: bool) -> Coming {
-        Coming { begun: Instant::now(), last: AtomicU64::new(0), came: AtomicU64::new(0), fetched: AtomicBool::new(false), wanted: AtomicBool::new(wanted) }
+    fn new(wanted: bool, again: bool) -> Coming {
+        Coming { begun: Instant::now(), last: AtomicU64::new(0), came: AtomicU64::new(0), fetched: AtomicBool::new(false), wanted: AtomicBool::new(wanted), again }
     }
 
     fn stalled(&self, now: Instant) -> bool {
@@ -111,6 +113,8 @@ pub struct Packs {
     open: Mutex<Option<(Instant, Instant)>>,
     /// I'm in a call.
     call: AtomicBool,
+    /// There was no room for one in the folder: none's fetched any more that nobody's waiting for.
+    full: AtomicBool,
 }
 
 /// All of this Pyr's.
@@ -126,7 +130,7 @@ pub fn the(config_dir: &Path) -> &'static Packs {
 
 impl Packs {
     fn new(all: &'static [Pack], dir: PathBuf, url: String) -> Packs {
-        Packs { all, dir, url, at: Mutex::default(), open: Mutex::default(), call: AtomicBool::new(false) }
+        Packs { all, dir, url, at: Mutex::default(), open: Mutex::default(), call: AtomicBool::new(false), full: AtomicBool::new(false) }
     }
 
     /// Those of Pyrs before this one go: nothing asks for them any more. (On a thread of its own; one that another Pyr's still using stays till the next time.)
@@ -152,7 +156,16 @@ impl Packs {
             Some(At::No(then)) if now < *then + AGAIN => return Some(Seen::No((*then + AGAIN - now).as_secs() + 1)),
             _ => {}
         }
-        at.insert(p.machine, self.begins(p, true));
+        // (The second one that nothing comes of either: there's no line, and that's said. Till it's back it's asked for every so often.)
+        let again = match at.get(p.machine) {
+            Some(At::Comes(c)) if c.again => {
+                at.insert(p.machine, At::No(now));
+                return Some(Seen::No(AGAIN.as_secs()));
+            }
+            Some(At::Comes(_)) => true,
+            _ => false,
+        };
+        at.insert(p.machine, self.begins(p, true, again));
         Some(Seen::Soon)
     }
 
@@ -166,10 +179,10 @@ impl Packs {
 
     /// The casino's open (that's said in every frame it is), and these are the machines there are, the likeliest first: the next one that isn't here is fetched, if none is by now.
     pub fn ahead(&'static self, machines: impl IntoIterator<Item = u8>, call: bool, now: Instant) {
-        if self.all.is_empty() {
+        self.call.store(call, Relaxed);
+        if self.all.is_empty() || self.full.load(Relaxed) {
             return;
         }
-        self.call.store(call, Relaxed);
         let mut open = self.open.lock().unwrap();
         let since = open.filter(|(_, last)| now.saturating_duration_since(*last) < Duration::from_secs(2)).map_or(now, |o| o.0);
         *open = Some((since, now));
@@ -197,7 +210,7 @@ impl Packs {
                 at.insert(p.machine, At::Kept);
                 continue;
             }
-            at.insert(p.machine, self.begins(p, false));
+            at.insert(p.machine, self.begins(p, false, false));
             return;
         }
     }
@@ -207,8 +220,8 @@ impl Packs {
         self.all.iter().find(|p| p.machine == id)
     }
 
-    fn begins(&'static self, p: &'static Pack, wanted: bool) -> At {
-        let coming = Arc::new(Coming::new(wanted));
+    fn begins(&'static self, p: &'static Pack, wanted: bool, again: bool) -> At {
+        let coming = Arc::new(Coming::new(wanted, again));
         let c = coming.clone();
         let comes = move || {
             let got = self.gets(p, &c);
@@ -254,10 +267,11 @@ impl Packs {
         match save(&path, &bytes) {
             Ok(()) if !c.wanted.load(Relaxed) => Ok(None),
             Ok(()) => Ok(Some(kept(&path, p, false).unwrap_or_else(|| Box::leak(bytes.into_boxed_slice())))),
-            // (No room for it there, say: it's played all the same, and fetched again the next time.)
+            // (No room for it there, say: if I'm waiting for it it's played all the same, and fetched again the next time. Those nobody's waiting for would all be in memory, a quarter of a gigabyte.)
             Err(e) => {
+                self.full.store(true, Relaxed);
                 tracing::warn!("{} can't be kept: {e}", path.display());
-                Ok(Some(Box::leak(bytes.into_boxed_slice())))
+                if c.wanted.load(Relaxed) { Ok(Some(Box::leak(bytes.into_boxed_slice()))) } else { Err("there's no room for it".into()) }
             }
         }
     }
@@ -438,6 +452,59 @@ mod tests {
         assert_eq!(std::fs::read(others.dir.join(p.file())).unwrap(), bytes);
     }
 
+    /// (Dec 29) The line's dead, and stays so: it's asked for anew once, and when nothing comes of that either it's said, with a button to ask again. ("Getting it ready", it said, for as long as
+    /// anybody looked at it.)
+    #[test]
+    fn a_dead_line_is_said() {
+        let (zeus, _) = made("zeus", 400_000);
+        // (It's answered by nobody: whoever calls is let in, and that's all.)
+        let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/slots", web.local_addr().unwrap());
+        std::thread::spawn(move || web.incoming().flatten().collect::<Vec<_>>());
+        let packs: &'static Packs = Box::leak(Box::new(Packs::new(Box::leak(vec![zeus].into_boxed_slice()), crate::plugins::library::temp_dir("packs-dead"), url)));
+        let p = packs.of(ZEUS).unwrap();
+        let t = Instant::now();
+        assert_eq!(packs.wants(p, t), Some(Seen::Soon));
+        let mut at = Instant::now() + STALLED;
+        assert_eq!(packs.wants(p, at), Some(Seen::Soon), "once more");
+        at = Instant::now() + STALLED;
+        assert_eq!(packs.wants(p, at), Some(Seen::No(AGAIN.as_secs())));
+        assert!(matches!(packs.wants(p, at + Duration::from_secs(5)), Some(Seen::No(s)) if s == AGAIN.as_secs() - 5 + 1));
+        // (And by itself after that, from the start: a line that's back brings it.)
+        assert_eq!(packs.wants(p, at + AGAIN), Some(Seen::Soon));
+        assert!(matches!(&packs.at.lock().unwrap()["zeus"], At::Comes(c) if !c.again));
+    }
+
+    /// (Dec 29) There's no room for them in the folder. The one I'm waiting for is played all the same; and those nobody's waiting for aren't fetched any more, the first of them neither kept nor
+    /// in memory. (All seventeen would have been, a quarter of a gigabyte of it, every time the casino was opened.)
+    #[test]
+    fn with_no_room_only_whats_wanted_is_fetched() {
+        let all: Vec<(Pack, Vec<u8>)> = ["zeus", "candy", "mole"].iter().map(|m| made(m, 40_000)).collect();
+        let web = all.iter().map(|(p, b)| (format!("/slots/{}", p.file()), b.clone())).collect();
+        let names: Vec<String> = all.iter().map(|(p, _)| format!("/slots/{}", p.file())).collect();
+        let (packs, asked) = some("packs-full", web, all.into_iter().map(|a| a.0).collect());
+        // (A file lies where the folder would be: nothing can be put in there.)
+        std::fs::create_dir_all(packs.dir.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&packs.dir);
+        std::fs::write(&packs.dir, b"x").unwrap();
+        let from = Instant::now();
+        let mut frame = 0;
+        let mut goes_on = || {
+            frame += 1;
+            packs.ahead([ZEUS, ZEUS + 1, ZEUS + 2], false, from + Duration::from_millis(500 * frame));
+        };
+        till("the first of them comes to nothing", || {
+            goes_on();
+            packs.full.load(Relaxed) && matches!(packs.at.lock().unwrap().get("zeus"), Some(At::No(_)))
+        });
+        (0..1_000).for_each(|_| goes_on());
+        assert_eq!(*asked.lock().unwrap(), [names[0].clone()]);
+        assert!(["zeus", "candy", "mole"].iter().enumerate().all(|(i, _)| !packs.of(ZEUS + i as u8).unwrap().is_here()));
+        let p = packs.of(ZEUS + 1).unwrap();
+        till("it's played", || packs.wants(p, Instant::now()).is_none());
+        assert_eq!(*asked.lock().unwrap(), [names[0].clone(), names[1].clone()]);
+    }
+
     /// (0.18) With the casino open for a moment the machines come by themselves, one after another, the likeliest first; not those a server hasn't got. They aren't taken up till they're
     /// wanted, and then they're there at once.
     #[test]
@@ -479,7 +546,7 @@ mod tests {
     #[test]
     fn what_nobody_waits_for_comes_gently() {
         assert_eq!(pace(true, false, false), None);
-        assert!(pace(false, false, true) < pace(false, false, false) && pace(false, true, false) < pace(false, false, true) && pace(false, false, false) < pace(true, false, true));
+        assert!(pace(false, false, true) < pace(false, false, false) && pace(false, true, false) < pace(false, false, true) && pace(false, false, true) < pace(true, false, true));
         // Ten megabytes on a quick line at one a second: that's ten seconds, whatever was slow in between.
         let (from, mut now) = (Instant::now(), Instant::now());
         let mut paced = Paced { ahead: 0.0, last: from };

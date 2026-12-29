@@ -68,6 +68,10 @@ pub struct CasinoLive {
     pub kept: BTreeMap<show::KeptAt, u64>,
     /// And those of its jackpots that grow with everybody's spins (Fortune of Asgard's), by machine and bet: how many have been made since each was last taken.
     pub pots: BTreeMap<(u8, u64), show::Since>,
+    /// Those of its machines that aren't played by their first numbers any more, and by which they are ([`Self::plays_as_mine`]).
+    pub numbers: BTreeMap<u8, u16>,
+    /// How many times I've been told how everything stands here.
+    pub views: u64,
 }
 
 impl CasinoLive {
@@ -81,6 +85,19 @@ impl CasinoLive {
         }
     }
 
+    /// Whether the house plays one of the new slots by the numbers this Pyr has for it: less, if the house's are older than mine; greater, if they're newer.
+    pub fn plays_as_mine(&self, machine: u8) -> std::cmp::Ordering {
+        self.numbers.get(&machine).copied().unwrap_or(1).cmp(&show::numbers(machine))
+    }
+
+    /// The fingerprint a round's to be checked by: the one I was shown for its number, or, on one of the new slots, that of the round of mine that waited there. (That one may be from before the
+    /// server was started again, and it counts its rounds from the first anew then.) It's the round's own if either is; if neither is, the house has some explaining to do.
+    fn promised(&self, round: &RoundView) -> Option<[u8; 32]> {
+        let waited = if let casino::Outcome::Show(o) = &round.outcome { self.shows.get(&o.bet.machine).filter(|open| open.nonce == round.nonce) } else { None };
+        let all = [waited.map(|open| open.commit), self.shown.get(&round.nonce).copied()];
+        all.iter().flatten().find(|c| **c == round.commit).or(all.iter().flatten().next()).copied()
+    }
+
     pub fn apply(&mut self, res: CasinoRes) {
         if !matches!(res, CasinoRes::BigWin { .. } | CasinoRes::Jackpot { .. } | CasinoRes::Stats { .. } | CasinoRes::Cheered { .. }) {
             self.answers += 1;
@@ -89,6 +106,7 @@ impl CasinoLive {
         match res {
             CasinoRes::State { view } => {
                 self.open = true;
+                self.views += 1;
                 self.chips = view.chips;
                 self.remember(view.nonce, view.commit);
                 self.jackpot = view.jackpot;
@@ -107,12 +125,15 @@ impl CasinoLive {
                 self.shows = view.shows.into_iter().map(|o| (o.bet.machine, o)).collect();
                 self.kept = view.kept.into_iter().map(|(m, b, w, n)| ((m, b, w), n)).collect();
                 self.pots = view.pots.into_iter().map(|(m, b, s)| ((m, b), s)).collect();
+                self.numbers = view.numbers.into_iter().collect();
                 self.busy = false;
             }
             CasinoRes::Round { round } => {
                 let round = *round;
-                match self.shown.get(&round.nonce) {
-                    Some(c) => match casino::verify(c, &round.server_seed, &round.client_seed, round.nonce, &round.outcome) {
+                // (One that's told once more, and that I've had: how things stand is all that's new in it.)
+                let had = round.again && self.rounds.iter().any(|r| r.commit == round.commit);
+                match self.promised(&round).filter(|_| !had) {
+                    Some(c) => match casino::verify(&c, &round.server_seed, &round.client_seed, round.nonce, &round.outcome) {
                         Ok(()) => self.checked += 1,
                         Err(e) => self.problems.push(format!("Round {}: {e}", round.nonce)),
                     },
@@ -121,14 +142,18 @@ impl CasinoLive {
                 }
                 // One of the new slots': what its parts were told by has to be what follows from the seed that's shown now.
                 if let casino::Outcome::Show(o) = &round.outcome {
-                    if let Some(open) = self.shows.remove(&o.bet.machine).filter(|open| open.nonce == round.nonce) {
+                    // (Another of mine may wait there by now, if this one's told late.)
+                    if let Some(open) = self.shows.get(&o.bet.machine).filter(|open| open.commit == round.commit).cloned() {
+                        self.shows.remove(&o.bet.machine);
                         let all = casino::round_seed(&round.server_seed, &round.client_seed, casino::Game::Reels, round.nonce);
                         let same = open.seeds.iter().enumerate().all(|(n, s)| *s == show::to_hex(&show::part_seed(&all, n as u32)));
                         if !same || !o.said.starts_with(&open.said) || open.bet != o.bet {
                             self.problems.push(format!("Round {}: the house told a part of it otherwise than it came out", round.nonce));
                         }
                     }
-                    if o.keeps > 0 { self.kept.insert(o.bet.keeps_at(), o.keeps) } else { self.kept.remove(&o.bet.keeps_at()) };
+                    if !had {
+                        if o.keeps > 0 { self.kept.insert(o.bet.keeps_at(), o.keeps) } else { self.kept.remove(&o.bet.keeps_at()) };
+                    }
                 }
                 self.chips = round.chips;
                 self.jackpot = round.jackpot;
@@ -168,13 +193,19 @@ impl CasinoLive {
                     }
                     _ => {}
                 }
-                pyr_poker::progress::count_casino(self.stats.entry(round.outcome.stats_key()).or_default(), &round.outcome);
+                self.busy = false;
+                if had {
+                    return;
+                }
+                // (Told once more, it's been counted: the statistics have come since with it in them, or come with the next that are asked for.)
+                if !round.again {
+                    pyr_poker::progress::count_casino(self.stats.entry(round.outcome.stats_key()).or_default(), &round.outcome);
+                }
                 self.rounds.push_back(round);
                 while self.rounds.len() > ROUNDS_KEPT {
                     self.rounds.pop_front();
                 }
                 self.round_seq += 1;
-                self.busy = false;
             }
             CasinoRes::Blackjack { view, chips, next_commit, next_nonce } => {
                 self.blackjack = Some(view);
@@ -184,8 +215,9 @@ impl CasinoLive {
             }
             CasinoRes::Show { open, chips, next_commit, next_nonce, pots } => {
                 self.pots.extend(pots.map(|(m, b, s)| ((m, b), s)));
-                // (A round's never told under another's fingerprint.)
-                if self.shown.get(&open.nonce).is_some_and(|c| *c != open.commit) {
+                // (A round's never told under another's fingerprint. One that waited already is the one it was, whatever the house has promised for a round of that number since it was started again.)
+                let waited = self.shows.get(&open.bet.machine).is_some_and(|o| (o.nonce, o.commit) == (open.nonce, open.commit));
+                if !waited && self.shown.get(&open.nonce).is_some_and(|c| *c != open.commit) {
                     self.problems.push(format!("Round {}: the house's seed isn't the one it promised before the round", open.nonce));
                 }
                 self.shows.insert(open.bet.machine, *open);
@@ -230,5 +262,111 @@ impl CasinoLive {
     /// The last round of a game.
     pub fn last(&self, game: casino::Game) -> Option<&RoundView> {
         self.rounds.iter().rev().find(|r| r.outcome.game() == game)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEAT: show::Bet = show::Bet { machine: show::FIRST, bet: 100, play: 2, kept: 0 };
+
+    /// A round of Zeus' that's bought, of a house with these seeds: as it waits for a word, and as it's over once that's said.
+    fn round(house: [u8; 32], nonce: u64, chips: u64) -> (show::Open, RoundView) {
+        let (mine, commit) = ([7; 32], casino::commit(&house));
+        let all = casino::round_seed(&house, &mine, casino::Game::Reels, nonce);
+        let open = show::Open { bet: SEAT, nonce, commit, client_seed: mine, seeds: vec![show::to_hex(&show::part_seed(&all, 0))], said: vec![], since: None };
+        let o = show::Outcome::of(&SEAT, &all, &[1]).unwrap().unwrap();
+        let chips = chips + o.paid;
+        let over = RoundView {
+            nonce,
+            commit,
+            server_seed: house,
+            client_seed: mine,
+            outcome: casino::Outcome::Show(o),
+            next_commit: casino::commit(&[99; 32]),
+            next_nonce: nonce + 1,
+            chips,
+            jackpot: 5,
+            craps: None,
+            pots: None,
+            again: false,
+        };
+        (open, over)
+    }
+
+    fn told(c: &mut CasinoLive, open: &show::Open, next: ([u8; 32], u64)) {
+        c.apply(CasinoRes::Show { open: Box::new(open.clone()), chips: 0, next_commit: next.0, next_nonce: next.1, pots: None });
+    }
+
+    /// (Dec 29) The house counts its rounds from the first anew whenever its server's started: a round of mine that waited all the while is checked by its own fingerprint, and not by the one there's been
+    /// since for a round of the same number. One that comes out under any other is found out as ever.
+    #[test]
+    fn a_round_from_before_the_server_was_started_again() {
+        let (open, over) = round([1; 32], 5, 1_000);
+        let mut c = CasinoLive::default();
+        c.remember(5, open.commit);
+        told(&mut c, &open, (casino::commit(&[2; 32]), 6));
+        assert_eq!((c.shows.len(), &c.problems[..]), (1, &[][..]));
+        // Started again: round 5 comes round once more, under another seed.
+        c.remember(5, casino::commit(&[3; 32]));
+        // (It's told again as it stood, whatever was said meanwhile.)
+        told(&mut c, &open, (casino::commit(&[4; 32]), 6));
+        c.apply(CasinoRes::Round { round: Box::new(over.clone()) });
+        assert_eq!((c.checked, &c.problems[..], c.shows.len(), c.rounds.len()), (1, &[][..], 0, 1));
+        // Another round under that number: the one I was shown, or it's said.
+        let mut c = CasinoLive::default();
+        c.remember(5, open.commit);
+        told(&mut c, &round([8; 32], 5, 1_000).0, (casino::commit(&[2; 32]), 6));
+        assert_eq!(c.problems.len(), 1, "it isn't the seed it promised");
+        let mut c = CasinoLive::default();
+        c.remember(5, open.commit);
+        told(&mut c, &open, (casino::commit(&[2; 32]), 6));
+        c.apply(CasinoRes::Round { round: Box::new(round([8; 32], 5, 1_000).1) });
+        assert_eq!((c.checked, c.problems.len()), (0, 1), "it isn't the round that waited");
+        assert_eq!(c.shows.len(), 1, "that one still does, as far as I know");
+    }
+
+    /// (Dec 29) The end of a round, told once more because its answer went with my connection: it's checked and it's in my history, once; its chips are what I have; and nothing's counted twice.
+    #[test]
+    fn a_round_thats_told_once_more() {
+        let (open, over) = round([1; 32], 5, 1_000);
+        let again = |chips| CasinoRes::Round { round: Box::new(RoundView { again: true, chips, ..over.clone() }) };
+        // I'd never had it.
+        let mut c = CasinoLive::default();
+        c.remember(5, open.commit);
+        told(&mut c, &open, (casino::commit(&[2; 32]), 6));
+        c.busy = true;
+        c.apply(again(777));
+        assert_eq!((c.checked, &c.problems[..], c.shows.len(), c.rounds.len(), c.round_seq), (1, &[][..], 0, 1, 1));
+        assert_eq!((c.chips, c.busy, c.stats.len()), (777, false, 0), "the house counted it when it was over");
+        // And I had.
+        let mut c = CasinoLive::default();
+        c.remember(5, open.commit);
+        told(&mut c, &open, (casino::commit(&[2; 32]), 6));
+        c.apply(CasinoRes::Round { round: Box::new(over.clone()) });
+        let kept = c.kept.clone();
+        c.kept.insert(SEAT.keeps_at(), 44);
+        c.apply(again(888));
+        assert_eq!((c.checked, c.rounds.len(), c.round_seq, c.chips), (1, 1, 1, 888));
+        assert_eq!((kept.len(), c.kept[&SEAT.keeps_at()]), (0, 44), "what's kept there has changed since");
+        assert_eq!(c.stats.values().map(|s| s.rounds).sum::<u64>(), 1);
+        // Another of mine waits there by now: it still does.
+        let next = round([6; 32], 9, 0).0;
+        told(&mut c, &next, (casino::commit(&[2; 32]), 10));
+        c.apply(again(999));
+        assert_eq!((c.shows.get(&show::FIRST), &c.problems[..]), (Some(&next), &[][..]));
+    }
+
+    /// (Dec 29) A house that plays a machine by other numbers than mine says so, and one that doesn't says nothing.
+    #[test]
+    fn whose_numbers_are_newer() {
+        use std::cmp::Ordering::*;
+        let mut c = CasinoLive::default();
+        assert!((show::FIRST..).take(show::MACHINES.len()).all(|n| c.plays_as_mine(n) == Equal || show::numbers(n) > 1));
+        c.numbers.insert(show::FIRST, show::numbers(show::FIRST) + 1);
+        assert_eq!(c.plays_as_mine(show::FIRST), Greater);
+        c.numbers.insert(show::FIRST, 0);
+        assert_eq!(c.plays_as_mine(show::FIRST), Less);
     }
 }

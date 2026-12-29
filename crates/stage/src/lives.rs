@@ -114,6 +114,8 @@ pub struct Lives {
     /// How many she has left (as it's seen), and how many there were as they last came back, and since when.
     left: u32,
     came: (u32, f64),
+    /// (What was kept as that was looked at last.)
+    kept: u64,
     /// Those on their way up: which place, and since when.
     ghosts: Vec<(usize, f64)>,
     /// What's chosen in there; and what's being chosen, since when.
@@ -471,6 +473,19 @@ impl Lives {
     }
 }
 
+impl Lives {
+    /// She has the lives that were kept for me.
+    fn remembers(&mut self, k: &Kit) {
+        self.kept = k.kept;
+        self.left = LIVES - (k.kept as u32).min(LIVES - 1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        (LIVES - self.left) as u64
+    }
+}
+
 impl Scene for Lives {
     type Beat = Beat;
     const LOOK: Look = Look {
@@ -497,6 +512,7 @@ impl Scene for Lives {
             reels: Reels::new(COLS, ROWS, strip, |i| (FIRST[i], 0)),
             left: LIVES,
             came: (0, -10.0),
+            kept: 0,
             ghosts: Vec::new(),
             chosen: Vec::new(),
             choosing: None,
@@ -551,7 +567,7 @@ impl Scene for Lives {
         if std::mem::take(&mut self.tomb) {
             house.music(Some("temple"));
         }
-        self.left = LIVES - (k.kept as u32).min(LIVES - 1);
+        self.remembers(k);
         if spun {
             self.reels.spins(k.clock, 0);
             house.sound(Sound { name: "spin", loud: 0.7, pan: 0.0, cents: 0 });
@@ -685,7 +701,10 @@ impl Scene for Lives {
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.1
             }
-            Beat::Most => 0.4,
+            Beat::Most => {
+                k.most(RULES.most);
+                0.4
+            }
         }
     }
 
@@ -841,6 +860,10 @@ impl Scene for Lives {
         let want = if self.tomb { 1.0 } else { 0.0 };
         self.inside += (want - self.inside) * (1.0 - (-1.8 * dt).exp());
         self.scene = comes(self.scene, want, dt * k.pace());
+        // (Another bet has a cat of its own: she's there as soon as that's looked at.)
+        if k.still && self.kept != k.kept && !self.tomb {
+            self.remembers(k);
+        }
         let clock = k.clock;
         self.ghosts.retain(|g| clock - g.1 < 1.1);
         let side = lay.side();

@@ -1926,6 +1926,7 @@ impl eframe::App for PyrApp {
         self.ui.preview_tex = None;
         self.ui.board.forget_pictures();
         self.poker.cloth = None;
+        self.poker.casino.show.forget_pictures();
         self.split.forget_pictures();
         crate::emoji::forget(ctx);
         icons::forget(ctx);
@@ -2441,6 +2442,7 @@ impl eframe::App for PyrApp {
                 crate::poker::cast::rest();
             }
             crate::casino::emotes::rest();
+            self.slots_rest(Instant::now());
             crate::casino::keys::sync(&st.settings.casino_keys);
             self.frame_ui(ctx, &st, &mut acts);
             // The title (on the taskbar button and in Alt+Tab) says when something's unread.
