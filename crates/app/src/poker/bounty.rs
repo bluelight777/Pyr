@@ -213,8 +213,10 @@ impl PyrApp {
                     if look::dark_button(ui, b, ("leave", v.id), "Leave", 15.0).on_hover_text("Your buy-in back").clicked() {
                         self.engine.poker(&s.key, ToServer::TourneyUnregister { id: v.id });
                     }
+                    let (from, right) = (x + 120.0, r.right() - 14.0);
+                    let step = super::bomb::apart(from, right, v.rules.max_players);
                     for k in 0..v.rules.max_players {
-                        let at = pos2(x + 120.0 + 38.0 * k as f32, cy);
+                        let at = pos2(from + step * k as f32, cy);
                         let e = v.entrants.get(k);
                         // (Who's in: their picture in a red ring.)
                         p.circle_filled(at, 15.0, if e.is_some() { RED } else { Color32::from_white_alpha(14) });
@@ -235,10 +237,7 @@ impl PyrApp {
                     }
                     let n = v.entrants.len();
                     let bots_in = (v.rules.start_ms.saturating_sub(wall()) / 1000).min(BOUNTY_WAIT_MS / 1000);
-                    let tx = x + 120.0 + 38.0 * v.rules.max_players as f32;
-                    super::bomb::waiting_on(&p, pos2(tx, cy));
-                    p.text(pos2(tx, cy - 9.0), Align2::LEFT_CENTER, format!("Waiting for players · {n} of {}", v.rules.max_players), theme::bold_font(17.0), col::GOLD2);
-                    p.text(pos2(tx, cy + 11.0), Align2::LEFT_CENTER, format!("Bots take any empty seats in 0:{bots_in:02}"), theme::font(14.5), col::MUTED);
+                    super::bomb::waiting_on(&p, pos2(from + step * v.rules.max_players as f32, cy), right, (n, v.rules.max_players), bots_in);
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
                 Some(v) => {
@@ -251,7 +250,9 @@ impl PyrApp {
                     let mine = v.entrants.iter().find(|e| e.uid == me);
                     let line = mine.map(|e| format!("The price on your head: {} · bounties won: {}", chips_text(e.bounty), chips_text(e.bounties_won))).unwrap_or_default();
                     p.text(pos2(b.right() + 16.0, cy - 8.0), Align2::LEFT_CENTER, "You're in Bounty Poker", theme::bold_font(17.0), col::GOLD2);
-                    p.text(pos2(b.right() + 16.0, cy + 12.0), Align2::LEFT_CENTER, line, theme::font(14.5), col::MUTED);
+                    // (In fewer words on a narrow card: the price on my head is what counts.)
+                    let line = crate::casino::lobby::whole(&p, &crate::casino::lobby::clauses(&line), theme::font(14.5), col::MUTED, r.right() - 14.0 - (b.right() + 16.0), 1);
+                    p.galley(pos2(b.right() + 16.0, cy + 12.0 - line.size().y / 2.0), line, col::MUTED);
                 }
                 None => {
                     let chips = s.poker.me.as_ref().map(|m| m.chips).unwrap_or(0);

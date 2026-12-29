@@ -536,9 +536,26 @@ fn under_pointer(angle: f32) -> (usize, f32) {
     (i, 1.0 - q.fract())
 }
 
-/// The dark behind a queue's two lines, `at` the left of the middle of them: on the picture's cards and chips they were hard to read, where the card's narrow.
-pub(super) fn waiting_on(p: &egui::Painter, at: Pos2) {
-    p.add(egui::epaint::RectShape::filled(Rect::from_min_size(at - vec2(6.0, 20.0), vec2(258.0, 42.0)), theme::r(14), Color32::from_black_alpha(190)).with_blur_width(26.0));
+/// How far apart who's waiting stands on a card, from `x` to its `right`: closer together where there'd be no room left beside them for what's said.
+pub(super) fn apart(x: f32, right: f32, seats: usize) -> f32 {
+    ((right - x - 96.0) / seats.max(1) as f32).clamp(18.0, 38.0)
+}
+
+/// What's said of a queue, `at` the left of the middle of its two lines: how many are in, and when bots take what's empty. In as many words as there's room for up to `right` (in a quarter of the window the longer
+/// ones ran out of the card), and with the dark behind them: on the picture's cards and chips they were hard to read, where the card's narrow.
+pub(super) fn waiting_on(p: &egui::Painter, at: Pos2, right: f32, (n, of): (usize, usize), bots_in: u64) {
+    let room = right - at.x;
+    // (As long as they'd be with the widest digits: else the words changed from one second to the next.)
+    let first = |ways: &[&str], tail: &str, font: &egui::FontId| {
+        let wide = |w: &str| p.layout_no_wrap(format!("{w}{}", tail.replace(|c: char| c.is_ascii_digit(), "0")), font.clone(), Color32::WHITE).size().x;
+        format!("{}{tail}", ways.iter().find(|w| wide(w) <= room).or(ways.last()).unwrap())
+    };
+    let (bold, plain) = (theme::bold_font(17.0), theme::font(14.5));
+    let who = first(&["Waiting for players · ", "Waiting · ", ""], &format!("{n} of {of}"), &bold);
+    let bots = first(&["Bots take any empty seats in ", "Bots take the rest in ", "Bots in ", ""], &format!("0:{bots_in:02}"), &plain);
+    p.add(egui::epaint::RectShape::filled(Rect::from_min_size(at - vec2(6.0, 20.0), vec2(258f32.min(room + 12.0), 42.0)), theme::r(14), Color32::from_black_alpha(190)).with_blur_width(26.0));
+    p.text(at - vec2(0.0, 9.0), Align2::LEFT_CENTER, who, bold, col::GOLD2);
+    p.text(at + vec2(0.0, 11.0), Align2::LEFT_CENTER, bots, plain, col::MUTED);
 }
 
 impl PyrApp {
@@ -597,8 +614,10 @@ impl PyrApp {
                         self.engine.poker(&s.key, ToServer::TourneyUnregister { id: v.id });
                     }
                     // The seats: who's in (their pictures in an ember ring), and the empty ones.
+                    let (from, right) = (x + 120.0, r.right() - 14.0);
+                    let step = apart(from, right, v.rules.max_players);
                     for k in 0..v.rules.max_players {
-                        let at = pos2(x + 120.0 + 38.0 * k as f32, c);
+                        let at = pos2(from + step * k as f32, c);
                         let e = v.entrants.get(k);
                         p.circle_filled(at, 15.0, if e.is_some() { col::EMBER } else { Color32::from_white_alpha(14) });
                         if e.is_some() {
@@ -619,10 +638,7 @@ impl PyrApp {
                     }
                     let n = v.entrants.len();
                     let bots_in = (v.rules.start_ms.saturating_sub(wall()) / 1000).min(BOMB_WAIT_MS / 1000);
-                    let tx = x + 310.0;
-                    waiting_on(&p, pos2(tx, c));
-                    p.text(pos2(tx, c - 9.0), Align2::LEFT_CENTER, format!("Waiting for players · {n} of {}", v.rules.max_players), theme::bold_font(17.0), col::GOLD2);
-                    p.text(pos2(tx, c + 11.0), Align2::LEFT_CENTER, format!("Bots take any empty seats in 0:{bots_in:02}"), theme::font(14.5), col::MUTED);
+                    waiting_on(&p, pos2(from + step * v.rules.max_players as f32, c), right, (n, v.rules.max_players), bots_in);
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
                 Some(v) => {
@@ -1142,6 +1158,28 @@ mod tests {
         assert!(!fx.bangs(t + s(40.0)), "seen lit, and away in the lobby since");
         fx.boom = Some(t + s(7.75));
         assert!(fx.bangs(t + s(10.0)), "it's going off");
+    }
+
+    /// Who's waited for, and when bots take what's empty, stays on its card, whole, whatever the page: Bounty Poker's ran out of it with four games open. And the words are the same from one second to the next.
+    #[test]
+    fn what_a_queue_says_stays_on_its_card() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        // (The casino's page by itself, half of it, a quarter; and the least a card's ever drawn, in a small window.)
+        for (card, seats, says) in [(1232.0, 6, "Bots take any empty seats in 0:"), (584.0, 6, "Bots take the rest in 0:"), (584.0, 5, "Bots take any empty seats in 0:"), (440.0, 6, "Bots in 0:"), (320.0, 6, "0:"), (320.0, 5, "0:")] {
+            for secs in [43, 11, 8, 0] {
+                let (from, right) = (26.0 + 120.0, card - 14.0);
+                let step = apart(from, right, seats);
+                let out = ctx.run(egui::RawInput::default(), |ctx| {
+                    waiting_on(&ctx.layer_painter(egui::LayerId::background()), pos2(from + step * seats as f32, 60.0), right, (1, seats), secs);
+                });
+                let said: Vec<(String, Rect)> = out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
+                assert_eq!(said.len(), 2, "{said:?}");
+                assert!(said.iter().all(|(_, r)| r.right() <= right + 0.5), "a card {card} wide with {seats} seats: {said:?}, and it ends at {right}");
+                assert!(said[0].0.ends_with(&format!("1 of {seats}")) && said[1].0 == format!("{says}{secs:02}"), "a card {card} wide with {seats} seats: {said:?}");
+                assert!(from + step * (seats - 1) as f32 + 15.0 < said[1].1.left(), "the last seat's under the words");
+            }
+        }
     }
 
     /// Whoever wins, and on whatever page, all of what's said of it is there.
