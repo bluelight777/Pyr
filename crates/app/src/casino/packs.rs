@@ -118,7 +118,7 @@ pub fn the(config_dir: &Path) -> &'static Packs {
     static THE: OnceLock<Packs> = OnceLock::new();
     THE.get_or_init(|| {
         let url = pyr_proto::env_var("SLOTS_URL").unwrap_or_else(|| URL.to_string());
-        let packs = Packs::new(PACKS, install::plugins_dir(config_dir).with_file_name("slots"), url);
+        let packs = Packs::new(&PACKS, install::plugins_dir(config_dir).with_file_name("slots"), url);
         packs.clears();
         packs
     })

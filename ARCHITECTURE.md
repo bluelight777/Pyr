@@ -926,12 +926,37 @@ client's, `crates/app/src/poker` and `casino` the screens).
   SHA-256("pyr-casino round v1" ‖ both seeds ‖ game ‖ round number), drawn by rejection
   sampling; the outcome, the seed and the next commitment come back, and the Pyr replays the
   round (`casino::verify`) and counts it as checked. Each game's return to player is a
-  tested constant, worked out exactly: every slot about 99% (Pyr Sevens' reels 98% and the 1%
-  put into the Phoenix Jackpot; Ember Dragon's reels and respins about 98.5% and the 0.5% put
-  into its four pools; Reel Row's twelve, from 0.13, about 65% from the base game and the rest
-  from a bonus worth about 59.4 times the bet, a tenth of it the machine's top prize),
+  tested constant, worked out exactly: every one of the older slots about 99% (Pyr Sevens' reels
+  98% and the 1% put into the Phoenix Jackpot; Ember Dragon's reels and respins about 98.5% and
+  the 0.5% put into its four pools; Reel Row's twelve, from 0.13, about 65% from the base game and
+  the rest from a bonus worth about 59.4 times the bet, a tenth of it the machine's top prize),
   roulette 36/37, blackjack about 99.5% with basic strategy, and so on.
-- **The slots** (0.12): Pyr Sevens (`casino::slots`, twenty lines); Ember Dragon
+- **The slots made anew** (0.18, `casino::show`): seventeen games, a file each
+  (`casino/show/<machine>.rs`: its numbers, a function that plays one part of a round, and the tests
+  that prove what it pays back). They're Reel Row's machines from number 12 on, and a server says how
+  many of them it has (`casino_show:17`); a Pyr or a server from before 0.18 plays the older ones as
+  before. A round goes in parts: the spin, then its bonus once the player has said which of its three
+  ways they'd like. A part's seed is SHA-256("pyr-casino part v1" ‖ the round's seed ‖ its number),
+  shown as the part's played, so the player's Pyr plays it too and shows it beat by beat while what's
+  to come can't be told; the round's own seed comes at its end, and all of them follow from it. An open
+  round waits on the server (`casino_shows:<who>`) and goes on where it was after a lost connection or a
+  restart. What a slot keeps between spins (shafts, candles, how big a shark is) is kept for each person,
+  slot, bet and way to spin (`casino_kept:<who>`); Fortune of Asgard's three jackpots grow with every spin
+  anybody makes at a bet (`casino_pots`), and the Phoenix takes a hundredth of every bet on Pyr Sevens.
+- **What they pay back** can't be worked out on paper, so it's proved by playing: hundreds of millions of
+  rounds of every way to play each of them, about 99% every way. The proof stands beside the rules with a
+  fingerprint of them (`PROVED`): change a number, and the test fails until it's been proved again
+  (`proof`, an ignored test). The three ways to play a bonus are worth the same, and the Info page says so.
+- **The stage** (`crates/stage`) shows them, and knows nothing of the app or the server: it's given a
+  round's beats, a place to draw in and the time, so any moment of any round can be looked at by itself
+  (`examples/lab.rs`). `kit.rs` has what they share (the cards, the celebrations, the numbers, whose
+  turn it is), `actor.rs` the hosts: each is one short film whose pieces join without a seam.
+- **A slot's pictures, films and sounds are a download of its own** (`casino/packs.rs`,
+  `crates/stage/build.rs`): 11 to 24 MB each, fetched the first time it's opened, and the rest one by one
+  while the casino's open (gently, and more so in a call). In Pyr itself they'd make every update 250 MB
+  bigger for everybody. Each one's length and SHA-256 are in Pyr, and nothing else is taken for it. A
+  release has them made (`PYR_SLOT_PACKS=<folder>`); any other build has all of them in the program.
+- **The older slots** (0.12): Pyr Sevens (`casino::slots`, twenty lines); Ember Dragon
   (`casino::dragon`, 243 ways, hold and spin): the dragon's growth is kept on the server for
   each bet size, and a round is played from it and the pools as they began, so it replays
   from its seeds like the rest; and the twelve machines of Chimbita's Reel Row (MIT;
@@ -993,7 +1018,7 @@ client's, `crates/app/src/poker` and `casino` the screens).
   bet in words, then the biggest chips, make way rather than drawing one over the other.
 - **One look** (0.16.29, `casino/look.rs`): lacquer, gold with one light going over all of it, lettering
   cast in metal, the windows, buttons and forms. A test looks through the source for a window that
-  isn't in it (the slots are left as they were).
+  isn't in it (the older slots are left as they were; the seventeen of 0.18 have a look of their own each).
 - **As big as you like it** (0.16.29, `casino/size.rs`, `vendor/eframe/src/inner.rs`): the casino's page
   is an egui pass of its own inside the window's, laid out for a smaller window and drawn bigger, its
   fonts made at the size they're seen. The window's events are handed on to it, put where the page is;

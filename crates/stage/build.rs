@@ -38,7 +38,7 @@ fn main() {
     for path in all.iter().filter(|p| whose(p).is_none()) {
         writeln!(code, "    ({path:?}, include_bytes!({:?})),", assets.join(path)).unwrap();
     }
-    code += "];\npub static PACKS: &[Pack] = &[\n";
+    code += "];\n";
     if let Some(to) = &to {
         // (What's in there of another build isn't this one's.)
         fs::create_dir_all(to).expect("the packs' folder");
@@ -48,6 +48,8 @@ fn main() {
     }
     let mut machines: Vec<String> = all.iter().filter_map(|p| whose(p)).collect();
     machines.dedup();
+    // (A list of its own, not a borrowed one: each remembers whether it's here, and nothing that can change may be borrowed in a static.)
+    writeln!(code, "pub static PACKS: [Pack; {}] = [", machines.len()).unwrap();
     for m in machines {
         let (mut bytes, mut files) = (Vec::new(), String::new());
         for path in all.iter().filter(|p| whose(p).as_ref() == Some(&m)) {

@@ -308,17 +308,14 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 
 ![A skin an AI made in the Studio, asked for "a night in the mountains, dark blue, with a green glow" and then "a little cabin in the valley, with a warm light in its window": snowy mountains under northern lights behind all of Pyr](docs/screenshots/skin-mountains.jpg)
 
-**Pyr Casino** (0.10; Stake-style slots in 0.13; all but the slots made over in 0.16.29)
+**Pyr Casino** (0.10; all but the slots made over in 0.16.29, and the slots in 0.18)
 
 - Every server has a casino for **play chips** (they can't be bought or cashed out). **Poker**
   comes first: cash tables, Bomb Pots, Bounty Poker and tournaments, with friends and bots, and
   the Poker Room at the top of the lobby says who's playing. Then **blackjack** for seven,
   **roulette**, **craps** and **baccarat** for five and **Dominó Cubano** (people and bots at the
-  same table), **dice**, **keno** and **Plinko**, and fourteen slot machines (**Pyr Sevens** and
-  its Phoenix Jackpot; **Ember Dragon**, hold and spin, with a dragon that grows as it's fed and
-  four jackpots; and the twelve from Chimbita's Reel Row, four of them funny on purpose:
-  Scoville Slots, Sugar Rush, The Daily Grind and Frostbite Fortune). **Casino chat**: one room
-  for everyone in the casino, open from any game or any table.
+  same table), **dice**, **keno** and **Plinko**, and seventeen slots, each a game of its own.
+  **Casino chat**: one room for everyone in the casino, open from any game or any table.
 - **Play poker as somebody** (0.16.29): 65 people, painted from head to toe, each with a story,
   all from around one town, Emberwick. They sit at the table for you: they lean in on their turn,
   go grey when they fold and burn when they're all in. Click anyone to look them over, as close as
@@ -337,18 +334,35 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   A table that's waiting for you lights up and rings.
 - **A bot gets up for you** (0.16.31): with no empty chair at a poker table, take a bot's. If it's
   in the hand it plays that out first, and your place is kept.
-- Every slot pays back about 99% over a long run (the tests work it out exactly), and its
-  Info panel says so, with what it pays, how everyone on the server has done at it (the last
-  day, week, four weeks and all time; its biggest and luckiest wins), how you have, and its
-  challenges. **Auto** spins 10 to 1,000 times or until you stop it (keno too), and a big win
-  stops it so you can enjoy it.
-- **Like Stake's slots** (0.13): **Play Feature** on every slot (a Chance spin, a Wild spin,
-  the bonus bought, a Super Bonus, a Mystery Bonus, All or Nothing, each priced to pay back
-  what the game does), and **Fairness** on every slot: your own seed for it, the house's next
-  seed's fingerprint, and any round played again. Reel Row's twelve machines each have their
-  own room, cabinet and mini game, and their own reach: the Cosmic Jackpot's Supernova pays
-  500,000 times the bet, Deep Sea Treasure and Tomb of Ra 50,000, the rest 5,000 to 25,000;
-  Gold Rush and Dragon's Hoard have progressive jackpots.
+- **Seventeen slots, each a game of its own** (0.18), with a painted host beside the reels who
+  takes part in all of it, music written for it, and a bonus in a place of its own that can be
+  played three ways, each worth the same:
+  - **Zeus on Tilt**: every win tilts him a little more, and a tilted Zeus throws multipliers.
+  - **Candy Quake**: the ground gets hotter where sweets burst, and multiplies what bursts there next.
+  - **Mole Money**: shafts down to chests, and what you've dug stays dug, even till tomorrow.
+  - **Fish & Chips**: Gary the Shark eats every fish on the reels, and pays more the bigger he gets.
+  - **Neon Ronin**: a duel for a whole reel, and the winner's number multiplies every line through it.
+  - **Nine Lives**: a dry spin costs the cat a life, and when they're gone she takes it out on the reels.
+  - **Frostbeard**: what freezes stays, and all five reels frozen are the way into the great winter.
+  - **Last Light**: a dry spin lights a candle, and a win over lit ones pays that many times more.
+  - **Double Trouble**: what bursts fills the witch's jars, and a full one is a potion that doubles.
+  - **To the Moon**: a golden rocket lifts off with your win. Land it, or fly on for twice as much.
+  - **High Note**: every win takes the Diva a note higher, and her note multiplies the next one.
+  - **The Daily Grind**: cups of a kind that touch become a bigger one, and the desk stays as it is.
+  - **Sticky Fingers**: what the raccoon grabs sticks, and every other door opens again.
+  - **Fortune of Asgard**: Thor, Loki or Freya, and a golden bridge to three jackpots that grow.
+  - **Rock Garden**: old stones wake and walk home, and daisies come up where they've been.
+  - **Ember Dragon**: a young dragon who learns to count, and spits as many embers as he's counted.
+  - **Pyr Sevens**: seven sevens come to his birthday, and the Phoenix Jackpot is there to be won.
+- Every slot pays back about 99% over a long run, whichever way it's played (each has been played
+  hundreds of millions of times over to prove it), and its Info panel says so, with what it pays,
+  how everyone on the server has done at it (the last day, week, four weeks and all time; its
+  biggest and luckiest wins), how you have, and its challenges. There's a dearer spin that brings
+  the bonus sooner, and the bonus can be bought, each at a price that pays back what the game
+  does. **Auto** spins 10 to 1,000 times or until you stop it (keno too), and a big win stops it
+  so you can enjoy it. **Fairness** is on every slot: your own seed for it, the house's next
+  seed's fingerprint, and any round played again. A slot's pictures and sounds come the first
+  time you open it. (A server from before 0.18 has the fourteen slots it had then.)
 - **The Bonfire**: a giant prize pool, fed by a cut of the house's take on every bet. Every
   round anyone plays throws embers on the fire, and once a day it's lit (only the Owner of the
   Game and Game Masters can light it early): fourteen embers are
@@ -958,7 +972,9 @@ model (MIT OR Apache-2.0, run with tract, MIT OR Apache-2.0), spellbook (MPL-2.0
 spellcheck dictionaries (SCOWL, MIT AND BSD; RLA-ES, used under MPL-1.1; Grammalecte,
 MPL-2.0; see `crates/app/assets/dict/README.md`), its lists of everyday words (put in order by
 Tatoeba's sentences, CC BY 2.0 FR), lzma-rust2 for unpacking updates (Apache-2.0), Symphonia for
-reading sound files (MPL-2.0), and on Windows webview2-com (MIT) and Microsoft's WebView2 loader
+reading sound files (MPL-2.0), the Fluid R3 instruments that the slots' music is played on (MIT, by
+Frank Wen, Toby Smithe and others), the slots' lettering (SIL OFL 1.1, and Chewy
+Apache-2.0: their notices are beside them, in `crates/app/assets/fonts/display`), and on Windows webview2-com (MIT) and Microsoft's WebView2 loader
 (BSD, `installer/windows/WebView2Loader license.txt`) for YouTube's player and the apps made in the Studio. Plugins made in the
 Studio run in QuickJS-ng (MIT, `crates/app/src/plugins/script/QuickJS license.txt`). GIF search is powered by GIPHY and KLIPY.
 Pyr's own soundboard sounds are made by the app itself.

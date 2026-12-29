@@ -61,6 +61,18 @@ pub(crate) fn kept(path: &str) -> &'static [u8] {
 mod tests {
     use super::*;
 
+    /// Packs as build.rs writes them for a release. (A test has every file in the program and no pack: written any other way they'd first fail in a release.)
+    static AS_WRITTEN: [Pack; 1] = [Pack::new("zeus", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", 5, &[("a.webp", 0, 2), ("b.opus", 2, 3)])];
+
+    #[test]
+    fn a_pack_has_its_files_once_its_here() {
+        let p = &AS_WRITTEN[0];
+        assert_eq!(p.file(), "zeus-0011223344556677.pack");
+        assert!(!p.is_here() && p.get("a.webp") == Some(&[][..]) && p.get("c.webp").is_none());
+        p.comes(b"abcde");
+        assert!(p.is_here() && p.get("a.webp") == Some(&b"ab"[..]) && p.get("b.opus") == Some(&b"cde"[..]));
+    }
+
     /// What a machine asks for is there, and there's nothing that no machine asks for: it would be fetched by everybody for nothing.
     #[test]
     fn every_file_is_asked_for_and_there() {
