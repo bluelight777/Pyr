@@ -824,9 +824,9 @@ pub struct UiState {
     pub output_test: Option<Instant>,
     /// (0.16.18) Files are being dragged over the window on Wayland (see `images::wayland_drops`).
     pub wayland_drag: bool,
-    /// (0.16.18) A V pressed was seen since the last let go of (see `chat::paste_swallowed`), and
-    /// the keys pasted the clipboard's files or picture already (on X11 and Windows).
-    pub v_seen: bool,
+    /// (0.16.18) What's been seen of V and Ctrl (see `chat::paste_swallowed`), and whether the keys
+    /// pasted the clipboard's files or picture already (on X11 and Windows).
+    pub v_key: crate::chat::VKey,
     pub pasted_by_keys: bool,
     /// Test output's tune couldn't be played (its speakers didn't open): said under it.
     pub output_test_failed: bool,

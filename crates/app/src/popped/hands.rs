@@ -580,6 +580,10 @@ mod there {
         b.out.retain(|o| o.id != id);
         b.jobs.retain(|j| j.who != Who::Share(id));
         b.busy.retain(|w| *w != Who::Share(id));
+        // (It may have been in somebody's hand, and nobody hears now that its button's let go of. Another window that's being moved is held still.)
+        if b.jobs.is_empty() {
+            DOWN.store(false, Ordering::Relaxed);
+        }
         drop(b);
         LIGHTS.lock().retain(|l| l.0 != Who::Share(id));
     }

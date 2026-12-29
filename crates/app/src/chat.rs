@@ -1885,7 +1885,7 @@ impl PyrApp {
                 // look at the keys ourselves: held, asked of the desktop (X11, Windows), or
                 // (0.16.18, Wayland, where they can't be asked) the V let go of after a press
                 // egui kept as a paste. Once a press, either way.
-                let swallowed = paste_swallowed(ui, &mut self.ui.v_seen);
+                let swallowed = paste_swallowed(ui.ctx(), &mut self.ui.v_key);
                 if files_ok && resp.has_focus() {
                     let down = ui.input(|i| i.modifiers.command) && paste_keys_down();
                     let by_keys = down && !self.ui.paste_down;
@@ -2208,21 +2208,36 @@ fn paste_files(app: &mut PyrApp, draft: &(String, ChannelId), limit: u64, ctx: &
 /// asked of the desktop, as `paste_keys_down` asks X, which sees only its own windows' keys, so a
 /// picture copied there never pasted. Prog, on Omarchy: "I have trouble both pasting an image in
 /// here".)
-pub(crate) fn paste_swallowed(ui: &egui::Ui, v_seen: &mut bool) -> bool {
-    ui.input(|i| {
+///
+/// (0.17.3) Only with Ctrl (or Cmd) held then, or a moment before: a V typed somewhere else, a box that has just closed or another
+/// program, and let go of here is nobody's paste. (Every frame, whether what it says is used or not.)
+pub(crate) fn paste_swallowed(ctx: &egui::Context, v: &mut VKey) -> bool {
+    const MOMENT: f64 = 1.0;
+    ctx.input(|i| {
+        if i.modifiers.command {
+            v.till = i.time + MOMENT;
+        }
         let mut swallowed = false;
         for e in &i.events {
-            if let egui::Event::Key { key: egui::Key::V, pressed, .. } = e {
+            if let egui::Event::Key { key: egui::Key::V, pressed, modifiers, .. } = e {
                 if *pressed {
-                    *v_seen = true;
+                    v.seen = true;
                 } else {
-                    swallowed |= !*v_seen;
-                    *v_seen = false;
+                    swallowed |= !std::mem::take(&mut v.seen) && (modifiers.command || i.time < v.till);
                 }
             }
         }
         swallowed
     })
+}
+
+/// What's been seen of the V key and of Ctrl, for `paste_swallowed`.
+#[derive(Default)]
+pub struct VKey {
+    /// It was pressed, and hasn't been let go of since.
+    seen: bool,
+    /// Ctrl was held a moment ago, still, until then (egui's time).
+    till: f64,
 }
 
 /// V and Ctrl (or Cmd) are held right now.

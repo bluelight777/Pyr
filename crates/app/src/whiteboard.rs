@@ -114,7 +114,7 @@ pub(crate) struct BoardUi {
     /// The frame a big one was last shown in (files dropped then are for it), and the one any was painted in.
     shown: u64,
     painted: u64,
-    v_seen: bool,
+    v: crate::chat::VKey,
     paste: PasteKeys,
 }
 
@@ -193,6 +193,26 @@ pub(crate) fn bring(ctx: &egui::Context, on: SessionId, at: Option<(f32, f32)>, 
         BROUGHT.lock().unwrap_or_else(|e| e.into_inner()).push(Brought { on, at, picture });
         ctx.request_repaint();
     });
+}
+
+/// The middle of a picture that's on a board (none: it isn't one).
+fn middle(i: &Item) -> Option<(f32, f32)> {
+    let Body::Picture { wide, aspect, .. } = i.body else { return None };
+    Some((i.at.0 + i.k * wide / 2.0, i.at.1 + i.k * wide / aspect.max(0.01) * ASPECT / 2.0))
+}
+
+/// Where a new picture's middle goes, to be at `mid`: a little beside, if there's one in that very place already (pasted twice
+/// without the pointer having moved, only the last would be seen, as if the first had never come).
+fn beside(mut mid: (f32, f32), there: &[(f32, f32)]) -> (f32, f32) {
+    let step = |x: f32| if x > 0.6 { -0.03 } else { 0.03 };
+    let by = (step(mid.0), step(mid.1));
+    for _ in 0..12 {
+        if !there.iter().any(|t| (t.0 - mid.0).abs() < 0.012 && (t.1 - mid.1).abs() < 0.012) {
+            break;
+        }
+        mid = (mid.0 + by.0, mid.1 + by.1);
+    }
+    mid
 }
 
 /// What's on the clipboard: pictures copied as files, or one by itself.
@@ -800,8 +820,9 @@ impl PyrApp {
                     let Some(me) = st.call.as_ref().map(|c| c.session) else { continue };
                     let (wide, aspect) = (first_size(w, h), (w as f32 / h.max(1) as f32).clamp(0.01, 100.0));
                     // (Several at once: each a little beside the last.)
-                    let mid = b.at.unwrap_or((0.5, 0.5));
-                    let at = (mid.0 - wide / 2.0 + n as f32 * 0.03, mid.1 - wide / aspect * ASPECT / 2.0 + n as f32 * 0.03);
+                    let (x, y) = b.at.unwrap_or((0.5, 0.5));
+                    let mid = beside((x + n as f32 * 0.03, y + n as f32 * 0.03), &self.engine.board(whose, |b| b.items().iter().filter_map(|k| middle(&k.item)).collect::<Vec<_>>()).unwrap_or_default());
+                    let at = (mid.0 - wide / 2.0, mid.1 - wide / aspect * ASPECT / 2.0);
                     let id = self.engine.board_id(me);
                     self.end_words(whose, acts);
                     acts.push(Act::Board(whose, vec![Do::Step, Do::Picture { id, bytes, at, wide, aspect }]));
@@ -1091,6 +1112,8 @@ impl PyrApp {
         let looks = Bar { tool, colors: &COLORS.map(|(c, n)| (on_paper(c, paper), n)), picked: set.board_color, nib: Nib { rgb: ink, ..nib }, own, high: page.height(), paper: Some(paper_color(paper)) };
         let taken = self.ledge(ui, page, paper, rgb(ink), Some(tool), id);
         let mut pick = draw::toolbar(ui, bar, rows, looks, id).or(taken.map(Pick::Tool));
+        // (Whoever has the keys: a V typed in the words that have just been ended is let go of here.)
+        let let_go = crate::chat::paste_swallowed(ctx, &mut self.ui.board.v);
         if free && self.ui.board.words.is_none() && pick.is_none() {
             const NUMBERS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
             let (key, delete, all, esc) = ctx.input_mut(|x| {
@@ -1118,7 +1141,7 @@ impl PyrApp {
                 self.ui.board.picked = engine.board(whose, |b| b.items().iter().map(|k| k.item.id).collect()).unwrap_or_default();
                 pick = Some(Pick::Tool(Tool::Hand));
             }
-            self.board_paste(ui, ctx, me, whose, page, nib, &mut out);
+            self.board_paste(ctx, me, whose, page, nib, let_go, &mut out);
         }
         // What's picked is changed with a colour or a size too; and so are words being typed.
         let mut repaint = |ui: &mut BoardUi, c: Option<[u8; 3]>, s: Option<u8>| {
@@ -1178,9 +1201,9 @@ impl PyrApp {
         }
     }
 
-    /// Ctrl+V: a picture that's been copied, or words.
+    /// Ctrl+V: a picture that's been copied, or words. `let_go`: see `PasteKeys::pressed`.
     #[allow(clippy::too_many_arguments)]
-    fn board_paste(&mut self, ui: &egui::Ui, ctx: &egui::Context, me: SessionId, whose: SessionId, page: Rect, nib: Nib, out: &mut Vec<Do>) {
+    fn board_paste(&mut self, ctx: &egui::Context, me: SessionId, whose: SessionId, page: Rect, nib: Nib, let_go: bool, out: &mut Vec<Do>) {
         let at = ctx.input(|i| i.pointer.latest_pos()).filter(|p| page.contains(*p)).map(|p| part(page, p));
         let text = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None }));
         if let Some(t) = text.map(|t| pyr_proto::whiteboard::words(&ink_text::writable(t.trim()))).filter(|t| !t.is_empty()) {
@@ -1188,7 +1211,6 @@ impl PyrApp {
             out.extend([Do::Step, Do::Put { id, at: at.unwrap_or((0.3, 0.45)), k: 1.0, body: Body::Words { rgb: nib.rgb, size: nib.size, text: t } }]);
         }
         // (egui says nothing of a picture that's pasted: as in the chat's box.)
-        let let_go = crate::chat::paste_swallowed(ui, &mut self.ui.board.v_seen);
         let down = ctx.input(|i| i.modifiers.command) && crate::chat::paste_keys_down();
         if self.ui.board.paste.pressed(down, let_go) {
             bring_copied(ctx, whose, at);
@@ -1300,6 +1322,52 @@ mod tests {
         // Nobody can be asked what's held (Wayland): once it's let go of.
         let mut k = PasteKeys::default();
         assert_eq!((0..12).filter(|f| k.pressed(false, f % 4 == 3)).count(), 3);
+    }
+
+    /// A V let go of is a paste only with Ctrl: held then, or a moment before. Typed in the words that Enter has just ended, or in
+    /// another program, it isn't: what was copied last isn't shown to everyone in the call by itself.
+    #[test]
+    fn a_v_thats_typed_is_no_paste() {
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let v = |pressed: bool, modifiers: egui::Modifiers| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers };
+        // Each frame: when, whether Ctrl's held at the end of it, and what came. Whether any of them says it's a paste.
+        let says = |frames: &[(f64, bool, Vec<egui::Event>)]| {
+            let (ctx, mut k) = (egui::Context::default(), crate::chat::VKey::default());
+            let mut said = 0;
+            for (time, held, events) in frames {
+                let modifiers = if *held { ctrl } else { Default::default() };
+                let _ = ctx.run(egui::RawInput { time: Some(*time), events: events.clone(), modifiers, ..Default::default() }, |ctx| said += crate::chat::paste_swallowed(ctx, &mut k) as u32);
+            }
+            said
+        };
+        let none = Default::default();
+        // Typed here, or pressed where it wasn't seen.
+        assert_eq!(says(&[(1.0, false, vec![v(true, none)]), (1.1, false, vec![v(false, none)])]), 0);
+        assert_eq!(says(&[(1.0, false, vec![]), (1.1, false, vec![v(false, none)])]), 0);
+        // Ctrl+V: V let go of first, Ctrl first, both at once between two frames; and again after each.
+        assert_eq!(says(&[(1.0, true, vec![]), (1.1, true, vec![v(false, ctrl)]), (1.2, false, vec![])]), 1);
+        assert_eq!(says(&[(1.0, true, vec![]), (1.1, false, vec![]), (1.15, false, vec![v(false, none)])]), 1);
+        assert_eq!(says(&[(1.0, false, vec![v(false, ctrl)]), (1.5, false, vec![v(false, ctrl)])]), 2);
+        // Long after Ctrl; and a V that's been seen pressed is a letter, whatever's held as it's let go of.
+        assert_eq!(says(&[(1.0, true, vec![]), (3.0, false, vec![v(false, none)])]), 0);
+        assert_eq!(says(&[(1.0, false, vec![v(true, none)]), (1.1, true, vec![v(false, ctrl)])]), 0);
+    }
+
+    /// Pasted again with the pointer where it was: beside the first, not over it; and never off the page.
+    #[test]
+    fn two_pictures_are_two_to_be_seen() {
+        for at in [(0.5, 0.5), (0.1, 0.9), (0.97, 0.03)] {
+            let mut there = vec![(0.3, 0.3)];
+            for n in 0..8 {
+                let m = beside(at, &there);
+                assert!(there.iter().all(|t| (t.0 - m.0).abs() > 0.012 || (t.1 - m.1).abs() > 0.012), "{n}: {m:?}");
+                assert!((0.0..=1.0).contains(&m.0) && (0.0..=1.0).contains(&m.1), "{m:?}");
+                there.push(m);
+            }
+        }
+        let i = Item { id: Id { who: 1, n: 1 }, stamp: Default::default(), z: 0, at: (0.2, 0.3), k: 0.5, body: Body::Picture { pic: [0; 8], wide: 0.4, aspect: 2.0 } };
+        let m = middle(&i).unwrap();
+        assert!((m.0 - 0.3).abs() < 1e-6 && (m.1 - (0.3 + 0.5 * 0.2 * ASPECT / 2.0)).abs() < 1e-6, "{m:?}");
     }
 
     #[test]

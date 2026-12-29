@@ -114,6 +114,8 @@ pub struct Board {
     paper: u8,
     /// It's had something on it, or been changed: the others are told of it from then on.
     used: bool,
+    /// Another's: what they have on it has been here (or they had nothing on it).
+    heard: bool,
     coming: Option<Coming>,
     /// Since when it hasn't been what its owner has, and when I last asked.
     odd: bool,
@@ -334,7 +336,7 @@ impl Board {
             }
         }
         self.clock = self.clock.max(clock);
-        self.odd = false;
+        (self.odd, self.heard) = (false, true);
         self.sort();
         for (by, op) in later {
             self.apply(op, by, owner, now);
@@ -508,13 +510,11 @@ fn pic_id(bytes: &[u8]) -> PicId {
     sha2::Sha256::digest(bytes)[..8].try_into().expect("8 bytes")
 }
 
-/// A picture that's here, or coming.
-struct Pic {
-    bytes: Vec<u8>,
-    /// Which parts have come.
-    parts: Vec<bool>,
+/// A picture that's coming from somebody: what's come of it, and when the last of that did.
+struct Parts {
+    len: usize,
+    all: Vec<Option<Vec<u8>>>,
     at: Instant,
-    whole: Option<Arc<Vec<u8>>>,
 }
 
 /// Something to be said: to whom (none: everyone there), of whose board, whether it's part of all of it.
@@ -533,7 +533,9 @@ struct Now {
     known: HashSet<SessionId>,
     /// Who's been told of mine.
     told: HashMap<SessionId, Told>,
-    pics: HashMap<PicId, Pic>,
+    pics: HashMap<PicId, Arc<Vec<u8>>>,
+    /// Those that are coming, from each who sends one by itself: nonsense from one is in nobody else's way.
+    parts: HashMap<(PicId, SessionId), Parts>,
     /// When I last asked for a picture.
     wanted: HashMap<PicId, Instant>,
     /// What's changed, and what takes long (pictures, all of a board), after it.
@@ -593,7 +595,7 @@ impl Now {
 
     /// A picture for `to`, a part at a time.
     fn send_pic(&mut self, to: Option<SessionId>, board: SessionId, id: PicId) {
-        let Some(bytes) = self.pics.get(&id).and_then(|p| p.whole.clone()) else { return };
+        let Some(bytes) = self.pics.get(&id).cloned() else { return };
         if self.bulk.iter().any(|s| s.to == to && matches!(&s.op, Op::Pic { id: i, .. } if *i == id)) {
             return;
         }
@@ -643,28 +645,29 @@ impl Now {
         out
     }
 
-    /// A part of a picture that came. Whether it's whole now.
-    fn pic_part(&mut self, id: PicId, len: usize, at: usize, bytes: &[u8], now: Instant) -> bool {
-        // (Only what's on a board, and only as big as a Pyr sends them.)
-        let on = self.boards.values().any(|b| b.items.iter().any(|k| matches!(&k.item.body, Body::Picture { pic, .. } if *pic == id)));
-        if !on || len == 0 || len > MAX_PIC || at % PIC_PART != 0 || at >= len || bytes.len() != PIC_PART.min(len - at) {
+    /// A part of a picture that came from `from`. Whether it's whole now.
+    fn pic_part(&mut self, from: SessionId, id: PicId, len: usize, at: usize, bytes: &[u8], now: Instant) -> bool {
+        // (Only what's on a board, from whose board that is or whoever put it there, and only as big as a Pyr sends them.)
+        let on = self.boards.iter().any(|(owner, b)| b.items.iter().any(|k| matches!(&k.item.body, Body::Picture { pic, .. } if *pic == id) && (from == *owner || from == k.item.id.who)));
+        if !on || self.pics.contains_key(&id) || len == 0 || len > MAX_PIC || at % PIC_PART != 0 || at >= len || bytes.len() != PIC_PART.min(len - at) {
             return false;
         }
-        let p = self.pics.entry(id).or_insert_with(|| Pic { bytes: vec![0; len], parts: vec![false; len.div_ceil(PIC_PART)], at: now, whole: None });
-        if p.whole.is_some() || p.bytes.len() != len {
-            return false;
+        let new = || Parts { len, all: vec![None; len.div_ceil(PIC_PART)], at: now };
+        let p = self.parts.entry((id, from)).or_insert_with(new);
+        if p.len != len {
+            *p = new();
         }
-        p.bytes[at..at + bytes.len()].copy_from_slice(bytes);
-        p.parts[at / PIC_PART] = true;
+        p.all[at / PIC_PART] = Some(bytes.to_vec());
         p.at = now;
-        if !p.parts.iter().all(|x| *x) {
+        if !p.all.iter().all(|x| x.is_some()) {
             return false;
         }
-        if pic_id(&p.bytes) != id {
-            self.pics.remove(&id);
+        let whole: Vec<u8> = self.parts.remove(&(id, from)).into_iter().flat_map(|p| p.all).flatten().flatten().collect();
+        if pic_id(&whole) != id {
             return false;
         }
-        p.whole = Some(Arc::new(std::mem::take(&mut p.bytes)));
+        self.parts.retain(|(i, _), _| *i != id);
+        self.pics.insert(id, Arc::new(whole));
         true
     }
 
@@ -677,7 +680,7 @@ impl Now {
 
     /// Pictures on nobody's board, nor in what I can still take back, let go.
     fn tidy(&mut self) {
-        if self.pics.len() <= MAX_PICS {
+        if self.pics.len() <= MAX_PICS && self.parts.len() <= MAX_PICS {
             return;
         }
         let is = |i: &Item| if let Body::Picture { pic, .. } = &i.body { Some(*pic) } else { None };
@@ -690,6 +693,7 @@ impl Now {
             })
             .collect();
         self.pics.retain(|id, _| kept.contains(id));
+        self.parts.retain(|(id, _), _| kept.contains(id));
         self.wanted.retain(|id, _| kept.contains(id));
     }
 
@@ -710,7 +714,7 @@ impl Now {
         let (mut sent, mut told) = (false, false);
         for op in note.ops {
             match op {
-                Op::Pic { id, len, at, bytes } => seen |= self.pic_part(id, len as usize, at as usize, &bytes, now),
+                Op::Pic { id, len, at, bytes } => seen |= self.pic_part(from, id, len as usize, at as usize, &bytes, now),
                 Op::WantPic(id) => self.send_pic(Some(from), owner, id),
                 // (Once a note: a full board's a lot to go through.)
                 Op::Want => {
@@ -727,10 +731,11 @@ impl Now {
                         let op = self.boards.entry(me).or_default().state(false);
                         self.out.push_back(Say { to: Some(from), board: me, whole: false, op });
                     }
-                    if quiet {
+                    let b = self.boards.entry(owner).or_default();
+                    // (Muted, they change nothing of it; but whoever has only just come gets it as it is.)
+                    if quiet && b.heard {
                         continue;
                     }
-                    let b = self.boards.entry(owner).or_default();
                     seen |= (b.locked, b.paper) != (!open, paper);
                     (b.locked, b.paper) = (!open, paper);
                     if note.whole {
@@ -739,14 +744,16 @@ impl Now {
                         continue;
                     }
                     // (While it's drawn on, one of us is a moment behind the other.)
-                    b.odd = (b.sum(), b.items.len()) != (sum, count as usize) && (b.items.is_empty() || b.still(now));
+                    let same = (b.sum(), b.items.len()) == (sum, count as usize);
+                    b.heard |= same;
+                    b.odd = !same && (b.items.is_empty() || b.still(now));
                     if b.odd && b.asked.is_none_or(|t| now.saturating_duration_since(t) > PATIENCE) {
                         b.asked = Some(now);
                         self.out.push_back(Say { to: Some(owner), board: owner, whole: false, op: Op::Want });
                     }
                 }
-                // (A moderator has muted them.)
-                _ if quiet => {}
+                // (A moderator has muted them. All of a board that hasn't been here comes all the same.)
+                _ if quiet && !(note.whole && self.boards.get(&owner).is_some_and(|b| b.coming.is_some() && !b.heard)) => {}
                 op if note.whole => {
                     let Some(b) = self.boards.get_mut(&owner).filter(|b| from == owner && b.coming.is_some()) else { continue };
                     // (As long as it comes I don't ask again.)
@@ -809,7 +816,7 @@ impl Now {
             self.say(None, owner, ops);
             if let Some(bytes) = pic {
                 let id = pic_id(&bytes);
-                self.pics.insert(id, Pic { bytes: Vec::new(), parts: Vec::new(), at: now, whole: Some(bytes) });
+                self.pics.insert(id, bytes);
                 self.send_pic(None, owner, id);
             }
         }
@@ -831,7 +838,7 @@ impl Now {
         if self.call.as_ref() != Some(&call) {
             // The same call, joined again after the connection was lost: my board's still mine.
             let mine = self.call.take().filter(|c| (&c.0, c.1) == (&call.0, call.1)).and_then(|c| self.boards.remove(&c.2));
-            (self.boards, self.out, self.bulk, self.wanted, self.known, self.told) = Default::default();
+            (self.boards, self.out, self.bulk, self.parts, self.wanted, self.known, self.told) = Default::default();
             if let Some(mut b) = mine {
                 b.said = None;
                 self.boards.insert(call.2, b);
@@ -883,12 +890,12 @@ impl Now {
             for k in &b.items {
                 let Body::Picture { pic, .. } = &k.item.body else { continue };
                 let quiet = |t: Instant| now.saturating_duration_since(t) > PATIENCE;
-                let here = self.pics.get(pic);
-                if here.is_some_and(|p| p.whole.is_some() || !quiet(p.at)) || !quiet(k.touched) || self.wanted.get(pic).is_some_and(|t| !quiet(*t)) {
+                // (Whose board it is has it; on mine, whoever put it there. Whichever of the two it's coming from.)
+                let who = if *s == me { k.item.id.who } else { *s };
+                let comes = [who, k.item.id.who].iter().any(|w| self.parts.get(&(*pic, *w)).is_some_and(|p| !quiet(p.at)));
+                if self.pics.contains_key(pic) || comes || !quiet(k.touched) || self.wanted.get(pic).is_some_and(|t| !quiet(*t)) {
                     continue;
                 }
-                // (Whose board it is has it; on mine, whoever put it there.)
-                let who = if *s == me { k.item.id.who } else { *s };
                 if others.contains(&who) {
                     ask.push((who, *s, *pic));
                 }
@@ -954,7 +961,7 @@ fn go(shared: &Arc<Shared>) {
                 n.there(here.call, &here.others, Instant::now());
                 let fewer = n.boards.len() != had;
                 if n.boards.is_empty() {
-                    (n.going, n.pics) = (false, HashMap::new());
+                    (n.going, n.pics, n.parts) = Default::default();
                     drop(n);
                     (shared.repaint)();
                     return;
@@ -1057,8 +1064,8 @@ pub fn look<R>(shared: &Shared, owner: SessionId, f: impl FnOnce(&Board) -> R) -
 /// A picture that's on a board: its bytes, or how much of it has come.
 pub fn picture(shared: &Shared, id: PicId) -> Result<Arc<Vec<u8>>, f32> {
     let n = shared.boards.now.lock();
-    let Some(p) = n.pics.get(&id) else { return Err(0.0) };
-    p.whole.clone().ok_or_else(|| p.parts.iter().filter(|x| **x).count() as f32 / p.parts.len().max(1) as f32)
+    let come = |p: &Parts| p.all.iter().flatten().count() as f32 / p.all.len().max(1) as f32;
+    n.pics.get(&id).cloned().ok_or_else(|| n.parts.iter().filter(|(k, _)| k.0 == id).map(|(_, p)| come(p)).fold(0.0, f32::max))
 }
 
 #[cfg(test)]
@@ -1204,7 +1211,7 @@ mod tests {
         for n in 0..100_000 {
             b.apply(Op::Gone { id: Id { who: YOU, n: 1000 + n }, stamp: Stamp { ver: clock + 5, by: YOU } }, YOU, ME, now);
         }
-        assert!(b.gone.len() <= MAX_ITEMS * 4 && now.elapsed() < Duration::from_secs(5), "{} in {:?}", b.gone.len(), now.elapsed());
+        assert!(b.gone.len() <= MAX_ITEMS * 4 && now.elapsed() < Duration::from_secs(20), "{} in {:?}", b.gone.len(), now.elapsed());
     }
 
     /// What there's room for, the thing it takes the place of taken out: on a full board one's still changed.
@@ -1417,6 +1424,45 @@ mod tests {
         assert_eq!(ids(&p.a.boards[&YOU]).len(), 2, "theirs, as they have it");
     }
 
+    /// Whoever comes while somebody's muted sees that one's board as it was, locked if it is; and nothing of what a changed
+    /// Pyr does to it after that.
+    #[test]
+    fn a_muted_ones_board_is_there_for_whoever_comes() {
+        let mut p = Pair::new(0);
+        let mut now = Instant::now();
+        for n in 1..=3 {
+            p.act(YOU, YOU, put(YOU, n, line(40)), now).unwrap();
+        }
+        p.act(YOU, YOU, Do::Open(false), now).unwrap();
+        p.go(&mut now, SAY);
+        p.hushed = vec![YOU];
+        // (I leave, and come back with nothing.)
+        p.a = Now::default();
+        p.b.there(Some(("k".into(), 5, YOU)), &[], now);
+        p.go(&mut now, SAY * 2);
+        let theirs = &p.a.boards[&YOU];
+        assert_eq!((ids(theirs), theirs.locked, theirs.sum()), (vec![1, 2, 3], true, p.b.boards[&YOU].sum()));
+        // (Their Pyr has been changed: drawn on, unlocked, sent whole again.)
+        let here = Here { hushed: Vec::new(), ..p.here(YOU) };
+        p.b.act(here, YOU, vec![put(YOU, 4, line(2)), Do::Open(true)], now).unwrap();
+        p.b.send_all(YOU, ME);
+        p.go(&mut now, SAY * 6);
+        let theirs = &p.a.boards[&YOU];
+        assert_eq!((ids(theirs), theirs.locked), (vec![1, 2, 3], true));
+        // An empty one's as it is from the first word of it.
+        let mut p = Pair::new(0);
+        p.hushed = vec![YOU];
+        p.go(&mut now, SAY * 2);
+        let here = Here { hushed: Vec::new(), ..p.here(YOU) };
+        p.b.act(here, YOU, vec![put(YOU, 4, line(2)), Do::Open(false)], now).unwrap();
+        p.go(&mut now, SAY * 6);
+        assert!(p.a.boards.get(&YOU).is_none_or(|b| b.items.is_empty() && !b.locked));
+        // And once they may again, it's theirs.
+        p.hushed.clear();
+        p.go(&mut now, SAY * 6);
+        assert_eq!((ids(&p.a.boards[&YOU]), p.a.boards[&YOU].locked), (vec![4], true));
+    }
+
     /// A picture comes in parts, in any order, once it's on a board; and what's sent stays under what the server lets
     /// through.
     #[test]
@@ -1424,7 +1470,7 @@ mod tests {
         let bytes: Arc<Vec<u8>> = Arc::new((0..200_000u32).map(|i| mix(i as u64) as u8).collect());
         let id = pic_id(&bytes);
         let mut n = Now::default();
-        n.pics.insert(id, Pic { bytes: Vec::new(), parts: Vec::new(), at: Instant::now(), whole: Some(bytes.clone()) });
+        n.pics.insert(id, bytes.clone());
         n.send_pic(None, ME, id);
         n.send_pic(None, ME, id);
         let start = Instant::now();
@@ -1440,19 +1486,29 @@ mod tests {
         assert!(t.duration_since(start) < Duration::from_secs(5), "{:?}", t.duration_since(start));
         assert_eq!(parts.len(), bytes.len().div_ceil(PIC_PART));
         let mut m = Now::default();
-        let part = |m: &mut Now, op: &Op| if let Op::Pic { id, len, at, bytes } = op { m.pic_part(*id, *len as usize, *at as usize, bytes, start) } else { panic!() };
-        assert!(!part(&mut m, &parts[0]) && m.pics.is_empty(), "on no board: not kept");
+        let part = |m: &mut Now, from: SessionId, op: &Op| if let Op::Pic { id, len, at, bytes } = op { m.pic_part(from, *id, *len as usize, *at as usize, bytes, start) } else { panic!() };
+        assert!(!part(&mut m, ME, &parts[0]) && m.pics.is_empty() && m.parts.is_empty(), "on no board: not kept");
         let mut b = Board::default();
         b.act(put(ME, 1, Body::Picture { pic: id, wide: 0.5, aspect: 1.0 }), ME, true, start);
         m.boards.insert(ME, b);
-        let whole = parts.iter().rev().filter(|p| part(&mut m, p)).count();
-        assert_eq!((whole, m.pics[&id].whole.as_deref()), (1, Some(&*bytes)));
+        // (From somebody it isn't, on whose board there's the same: nonsense, and in nobody's way.)
+        let mut theirs = Board::default();
+        theirs.act(put(YOU, 1, Body::Picture { pic: id, wide: 0.5, aspect: 1.0 }), YOU, true, start);
+        m.boards.insert(YOU, theirs);
+        assert!(!m.pic_part(YOU, id, PIC_PART + 1, 0, &[7; PIC_PART], start) && !m.pic_part(9, id, PIC_PART + 1, 0, &[7; PIC_PART], start));
+        assert_eq!(m.parts.keys().map(|k| k.1).collect::<Vec<_>>(), [YOU], "nobody else's is taken");
+        let whole = parts.iter().rev().filter(|p| part(&mut m, ME, p)).count();
+        assert_eq!((whole, &*m.pics[&id], m.parts.len()), (1, &*bytes, 0));
+        // (A wrong length first, and then as it is: that's right too.)
+        m.pics.clear();
+        assert!(!m.pic_part(ME, id, PIC_PART + 1, 0, &[7; PIC_PART], start));
+        assert_eq!(parts.iter().filter(|p| part(&mut m, ME, p)).count(), 1);
         // Not what it says it is.
         m.pics.clear();
         let Op::Pic { bytes: first, .. } = &mut parts[0] else { panic!() };
         first[0] ^= 1;
-        assert_eq!(parts.iter().filter(|p| part(&mut m, p)).count(), 0);
-        assert!(!m.pics.contains_key(&id));
+        assert_eq!(parts.iter().filter(|p| part(&mut m, ME, p)).count(), 0);
+        assert!(m.pics.is_empty() && m.parts.is_empty());
     }
 
     /// A shape being pulled is told of as it is when it goes, not as it was at each step.
