@@ -166,7 +166,7 @@ pub fn of_no(why: &str) -> News {
     if pyr_engine::server::only_lost(why) {
         return News::new(Kind::Closed, "Lost touch with the casino", "Getting you back in").about("Your chips are where you left them.");
     }
-    News::new(Kind::No, "The house says no", why)
+    News::new(Kind::No, "A word from the house", why)
 }
 
 /// Something the casino has told me.
@@ -438,7 +438,7 @@ fn one_of_each() -> Vec<News> {
     );
     all.push(News::new(Kind::Drink, "For your big win", "Mag bought you a drink").paid(5_000, "chips"));
     all.extend(of_flushes(0b1000, 0b1100));
-    all.push(News::new(Kind::No, "The house says no", "That's more chips than you have."));
+    all.push(News::new(Kind::No, "A word from the house", "That's more chips than you have."));
     all
 }
 
@@ -458,7 +458,7 @@ mod tests {
             let said = format!("{} {} {}", n.over, n.name, n.about).to_lowercase();
             assert!(n.kind != Kind::No && !said.split_whitespace().any(|w| ["no", "connected", "connection"].contains(&w)), "{why}: {n:?}");
         }
-        assert_eq!(of_no("That's more chips than you have."), News::new(Kind::No, "The house says no", "That's more chips than you have."));
+        assert_eq!(of_no("That's more chips than you have."), News::new(Kind::No, "A word from the house", "That's more chips than you have."));
     }
 
     /// They come one after another, three at once at the most, the next as one goes; a click sends one off, the mouse keeps it, and none come
@@ -509,7 +509,7 @@ mod tests {
         assert_eq!(d.waiting.back().unwrap().0.name, "39");
         // The same "no", over and over, is up once.
         let mut d = Desk::default();
-        let no = News::new(Kind::No, "The house says no", "That's more than you have.");
+        let no = News::new(Kind::No, "A word from the house", "That's more than you have.");
         d.tell(no.clone(), Duration::ZERO);
         d.step(t0, 0.0, false);
         for _ in 0..5 {

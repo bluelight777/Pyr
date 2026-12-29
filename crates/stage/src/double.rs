@@ -875,6 +875,12 @@ impl Scene for Double {
         self.board.back(k.clock);
     }
 
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.night.is_some() {
+            self.leaves(k, false, house);
+        }
+    }
+
     fn begins(&mut self, k: &mut Kit, beat: &Beat, _next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         match beat {
@@ -1361,8 +1367,8 @@ impl Scene for Double {
             "Three of a kind, side by side, and they burst.",
             "Every burst adds one to her number.",
             "Toadstools, frogs, crystals, bats: it all goes in a jar.",
-            "A full jar never comes to nothing.",
-            "The cat isn't an ingredient. The cat's the boss.",
+            "Every full jar is good for something.",
+            "The cat only watches. The cat's the boss.",
             "Three cauldrons, and it's midnight.",
             "The red one doubles it twice.",
             "Stir clockwise. Always clockwise.",

@@ -754,10 +754,10 @@ mod tests {
         }
     }
 
-    const PROVED: Proved = Proved("", &[0.99, 0.99, 0.99, 0.99]);
+    /// How close it really is, played by the hundred million ([`lab::Proved`]). (Out of 320 million rounds of each way for the two that are spun, and 8 million for each of the others.)
+    const PROVED: Proved = Proved("55ec13ef59147d11", &[0.99047, 0.98977, 0.98973, 0.98975]);
 
     #[test]
-    #[ignore = "its numbers are still being turned"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         lab::pays_back(&PLAYS, 3, format!("{RULES:?} {BLOWS:?} {BLOCK:?} {LAYERS:?} {DEEP:?} {BOUGHT:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));

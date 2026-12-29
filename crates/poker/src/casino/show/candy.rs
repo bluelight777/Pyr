@@ -777,10 +777,10 @@ mod tests {
         assert!(seen[0] > 20 && seen[1] > 100 && seen[2] > 5 && seen[3] > 500, "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("", &[0.99, 0.99, 0.99, 0.99]);
+    /// How close it really is, played by the hundred million ([`lab::Proved`]). (Out of 320 million rounds of each way for the two that are spun, and 8 million for each of the others.)
+    const PROVED: Proved = Proved("d6169c80a1f2f6bc", &[0.98886, 0.98912, 0.99037, 0.98902]);
 
     #[test]
-    #[ignore = "its numbers are still being turned"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         lab::pays_back(&PLAYS, 3, format!("{RULES:?} {LADDER:?} {QUAKES} {HOTTEST} {BOUGHT:?} {prices:?}"), &PROVED, |play, way, jar, d| round(&RULES, play, way, jar, d));

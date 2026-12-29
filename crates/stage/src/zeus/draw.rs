@@ -269,8 +269,11 @@ impl Zeus {
                 quad(&mut under, uv(bit::SOFT), at, Vec2::splat(side * 1.7), 0.0, light(GOLD, (0.34 + 0.10 * breath) * dim));
             }
             if c.sym == ORB {
+                // (Its storm's out once what it was worth is in the sum.)
+                let on = 1.0 - c.spent.map_or(0.0, |s| over((clock - s) as f32, 0.0, 0.30));
                 let b = BALLS[ball(c.worth)];
-                quad(&mut under, uv(bit::SOFT), at, Vec2::splat(side * 1.85), 0.0, light(b, 0.60 + 0.12 * breath));
+                quad(&mut under, uv(bit::SOFT), at, Vec2::splat(side * 1.85), 0.0, light(b, (0.60 + 0.12 * breath) * on));
+                dim *= 0.42 + 0.58 * on;
             }
             let size = vec2(big * squash.x, big * squash.y);
             // (Squashed onto what it stands on, not about its middle.)
@@ -298,7 +301,7 @@ impl Zeus {
         // What's alive on them: the storm in the balls, and what they're worth; the thrones' own lightning.
         for i in 0..CELLS {
             let c = &self.cells[i];
-            if c.gone || c.out.is_some() || c.sym < THRONE {
+            if c.gone || c.out.is_some() || c.spent.is_some() || c.sym < THRONE {
                 continue;
             }
             let (y, _) = c.off(clock);

@@ -1450,6 +1450,14 @@ impl Scene for Moon {
         self.reels.back(k.clock);
     }
 
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.seated {
+            self.leaves(k, false, house);
+            // (What's there stays there, this time.)
+            self.reels.cells.iter_mut().for_each(|c| c.struck = None);
+        }
+    }
+
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         // (Moons come first: whatever's lifted off waits up there for them.)
@@ -2168,8 +2176,8 @@ impl Scene for Moon {
             "A golden rocket in a win lifts off with as much again.",
             "Land it, or fly on. It's worth the same either way.",
             "Whatever happens, the goldfish comes home.",
-            "Rockets that win nothing fill the red one's tank.",
-            "Three moons, and nothing weighs anything.",
+            "Rockets that stay behind fill the red one's tank.",
+            "Three moons, and everything floats.",
             "The next planet's a coin flip. One further pays 5x.",
             "The Sun is as far as it goes. It's still out there.",
             "The goldfish was a present.",

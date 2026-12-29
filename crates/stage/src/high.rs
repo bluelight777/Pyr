@@ -1229,6 +1229,18 @@ impl Scene for High {
         }
     }
 
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        // (The curtains stay up, on what was sung last.)
+        if self.gala.take().is_some() {
+            house.music(Some("hall"));
+            k.actor.feels(0);
+            self.spots.clear();
+            (self.asked, self.encore, self.high) = (None, false, false);
+            self.remembers(k);
+            self.goes_to(0, k.clock);
+        }
+    }
+
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         self.settles(k, now, lay, house);

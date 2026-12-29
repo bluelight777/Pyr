@@ -116,6 +116,63 @@ mod tests {
         include_str!("../assets/bluff/sounds.rs"),
     ];
 
+    /// What's said on a machine's page has no "no" in it: its plates, its signs, its cards, what its host says. Every line tells what does happen. (Blue, Dec 27 and 28, 2026: "don't say Don't anywhere on
+    /// the slot"; "take out the word Nothing"; "don't use words like this".)
+    #[test]
+    fn no_machine_says_no() {
+        let mut lines = 0;
+        // (A list of its sounds, by itself in a file, is names of files, which nobody reads.)
+        let read = SOURCES.iter().filter(|s| !s.starts_with("// Its sounds and its music: by name"));
+        assert_eq!(read.clone().count(), 19, "every machine's own page is read, and the art's and the stage's");
+        for source in read.chain(&[include_str!("zeus/draw.rs"), include_str!("kit.rs"), include_str!("crossing.rs")]) {
+            for (line, said) in said(source) {
+                // (What's wrong with a machine is told whoever makes it, and nobody else; and so is a sound's name.)
+                let ours = line.ends_with("name: \"") || ["panic!(", ".expect(", "unreachable!(", "assert!(", "assert_eq!("].iter().any(|m| line.contains(m));
+                assert!(ours || !says_no(said), "\"{said}\"");
+                lines += usize::from(said.contains(' '));
+            }
+        }
+        assert!(lines > 250, "only {lines} of them were read");
+        // (And it knows one when it reads it.)
+        for no in ["Nothing frozen", "NOT ONE LEFT", "He won't", "It didn\u{2019}t look up", "No lives left", "never less"] {
+            assert!(says_no(no), "{no}");
+        }
+        for fine in ["Ready to freeze", "Another note", "A knot", "Nobel", "It's on", "Cantaloupe"] {
+            assert!(!says_no(fine), "{fine}");
+        }
+    }
+
+    /// Whether there's a "no" in it.
+    fn says_no(said: &str) -> bool {
+        const NO: [&str; 11] = ["no", "not", "none", "nothing", "nobody", "nowhere", "never", "neither", "nor", "without", "cannot"];
+        said.replace('\u{2019}', "'").to_lowercase().split(|c: char| !c.is_alphabetic() && c != '\'').any(|w| NO.contains(&w) || w.ends_with("n't"))
+    }
+
+    /// Every text in a source, with the line it's on: what's in its comments and in its tests left out.
+    fn said(source: &str) -> Vec<(&str, &str)> {
+        let source = source.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+        let (b, mut all, mut i) = (source.as_bytes(), Vec::new(), 0);
+        while i < b.len() {
+            match b[i] {
+                b'/' if b.get(i + 1) == Some(&b'/') => i += source[i..].find('\n').unwrap_or(b.len() - i),
+                // (A quote as a character.)
+                b'\'' if b.get(i + 1) == Some(&b'"') => i += 3,
+                b'"' => {
+                    let from = i + 1;
+                    i = from;
+                    while i < b.len() && b[i] != b'"' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    let begins = source[..from].rfind('\n').map_or(0, |n| n + 1);
+                    all.push((&source[begins..from], &source[from..i.min(b.len())]));
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        all
+    }
+
     /// A pack's files are where it says, once it's here; till then there's nothing in them.
     #[test]
     fn a_packs_files_are_where_it_says() {

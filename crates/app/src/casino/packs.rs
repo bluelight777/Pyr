@@ -22,6 +22,8 @@ const SETTLED: Duration = Duration::from_secs(2);
 /// One that couldn't be had is asked for again after this long, if I'm waiting for it; and for this long after it nothing's fetched that I'm not waiting for.
 const AGAIN: Duration = Duration::from_secs(15);
 const REST: Duration = Duration::from_secs(120);
+/// One I'm waiting for, and nothing more of it has come for so long: the line's dead (a laptop that slept, a wireless that went), and it's asked for anew.
+const STALLED: Duration = Duration::from_secs(20);
 
 /// How many bytes a second one's fetched with at the most. (None: as fast as it comes.) A call goes first: its voices come down the same line.
 fn pace(wanted: bool, others_wait: bool, call: bool) -> Option<u64> {
@@ -59,14 +61,26 @@ impl Paced {
 }
 
 /// One that's on its way.
-#[derive(Default)]
 struct Coming {
+    begun: Instant,
+    /// When the last of it came, in milliseconds since then.
+    last: AtomicU64,
     /// How much of it has come (nothing, as long as it isn't known whether it's kept already).
     came: AtomicU64,
     /// It's being fetched: it wasn't here.
     fetched: AtomicBool,
     /// I'm waiting for it.
     wanted: AtomicBool,
+}
+
+impl Coming {
+    fn new(wanted: bool) -> Coming {
+        Coming { begun: Instant::now(), last: AtomicU64::new(0), came: AtomicU64::new(0), fetched: AtomicBool::new(false), wanted: AtomicBool::new(wanted) }
+    }
+
+    fn stalled(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.begun + Duration::from_millis(self.last.load(Relaxed))) >= STALLED
+    }
 }
 
 enum At {
@@ -131,7 +145,7 @@ impl Packs {
         }
         let mut at = self.at.lock().unwrap();
         match at.get(p.machine) {
-            Some(At::Comes(c)) => {
+            Some(At::Comes(c)) if !c.stalled(now) => {
                 c.wanted.store(true, Relaxed);
                 return Some(if c.fetched.load(Relaxed) { Seen::Comes((c.came.load(Relaxed) as f64 / p.size.max(1) as f64) as f32) } else { Seen::Soon });
             }
@@ -164,6 +178,12 @@ impl Packs {
         }
         drop(open);
         let mut at = self.at.lock().unwrap();
+        // (One that's stalled and that nobody's waiting for is no better than one that couldn't be had.)
+        for a in at.values_mut() {
+            if matches!(a, At::Comes(c) if c.stalled(now) && !c.wanted.load(Relaxed)) {
+                *a = At::No(now);
+            }
+        }
         // (One after another; and where one couldn't be had, the next couldn't either.)
         if at.values().any(|a| matches!(a, At::Comes(_)) || matches!(a, At::No(then) if now < *then + REST)) {
             return;
@@ -188,19 +208,22 @@ impl Packs {
     }
 
     fn begins(&'static self, p: &'static Pack, wanted: bool) -> At {
-        let coming = Arc::new(Coming { wanted: AtomicBool::new(wanted), ..Coming::default() });
+        let coming = Arc::new(Coming::new(wanted));
         let c = coming.clone();
         let comes = move || {
             let got = self.gets(p, &c);
             let mut at = self.at.lock().unwrap();
+            // (It stalled, and it's been asked for anew since: that one counts. What this one brought after all is as good.)
+            let counts = matches!(at.get(p.machine), Some(At::Comes(o)) if Arc::ptr_eq(o, &c));
             match got {
-                // (It's only taken up once it's wanted. If that's been since it was asked for, it is now.)
-                Ok(None) if !c.wanted.load(Relaxed) => _ = at.insert(p.machine, At::Kept),
-                Ok(None) => _ = at.remove(p.machine),
                 Ok(Some(bytes)) => {
                     p.comes(bytes);
                     at.remove(p.machine);
                 }
+                _ if !counts => {}
+                // (It's only taken up once it's wanted. If that's been since it was asked for, it is now.)
+                Ok(None) if !c.wanted.load(Relaxed) => _ = at.insert(p.machine, At::Kept),
+                Ok(None) => _ = at.remove(p.machine),
                 Err(e) => {
                     tracing::warn!("{}: {e}", p.file());
                     at.insert(p.machine, At::No(Instant::now()));
@@ -223,6 +246,7 @@ impl Packs {
         let mut paced = Paced { ahead: 0.0, last: Instant::now() };
         let bytes = install::download(&install::agent(), &format!("{}/{}", self.url.trim_end_matches('/'), p.file()), p.size, p.sha256, |n| {
             c.came.fetch_add(n, Relaxed);
+            c.last.store(c.begun.elapsed().as_millis() as u64, Relaxed);
             let wanted = c.wanted.load(Relaxed);
             let others = !wanted && self.at.lock().unwrap().values().any(|a| matches!(a, At::Comes(o) if o.wanted.load(Relaxed)));
             std::thread::sleep(paced.waits(n, pace(wanted, others, self.call.load(Relaxed)), Instant::now()));
@@ -257,7 +281,9 @@ fn kept(path: &Path, p: &Pack, check: bool) -> Option<&'static [u8]> {
 fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
-    let part = path.with_extension("part");
+    // (A name of its own: one that had stalled may come after all, beside the one that was asked for since.)
+    static MANY: AtomicU64 = AtomicU64::new(0);
+    let part = path.with_extension(format!("{}.part", MANY.fetch_add(1, Relaxed)));
     let mut f = std::fs::File::create(&part)?;
     f.write_all(bytes)?;
     // (All of it's on the disk before it has its name: whatever happens to the PC then, it's whole or it isn't there.)
@@ -364,6 +390,55 @@ mod tests {
         till("it's asked for at once", || asked.lock().unwrap().len() > times);
         till("and said again", || matches!(packs.wants(zeus, Instant::now()), Some(Seen::No(_))));
         assert!(packs.wants(zeus, Instant::now() + AGAIN).is_some_and(|s| !matches!(s, Seen::No(_))), "it's asked for again by itself");
+    }
+
+    /// (0.18) Half of it has come, and then nothing more does, and the line isn't closed either: it's asked for anew after a while, and not first when the downloader gives up on it, minutes later.
+    /// And one that was coming by itself doesn't keep the others from it.
+    #[test]
+    fn one_that_stalls_is_asked_for_anew() {
+        use std::io::{Read as _, Write as _};
+        let (zeus, bytes) = made("zeus", 400_000);
+        let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/slots", web.local_addr().unwrap());
+        let all = bytes.clone();
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for (n, s) in web.incoming().flatten().enumerate() {
+                let (mut s, mut asked, mut some) = (s, Vec::new(), [0; 1024]);
+                while !asked.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = s.read(&mut some).unwrap();
+                    asked.extend_from_slice(&some[..n]);
+                }
+                write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", all.len()).unwrap();
+                s.write_all(if n % 2 == 0 { &all[..all.len() / 2] } else { &all }).unwrap();
+                open.push(s);
+            }
+        });
+        let packs = |zeus: Pack, name: &str| -> &'static Packs { Box::leak(Box::new(Packs::new(Box::leak(vec![zeus].into_boxed_slice()), crate::plugins::library::temp_dir(name), url.clone()))) };
+        let (packs, others) = (packs(zeus, "packs-stalled"), packs(made("zeus", 400_000).0, "packs-stalled-ahead"));
+        let p = packs.of(ZEUS).unwrap();
+        till("half of it comes", || packs.wants(p, Instant::now()) == Some(Seen::Comes(0.5)));
+        assert_eq!(packs.wants(p, Instant::now() + STALLED / 2), Some(Seen::Comes(0.5)), "that's no time yet");
+        assert_eq!(packs.wants(p, Instant::now() + STALLED), Some(Seen::Soon));
+        till("it comes", || packs.wants(p, Instant::now()).is_none());
+        assert_eq!(std::fs::read(packs.dir.join(p.file())).unwrap(), bytes);
+
+        // Nobody's waiting for this one. (`t`: so many milliseconds after the casino was opened.)
+        let from = Instant::now();
+        let ahead = |t: u64| others.ahead([ZEUS], false, from + Duration::from_millis(t));
+        (0..=2_500).step_by(500).for_each(ahead);
+        let half = |a: &At| matches!(a, At::Comes(c) if c.came.load(Relaxed) == 200_000);
+        till("half of it comes", || others.at.lock().unwrap().values().any(half));
+        let stalled = STALLED.as_millis() as u64 + 11_000;
+        ahead(stalled);
+        ahead(stalled + 1_000);
+        assert!(others.at.lock().unwrap().values().all(half), "the casino was shut in between: it's waited a moment");
+        ahead(stalled + 2_000);
+        assert!(matches!(others.at.lock().unwrap()["zeus"], At::No(_)));
+        let again = stalled + 2_000 + REST.as_millis() as u64;
+        (0..=2_000).step_by(1_000).for_each(|t| ahead(again + t));
+        till("it's kept", || matches!(others.at.lock().unwrap()["zeus"], At::Kept));
+        assert_eq!(std::fs::read(others.dir.join(p.file())).unwrap(), bytes);
     }
 
     /// (0.18) With the casino open for a moment the machines come by themselves, one after another, the likeliest first; not those a server hasn't got. They aren't taken up till they're

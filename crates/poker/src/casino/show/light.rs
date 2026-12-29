@@ -94,7 +94,7 @@ pub const RULES: Rules = Rules {
 /// How it's played, and what each costs.
 pub const PLAYS: [super::Play; 4] = [
     super::Play { name: "Spin", mark: "", says: "A spin.", price: 100, spins: true },
-    super::Play { name: "Storm glass", mark: "", says: "Glass round every candle: a win burns them down one step, not out.", price: 150, spins: true },
+    super::Play { name: "Storm glass", mark: "", says: "Glass round every candle: a win burns them down just one step.", price: 150, spins: true },
     super::Play { name: "The long night", mark: "", says: "The bonus, right away.", price: 5_000, spins: false },
     super::Play { name: "The long night, ablaze", mark: "HOT", says: "The bonus, with most of its candles blazing as it begins.", price: 10_000, spins: false },
 ];

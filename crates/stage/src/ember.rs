@@ -1294,6 +1294,15 @@ impl Scene for Ember {
         }
     }
 
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        // (What lies there stays: it's day behind it again.)
+        if self.meal.take().is_some() {
+            house.music(Some("day"));
+            self.asked = None;
+            self.remembers(k);
+        }
+    }
+
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         self.settles(k, now, lay, house);

@@ -11,7 +11,7 @@ use pyr_poker::casino::show::ronin::{BLOSSOM, Beat, CELLS, COLS, FISTS, GATE, HO
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{Sky, WHOLE, back, comes, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, crackle, uv};
 use crate::kit::{Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
@@ -32,6 +32,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "frame" => kept("ronin/frame.webp"),
         "logo" => kept("ronin/logo.webp"),
         "back" => kept("ronin/back.webp"),
+        "back2" => kept("ronin/back2.webp"),
         "him" => kept("ronin/him.webp"),
         _ => return None,
     })
@@ -142,6 +143,8 @@ pub struct Ronin {
     /// Which round it is in there, of how many; and how far in it is, as it's seen.
     dojo: Option<(u32, u32)>,
     inside: f32,
+    /// How far its own scene has come in behind it all, evenly from 0 to 1.
+    scene: f32,
     /// As it's asked which hall: so many reels are won already.
     begins: u32,
 }
@@ -161,16 +164,44 @@ impl Ronin {
     }
 
     fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
-        let (area, d) = (lay.area, smooth(self.inside, 0.0, 1.0));
+        let (area, d) = (lay.area, smooth(self.scene, 0.0, 1.0));
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
-        let r = Rect::from_center_size(area.center() - vec2(0.0, area.height() * 0.05 * d), area.size() * (1.03 + 0.22 * d)).translate(hall + vec2((now * 0.11).sin() as f32 * area.width() * 0.006, 0.0));
-        pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(255, 138, 160), 0.65 * d));
-        // The moon, the lanterns and the neon: some of it isn't quite sure of itself.
-        for (i, (x, y, big, c)) in [(0.578f32, 0.25f32, 0.62f32, Color32::from_rgb(190, 205, 255)), (0.08, 0.46, 0.34, Color32::from_rgb(255, 170, 90)), (0.92, 0.47, 0.34, Color32::from_rgb(255, 170, 90)), (0.16, 0.30, 0.30, CYAN), (0.35, 0.22, 0.24, PINK), (0.32, 0.50, 0.26, PINK), (0.64, 0.42, 0.22, CYAN)].into_iter().enumerate() {
-            let t = now as f32 * (1.3 + i as f32 * 0.5) + i as f32 * 2.0;
-            let blinks = if i >= 3 && (now as f32 * 0.31 + i as f32 * 0.37).fract() > 0.93 && (now * 23.0) as u32 % 3 == 0 { 0.2 } else { 1.0 };
-            pic(p, fx.id(), uv(bit::SOFT), r.min + r.size() * vec2(x, y), Vec2::splat(area.height() * big), 0.0, light(c, (0.20 + 0.05 * t.sin()) * blinks));
+        let within = (d > 0.0).then(|| k.art.here("back2", How::AsItIs)).flatten();
+        let b = if within.is_some() { d } else { 0.0 };
+        let time = now as f32;
+        // (Down the street and in at the door: the hall has a picture of its own, open on both sides to a garden in the rain.)
+        let sways = hall + vec2((now * 0.11).sin() as f32 * area.width() * 0.006, 0.0);
+        let street = Sky::new(Rect::from_center_size(area.center() - vec2(0.0, area.height() * 0.05 * d), area.size() * (1.03 + 0.34 * d)).translate(sways));
+        let dojo = Sky::new(Rect::from_center_size(area.center(), area.size() * (1.03 + 0.08 * d)).translate(sways));
+        if b < 1.0 {
+            street.draws(p, back.id(), Color32::WHITE);
         }
+        if let Some(x) = within {
+            dojo.draws(p, x.id(), ink(Color32::WHITE, b));
+        }
+        // The moon, the lanterns and the neon: some of it isn't quite sure of itself.
+        let (moon, warm, amber) = (Color32::from_rgb(190, 205, 255), Color32::from_rgb(255, 170, 90), Color32::from_rgb(255, 140, 60));
+        let mut m = Mesh::with_texture(fx.id());
+        for (sky, a, lights) in [
+            (street, 1.0 - b, &[(0.583f32, 0.250f32, 0.62f32, moon), (0.098, 0.470, 0.34, warm), (0.250, 0.515, 0.20, warm), (0.891, 0.480, 0.34, warm), (0.720, 0.530, 0.20, warm), (0.170, 0.290, 0.30, CYAN), (0.338, 0.230, 0.20, PINK), (0.374, 0.365, 0.24, CYAN), (0.314, 0.530, 0.26, PINK), (0.622, 0.355, 0.18, CYAN), (0.586, 0.450, 0.16, amber)][..]),
+            (dojo, b, &[(0.885, 0.310, 0.46, moon), (0.080, 0.305, 0.36, warm), (0.165, 0.430, 0.24, warm), (0.283, 0.405, 0.30, warm), (0.356, 0.465, 0.20, warm), (0.643, 0.465, 0.20, warm), (0.720, 0.405, 0.30, warm), (0.085, 0.553, 0.14, warm)][..]),
+        ] {
+            for (i, (x, y, big, c)) in lights.iter().enumerate() {
+                let t = time * (1.3 + i as f32 * 0.31) + i as f32 * 2.0;
+                let blinks = if (*c == CYAN || *c == PINK) && (time * 0.31 + i as f32 * 0.37).fract() > 0.93 && (now * 23.0) as u32 % 3 == 0 { 0.2 } else { 1.0 };
+                quad(&mut m, uv(bit::SOFT), sky.at(*x, *y), Vec2::splat(sky.tall() * big), 0.0, light(*c, (0.20 + 0.05 * t.sin()) * blinks * a));
+            }
+        }
+        // (Under the beams it runs the length of the hall, on both sides, and in the boards at the front.)
+        if b > 0.0 {
+            for (i, (from, to, c)) in [((0.045f32, 0.0f32), (0.256f32, 0.270f32), PINK), ((0.143, 0.0), (0.257, 0.184), CYAN), ((0.275, 0.294), (0.340, 0.376), PINK), ((0.277, 0.214), (0.341, 0.320), CYAN), ((0.953, 0.0), (0.747, 0.268), PINK), ((0.857, 0.0), (0.747, 0.178), CYAN), ((0.729, 0.288), (0.661, 0.375), PINK), ((0.727, 0.210), (0.660, 0.320), CYAN), ((0.302, 1.0), (0.333, 0.93), PINK), ((0.690, 1.0), (0.664, 0.94), PINK)].into_iter().enumerate() {
+                let (from, to) = (dojo.at(from.0, from.1), dojo.at(to.0, to.1));
+                let blinks = if (time * 0.23 + i as f32 * 0.41).fract() > 0.95 && (now * 21.0) as u32 % 3 == 0 { 0.25 } else { 1.0 };
+                let a = (0.40 + 0.06 * (time * 2.1 + i as f32).sin()) * blinks * b;
+                quad(&mut m, uv(bit::SOFT), from + (to - from) * 0.5, vec2((to - from).length() * 1.25, dojo.tall() * 0.075), (to - from).angle(), light(c, a));
+            }
+        }
+        p.add(Shape::mesh(m));
         // Rain, near and far, and petals that don't mind it.
         let mut m = Mesh::with_texture(fx.id());
         let slant = 0.16f32;
@@ -179,7 +210,17 @@ impl Ronin {
             let t = (now * (1.5 + 0.9 * far as f64) * (1.0 + 0.5 * d as f64) + hash(i, 2) as f64 * 9.0).fract() as f32;
             let x = area.left() + area.width() * (hash(i, 3) * 1.2 - 0.05) - slant * area.height() * t;
             let y = area.top() - 40.0 + (area.height() + 80.0) * t;
-            quad(&mut m, uv(bit::DOT), pos2(x, y), vec2(1.1 + 0.9 * far, area.height() * (0.035 + 0.05 * far)), slant, light(Color32::from_rgb(170, 196, 255), 0.16 * far));
+            quad(&mut m, uv(bit::DOT), pos2(x, y), vec2(1.1 + 0.9 * far, area.height() * (0.035 + 0.05 * far)), slant, light(Color32::from_rgb(170, 196, 255), 0.16 * far * (1.0 - b)));
+        }
+        // (In the hall it's only out in the garden that it rains.)
+        if b > 0.0 {
+            for i in 0..44u64 {
+                let far = 0.4 + 0.6 * hash(i, 41);
+                let t = (now * (1.3 + 0.8 * far as f64) + hash(i, 42) as f64 * 9.0).fract() as f32;
+                let (left, right, top, foot) = if i % 2 == 0 { (0.045, 0.235, 0.24, 0.72) } else { (0.822, 0.938, 0.20, 0.74) };
+                let at = dojo.at(left + (right - left) * hash(i, 43), top + (foot - top) * t);
+                quad(&mut m, uv(bit::DOT), at, vec2(0.9 + 0.6 * far, dojo.tall() * (0.022 + 0.030 * far)), slant, light(Color32::from_rgb(190, 212, 255), 0.26 * far * b * (t * std::f32::consts::PI).sin()));
+            }
         }
         for i in 0..26u64 {
             let t = (now * (0.045 + 0.05 * hash(i, 5) as f64) * (1.0 + 1.2 * d as f64) + hash(i, 6) as f64).fract() as f32;
@@ -269,7 +310,10 @@ impl Ronin {
         let n = w.was + ((w.n - w.was) as f32 * count).round() as u32;
         let jump = 1.0 + 0.45 * (1.0 - back(over(t, 0.0, 0.40)));
         let lines = self.lines.iter().any(|(_, reels, since, _)| *reels > c && (0.0..0.4).contains(&((k.clock - since) as f32)));
-        self.worth(k, p, r.center(), r.width() * 0.90, n, jump * if lines { 1.0 + 0.05 * (now as f32 * 24.0).sin() } else { 1.0 }, now);
+        // (Nothing's worth nothing: it has no number till it counts.)
+        if n > 0 {
+            self.worth(k, p, r.center(), r.width() * 0.90, n, jump * if lines { 1.0 + 0.05 * (now as f32 * 24.0).sin() } else { 1.0 }, now);
+        }
         // A lantern for each round he has it yet.
         if w.holds > 0
             && let (Some(fx), Some(syms)) = (k.art.here("fx", How::AsItIs), k.art.here("symbols", How::AsItIs))
@@ -459,12 +503,12 @@ impl Scene for Ronin {
         asks: "Whoever wins a reel in there holds it for three rounds. Which hall? Each is worth the same.",
         home: "You kept your honor",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cuts", 45)]), Act(&[("salutes", 45)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cuts", 55)]), Act(&[("salutes", 45)])] };
 
     fn new() -> Ronin {
         // (Something to look at before the first spin.)
         const FIRST: [u8; CELLS] = [8, 5, 0, 7, 3, 6, 2, 9, 4, 8, 1, 7, 10, 5, 0, 3, 9, 6, 11, 7, 5, 8, 2, 4, 6];
-        Ronin { reels: Reels::new(COLS, ROWS, strip, |i| (FIRST[i], 0)), run: 0, times: (1, -10.0), won: [Won::default(); COLS], faces: (0, 0.0), duel: None, falls: Vec::new(), lines: Vec::new(), dojo: None, inside: 0.0, begins: 0 }
+        Ronin { reels: Reels::new(COLS, ROWS, strip, |i| (FIRST[i], 0)), run: 0, times: (1, -10.0), won: [Won::default(); COLS], faces: (0, 0.0), duel: None, falls: Vec::new(), lines: Vec::new(), dojo: None, inside: 0.0, scene: 0.0, begins: 0 }
     }
 
     fn beats(b: Beats) -> Vec<Beat> {
@@ -479,15 +523,21 @@ impl Scene for Ronin {
         let dots = ctx.pixels_per_point();
         let area = lay.area;
         let sheet = ((lay.side() * 1.25 * dots * 4.0) as u32).clamp(256, 2_048);
+        let soon = k.asking() || self.scene > 0.0;
+        let sky = (area.width().max(area.height() * 16.0 / 9.0) * 1.2 * dots) as u32;
         let a = &mut k.art;
         let all = [
             a.pic(ctx, "symbols", How::AsItIs, sheet),
             a.pic(ctx, "symbols", How::White, sheet / 2),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
             a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.5 * dots) as u32).min(1_300)),
-            a.pic(ctx, "back", How::AsItIs, (area.width().max(area.height() * 16.0 / 9.0) * 1.1 * dots) as u32),
+            a.pic(ctx, "back", How::AsItIs, sky),
             a.pic(ctx, "him", How::AsItIs, ((area.height() * 0.5 * dots) as u32).min(900)),
         ];
+        // (The hall. It comes up slowly, over what's sharp already: it needn't be as big, and it's there by the time it's seen.)
+        if soon {
+            a.pic(ctx, "back2", How::AsItIs, sky.min(2_560));
+        }
         all.iter().all(Option::is_some)
     }
 
@@ -507,6 +557,12 @@ impl Scene for Ronin {
 
     fn stays(&mut self, k: &mut Kit) {
         self.reels.back(k.clock);
+    }
+
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.dojo.is_some() {
+            self.leaves(k, false, house);
+        }
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, _next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
@@ -761,6 +817,7 @@ impl Scene for Ronin {
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
         let want = if self.dojo.is_some() { 1.0 } else { 0.0 };
         self.inside += (want - self.inside) * (1.0 - (-2.2 * dt).exp());
+        self.scene = comes(self.scene, want, dt * k.pace());
         let clock = k.clock;
         self.falls.retain(|f| clock - f.2 < 0.6);
         let side = lay.side();
@@ -873,7 +930,7 @@ impl Scene for Ronin {
             "They only fight when there's something to fight for.",
             "Three gates, and he takes off his sandals.",
             "In the dojo, whoever wins a reel holds it for three rounds.",
-            "He has never spilled the tea.",
+            "A hundred duels, and his tea's still hot.",
         ]
     }
 }

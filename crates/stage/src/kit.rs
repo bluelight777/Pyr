@@ -973,7 +973,7 @@ impl Kit {
             pic(&p.with_clip_rect(face.intersect(p.clip_rect())), fx.id(), uv(bit::SOFT), r.right_center(), vec2(h * 0.9, h * 1.7), 0.0, light(mix(c, Color32::WHITE, 0.35), 0.55 + 0.10 * (now as f32 * 3.0).sin()));
         }
         // The number that counts, and what it's of, side by side in the middle of it. (The number gives way first, so that the words can be read.)
-        let gap = h * 0.22;
+        let gap = h * 0.28;
         let mut laid = None;
         for big in [0.84, 0.76, 0.68, 0.60] {
             let wide = self.glyphs.wide(number, q.height() * big);
@@ -1266,6 +1266,9 @@ pub trait Scene: Sized + 'static {
     fn leaves(&mut self, k: &mut Kit, spun: bool, house: &mut dyn House);
     /// The house said no.
     fn stays(&mut self, k: &mut Kit);
+    /// It's all over, and the last card's going: whatever still stands as it did in a bonus goes home now, by itself, and not only once the next round's asked for. (The mole "came back up", it said on the card,
+    /// and there he stood, down in the gold.)
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House);
     /// The next beat begins (`next`: those after it). How long it takes (for ever: [`goes_on`](Scene::goes_on) says when it's over).
     fn begins(&mut self, k: &mut Kit, beat: &Self::Beat, next: &VecDeque<Self::Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32;
     /// Goes on with what's being shown. Whether it's over. (`more`: what comes after it is here.)
@@ -1332,7 +1335,14 @@ pub struct Show<S: Scene> {
     pub scene: S,
     beats: VecDeque<S::Beat>,
     doing: Option<Doing<S::Beat>>,
+    /// It's been told to go home since the last beats came.
+    homed: bool,
 }
+
+/// How long the last card's stood there, with all of it told, before the machine goes home behind it. (The card itself goes from the second on.)
+pub(crate) const HOMES: f64 = 1.85;
+/// And how long what won an everyday spin is lit up, once it's over, before the light's back on all of them.
+pub(crate) const SEEN: f64 = 1.6;
 
 impl<S: Scene> Default for Show<S> {
     fn default() -> Self {
@@ -1342,12 +1352,13 @@ impl<S: Scene> Default for Show<S> {
 
 impl<S: Scene> Show<S> {
     pub fn new() -> Show<S> {
-        Show { kit: Kit::new(const { &S::LOOK }, const { &S::CAST }), scene: S::new(), beats: VecDeque::new(), doing: None }
+        Show { kit: Kit::new(const { &S::LOOK }, const { &S::CAST }), scene: S::new(), beats: VecDeque::new(), doing: None, homed: true }
     }
 
     /// (For the lab, which has beats of its own.)
     pub fn told(&mut self, beats: impl IntoIterator<Item = S::Beat>) {
         (self.kit.asked, self.kit.partied) = (false, false);
+        self.homed = false;
         self.beats.extend(beats);
     }
 
@@ -1396,6 +1407,12 @@ impl<S: Scene> Show<S> {
             self.kit.partied = true;
             // (All of it: what the last spin won as well, if the machine hasn't put that on the rest.)
             self.kit.party_of(self.kit.paid + self.kit.won, house);
+        }
+        let k = &mut self.kit;
+        let goes = k.party.as_ref().is_none_or(|p| p.done.is_some_and(|d| k.clock - d > HOMES));
+        if !self.homed && self.doing.is_none() && self.beats.is_empty() && !k.asked && k.partied && k.choice.is_none() && goes {
+            self.homed = true;
+            self.scene.homes(k, house);
         }
         self.kit.still = self.is() == Is::Still;
     }
@@ -1554,7 +1571,7 @@ pub fn on_card(r: Rect, z: f32) -> (Rect, f32, Vec<f32>) {
 pub fn line(p: &Painter, r: Rect, y: f32, text: &str, size: f32, bold: bool, c: Color32, house: &dyn House) {
     // (No wider than the card: smaller, then.)
     let wide = p.layout_no_wrap(text.into(), house.font(size, bold), c).size().x;
-    let size = size * (r.width() * 0.93 / wide.max(1.0)).min(1.0);
+    let size = size * (r.width() * 0.88 / wide.max(1.0)).min(1.0);
     p.text(pos2(r.center().x, r.top() + r.height() * y), Align2::CENTER_CENTER, text, house.font(size, bold), c);
 }
 

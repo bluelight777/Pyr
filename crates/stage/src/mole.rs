@@ -11,7 +11,7 @@ use pyr_poker::casino::show::mole::{BLOCK, BLOCKS, Beat, COLS, DRILL, Ground, HA
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, flares, ink, light, mix, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{Sky, WHOLE, along, back, comes, flares, ink, light, mix, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Doing, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
@@ -33,6 +33,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "frame" => kept("mole/frame.webp"),
         "logo" => kept("mole/logo.webp"),
         "back" => kept("mole/back.webp"),
+        "back2" => kept("mole/back2.webp"),
         "him" => kept("mole/him.webp"),
         _ => return None,
     })
@@ -145,6 +146,8 @@ pub struct Mole {
     deep: Option<(u32, u32, f64)>,
     /// How far down we are, as it's seen.
     down: f32,
+    /// How far its own scene has come in behind it all, evenly from 0 to 1.
+    scene: f32,
     /// What everything's worth as one begins down there.
     begins: u32,
     /// The canary sings, since then.
@@ -307,18 +310,53 @@ impl Mole {
     }
 
     fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
-        let (area, d) = (lay.area, self.down);
+        let (area, d, t) = (lay.area, smooth(self.scene, 0.0, 1.0), now as f32);
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
-        // (Down in the deep it's the bottom of the same hill, nearer.)
-        let big = 1.03 + 0.62 * smooth(d, 0.0, 1.0);
-        let r = Rect::from_center_size(area.center() - vec2(0.0, area.height() * 0.30 * smooth(d, 0.0, 1.0)), area.size() * big).translate(hall + vec2((now * 0.11).sin() as f32 * area.width() * 0.005, 0.0));
-        pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(190, 206, 255), d));
-        // The lamps down there flicker, and the crystals glow.
-        for (i, (x, y, c)) in [(0.088f32, 0.415f32, EMBER), (0.100, 0.900, EMBER), (0.810, 0.560, EMBER), (0.935, 0.520, EMBER), (0.045, 0.725, ICE), (0.355, 0.915, ICE), (0.700, 0.900, ICE), (0.935, 0.755, ICE)].into_iter().enumerate() {
-            let t = now as f32;
-            let a = if i < 4 { 0.30 + 0.09 * (t * (5.0 + i as f32)).sin() + 0.05 * (t * 13.0 + i as f32).sin() } else { 0.24 + 0.12 * (t * (1.1 + 0.2 * i as f32) + i as f32).sin() };
-            pic(p, fx.id(), uv(bit::SOFT), r.min + r.size() * vec2(x, y), Vec2::splat(area.height() * 0.26 * big), 0.0, light(c, a));
+        let below = (d > 0.0).then(|| k.art.here("back2", How::AsItIs)).flatten();
+        let b = if below.is_some() { d } else { 0.0 };
+        // (The lift goes down: the hill slides up past the page, and from under it comes the gallery at the very bottom, that has a picture of its own. The one goes over softly into the other.)
+        const LAP: f32 = 0.16;
+        let stands = Sky::new(Rect::from_center_size(area.center(), area.size() * 1.03).translate(hall + vec2((now * 0.11).sin() as f32 * area.width() * 0.005, 0.0)));
+        let tall = stands.tall();
+        let (hill, deep) = (stands.moved(vec2(0.0, -tall * (1.0 - LAP) * b)), stands.moved(vec2(0.0, tall * (1.0 - LAP) * (1.0 - b))));
+        if b < 1.0 {
+            hill.band(p, back.id(), (0.0, 1.0), (Color32::WHITE, Color32::WHITE));
         }
+        if let Some(x) = below {
+            deep.band(p, x.id(), (0.0, LAP), (ink(Color32::WHITE, smooth(b, 0.7, 1.0)), Color32::WHITE));
+            deep.band(p, x.id(), (LAP, 1.0), (Color32::WHITE, Color32::WHITE));
+        }
+        // The lamps flicker and the crystals glow, up in the hill and down there.
+        let mut m = Mesh::with_texture(fx.id());
+        let mut glow = |i: usize, at: Pos2, big: f32, c: Color32, a: f32| {
+            let shine = if c == EMBER { 0.30 + 0.09 * (t * (5.0 + (i % 5) as f32)).sin() + 0.05 * (t * 13.0 + i as f32).sin() } else { 0.24 + 0.12 * (t * (1.1 + 0.2 * (i % 7) as f32) + i as f32).sin() };
+            quad(&mut m, uv(bit::SOFT), at, Vec2::splat(tall * big), 0.0, light(c, a * shine));
+        };
+        if b < 1.0 {
+            for (i, (x, y, c)) in [(0.090f32, 0.440f32, EMBER), (0.086, 0.842, EMBER), (0.801, 0.578, EMBER), (0.947, 0.545, EMBER), (0.044, 0.725, ICE), (0.357, 0.925, ICE), (0.698, 0.905, ICE), (0.935, 0.760, ICE)].into_iter().enumerate() {
+                glow(i, hill.at(x, y), 0.26, c, 1.0 - b);
+            }
+        }
+        if b > 0.0 {
+            for (i, (x, y, big, c)) in [(0.172f32, 0.205f32, 0.30f32, EMBER), (0.257, 0.235, 0.26, EMBER), (0.776, 0.325, 0.28, EMBER), (0.840, 0.255, 0.12, EMBER), (0.867, 0.250, 0.12, EMBER), (0.895, 0.230, 0.12, EMBER), (0.822, 0.325, 0.12, EMBER), (0.847, 0.330, 0.12, EMBER),
+                (0.080, 0.340, 0.24, ICE), (0.080, 0.860, 0.38, ICE), (0.260, 0.555, 0.14, ICE), (0.370, 0.770, 0.22, ICE), (0.655, 0.755, 0.28, ICE), (0.955, 0.560, 0.22, ICE), (0.910, 0.830, 0.40, ICE), (0.835, 0.845, 0.18, ICE)].into_iter().enumerate() {
+                glow(i, deep.at(x, y), big, c, b);
+            }
+            // The gold runs down both sides, and the pool takes its light.
+            for (n, way) in [&[(0.055f32, 0.39f32), (0.085, 0.47), (0.105, 0.57), (0.165, 0.645), (0.190, 0.76), (0.255, 0.81), (0.300, 0.89)][..], &[(0.915, 0.515), (0.860, 0.56), (0.835, 0.66), (0.785, 0.74), (0.720, 0.82), (0.700, 0.90)][..]].into_iter().enumerate() {
+                for j in 0..7 {
+                    let u = (t * 0.13 + j as f32 / 7.0 + n as f32 * 0.06).fract();
+                    let (x, y) = along(way, u);
+                    quad(&mut m, uv(bit::SOFT), deep.at(x, y), Vec2::splat(tall * 0.11), 0.0, light(GOLD, 0.50 * b * (u * std::f32::consts::PI).sin()));
+                }
+            }
+            for i in 0..6u64 {
+                let a = 0.5 + 0.5 * (t * (0.7 + 0.5 * hash(i, 71)) + 6.0 * hash(i, 72)).sin();
+                let c = if i % 3 == 0 { ICE } else { GOLD };
+                quad(&mut m, uv(bit::SOFT), deep.at(0.24 + 0.50 * hash(i, 73) + 0.012 * (t * 0.5 + i as f32).sin(), 0.915 + 0.07 * hash(i, 74)), vec2(tall * 0.20, tall * 0.016), 0.0, light(c, 0.34 * a * b));
+            }
+        }
+        p.add(Shape::mesh(m));
         // Dust in the lamplight, going down.
         let mut m = Mesh::with_texture(fx.id());
         for i in 0..40u64 {
@@ -607,7 +645,7 @@ impl Scene for Mole {
         let tools: Yard = std::array::from_fn(|i| [0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 6, 0, 0, 0, 1, 0, 3, 0][i]);
         let mut yard = Board::new(COLS, HATCH, |i| tools[i]);
         yard.cells.iter_mut().filter(|c| c.sym == NONE).for_each(|c| *c = NOTHING);
-        Mole { yard, tools, ground, work: Default::default(), flung: Vec::new(), deep: None, down: 0.0, begins: 1, sings: None, till: 0.0 }
+        Mole { yard, tools, ground, work: Default::default(), flung: Vec::new(), deep: None, down: 0.0, scene: 0.0, begins: 1, sings: None, till: 0.0 }
     }
 
     fn beats(b: Beats) -> Vec<Beat> {
@@ -622,6 +660,8 @@ impl Scene for Mole {
         let dots = ctx.pixels_per_point();
         let area = lay.area;
         let sheet = ((lay.side() * 1.15 * dots * 4.0) as u32).clamp(256, 2048);
+        let soon = k.asking() || self.scene > 0.0;
+        let sky = (area.width().max(area.height() * 16.0 / 9.0) * 1.06 * dots) as u32;
         let a = &mut k.art;
         let all = [
             a.pic(ctx, "symbols", How::AsItIs, sheet),
@@ -630,9 +670,13 @@ impl Scene for Mole {
             a.pic(ctx, "cracks", How::AsItIs, ((lay.cell.x * dots * 4.0) as u32).clamp(256, 1_024)),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
             a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.7 * dots) as u32).min(1_300)),
-            a.pic(ctx, "back", How::AsItIs, (area.width().max(area.height() * 16.0 / 9.0) * 1.3 * dots) as u32),
+            a.pic(ctx, "back", How::AsItIs, sky),
             a.pic(ctx, "him", How::AsItIs, ((area.height() * 0.6 * dots) as u32).min(900)),
         ];
+        // (The bottom of the hill comes up from below, and it's there by the time it does.)
+        if soon {
+            a.pic(ctx, "back2", How::AsItIs, sky);
+        }
         all.iter().all(Option::is_some)
     }
 
@@ -657,6 +701,12 @@ impl Scene for Mole {
 
     fn stays(&mut self, k: &mut Kit) {
         self.yard.back(k.clock);
+    }
+
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.deep.is_some() {
+            self.leaves(k, false, house);
+        }
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, _next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
@@ -824,6 +874,7 @@ impl Scene for Mole {
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
         let want = if self.deep.is_some() { 1.0 } else { 0.0 };
         self.down += (want - self.down) * (1.0 - (-2.2 * dt).exp());
+        self.scene = comes(self.scene, want, dt * k.pace());
         self.flung.retain(|f| now - f.2 < 0.42);
         // (With nothing going on it's the ground I left at this bet.)
         for c in 0..COLS {

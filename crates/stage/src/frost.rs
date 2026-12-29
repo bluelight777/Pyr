@@ -11,7 +11,7 @@ use pyr_poker::casino::show::frost::{BIGGEST, Beat, CELLS, COLS, Frozen, HOLDS, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
+use crate::brush::{Sky, WHOLE, back, comes, ink, light, mix, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, on_card, sixteenth};
@@ -32,6 +32,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "frame" => kept("frost/frame.webp"),
         "logo" => kept("frost/logo.webp"),
         "back" => kept("frost/back.webp"),
+        "back2" => kept("frost/back2.webp"),
         "him" => kept("frost/him.webp"),
         _ => return None,
     })
@@ -118,6 +119,8 @@ pub struct Frost {
     /// Which spin of the night it is, of how many; and how far in it is, as it's seen.
     night: Option<(u32, u32)>,
     inside: f32,
+    /// How far its own scene has come in behind it all, evenly from 0 to 1.
+    scene: f32,
     /// How cold it is (0 to 1), as it's seen.
     cold: f32,
     /// As it's asked how: so many are frozen already.
@@ -147,17 +150,55 @@ impl Frost {
     }
 
     fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
-        let (area, d) = (lay.area, smooth(self.inside, 0.0, 1.0));
+        let (area, d) = (lay.area, smooth(self.scene, 0.0, 1.0));
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
-        // (Out on the ice, and up into the night.)
-        let r = Rect::from_center_size(area.center() + vec2(0.0, area.height() * 0.09 * d), area.size() * (1.03 + 0.34 * d)).translate(hall + vec2((now * 0.08).sin() as f32 * area.width() * 0.005, 0.0));
-        pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(146, 156, 232), 0.75 * d));
-        let on = |x: f32, y: f32| r.min + r.size() * vec2(x, y);
-        // The fires before the hall, its windows, and a lantern on the pier.
-        for (i, (x, y, big)) in [(0.200f32, 0.628f32, 0.30f32), (0.307, 0.622, 0.24), (0.382, 0.575, 0.18), (0.176, 0.570, 0.14), (0.262, 0.572, 0.14), (0.207, 0.438, 0.13), (0.111, 0.572, 0.09), (0.866, 0.586, 0.15)].into_iter().enumerate() {
-            let t = now as f32 * (4.6 + i as f32 * 0.6) + i as f32 * 2.3;
-            pic(p, fx.id(), uv(bit::SOFT), on(x, y), Vec2::splat(area.height() * big), 0.0, light(EMBER, 0.30 + 0.05 * t.sin() + 0.04 * (t * 2.3).sin()));
+        let within = (d > 0.0).then(|| k.art.here("back2", How::AsItIs)).flatten();
+        let b = if within.is_some() { d } else { 0.0 };
+        let t = now as f32;
+        // (Out on the ice; and the great winter closes in from the page's edges: the ice grows up round the hall as high as its roof. That's a picture of its own, line on line with the everyday one.)
+        let sways = hall + vec2((now * 0.08).sin() as f32 * area.width() * 0.005, 0.0);
+        let sky = Sky::new(Rect::from_center_size(area.center(), area.size() * (1.03 + 0.06 * d)).translate(sways));
+        if b < 1.0 {
+            sky.draws(p, back.id(), Color32::WHITE);
         }
+        // (How far in it is from there: 0 at the edge, 1 in the middle.)
+        let deep = |on: Vec2| {
+            let q = (on - Vec2::splat(0.5)).abs() * 2.0;
+            let in_ = 1.0 - (q.x.powi(4) + q.y.powi(4)).powf(0.25).min(1.0);
+            ((in_ + 0.10 * (on.x * 21.0 + 2.0 * (on.y * 12.0).sin()).sin() + 0.06 * (on.y * 31.0 + on.x * 8.0).sin() + 0.16) / 1.32).clamp(0.0, 1.0)
+        };
+        if let Some(x) = within {
+            if b >= 1.0 {
+                sky.draws(p, x.id(), Color32::WHITE);
+            } else {
+                let come = |on: Vec2| smooth(1.4 * b - deep(on), 0.0, 0.24);
+                sky.net(p, x.id(), None, |_, on| ink(Color32::WHITE, come(on)));
+                sky.net(p, fx.id(), Some(uv(bit::DOT).center()), |_, on| light(ICE, 1.6 * come(on) * (1.0 - come(on))));
+            }
+        }
+        let on = |x: f32, y: f32| sky.at(x, y);
+        // The fires before the hall, its windows, and a lantern on the pier; and in the great winter the ice itself, that breathes.
+        let mut m = Mesh::with_texture(fx.id());
+        for (i, (x, y, big, a)) in [
+            (0.200f32, 0.630f32, 0.30f32, 1.0 - b), (0.307, 0.620, 0.24, 1.0 - b), (0.382, 0.575, 0.18, 1.0 - b), (0.176, 0.570, 0.14, 1.0 - b), (0.262, 0.572, 0.14, 1.0 - b), (0.207, 0.440, 0.13, 1.0 - b), (0.111, 0.572, 0.09, 1.0 - b), (0.866, 0.586, 0.15, 1.0 - b),
+            (0.176, 0.575, 0.22, b), (0.262, 0.573, 0.22, b), (0.216, 0.440, 0.20, b), (0.164, 0.443, 0.16, b), (0.112, 0.577, 0.10, b), (0.283, 0.575, 0.09, b),
+        ].into_iter().enumerate() {
+            let u = t * (4.6 + (i % 8) as f32 * 0.6) + i as f32 * 2.3;
+            quad(&mut m, uv(bit::SOFT), sky.at(x, y), Vec2::splat(sky.tall() * big), 0.0, light(EMBER, (0.30 + 0.05 * u.sin() + 0.04 * (u * 2.3).sin()) * a));
+        }
+        for (i, (x, y, big)) in [(0.075f32, 0.180f32, 0.30f32), (0.022, 0.500, 0.24), (0.325, 0.555, 0.16), (0.840, 0.130, 0.20), (0.785, 0.350, 0.16), (0.745, 0.520, 0.24), (0.935, 0.400, 0.34), (0.965, 0.145, 0.14)].into_iter().enumerate() {
+            let a = 0.18 + 0.12 * (t * (0.8 + 0.13 * i as f32) + i as f32 * 1.9).sin();
+            quad(&mut m, uv(bit::SOFT), sky.at(x, y), Vec2::splat(sky.tall() * big), 0.0, light(ICE, a * b));
+        }
+        if b > 0.0 && b < 1.0 {
+            // (Where it's growing just now it glints.)
+            for i in 0..90u64 {
+                let at = vec2(hash(i, 61), hash(i, 62));
+                let a = (1.0 - (1.4 * b - 0.12 - deep(at)).abs() / 0.13).max(0.0);
+                quad(&mut m, uv(bit::GLINT), area.min + area.size() * at, Vec2::splat(area.height() * (0.020 + 0.045 * hash(i, 63)) * a), t * 1.5 + i as f32, light(Color32::from_rgb(214, 240, 255), a));
+            }
+        }
+        p.add(Shape::mesh(m));
         // The northern lights: curtains that hang from the sky and drift, faint till it's the great winter.
         let mut m = Mesh::with_texture(fx.id());
         for (row, (x0, x1, y, c)) in [(0.12f32, 0.52f32, 0.20f32, AURORA), (0.46, 0.88, 0.16, AURORA), (0.22, 0.80, 0.11, VIOLET)].into_iter().enumerate() {
@@ -169,7 +210,7 @@ impl Frost {
                 let ends = (u * std::f32::consts::PI).sin();
                 let at = on(x0 + (x1 - x0) * u, y + 0.045 * wave);
                 let high = area.height() * (0.30 + 0.10 * shine) * (1.0 + 0.35 * d);
-                quad(&mut m, uv(bit::SOFT), at, vec2(area.width() * 0.045, high), 0.05 * wave, light(c, (0.05 + 0.20 * d) * ends * (0.35 + 0.65 * shine)));
+                quad(&mut m, uv(bit::SOFT), at, vec2(area.width() * 0.045, high), 0.05 * wave, light(c, (0.05 + 0.11 * d) * ends * (0.35 + 0.65 * shine)));
             }
         }
         // Snow, near and far; in the night there's a wind.
@@ -401,7 +442,7 @@ impl Scene for Frost {
         asks: "What do you take with you? Each is worth the same.",
         home: "Home before the mead got cold",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/frost/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("drinks", 40)]), Act(&[("roars", 43)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/frost/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("drinks", 47)]), Act(&[("roars", 48)])] };
 
     fn new() -> Frost {
         // (Something to look at before the first spin.)
@@ -415,6 +456,7 @@ impl Scene for Frost {
             bridge: None,
             night: None,
             inside: 0.0,
+            scene: 0.0,
             cold: 0.0,
             begins: 0,
         }
@@ -432,15 +474,21 @@ impl Scene for Frost {
         let dots = ctx.pixels_per_point();
         let area = lay.area;
         let sheet = ((lay.side() * 1.15 * dots * 4.0) as u32).clamp(256, 2_048);
+        let soon = k.asking() || self.scene > 0.0;
+        let sky = (area.width().max(area.height() * 16.0 / 9.0) * 1.2 * dots) as u32;
         let a = &mut k.art;
         let all = [
             a.pic(ctx, "symbols", How::AsItIs, sheet),
             a.pic(ctx, "symbols", How::White, sheet / 2),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
             a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.45 * dots) as u32).min(1_300)),
-            a.pic(ctx, "back", How::AsItIs, (area.width().max(area.height() * 16.0 / 9.0) * 1.2 * dots) as u32),
+            a.pic(ctx, "back", How::AsItIs, sky),
             a.pic(ctx, "him", How::AsItIs, ((area.height() * 0.5 * dots) as u32).min(900)),
         ];
+        // (The great winter. It comes up slowly, over what's sharp already: it needn't be as big, and it's there by the time it's seen.)
+        if soon {
+            a.pic(ctx, "back2", How::AsItIs, sky.min(2_560));
+        }
         all.iter().all(Option::is_some)
     }
 
@@ -463,6 +511,12 @@ impl Scene for Frost {
 
     fn stays(&mut self, k: &mut Kit) {
         self.reels.back(k.clock);
+    }
+
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.night.is_some() {
+            self.leaves(k, false, house);
+        }
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, _next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
@@ -695,6 +749,7 @@ impl Scene for Frost {
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
         let want = if self.night.is_some() { 1.0 } else { 0.0 };
         self.inside += (want - self.inside) * (1.0 - (-1.8 * dt).exp());
+        self.scene = comes(self.scene, want, dt * k.pace());
         let cold = (self.frozen() as f32 / COLS as f32).powf(1.6);
         self.cold += (cold - self.cold) * (1.0 - (-3.0 * dt).exp());
         // (Another bet has ice of its own: it's there as soon as that's looked at.)
@@ -731,9 +786,9 @@ impl Scene for Frost {
         let n = self.frozen();
         let words = match (self.night, n) {
             (Some(_), _) if self.bridge.is_some() => "The bridge holds".to_string(),
-            (Some(_), 0) => "Nothing thaws".to_string(),
+            (Some(_), 0) => "Ice is for keeps".to_string(),
             (Some(_), n) => format!("{n} frozen for good"),
-            (None, 0) => "Nothing frozen".to_string(),
+            (None, 0) => "Ready to freeze".to_string(),
             (None, COLS) => "A bridge!".to_string(),
             (None, n) => format!("{n} of {COLS} frozen"),
         };
@@ -759,7 +814,7 @@ impl Scene for Frost {
         let (z, soft) = (s.max(0.55), Color32::from_rgb(214, 228, 246));
         let how = if RULES.sizes[way] == 1 { "Crystals freeze as they are".to_string() } else { format!("Crystals freeze {} times as big", RULES.sizes[way]) };
         k.way(p, r, z, WAYS[way].0, &format!("{} spins", RULES.spins[way]), WAYS[way].1, &how, soft, a, house);
-        k.too(p, r, z, if self.begins > 1 { "Two are frozen already" } else { "Nothing thaws" }, a);
+        k.too(p, r, z, if self.begins > 1 { "Two are frozen already" } else { "Frozen for good" }, a);
     }
 
     fn home(&self, k: &Kit, p: &Painter, r: Rect, now: f32, a: f32) {
@@ -792,10 +847,10 @@ impl Scene for Frost {
             "A crystal stays frozen for three spins more.",
             "What's frozen keeps till tomorrow. It's cold enough.",
             "Five reels frozen, and he walks across.",
-            "Nothing thaws in the great winter.",
+            "In the great winter, ice is for keeps.",
             "Every line a crystal's part of makes it bigger.",
             "Two crystals on one line? Add them up.",
-            "His daughter does his beard. He wouldn't move a daisy.",
+            "His daughter does his beard. Every daisy stays.",
         ]
     }
 }

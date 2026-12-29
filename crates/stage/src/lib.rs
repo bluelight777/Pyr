@@ -309,7 +309,7 @@ mod tests {
     }
 
     /// Nobody's hand flies: on the way home from how they stand, from one picture to the next, the quickest of them goes no further than [`actor::GOES`] dots of their film, as its packer measured it; and
-    /// nothing they do is quicker than an arm can be seen to go. (Zeus went 94 on his way back from his fury, and 28 is what it's packed for.) Those who were packed before it was measured are still to be.
+    /// nothing they do is quicker than an arm can be seen to go. (Zeus went 94 on his way back from his fury, and 28 is what it's packed for.)
     #[test]
     fn they_go_no_faster_than_can_be_seen() {
         let all = [
@@ -334,13 +334,9 @@ mod tests {
         ];
         // (There are two of the dragon: he stands there, and he sits on the reels.)
         assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len() + 1);
-        let mut left = Vec::new();
         for (n, pieces) in all {
             let v: serde_json::Value = serde_json::from_str(pieces).unwrap();
-            let Some(moves) = v["moves"].as_object() else {
-                left.push(n);
-                continue;
-            };
+            let moves = v["moves"].as_object().unwrap_or_else(|| panic!("{n}: it doesn't say how far it goes (pack_cast.py writes that)"));
             for (name, far) in moves {
                 let far = far.as_f64().unwrap();
                 let most = if name.ends_with(" back") || name.ends_with(" on") { actor::GOES } else { 85.0 };
@@ -350,7 +346,6 @@ mod tests {
                 assert!(moves.contains_key(&format!("{name} back")) && moves.contains_key(&format!("{name} on")), "{n}: {name}");
             }
         }
-        assert_eq!(left, ["candy", "mole", "fish", "ronin", "lives", "frost", "light", "double"], "(they've been packed: take them out of here)");
     }
 
     /// A symbol by itself (on a card, or on a button) is the sheet the reels have, whatever size it's asked for in. (There's one of each picture: the cards of what can be bought asked for another size of it,
@@ -481,6 +476,7 @@ mod tests {
                 // How high each of them gets that's written (some grow as they come).
                 let mut high = std::collections::BTreeMap::<String, f32>::new();
                 let mut before: Vec<put::Put> = Vec::new();
+                let mut away: Option<String> = None;
                 let mut frame = |g: &mut Box<dyn Game>, now: f64, ears: &mut Ears, doing: &str| -> bool {
                     let mut there = false;
                     put::all();
@@ -538,6 +534,7 @@ mod tests {
                     let first = (0..20_000).find(|i| play > 0 || matches!(part(&bet, &seed(*i), None).0, s if s.asks == 0 && (20..1_400).contains(&s.paid))).unwrap();
                     let (mut stand, beats) = part(&bet, &seed(first), None);
                     g.sets(100, kept, play, true);
+                    let plays = g.music();
                     if play > 0 { g.buys(price as u64, &mut ears) } else { g.spins(&mut ears) }
                     g.comes(beats);
                     let (mut parts, began) = (0, now);
@@ -555,7 +552,19 @@ mod tests {
                         }
                         assert!(now - began < 900.0, "{} at {w}x{h}: it's never over", m.name);
                     }
+                    // (Home again as its last card goes, and not only once another spin's asked for: the mole's card said he'd come back up, and there he stood in the gold gallery.)
+                    // (Half a second for it: Rock Garden's spring goes once it's all still.)
+                    for _ in 0..6 {
+                        now += 1.0 / 12.0;
+                        frame(&mut g, now, &mut ears, m.plays[play as usize].name);
+                    }
+                    if g.seated() || g.music() != plays {
+                        away.get_or_insert_with(|| format!("{} at {w}x{h}, {}: it's over, and it isn't home (it plays {:?}, and before that it was {plays:?})", m.name, m.plays[play as usize].name, g.music()));
+                    }
                     kept = stand.kept;
+                }
+                if let Some(by) = away {
+                    wrong.insert((page, "home".into()), by);
                 }
                 let (least, what) = high.iter().map(|(t, h)| (*h, t)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_else(|| panic!("{} at {w}x{h}: nothing's written", m.name));
                 println!("{} at {w}x{h}: the smallest that's written is {least:.1} high ({what:?})", m.name);

@@ -171,10 +171,12 @@ struct Cell {
     lit: Option<f64>,
     struck: Option<f64>,
     out: Option<f64>,
+    /// A ball's worth has gone to the sum (or on the pile), since then: it stays where it is, with its storm out.
+    spent: Option<f64>,
     gone: bool,
 }
 
-const NOTHING: Cell = Cell { sym: 0, worth: 0, from: 0.0, at: 0.0, landed: true, lit: None, struck: None, out: None, gone: true };
+const NOTHING: Cell = Cell { sym: 0, worth: 0, from: 0.0, at: 0.0, landed: true, lit: None, struck: None, out: None, spent: None, gone: true };
 
 impl Cell {
     fn lands(&self) -> f64 {
@@ -658,7 +660,7 @@ impl Zeus {
     }
 
     fn orbs(&self) -> usize {
-        self.cells.iter().filter(|c| c.sym == ORB && !c.gone).count()
+        self.cells.iter().filter(|c| c.sym == ORB && !c.gone && c.spent.is_none()).count()
     }
 
     /// The next beat begins.
@@ -994,10 +996,10 @@ impl Zeus {
         if t < 0.12 + *step as f32 * takes::ORB {
             return;
         }
-        let Some(i) = (0..CELLS).find(|i| self.cells[*i].sym == ORB && !self.cells[*i].gone) else { return };
+        let Some(i) = (0..CELLS).find(|i| self.cells[*i].sym == ORB && !self.cells[*i].gone && self.cells[*i].spent.is_none()) else { return };
         let to = if pile { lay.tablet().center() } else { lay.sum() + vec2(lay.reels.width() * 0.16, 0.0) };
         let worth = self.cells[i].worth;
-        self.cells[i].gone = true;
+        self.cells[i].spent = Some(self.clock);
         self.flights.push(Flight { from: lay.at(i), to, since: self.clock, long: 0.30, what: Flies::Orb(worth) });
         self.fx.add(Bit { at: lay.at(i), size: (lay.side() * 0.8, lay.side() * 1.8), born: now, life: 0.3, cell: bit::RING, c: BALLS[ball(worth)], a: 0.8, layer: Layer::Board, ..Default::default() });
         house.sound(Sound { name: "gather", loud: 0.8, pan: 0.0, cents: CLIMB[*step as usize % CLIMB.len()] });
@@ -1072,6 +1074,14 @@ impl Zeus {
             if p.done.is_some_and(|d| self.clock - d > 2.4) {
                 self.party = None;
             }
+        }
+        // (As the last card goes, so does his storm: by itself, and not only once the next spin's asked for.)
+        let goes = self.party.as_ref().is_none_or(|p| p.done.is_some_and(|d| self.clock - d > crate::kit::HOMES));
+        if goes && self.seat.is_some() && self.partied && self.doing.is_none() && self.beats.is_empty() && !self.asked && self.choice.is_none() {
+            self.seat = None;
+            self.calms(0);
+            self.actor.feels(mood_of(0));
+            house.music(Some("calm"));
         }
         self.says.retain(|s| self.clock - s.since < 1.4);
         self.ghosts.retain(|g| now - g.2 < 0.17);
@@ -1208,7 +1218,7 @@ impl crate::Game for Zeus {
             "He remembers every throne.",
         ];
         match self.grudge {
-            250.. => "He's counting. It won't be long.",
+            250.. => "He's counting every throne now.",
             _ => CALM[(now / 6.0) as usize % CALM.len()],
         }
     }

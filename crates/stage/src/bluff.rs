@@ -738,7 +738,7 @@ const MIRRORS: (f32, f32) = (0.5, 0.281);
 const PRINTS: [f32; 13] = [1.0, 1.0, 1.0, 1.10, 1.34, 1.0, 1.0, 1.0, 1.06, 0.98, 0.94, 0.94, 0.98];
 
 /// What's cut into the plate on his chin while there's no sum on it.
-const SAYS: [&str; 7] = ["IT'S MY BIRTHDAY", "MAKE A WISH", "NOT A BLUFF", "SORRY!", "HOLD ON", "STEADY", "WHO FOLDS?"];
+const SAYS: [&str; 7] = ["IT'S MY BIRTHDAY", "MAKE A WISH", "STRAIGHT FACE", "YOU GOT ME!", "HOLD ON", "STEADY", "WHO FOLDS?"];
 
 /// Where a drum's middle is on the page, and from where a sound of it comes; and of a seat.
 fn drum_at(reels: Rect, i: usize) -> Pos2 {
@@ -2007,6 +2007,13 @@ impl Scene for Bluff {
         }
     }
 
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.party.is_some() {
+            self.goes_home(k, house);
+            self.remembers(k);
+        }
+    }
+
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         self.settles(k, now, lay, house);
@@ -2528,7 +2535,7 @@ impl Scene for Bluff {
             self.cut.draw(p, &letters, name, own.center(), self.cut.fits(name, own.height() * 0.56, own.width() * 0.76), 0.0, ink(Color32::WHITE, a));
         }
         k.gives(p, &format!("{} chips each", commas(k.chips(mean(big, way)))), pos2(r.center().x, r.top() + r.height() * count), 45.0 * z, r.width() * 0.88, a);
-        let ends = ["One pull with nobody ends it", "Two in a row with nobody end it", "Three in a row with nobody end it"][way];
+        let ends = ["Lasts till one empty pull", "Lasts till two empty in a row", "Lasts till three empty in a row"][way];
         for (y, text) in lines.into_iter().zip([ends, "is what they have, on average"]) {
             line(p, r, y, text, 19.0 * z, false, ink(CREAM, a), house);
         }
@@ -2623,11 +2630,11 @@ impl Scene for Bluff {
     fn quips(&self) -> &'static [&'static str] {
         &[
             "It's my birthday. It's on the hat.",
-            "I can't bluff. The siren goes off.",
+            "When I bluff, the siren goes off.",
             "I have a lemon. I had to tell you.",
             "Seven chairs. I counted them twice.",
             "They all folded. I'd like to know why.",
-            "The phoenix isn't for sale. I asked.",
+            "The phoenix is priceless. I asked.",
             "That was a nudge. I apologized to me.",
             "Socks are a gift. I looked it up.",
         ]

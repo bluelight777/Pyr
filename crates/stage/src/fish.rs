@@ -11,7 +11,7 @@ use pyr_poker::casino::show::fish::{Beat, CELLS, COLS, FISH, GARY, PARCEL, Place
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, cover, ink, light, mix, pic, pic4, quad, smooth};
+use crate::brush::{Sky, WHOLE, comes, ink, light, mix, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
@@ -32,6 +32,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "frame" => kept("fish/frame.webp"),
         "logo" => kept("fish/logo.webp"),
         "back" => kept("fish/back.webp"),
+        "back2" => kept("fish/back2.webp"),
         "him" => kept("fish/him.webp"),
         _ => return None,
     })
@@ -53,6 +54,10 @@ const CREAM: Color32 = Color32::from_rgb(255, 244, 220);
 
 /// In the sheet: a sardine, a snapper, a tuna, a koi, one after another from here.
 const SWIMS: u8 = 12;
+/// And what's left of one that he's had.
+const BONES: u8 = 11;
+/// How long that flies, from his mouth back to where it swam (seconds).
+const THROWN: f64 = 0.42;
 /// The colour each is worth.
 const SHINES: [Color32; 4] = [Color32::from_rgb(170, 210, 235), CORAL, Color32::from_rgb(90, 150, 255), GOLD];
 
@@ -75,7 +80,7 @@ pub(crate) const PLACE: Place = Place {
 };
 
 /// The three tides, as they're said.
-const WAYS: [(&str, &str); 3] = [("A long afternoon", "Small fry, and plenty of it."), ("A stiff breeze", "Some of everything."), ("The big one", "Tuna and koi, and nothing small.")];
+const WAYS: [(&str, &str); 3] = [("A long afternoon", "Small fry, and plenty of it."), ("A stiff breeze", "Some of everything."), ("The big one", "Tuna and koi, big ones only.")];
 
 /// How long till he bites, once he's come up (seconds).
 const BITES: f32 = 0.95;
@@ -106,10 +111,14 @@ pub struct Fish {
     tide: Option<(u32, u32)>,
     /// How far out the tide is, as it's seen.
     out: f32,
+    /// How far its own scene has come in behind it all, evenly from 0 to 1.
+    scene: f32,
     /// Fish that lie on the sand, whatever goes by.
     lies: Places,
     /// They're on their way to him, since then: from where, which, what it's worth, and when each sets off.
     flies: Vec<(Pos2, u8, u32, f64)>,
+    /// What he's left of them is on its way back: to which place, from where, and when each sets off.
+    spits: Vec<(usize, Pos2, f64)>,
     /// As it's asked which tide: how many times over he pays from the start.
     begins: u32,
 }
@@ -142,16 +151,55 @@ impl Fish {
     }
 
     fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
-        let (area, d) = (lay.area, smooth(self.out, 0.0, 1.0));
+        let (area, d) = (lay.area, smooth(self.scene, 0.0, 1.0));
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
-        // (The tide goes out: the sea sinks away, and it's the sand that's lit.)
-        let r = Rect::from_center_size(area.center() + vec2(0.0, area.height() * 0.20 * d), area.size() * (1.03 + 0.38 * d)).translate(hall + vec2((now * 0.13).sin() as f32 * area.width() * 0.006, (now * 0.21).cos() as f32 * area.height() * 0.006));
-        pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(255, 224, 186), d));
-        // The bulbs on their strings, and the windows.
-        for (i, (x, y)) in [(0.135f32, 0.36f32), (0.255, 0.22), (0.72, 0.20), (0.855, 0.30), (0.015, 0.33), (0.985, 0.30)].into_iter().enumerate() {
-            let a = 0.26 + 0.07 * (now as f32 * (2.0 + i as f32 * 0.7) + i as f32).sin();
-            pic(p, fx.id(), uv(bit::SOFT), r.min + r.size() * vec2(x, y), Vec2::splat(area.height() * 0.30), 0.0, light(Color32::from_rgb(255, 196, 110), a));
+        let low = (d > 0.0).then(|| k.art.here("back2", How::AsItIs)).flatten();
+        let t = now as f32;
+        let sky = Sky::new(Rect::from_center_size(area.center(), area.size() * 1.03).translate(hall + vec2((now * 0.13).sin() as f32 * area.width() * 0.006, (now * 0.21).cos() as f32 * area.height() * 0.006)));
+        let tall = sky.tall();
+        if let Some(low) = low {
+            // (The tide goes out. What's bare then has a picture of its own, and the sea sinks away off it, with a soft edge and foam along it; over the water the one evening goes over into the other.)
+            const WATER: (f32, f32) = (0.365, 0.425);
+            sky.draws(p, low.id(), Color32::WHITE);
+            let (above, edge) = (ink(Color32::WHITE, 1.0 - smooth(d, 0.0, 0.5)), ink(Color32::WHITE, 1.0 - smooth(d, 0.0, 0.12)));
+            let sea = sky.moved(vec2(0.0, tall * 0.68 * d));
+            if d < 0.5 {
+                sky.band(p, back.id(), (0.0, WATER.0), (above, above));
+            }
+            if d < 1.0 {
+                sea.band(p, back.id(), WATER, (edge, Color32::WHITE));
+                sea.band(p, back.id(), (WATER.1, 1.0), (Color32::WHITE, Color32::WHITE));
+                let foam = 0.55 * (d * std::f32::consts::PI).sin();
+                for (dy, high, a) in [(0.045f32, 0.030f32, 1.0f32), (0.075, 0.085, 0.45)] {
+                    pic(p, fx.id(), uv(bit::SOFT), sea.at(0.5, WATER.0 + dy), vec2(area.width() * 1.7, tall * high), 0.0, light(CREAM, foam * a));
+                }
+            }
+            // The pools shine, and what's in the chest.
+            let mut m = Mesh::with_texture(fx.id());
+            for (i, (x, y, w)) in [(0.390f32, 0.700f32, 0.16f32), (0.600, 0.748, 0.24), (0.605, 0.614, 0.20), (0.520, 0.930, 0.22)].into_iter().enumerate() {
+                let a = 0.16 + 0.08 * (t * (0.8 + 0.2 * i as f32) + i as f32 * 2.0).sin();
+                quad(&mut m, uv(bit::SOFT), sky.at(x, y), vec2(tall * w, tall * 0.035), 0.0, light(Color32::from_rgb(255, 214, 170), a * smooth(d, 0.6, 1.0)));
+            }
+            quad(&mut m, uv(bit::SOFT), sky.at(0.790, 0.815), vec2(tall * 0.34, tall * 0.20), 0.0, light(GOLD, (0.24 + 0.05 * (t * 1.7).sin()) * smooth(d, 0.6, 1.0)));
+            for i in 0..7u64 {
+                let a = (0.5 + 0.5 * (t * (1.3 + hash(i, 81)) + 6.3 * hash(i, 82)).sin()).powi(6);
+                quad(&mut m, uv(bit::GLINT), sky.at(0.745 + 0.095 * hash(i, 83), 0.795 + 0.045 * hash(i, 84)), Vec2::splat(tall * (0.020 + 0.022 * hash(i, 85))), 0.4 * t, light(CREAM, a * smooth(d, 0.7, 1.0)));
+            }
+            p.add(Shape::mesh(m));
+        } else {
+            sky.draws(p, back.id(), Color32::WHITE);
         }
+        // The bulbs on their strings, the windows and the lighthouse: the same whether the sea's there or not.
+        let mut m = Mesh::with_texture(fx.id());
+        for (i, (x, y, big)) in [(0.012f32, 0.140f32, 0.30f32), (0.105, 0.185, 0.20), (0.155, 0.200, 0.26), (0.850, 0.190, 0.26), (0.986, 0.140, 0.30), (0.627, 0.268, 0.09)].into_iter().enumerate() {
+            let a = 0.24 + 0.06 * (t * (2.0 + i as f32 * 0.7) + i as f32).sin();
+            quad(&mut m, uv(bit::SOFT), sky.at(x, y), Vec2::splat(tall * big), 0.0, light(Color32::from_rgb(255, 196, 110), a));
+        }
+        for (i, (x, y)) in [(0.217f32, 0.045f32), (0.240, 0.076), (0.262, 0.101), (0.284, 0.120), (0.302, 0.131), (0.318, 0.136), (0.332, 0.139), (0.810, 0.028), (0.786, 0.066), (0.762, 0.095), (0.738, 0.118), (0.717, 0.128), (0.696, 0.133)].into_iter().enumerate() {
+            let a = 0.40 + 0.12 * (t * (1.4 + 0.37 * (i % 5) as f32) + i as f32 * 1.9).sin();
+            quad(&mut m, uv(bit::SOFT), sky.at(x, y), Vec2::splat(tall * 0.065), 0.0, light(Color32::from_rgb(255, 200, 118), a));
+        }
+        p.add(Shape::mesh(m));
         // Light going about under water, and bubbles.
         let mut m = Mesh::with_texture(fx.id());
         for i in 0..7u64 {
@@ -215,6 +263,10 @@ impl Fish {
                     (w.big, w.glow, w.rays) = (1.14, Some((SEA, 2.0)), Some(SEA.gamma_multiply(0.6)));
                     w.turn = if s.i.is_some() { 0.05 * (now as f32 * 5.0).sin() } else { 0.0 };
                 }
+                BONES => {
+                    (w.big, w.hide) = (1.0, s.i.is_some_and(|i| self.spits.iter().any(|b| b.0 == i)));
+                    w.turn = s.i.map_or(0.0, |i| 0.06 * bob(i));
+                }
                 PARCEL => (w.big, w.glow, w.rays) = (1.08, Some((GOLD, 2.0)), Some(GOLD.gamma_multiply(0.7))),
                 _ => {}
             }
@@ -242,7 +294,7 @@ impl Fish {
         if !flying {
             for (i, c) in self.reels.cells.iter().enumerate() {
                 let here = self.lies & 1 << i != 0 || self.reels.stands(i / ROWS);
-                if c.sym != FISH || !here || c.worth == 0 || (self.reels.lit() && c.lit.is_none()) {
+                if !matches!(c.sym, FISH | BONES) || !here || c.worth == 0 || (self.reels.lit() && c.lit.is_none()) {
                     continue;
                 }
                 let off = if self.lies & 1 << i != 0 { 0.0 } else { self.reels.springs(i / ROWS, k.clock) * lay.cell.y };
@@ -281,6 +333,19 @@ impl Fish {
             let q = *from + d * e + vec2(0.0, -side * (1.1 + 0.5 * hash(n as u64, 3)) * (u * std::f32::consts::PI).sin());
             pic(p, fx.id(), uv(bit::SOFT), q, Vec2::splat(side * 1.4), 0.0, light(SHINES[*kind as usize], 0.6));
             pic(p, syms.id(), sixteenth(SWIMS as usize + *kind as usize), q, Vec2::splat(side * (1.05 - 0.5 * e)), 0.5 * (u * 20.0 + n as f32).sin() * (1.0 - u) - 0.9 * e, Color32::WHITE);
+        }
+    }
+
+    /// What he's left of them flies back head over tail to where it swam.
+    fn spat(&self, k: &Kit, p: &Painter, lay: &Lay) {
+        let Some(syms) = k.art.here("symbols", How::AsItIs) else { return };
+        let side = lay.side();
+        for (n, (i, from, at)) in self.spits.iter().enumerate() {
+            let u = ((k.clock - at) / THROWN).min(1.0) as f32;
+            if u > 0.0 {
+                let q = *from + (lay.at(*i) - *from) * u - vec2(0.0, side * (0.9 + 0.7 * hash(n as u64, 5)) * (u * std::f32::consts::PI).sin());
+                pic(p, syms.id(), sixteenth(BONES as usize), q, Vec2::splat(side * (0.45 + 0.55 * u)), -std::f32::consts::TAU * (1.0 - u), Color32::WHITE);
+            }
         }
     }
 
@@ -351,7 +416,7 @@ impl Scene for Fish {
     fn new() -> Fish {
         // (Something to look at before the first spin.)
         const FIRST: [(u8, u32); CELLS] = [(5, 0), (8, 50), (0, 0), (7, 0), (4, 0), (3, 0), (8, 200), (6, 0), (2, 0), (9, 0), (1, 0), (4, 0), (8, 1_000), (5, 0), (7, 0), (3, 0), (6, 0), (10, 0), (8, 2_500), (2, 0)];
-        Fish { reels: Reels::new(COLS, ROWS, strip, |i| FIRST[i]), eaten: 0, meals: None, times: (1, -10.0), big: (0.80, 0.0), tide: None, out: 0.0, lies: 0, flies: Vec::new(), begins: 1 }
+        Fish { reels: Reels::new(COLS, ROWS, strip, |i| FIRST[i]), eaten: 0, meals: None, times: (1, -10.0), big: (0.80, 0.0), tide: None, out: 0.0, scene: 0.0, lies: 0, flies: Vec::new(), spits: Vec::new(), begins: 1 }
     }
 
     fn beats(b: Beats) -> Vec<Beat> {
@@ -366,20 +431,27 @@ impl Scene for Fish {
         let dots = ctx.pixels_per_point();
         let area = lay.area;
         let sheet = ((lay.side() * 1.25 * dots * 4.0) as u32).clamp(256, 2_048);
+        let soon = k.asking() || self.scene > 0.0;
+        let sky = (area.width().max(area.height() * 16.0 / 9.0) * 1.06 * dots) as u32;
         let a = &mut k.art;
         let all = [
             a.pic(ctx, "symbols", How::AsItIs, sheet),
             a.pic(ctx, "symbols", How::White, sheet / 2),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
             a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.45 * dots) as u32).min(1_300)),
-            a.pic(ctx, "back", How::AsItIs, (area.width().max(area.height() * 16.0 / 9.0) * 1.2 * dots) as u32),
+            a.pic(ctx, "back", How::AsItIs, sky),
             a.pic(ctx, "him", How::AsItIs, ((area.height() * 0.5 * dots) as u32).min(900)),
         ];
+        // (Low tide: it's there by the time the sea begins to go.)
+        if soon {
+            a.pic(ctx, "back2", How::AsItIs, sky);
+        }
         all.iter().all(Option::is_some)
     }
 
     fn leaves(&mut self, k: &mut Kit, spun: bool, house: &mut dyn House) {
         self.flies.clear();
+        self.spits.clear();
         self.lies = 0;
         if self.tide.take().is_some() {
             self.meals = None;
@@ -395,6 +467,12 @@ impl Scene for Fish {
 
     fn stays(&mut self, k: &mut Kit) {
         self.reels.back(k.clock);
+    }
+
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.tide.is_some() {
+            self.leaves(k, false, house);
+        }
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, _next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
@@ -547,9 +625,12 @@ impl Scene for Fish {
                     }
                     (d.step, d.since) = (2, k.clock);
                     self.flies.clear();
-                    for i in each(*fish) {
-                        self.reels.cells[i].gone = true;
+                    // (He's had them, and spits out what he has no use for: that's there till the reels go on.)
+                    for (n, i) in each(*fish).enumerate() {
+                        self.reels.cells[i].sym = BONES;
+                        self.spits.push((i, to, k.clock + 0.26 + 0.24 * n as f64 / fish.count_ones() as f64));
                     }
+                    self.lies &= !*fish;
                     let won = *sum as u64 * *times as u64;
                     k.won += won;
                     k.counts(k.paid + k.won, 0.5);
@@ -603,11 +684,17 @@ impl Scene for Fish {
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
         let want = if self.tide.is_some() { 1.0 } else { 0.0 };
         self.out += (want - self.out) * (1.0 - (-1.8 * dt).exp());
+        self.scene = comes(self.scene, want, dt * k.pace());
         // (He's a spring: he bulges, and settles to what he's come to be.)
         let to = self.wants();
         self.big.1 += ((to - self.big.0) * 62.0 - self.big.1 * 9.0) * dt;
         self.big.0 = (self.big.0 + self.big.1 * dt).clamp(0.6, 1.45);
         let side = lay.side();
+        let (clock, loud) = (k.clock, 0.5 / (self.spits.len() as f32).sqrt().max(1.0));
+        for (i, ..) in self.spits.extract_if(.., |(_, _, at)| clock >= *at + THROWN) {
+            house.sound(Sound { name: "plop", loud, pan: (i / ROWS) as f32 / 4.0 * 0.8 - 0.4, cents: 420 });
+            k.fx.sparks(now, lay.at(i), 4, side * 2.6, side * 0.12, CREAM, 0.45, Layer::Board);
+        }
         for c in self.reels.lands(k.clock) {
             let pan = c as f32 / 4.0 * 0.8 - 0.4;
             house.sound(Sound { name: "land", loud: 0.7, pan, cents: c as i32 * 45 });
@@ -669,6 +756,7 @@ impl Scene for Fish {
             let from = (0..CELLS).filter(|i| self.reels.cells[*i].sym == GARY).fold(0, |m, i| m | 1 << i);
             self.flight(k, p, lay, self.mouth(lay, from));
         }
+        self.spat(k, p, lay);
     }
 
     fn card(&self, k: &Kit, p: &Painter, r: Rect, way: usize, s: f32, hot: f32, a: f32, now: f64, house: &mut dyn House) {

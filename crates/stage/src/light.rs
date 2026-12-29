@@ -1043,6 +1043,12 @@ impl Scene for LastLight {
         self.board.back(k.clock);
     }
 
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.night.is_some() {
+            self.leaves(k, false, house);
+        }
+    }
+
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         match beat {
@@ -1529,7 +1535,7 @@ impl Scene for LastLight {
 
     fn quips(&self) -> &'static [&'static str] {
         &[
-            "Nothing won? A candle's lit.",
+            "A quiet spin lights a candle.",
             "Candles under a win multiply it.",
             "The higher it burns, the more it adds.",
             "What pays burns out what's under it.",

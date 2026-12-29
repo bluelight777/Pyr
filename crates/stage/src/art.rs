@@ -71,7 +71,7 @@ impl Art {
         let made: Made = Default::default();
         let (to, ctx2, file) = (made.clone(), ctx.clone(), (self.bytes)(name).or_else(|| shared(name)));
         std::thread::spawn(move || {
-            let read = file.ok_or("no such picture".to_string()).and_then(|b| read(b, how, wide));
+            let read = file.ok_or("an unknown picture".to_string()).and_then(|b| read(b, how, wide));
             *to.lock().unwrap() = Some(read);
             ctx2.request_repaint();
         });

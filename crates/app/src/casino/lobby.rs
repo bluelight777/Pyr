@@ -351,7 +351,7 @@ impl Company {
 }
 
 /// What a game's like in a few words, for somebody who's never been at it (short enough to be read whole on its card).
-fn in_a_few_words(key: &str) -> &'static str {
+pub(super) fn in_a_few_words(key: &str) -> &'static str {
     if let Some(m) = machine_of(key) {
         return match m.id {
             "zeus" => "Win, and he gets angry",
@@ -443,7 +443,7 @@ pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String,
         out.push(Quick { label: if recent.is_empty() { "GOOD TO START WITH" } else { "NEW TO YOU" }, colour, name: called, line: in_a_few_words(key).to_string(), art, who: Vec::new(), opens });
     }
     if out.len() < n && tables.iter().all(|t| t.players == 0) {
-        out.push(Quick { label: "NO WAITING", colour: Chapter::Poker.color(), name: "Poker with bots".into(), line: "Friends can join later".into(), art: "hero-tables", who: Vec::new(), opens: Opens::NewTable });
+        out.push(Quick { label: "RIGHT AWAY", colour: Chapter::Poker.color(), name: "Poker with bots".into(), line: "Friends can join later".into(), art: "hero-tables", who: Vec::new(), opens: Opens::NewTable });
     }
     out.truncate(n);
     out

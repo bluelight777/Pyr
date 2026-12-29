@@ -146,7 +146,7 @@ const NEAR: f32 = 0.167;
 const SPEED: f32 = 2.6;
 
 /// How each way through the night's said.
-const WAYS: [(&str, &str); 3] = [("The silver", "Plenty of it about."), ("The jewels", "A bit of both."), ("The crown", "All or nothing.")];
+const WAYS: [(&str, &str); 3] = [("The silver", "Plenty of it about."), ("The jewels", "A bit of both."), ("The crown", "Rare, and worth a fortune.")];
 
 /// One of the boxes: what's in it, and what its door does.
 #[derive(Clone, Copy, Debug)]
@@ -747,7 +747,7 @@ impl Sticky {
         let more = || if self.n < BOXES as u32 { format!("ONE MORE PAYS {}", sum(k.chips(worth(&RULES, self.kind, self.n + 1) * self.times as u64))) } else { String::new() };
         let two = |a: &str, b: &str| [a.to_string(), b.to_string()];
         match &self.night {
-            Some(n) if self.n == BOXES as u32 => ["NOT ONE LEFT".into(), format!("IN WALL {}", n.walls)],
+            Some(n) if self.n == BOXES as u32 => ["EVERY LAST BOX".into(), format!("IN WALL {}", n.walls)],
             Some(_) if self.n > 0 => [his(), more()],
             Some(n) if n.walls > 1 => [format!("WALL {}", n.walls), format!("EVERYTHING PAYS x{}", n.walls)],
             Some(_) => two("SHH", "SHE'S ASLEEP"),
@@ -929,6 +929,10 @@ impl Scene for Sticky {
             d.goes(k.clock, k.clock, k.clock + 0.3, 0);
         }
         self.first = false;
+    }
+
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        self.wakes(k, house);
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {

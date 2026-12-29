@@ -23,7 +23,7 @@
 //!   buy[:<which>]    the bonus, paid for
 //!   way:<0-2>[:less | :more | :dawn]   how it goes on, once it's asked (and that it comes to less than was paid, or more; on Last Light, that day breaks on its last spin;
 //!        on Sticky Fingers  wall (he cleans one out);  on To the Moon  there | lost  for a flight, and  line | full | gold | times5 | nothing  for what floats;  on Rock Garden  flower | suns | most;  on Ember Dragon  nine | two (nines) | none (no number found) | most)
-//!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
+//!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   rests (once it's all over)   shot:<name> (stills: a picture here)
 //!        on Fortune of Asgard's bridge  way:0 takes it, way:<1-3>:holds | breaks  is a shield)
 //!   bet:<chips>   kept:<n>   quick   hurry   mouse:<x>,<y>   press (the mouse, there)
 //!   guests:<n> (Pyr Sevens: so many are at the table already)
@@ -958,6 +958,8 @@ fn main() {
                         mouse = pos2(x.parse().unwrap(), y.parse().unwrap());
                     }
                     "wait" => hold_until = t + rest.parse::<f64>().unwrap(),
+                    // (Once it's all over: whatever's next from then on.)
+                    "rests" if game.is() == Is::Still => after = Some(t),
                     "at" => {
                         // (Whatever's going on.)
                         after = Some(t);

@@ -164,7 +164,7 @@ pub const MACHINES: [Machine; 17] = [
     Machine {
         id: "lives",
         name: "Nine Lives",
-        pitch: "Every spin that pays nothing costs the cat a life. When they're gone she takes it out on the reels.",
+        pitch: "Every dry spin costs the cat a life. When they're gone she takes it out on the reels.",
         most: lives::RULES.most / 100,
         wild: 4,
         plays: &lives::PLAYS,
@@ -190,7 +190,7 @@ pub const MACHINES: [Machine; 17] = [
     Machine {
         id: "light",
         name: "Last Light",
-        pitch: "Every empty spin lights a candle, and every win over lit ones pays that many times more.",
+        pitch: "Every dry spin lights a candle, and every win over lit ones pays that many times more.",
         most: light::RULES.most / 100,
         wild: 5,
         plays: &light::PLAYS,
@@ -255,7 +255,7 @@ pub const MACHINES: [Machine; 17] = [
     Machine {
         id: "sticky",
         name: "Sticky Fingers",
-        pitch: "What he grabs sticks. Every other door opens again till nothing new turns up.",
+        pitch: "What he grabs sticks. Every other door opens again for as long as he finds more.",
         most: sticky::RULES.most / 100,
         wild: 4,
         plays: &sticky::PLAYS,

@@ -693,10 +693,9 @@ mod tests {
         assert!(duels > 1_000 && (seen[1] as f64 / duels as f64 - 0.5).abs() < 0.04 && seen[2] == 300 && seen[3] > 10 && seen[5] > 5, "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("", &[0.99, 0.99, 0.99, 0.99]);
+    const PROVED: Proved = Proved("12b1f9b406b21a7d", &[0.98755, 0.98706, 0.99110, 0.99076]);
 
     #[test]
-    #[ignore = "its numbers are still being turned"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         lab::pays_back(&PLAYS, 3, format!("{RULES:?} {LINES:?} {STREAK:?} {HOLDS:?} {BOUGHT:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));

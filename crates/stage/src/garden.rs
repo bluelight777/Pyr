@@ -16,7 +16,7 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
+use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::{Reels, Seen};
 use crate::{House, Sound};
@@ -260,6 +260,8 @@ pub struct Garden {
     sums: Vec<String>,
     tags: Vec<Tag>,
     due: VecDeque<(f64, Due)>,
+    /// What's won has been seen by then: the light's back on all of them.
+    light_at: Option<f64>,
     burnt: Letters,
     cut: Letters,
 }
@@ -1164,6 +1166,7 @@ impl Scene for Garden {
             sums: Vec::new(),
             tags: Vec::new(),
             due: VecDeque::new(),
+            light_at: None,
             burnt: Letters::read(include_str!("../assets/garden/letters.json")),
             cut: Letters::read(include_str!("../assets/garden/chisel.json")),
         }
@@ -1210,6 +1213,7 @@ impl Scene for Garden {
     }
 
     fn leaves(&mut self, k: &mut Kit, spun: bool, house: &mut dyn House) {
+        self.light_at = None;
         if self.spring.take().is_some() {
             house.music(Some("winter"));
             k.actor.feels(0);
@@ -1237,6 +1241,11 @@ impl Scene for Garden {
 
     fn stays(&mut self, k: &mut Kit) {
         self.reels.back(k.clock);
+    }
+
+    fn homes(&mut self, k: &mut Kit, _house: &mut dyn House) {
+        // (And spring's over by itself, as soon as it's all still: `steps`.)
+        self.light_at = Some(k.clock + SEEN);
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
@@ -1520,6 +1529,10 @@ impl Scene for Garden {
 
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
         let (clock, side) = (k.clock, lay.side());
+        if self.light_at.is_some_and(|at| at <= clock) {
+            self.light_at = None;
+            self.reels.cells.iter_mut().for_each(|c| c.lit = None);
+        }
         while self.due.front().is_some_and(|d| d.0 <= clock) {
             let Some((_, what)) = self.due.pop_front() else { break };
             self.happens(k, what, now, lay, house);
@@ -1704,10 +1717,10 @@ impl Scene for Garden {
             "Three reels side by side pay. Start wherever you like.",
             "A stone is three of anything. A daisy is one.",
             "Where a stone has been, something comes up.",
-            "No hurry. The daisy's still growing.",
+            "Take your time. The daisy's still growing.",
             "I'm slow to act. Look what came of it.",
             "A golden stone fills the wall all by itself.",
-            "One stone by the daisy wouldn't budge. Me.",
+            "One stone by the daisy stayed put. Me.",
         ]
     }
 }

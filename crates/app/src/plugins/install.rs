@@ -130,15 +130,14 @@ const AGAIN: [Duration; 4] = [Duration::from_millis(30), Duration::from_secs(1),
 const AGAIN: [Duration; 4] = [Duration::from_millis(1), Duration::from_millis(5), Duration::from_millis(10), Duration::from_millis(20)];
 
 /// Downloads one file, checking its size and SHA-256: again by itself if the connection broke off (`AGAIN`), and once more if
-/// what came wasn't it. `progress`: the bytes as they come, each counted once however often it's asked for.
+/// what came wasn't it. `progress`: the bytes as they come, each counted once however often it's asked for (it's told of the
+/// others too, as none: something's still coming).
 pub(crate) fn download(agent: &ureq::Agent, url: &str, size: u64, sha256: &str, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, String> {
     let (mut told, mut n) = (0, 0);
     loop {
         let tried = download_once(agent, url, size, sha256, |came| {
-            if came > told {
-                progress(came - told);
-                told = came;
-            }
+            progress(came.saturating_sub(told));
+            told = told.max(came);
         });
         let (why, tries) = match tried {
             Ok(bytes) => return Ok(bytes),

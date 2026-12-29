@@ -277,7 +277,7 @@ impl PyrApp {
             let line = lobby::ticker(p, r, "LIVE WINS", t);
             let clip = p.with_clip_rect(line);
             if c.big_wins.is_empty() {
-                clip.text(line.left_center(), Align2::LEFT_CENTER, "No big wins yet tonight. Be the first on the board.", theme::font(15.0), col::MUTED);
+                clip.text(line.left_center(), Align2::LEFT_CENTER, "The board is all yours tonight. Be its first big win.", theme::font(15.0), col::MUTED);
             } else {
                 let items: Vec<String> = c.big_wins.iter().take(12).map(|b| format!("{} won {} {}", b.name, chips_text(b.paid), super::cheer::where_and_what(b))).collect();
                 // (A star after each, the last too: where the line comes round again looks like

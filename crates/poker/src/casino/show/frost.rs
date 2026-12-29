@@ -608,10 +608,9 @@ mod tests {
         assert!(seen[0] > 2_000 && seen[1] > 500 && seen[2] > 500 && seen[3] > 5 && seen[4] > 5, "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("", &[0.99, 0.99, 0.99, 0.99]);
+    const PROVED: Proved = Proved("87def7b93f2f0ddf", &[0.99061, 0.99241, 0.98862, 0.98988]);
 
     #[test]
-    #[ignore = "its numbers are still being turned"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         lab::pays_back(&PLAYS, 3, format!("{RULES:?} {HOLDS:?} {BIGGEST:?} {BOUGHT:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));

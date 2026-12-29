@@ -984,6 +984,10 @@ impl Scene for Grind {
         self.runs = false;
     }
 
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        self.wakes(k, house);
+    }
+
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         let side = lay.side();

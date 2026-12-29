@@ -10,7 +10,7 @@ use pyr_poker::casino::show::candy::{Beat, CELLS, Ground, HOTTEST, MACHINE, Plac
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{Sky, WHOLE, back, comes, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
@@ -31,6 +31,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "ways" => kept("candy/ways.webp"),
         "jar" => kept("candy/jar.webp"),
         "back" => kept("candy/back.webp"),
+        "back2" => kept("candy/back2.webp"),
         "miner" => kept("candy/miner.webp"),
         _ => return None,
     })
@@ -103,6 +104,8 @@ pub struct Candy {
     mine: Option<(u32, u32)>,
     /// How far down we are, as it's seen.
     deep: f32,
+    /// How far its own scene has come in behind it all, evenly from 0 to 1.
+    scene: f32,
     /// How many tiles are hot as it begins, for each way down.
     hot: [u32; 3],
     /// Where the sweets in the jar lie ([`pile`]).
@@ -149,18 +152,49 @@ impl Candy {
     }
 
     fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
-        let (area, d) = (lay.area, self.deep);
+        let (area, d, t) = (lay.area, smooth(self.scene, 0.0, 1.0), now as f32);
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
-        // (Down in the mine it's nearer the lava: the same cavern, closer, and lit from below.)
-        let big = 1.03 + 0.30 * smooth(d, 0.0, 1.0);
-        let r = Rect::from_center_size(area.center() - vec2(0.0, area.height() * 0.13 * d), area.size() * big).translate(hall + vec2((now * 0.11).sin() as f32 * area.width() * 0.006, (now * 0.083).cos() as f32 * area.height() * 0.005));
-        pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(255, 196, 178), d));
-        let glow = 0.16 + 0.05 * (now as f32 * 1.7).sin() + 0.034 * (now as f32 * 4.3).sin() + 0.34 * d;
-        pic(p, fx.id(), uv(bit::SOFT), pos2(area.center().x, area.bottom()), vec2(area.width() * 1.5, area.height() * (0.9 + 0.5 * d)), 0.0, light(mix(PINK, LAVA, 0.65), glow));
+        let below = (d > 0.0).then(|| k.art.here("back2", How::AsItIs)).flatten();
+        let b = if below.is_some() { d } else { 0.0 };
+        // (On down through the mine, nearer and nearer the lava, to the heart of it: that has a picture of its own.)
+        let sways = hall + vec2((now * 0.11).sin() as f32 * area.width() * 0.006, (now * 0.083).cos() as f32 * area.height() * 0.005);
+        let mine = Sky::new(Rect::from_center_size(area.center() - vec2(0.0, area.height() * 0.13 * d), area.size() * (1.03 + 0.30 * d)).translate(sways));
+        let heart = Sky::new(Rect::from_center_size(area.center(), area.size() * (1.03 + 0.06 * d)).translate(sways));
+        if b < 1.0 {
+            mine.draws(p, back.id(), Color32::WHITE);
+        }
+        if let Some(x) = below {
+            heart.draws(p, x.id(), ink(Color32::WHITE, b));
+        }
+        let glow = (0.16 + 0.05 * (t * 1.7).sin() + 0.034 * (t * 4.3).sin()) * (1.0 + 0.4 * b);
+        pic(p, fx.id(), uv(bit::SOFT), pos2(area.center().x, area.bottom()), vec2(area.width() * 1.5, area.height() * (0.9 + 0.3 * d)), 0.0, light(mix(PINK, LAVA, 0.65), glow));
         // The lanterns flicker.
-        for (i, (x, y)) in [(0.203f32, 0.275f32), (0.305, 0.527), (0.805, 0.272), (0.683, 0.557)].into_iter().enumerate() {
-            let a = 0.32 + 0.10 * (now as f32 * (5.0 + i as f32)).sin() + 0.06 * (now as f32 * 13.0 + i as f32 * 2.0).sin();
-            pic(p, fx.id(), uv(bit::SOFT), r.min + r.size() * vec2(x, y), Vec2::splat(area.height() * 0.30), 0.0, light(Color32::from_rgb(255, 190, 96), a * (1.0 - 0.6 * d)));
+        for (i, (sky, x, y, a)) in [(mine, 0.203f32, 0.286f32, 1.0 - b), (mine, 0.305, 0.530, 1.0 - b), (mine, 0.805, 0.280, 1.0 - b), (mine, 0.684, 0.557, 1.0 - b), (heart, 0.194, 0.285, b), (heart, 0.305, 0.530, b), (heart, 0.685, 0.560, b)].into_iter().enumerate() {
+            let flame = 0.32 + 0.10 * (t * (5.0 + i as f32)).sin() + 0.06 * (t * 13.0 + i as f32 * 2.0).sin();
+            pic(p, fx.id(), uv(bit::SOFT), sky.at(x, y), Vec2::splat(area.height() * 0.30), 0.0, light(Color32::from_rgb(255, 190, 96), a * flame));
+        }
+        if b > 0.0 {
+            let (mut m, tall) = (Mesh::with_texture(fx.id()), heart.tall());
+            // The crystals down there breathe; the caramel runs, and spits where it meets the lake; and the lake bubbles.
+            for (i, (x, y, big, c)) in [(0.225f32, 0.31f32, 0.34f32, MINT), (0.268, 0.37, 0.26, PINK), (0.755, 0.35, 0.34, PINK), (0.732, 0.40, 0.24, MINT), (0.235, 0.71, 0.17, MINT), (0.665, 0.73, 0.17, MINT)].into_iter().enumerate() {
+                let a = 0.17 + 0.09 * (t * (0.9 + 0.17 * i as f32) + i as f32 * 1.7).sin();
+                quad(&mut m, uv(bit::SOFT), heart.at(x, y), Vec2::splat(tall * big), 0.0, light(c, a * b));
+            }
+            for (n, (x, from, to)) in [(0.078f32, 0.43f32, 0.77f32), (0.934, 0.47, 0.88)].into_iter().enumerate() {
+                for j in 0..5 {
+                    let u = (t * 0.38 + j as f32 * 0.2 + n as f32 * 0.37).fract();
+                    quad(&mut m, uv(bit::SOFT), heart.at(x, from + (to - from) * u), vec2(tall * 0.05, tall * 0.12), 0.0, light(Color32::from_rgb(255, 216, 128), 0.42 * b * (u * std::f32::consts::PI).sin()));
+                }
+                quad(&mut m, uv(bit::SOFT), heart.at(x, to + 0.02), vec2(tall * 0.22, tall * 0.12), 0.0, light(LAVA, b * (0.34 + 0.08 * (t * 6.0 + n as f32 * 3.0).sin())));
+            }
+            for i in 0..9u64 {
+                let u = now * (0.20 + 0.14 * hash(i, 61) as f64) + hash(i, 62) as f64;
+                let (n, u) = (u as u64, u.fract() as f32);
+                let at = heart.at(0.42 + 0.56 * hash(i * 97 + n, 63), 0.88 + 0.10 * hash(i * 89 + n, 64));
+                let big = tall * (0.016 + 0.030 * hash(i, 65)) * smooth(u, 0.0, 0.7);
+                quad(&mut m, uv(bit::HOOP), at, vec2(big, big * 0.55), 0.0, light(Color32::from_rgb(255, 226, 170), 0.75 * b * (1.0 - smooth(u, 0.6, 1.0))));
+            }
+            p.add(Shape::mesh(m));
         }
         // Sugar in the air, going up from the heat.
         let mut m = Mesh::with_texture(fx.id());
@@ -403,7 +437,7 @@ impl Scene for Candy {
         asks: "How will you go down? Each way is worth the same.",
         home: "Your miner came back up with",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/candy/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 29)]), Act(&[("cheers", 27)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/candy/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 53)]), Act(&[("cheers", 34)])] };
 
     fn new() -> Candy {
         // (Something to look at before the first spin.)
@@ -419,6 +453,7 @@ impl Scene for Candy {
             tips: None,
             mine: None,
             deep: 0.0,
+            scene: 0.0,
             hot: [0; 3],
             pile: pile(),
         }
@@ -437,6 +472,7 @@ impl Scene for Candy {
         let area = lay.area;
         let sheet = ((lay.side() * 1.1 * dots * 4.0) as u32).clamp(256, 2048);
         let sky = (area.width().max(area.height() * 16.0 / 9.0) * 1.33 * dots) as u32;
+        let soon = k.asking() || self.scene > 0.0;
         let a = &mut k.art;
         let all = [
             a.pic(ctx, "symbols", How::AsItIs, sheet),
@@ -448,6 +484,10 @@ impl Scene for Candy {
             a.pic(ctx, "back", How::AsItIs, sky),
             a.pic(ctx, "miner", How::AsItIs, ((area.height() * 0.6 * dots) as u32).min(900)),
         ];
+        // (The heart of the mine comes up slowly, over what's sharp already: it needn't be as big. It's there by the time it's seen.)
+        if soon {
+            a.pic(ctx, "back2", How::AsItIs, sky.min(2_560));
+        }
         all.iter().all(Option::is_some)
     }
 
@@ -465,6 +505,12 @@ impl Scene for Candy {
 
     fn stays(&mut self, k: &mut Kit) {
         self.board.back(k.clock);
+    }
+
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.mine.is_some() {
+            self.leaves(k, false, house);
+        }
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, _next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
@@ -717,6 +763,7 @@ impl Scene for Candy {
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
         let want = if self.mine.is_some() { 1.0 } else { 0.0 };
         self.deep += (want - self.deep) * (1.0 - (-2.6 * dt).exp());
+        self.scene = comes(self.scene, want, dt * k.pace());
         for (h, to) in self.heat.iter_mut().zip(self.ground) {
             // (Hotter at once, and cool again by and by.)
             let to = to as f32;
@@ -826,7 +873,7 @@ impl Scene for Candy {
             "The ground remembers.",
             "Hot tiles are worth more every time.",
             "Three gumball machines open the mine.",
-            "He's never dropped his hat. Yet.",
+            "His hat has stayed on. So far.",
             "Every sweet goes in the jar.",
             "Mind the cracks.",
         ]

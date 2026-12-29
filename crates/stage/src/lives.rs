@@ -11,7 +11,7 @@ use pyr_poker::casino::show::lives::{BLACK, BOOK, Beat, CAT, CELLS, COLS, KINDS,
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, flares, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
+use crate::brush::{Sky, WHOLE, along, back, comes, flares, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Cell, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
@@ -32,6 +32,7 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         "frame" => kept("lives/frame.webp"),
         "logo" => kept("lives/logo.webp"),
         "back" => kept("lives/back.webp"),
+        "back2" => kept("lives/back2.webp"),
         "him" => kept("lives/him.webp"),
         _ => return None,
     })
@@ -47,6 +48,16 @@ include!("../assets/lives/sounds.rs");
 const GOLD: Color32 = Color32::from_rgb(255, 208, 98);
 const TURQUOISE: Color32 = Color32::from_rgb(64, 224, 208);
 const LAPIS: Color32 = Color32::from_rgb(72, 110, 240);
+const JADE: Color32 = Color32::from_rgb(74, 255, 150);
+/// The fires of the tomb, the two bowls first: where in its picture, and how far their light goes.
+const FIRES: [(f32, f32, f32); 6] = [(0.058, 0.610, 0.34), (0.942, 0.610, 0.34), (0.131, 0.430, 0.22), (0.866, 0.430, 0.22), (0.275, 0.505, 0.17), (0.725, 0.505, 0.17)];
+/// The green winds round the pillars of the tomb once it's woken, as they're painted: which way they go.
+const WINDS: [&[(f32, f32)]; 4] = [
+    &[(0.023, 0.485), (0.028, 0.403), (0.057, 0.346), (0.107, 0.321), (0.142, 0.277), (0.132, 0.232)],
+    &[(0.226, 0.560), (0.213, 0.515), (0.237, 0.467), (0.270, 0.445), (0.283, 0.418)],
+    &[(0.904, 0.504), (0.922, 0.460), (0.954, 0.434), (0.975, 0.384), (0.957, 0.327)],
+    &[(0.911, 0.321), (0.883, 0.314), (0.854, 0.283), (0.854, 0.232)],
+];
 const EMBER: Color32 = Color32::from_rgb(255, 150, 66);
 const SAND: Color32 = Color32::from_rgb(222, 190, 140);
 const NIGHT: Color32 = Color32::from_rgb(22, 13, 20);
@@ -120,6 +131,8 @@ pub struct Lives {
     tomb: bool,
     spin: u32,
     inside: f32,
+    /// How far its own scene has come in behind it all, evenly from 0 to 1.
+    scene: f32,
     /// As it's asked how: so many things will be chosen.
     begins: u32,
 }
@@ -138,33 +151,78 @@ impl Lives {
     }
 
     fn backdrop(&self, k: &Kit, p: &Painter, lay: &Lay, hall: Vec2, now: f64) {
-        let (area, d) = (lay.area, smooth(self.inside, 0.0, 1.0));
+        let (area, d) = (lay.area, smooth(self.scene, 0.0, 1.0));
         let (Some(fx), Some(back)) = (k.art.here("fx", How::AsItIs), k.art.here("back", How::AsItIs)) else { return };
-        // (Further in: past the statues.)
-        let r = Rect::from_center_size(area.center() + vec2(0.0, area.height() * 0.04 * d), area.size() * (1.03 + 0.42 * d)).translate(hall + vec2((now * 0.09).sin() as f32 * area.width() * 0.005, 0.0));
-        pic(p, back.id(), cover(vec2(16.0, 9.0), r, (0.5, 0.5)), r.center(), r.size(), 0.0, mix(Color32::WHITE, Color32::from_rgb(196, 176, 255), 0.5 * d));
-        let on = |x: f32, y: f32| r.min + r.size() * vec2(x, y);
-        // Fire, and the sun through the hole in the roof.
-        for (i, (x, y, big)) in [(0.057f32, 0.60f32, 0.34f32), (0.942, 0.60, 0.34), (0.131, 0.42, 0.22), (0.866, 0.42, 0.22), (0.275, 0.50, 0.17), (0.724, 0.50, 0.17)].into_iter().enumerate() {
-            let t = now as f32 * (5.0 + i as f32 * 0.7) + i as f32 * 2.1;
-            let a = 0.30 + 0.05 * t.sin() + 0.04 * (t * 2.3).sin();
-            pic(p, fx.id(), uv(bit::SOFT), on(x, y), Vec2::splat(area.height() * big), 0.0, light(EMBER, a));
+        let within = (d > 0.0).then(|| k.art.here("back2", How::AsItIs)).flatten();
+        let b = if within.is_some() { d } else { 0.0 };
+        let t = now as f32;
+        // (The tomb wakes where it stands: its fires gutter and flare up green, it's night over the hole in the roof, and last the two black cats open their eyes. That's a picture of its own, line on line with the everyday one.)
+        let sways = hall + vec2((now * 0.09).sin() as f32 * area.width() * 0.005, 0.0);
+        let tomb = Sky::new(Rect::from_center_size(area.center(), area.size() * (1.03 + 0.06 * d)).translate(sways));
+        let tall = tomb.tall();
+        if b < 1.0 {
+            tomb.draws(p, back.id(), Color32::WHITE);
         }
-        let shaft = 0.12 + 0.03 * (now as f32 * 0.5).sin();
-        pic(p, fx.id(), uv(bit::SOFT), on(0.60, 0.26), vec2(area.height() * 0.62, area.height() * 1.15), 0.42, light(Color32::from_rgb(255, 226, 170), shaft));
+        if let Some(x) = within {
+            if b >= 1.0 {
+                tomb.draws(p, x.id(), Color32::WHITE);
+            } else {
+                // (It goes out from the fires.)
+                let come = |at: Pos2| smooth(1.35 * b - FIRES.iter().map(|(x, y, _)| vec2((at.x - x) * 16.0 / 9.0, at.y - y).length()).fold(9.0, f32::min), 0.0, 0.34);
+                tomb.net(p, x.id(), None, |at, _| ink(Color32::WHITE, come(at)));
+                tomb.net(p, fx.id(), Some(uv(bit::DOT).center()), |at, _| light(JADE, 1.5 * come(at) * (1.0 - come(at))));
+            }
+        }
+        // Fire, and the sun through the hole in the roof; the moon, when it's woken.
+        let mut m = Mesh::with_texture(fx.id());
+        let (day, night, flare) = ((1.0 - 3.0 * b).max(0.0), over(b, 0.05, 0.5), (over(b, 0.05, 0.3) * (1.0 - over(b, 0.3, 0.9))).powi(2));
+        for (i, (x, y, big)) in FIRES.into_iter().enumerate() {
+            let u = t * (5.0 + i as f32 * 0.7) + i as f32 * 2.1;
+            let burns = 0.05 * u.sin() + 0.04 * (u * 2.3).sin();
+            quad(&mut m, uv(bit::SOFT), tomb.at(x, y), Vec2::splat(tall * big), 0.0, light(EMBER, (0.30 + burns) * day));
+            quad(&mut m, uv(bit::SOFT), tomb.at(x, y), Vec2::splat(tall * big * (1.15 + 1.1 * flare)), 0.0, light(JADE, (0.26 + burns) * night + 0.55 * flare));
+        }
+        let shaft = 0.12 + 0.03 * (t * 0.5).sin();
+        quad(&mut m, uv(bit::SOFT), tomb.at(0.60, 0.26), vec2(tall * 0.62, tall * 1.15), 0.42, light(mix(Color32::from_rgb(255, 226, 170), Color32::from_rgb(150, 206, 255), b), shaft));
+        if b > 0.0 {
+            // (Its eyes, mist along the floor, the gold that catches the light, and sparks that go along the green winds round the pillars.)
+            let eyes = over(b, 0.72, 1.0);
+            for (x, y) in [(0.1966f32, 0.351f32), (0.8037, 0.353)] {
+                let u = 0.5 + 0.5 * (t * 0.9).sin();
+                quad(&mut m, uv(bit::SOFT), tomb.at(x, y), Vec2::splat(tall * (0.12 + 0.05 * u) * (1.0 + 1.4 * eyes * (1.0 - eyes) * 4.0)), 0.0, light(JADE, (0.40 + 0.35 * u) * eyes));
+            }
+            for i in 0..8u64 {
+                let u = (t * (0.012 + 0.016 * hash(i, 51)) + hash(i, 52)).fract();
+                quad(&mut m, uv(bit::SOFT), tomb.at(1.3 * u - 0.15, 0.80 + 0.17 * hash(i, 53)), vec2(tall * 0.55, tall * 0.075), 0.0, light(JADE, 0.11 * b * (u * std::f32::consts::PI).sin()));
+            }
+            for i in 0..18u64 {
+                let a = (0.5 + 0.5 * (t * (1.1 + hash(i, 54)) + 6.3 * hash(i, 55)).sin()).powi(7);
+                let x = if i % 2 == 0 { 0.02 + 0.27 * hash(i, 56) } else { 0.72 + 0.26 * hash(i, 56) };
+                quad(&mut m, uv(bit::GLINT), tomb.at(x, 0.755 + 0.21 * hash(i, 57)), Vec2::splat(tall * (0.016 + 0.020 * hash(i, 58))), 0.3 * t, light(if i % 3 == 0 { JADE } else { GOLD }, a * b));
+            }
+            for i in 0..WINDS.len() * 5 {
+                let u = (t * 0.11 + i as f32 * 0.2 + 0.07 * hash(i as u64, 59)).fract();
+                let (x, y) = along(WINDS[i % WINDS.len()], u);
+                let at = tomb.at(x, y) + vec2((t * 1.7 + i as f32 * 2.4).sin(), (t * 1.3 + i as f32 * 1.9).cos()) * tall * 0.006;
+                let a = b * (u * std::f32::consts::PI).sin();
+                quad(&mut m, uv(bit::SOFT), at, Vec2::splat(tall * 0.050), 0.0, light(JADE, 0.42 * a));
+                quad(&mut m, uv(bit::GLINT), at, Vec2::splat(tall * 0.020), 0.6 * t + i as f32, light(Color32::from_rgb(214, 255, 232), 0.9 * a));
+            }
+        }
+        p.add(Shape::mesh(m));
         // Dust in the light, and embers over the bowls.
         let mut m = Mesh::with_texture(fx.id());
         for i in 0..46u64 {
             let t = (now * (0.018 + 0.03 * hash(i, 5) as f64) + hash(i, 6) as f64).fract() as f32;
             let sway = (now as f32 * (0.4 + hash(i, 7)) + i as f32).sin();
             let at = pos2(area.left() + area.width() * (0.25 + 0.55 * hash(i, 8) + 0.015 * sway), area.top() + area.height() * (0.9 * t));
-            quad(&mut m, uv(bit::SOFT), at, Vec2::splat(area.height() * (0.006 + 0.007 * hash(i, 9))), 0.0, light(Color32::from_rgb(255, 232, 180), 0.55 * (t * std::f32::consts::PI).sin()));
+            quad(&mut m, uv(bit::SOFT), at, Vec2::splat(area.height() * (0.006 + 0.007 * hash(i, 9))), 0.0, light(mix(Color32::from_rgb(255, 232, 180), Color32::from_rgb(176, 255, 214), b), 0.55 * (t * std::f32::consts::PI).sin()));
         }
         for i in 0..22u64 {
             let t = (now * (0.22 + 0.2 * hash(i, 15) as f64) + hash(i, 16) as f64).fract() as f32;
-            let from = on(if i % 2 == 0 { 0.057 } else { 0.942 }, 0.62);
+            let from = tomb.at(if i % 2 == 0 { 0.058 } else { 0.942 }, 0.60);
             let at = from + vec2((hash(i, 17) - 0.5) * 0.06 * area.width() + 8.0 * (t * 9.0 + i as f32).sin(), -t * 0.22 * area.height());
-            quad(&mut m, uv(bit::SPARK), at, Vec2::splat(area.height() * 0.012 * (1.0 - t)), 0.0, light(EMBER, 0.9 * (1.0 - t)));
+            quad(&mut m, uv(bit::SPARK), at, Vec2::splat(area.height() * 0.012 * (1.0 - t)), 0.0, light(mix(EMBER, JADE, b), 0.9 * (1.0 - t)));
         }
         p.add(Shape::mesh(m));
     }
@@ -449,6 +507,7 @@ impl Scene for Lives {
             tomb: false,
             spin: 0,
             inside: 0.0,
+            scene: 0.0,
             begins: 1,
         }
     }
@@ -465,15 +524,21 @@ impl Scene for Lives {
         let dots = ctx.pixels_per_point();
         let area = lay.area;
         let sheet = ((lay.side() * 1.15 * dots * 4.0) as u32).clamp(256, 2_048);
+        let soon = k.asking() || self.scene > 0.0;
+        let sky = (area.width().max(area.height() * 16.0 / 9.0) * 1.2 * dots) as u32;
         let a = &mut k.art;
         let all = [
             a.pic(ctx, "symbols", How::AsItIs, sheet),
             a.pic(ctx, "symbols", How::White, sheet / 2),
             a.pic(ctx, "frame", How::AsItIs, (lay.frame.width() * dots) as u32),
             a.pic(ctx, "logo", How::AsItIs, ((lay.frame.width() * 0.45 * dots) as u32).min(1_300)),
-            a.pic(ctx, "back", How::AsItIs, (area.width().max(area.height() * 16.0 / 9.0) * 1.2 * dots) as u32),
+            a.pic(ctx, "back", How::AsItIs, sky),
             a.pic(ctx, "him", How::AsItIs, ((area.height() * 0.5 * dots) as u32).min(900)),
         ];
+        // (The innermost chamber. It comes up slowly, over what's sharp already: it needn't be as big, and it's there by the time it's seen.)
+        if soon {
+            a.pic(ctx, "back2", How::AsItIs, sky.min(2_560));
+        }
         all.iter().all(Option::is_some)
     }
 
@@ -495,6 +560,12 @@ impl Scene for Lives {
 
     fn stays(&mut self, k: &mut Kit) {
         self.reels.back(k.clock);
+    }
+
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        if self.tomb {
+            self.leaves(k, false, house);
+        }
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
@@ -769,6 +840,7 @@ impl Scene for Lives {
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
         let want = if self.tomb { 1.0 } else { 0.0 };
         self.inside += (want - self.inside) * (1.0 - (-1.8 * dt).exp());
+        self.scene = comes(self.scene, want, dt * k.pace());
         let clock = k.clock;
         self.ghosts.retain(|g| clock - g.1 < 1.1);
         let side = lay.side();
@@ -810,7 +882,7 @@ impl Scene for Lives {
         // How many she has, in words.
         let words = match (self.left, self.tomb) {
             (0, false) => "She's awake!".to_string(),
-            (0, true) => "No lives left".to_string(),
+            (0, true) => "All lives spent".to_string(),
             (1, _) => "Her last life".to_string(),
             (n, _) => format!("{n} lives left"),
         };
@@ -834,7 +906,7 @@ impl Scene for Lives {
             pic(p, syms.id(), sixteenth(*i), pos2(x, r.top() + r.height() * 0.555), Vec2::splat(big * 1.04), 0.0, ink(Color32::WHITE, a));
         }
         let (z, soft) = (s.max(0.55), Color32::from_rgb(238, 224, 204));
-        k.way(p, r, z, WAYS[way].0, &format!("{} lives", RULES.lives[usize::from(self.begins >= 3)][way]), WAYS[way].1, "A spin that pays costs none", soft, a, house);
+        k.way(p, r, z, WAYS[way].0, &format!("{} lives", RULES.lives[usize::from(self.begins >= 3)][way]), WAYS[way].1, "Every win keeps them all", soft, a, house);
         if self.begins > 1 {
             k.too(p, r, z, "Three things are chosen", a);
         }
@@ -867,13 +939,13 @@ impl Scene for Lives {
 
     fn quips(&self) -> &'static [&'static str] {
         &[
-            "Nothing won costs her a life. After nine, she's had enough.",
+            "A quiet spin costs her a life. After nine, she's had enough.",
             "Her lives keep till tomorrow. So does her temper.",
             "Three books open the tomb.",
-            "In the tomb nobody counts the spins. Only her lives.",
+            "In the tomb you spin for as long as she has lives.",
             "What's chosen fills its reels, and pays on every line.",
             "He rules the Nile. She rules him.",
-            "She was worshipped once. She hasn't forgotten it.",
+            "She was worshipped once. She remembers.",
         ]
     }
 }

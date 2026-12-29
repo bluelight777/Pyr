@@ -16,7 +16,7 @@ use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, p
 use crate::crossing::Crossing;
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
+use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::Reels;
 use crate::{House, Sound};
@@ -240,6 +240,8 @@ pub struct Asgard {
     grew: [f64; 3],
     pub(crate) crossing: Option<Crossing>,
     due: VecDeque<(f64, Due)>,
+    /// What's won has been seen by then: the light's back on all of them.
+    light_at: Option<f64>,
     pub(crate) gilt: Letters,
     pub(crate) brass: Letters,
 }
@@ -1114,6 +1116,7 @@ impl Scene for Asgard {
             grew: [-10.0; 3],
             crossing: None,
             due: VecDeque::new(),
+            light_at: None,
             gilt: Letters::read(include_str!("../assets/asgard/gilded.json")),
             brass: Letters::read(include_str!("../assets/asgard/letters.json")),
         };
@@ -1169,6 +1172,7 @@ impl Scene for Asgard {
     }
 
     fn leaves(&mut self, k: &mut Kit, spun: bool, house: &mut dyn House) {
+        self.light_at = None;
         if self.feast.take().is_some() || self.crossing.is_some() {
             house.music(Some("day"));
         }
@@ -1192,6 +1196,14 @@ impl Scene for Asgard {
 
     fn stays(&mut self, k: &mut Kit) {
         self.reels.back(k.clock);
+    }
+
+    fn homes(&mut self, k: &mut Kit, house: &mut dyn House) {
+        let feast = self.feast.is_some() || self.crossing.is_some();
+        if feast {
+            self.leaves(k, false, house);
+        }
+        self.light_at = Some(k.clock + if feast { 0.0 } else { SEEN });
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
@@ -1470,6 +1482,10 @@ impl Scene for Asgard {
 
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House) {
         let (clock, side) = (k.clock, lay.side());
+        if self.light_at.is_some_and(|at| at <= clock) {
+            self.light_at = None;
+            self.reels.cells.iter_mut().for_each(|c| c.lit = None);
+        }
         while self.due.front().is_some_and(|d| d.0 <= clock) {
             let Some((_, what)) = self.due.pop_front() else { break };
             self.happens(k, what, now, lay, house);
@@ -1706,7 +1722,7 @@ impl Scene for Asgard {
             "Thor doubles. Loki copies. Freya turns reels wild.",
             "A fat jackpot is the time to walk on.",
             "Whichever shield you step on, two of the three hold.",
-            "Freya's cat has seen the Grand fall. It didn't look up.",
+            "Freya's cat slept right through the last Grand.",
         ]
     }
 }

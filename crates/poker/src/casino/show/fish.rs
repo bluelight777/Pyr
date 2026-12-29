@@ -74,7 +74,7 @@ pub struct Rules {
     pub prices: [&'static [(u32, u32)]; 4],
     /// How many spins each tide has.
     pub spins: [u32; 3],
-    /// Down there everything on a fish is worth so many hundredths of it, at each tide; and where it was paid for so that he begins big.
+    /// Down there everything on a fish is worth so many thousandths of it, at each tide; and where it was paid for so that he begins big.
     pub worth: [[u32; 3]; 2],
     /// What four parcels pay, and five, in hundredths of the bet.
     pub parcels: [u32; 2],
@@ -100,7 +100,7 @@ pub const RULES: Rules = Rules {
         &[(100, 330), (200, 320), (500, 230), (1_000, 95), (2_500, 22), (10_000, 3)],
     ],
     spins: [12, 9, 6],
-    worth: [[100, 100, 100], [102, 78, 65]],
+    worth: [[1_000, 1_000, 1_000], [1_015, 770, 645]],
     parcels: [500, 5_000],
     again: 3,
     most: 1_000_000,
@@ -203,7 +203,8 @@ struct Spun {
     parcels: Places,
 }
 
-/// One spin. `held`: what lies there already, and stays (at low tide); `times`: how many times over he pays; `comes`: he comes for sure, if there's a fish.
+/// One spin. `held`: what lies there already, and stays (at low tide); `times`: how many times over he pays; `worth_`: the thousandths of its worth that everything on a fish pays; `comes`: he comes for sure, if
+/// there's a fish.
 #[allow(clippy::too_many_arguments)]
 fn spin(r: &Rules, half: usize, held: &mut Worth, stays: bool, times: u32, worth_: u32, comes: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> Spun {
     let weights = &r.falls[half];
@@ -226,7 +227,7 @@ fn spin(r: &Rules, half: usize, held: &mut Worth, stays: bool, times: u32, worth
             }
             parcel |= s == PARCEL;
             if s == FISH {
-                worth[i] = (price(prices, d) as u64 * worth_ as u64).div_ceil(100) as u32;
+                worth[i] = (price(prices, d) as u64 * worth_ as u64).div_ceil(1_000) as u32;
             }
             grid[i] = s;
         }
@@ -242,7 +243,7 @@ fn spin(r: &Rules, half: usize, held: &mut Worth, stays: bool, times: u32, worth
         if fish(&grid) == 0 {
             let free: Vec<usize> = (0..CELLS).filter(|i| grid[*i] < FISH).collect();
             let i = free[d.below(free.len() as u32) as usize];
-            (grid[i], worth[i]) = (FISH, (price(prices, d) as u64 * worth_ as u64).div_ceil(100) as u32);
+            (grid[i], worth[i]) = (FISH, (price(prices, d) as u64 * worth_ as u64).div_ceil(1_000) as u32);
         }
     }
     tape.add(|| Beat::Stops { grid, worth, held: lay });
@@ -280,7 +281,7 @@ pub struct After {
 
 pub fn play(r: &Rules, eaten: u32, batter: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> After {
     let was = size(eaten);
-    let s = spin(r, usize::from(batter), &mut [0; CELLS], false, SIZES[was].1, 100, false, d, tape);
+    let s = spin(r, usize::from(batter), &mut [0; CELLS], false, SIZES[was].1, 1_000, false, d, tape);
     let (mut paid, mut eaten) = (s.won, eaten);
     if s.ate > 0 {
         eaten += s.ate;
@@ -499,7 +500,7 @@ mod tests {
         }
         for way in 0..3 {
             let was = r.clone();
-            let x = lab::solve(&format!("tide {way}, hungry"), PLAYS[3].price as f64 * 0.0099, 20.0, 400.0, move |x| {
+            let x = lab::solve(&format!("tide {way}, hungry"), PLAYS[3].price as f64 * 0.0099, 200.0, 4_000.0, move |x| {
                 let mut r = was.clone();
                 r.worth[1][way] = x as u32;
                 lab::worth(n, move |d| out(&r, way, HUNGRY, 0, d, &mut Silent))
@@ -624,10 +625,9 @@ mod tests {
         assert!(seen[0] > 400 && seen[1] > 100 && seen[2] == 300 && seen[3] > 3 && seen[4] > 5, "{seen:?}");
     }
 
-    const PROVED: Proved = Proved("", &[0.99, 0.99, 0.99, 0.99]);
+    const PROVED: Proved = Proved("37d9e97fda114903", &[0.99014, 0.99005, 0.99077, 0.98986]);
 
     #[test]
-    #[ignore = "its numbers are still being turned"]
     fn it_pays_back_what_it_says() {
         let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
         lab::pays_back(&PLAYS, 3, format!("{RULES:?} {SIZES:?} {TIDE:?} {BOUGHT:?} {prices:?}"), &PROVED, |play, way, kept, d| round(&RULES, play, way, kept, d));

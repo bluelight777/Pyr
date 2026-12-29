@@ -630,7 +630,7 @@ impl PyrApp {
             let r = next(fit.buy, 14.0);
             let cost = casino::feature::cost(self.poker.casino.show.bet, way.price);
             let up = self.poker.casino.show.buys.is_some();
-            if self.show_way(ui, r, k, i, way.name, &chips_text(cost), up, free, fit.badges, "The bonus, without waiting for it") && free {
+            if self.show_way(ui, r, k, i, way.name, &chips_text(cost), up, free, fit.badges, "The bonus, right away") && free {
                 let u = &mut self.poker.casino.show;
                 u.buys = if up { None } else { Some(time) };
                 u.sure = None;
@@ -740,7 +740,7 @@ impl PyrApp {
         let won = u.on.as_ref().map_or(0, |g| rules::chips(u.bet, g.paid()));
         let c = r.center();
         if u.short.is_some_and(|t| now.duration_since(t) < Duration::from_secs(4)) {
-            words(p, c - vec2(0.0, 10.0 * k), "Not enough chips for that", 18.0 * k, r.width(), col::LOSE);
+            words(p, c - vec2(0.0, 10.0 * k), "That takes more chips", 18.0 * k, r.width(), col::LOSE);
             words(p, c + vec2(0.0, 13.0 * k), &format!("You have {}. Bet less, or take your daily chips in the lobby.", chips_text(chips)), 13.5 * k, r.width(), col::MUTED);
             return;
         }
@@ -1158,7 +1158,7 @@ fn fetches(ui: &mut egui::Ui, r: Rect, m: &rules::Machine, seen: Seen) -> bool {
     let line = Rect::from_min_size(pos2(card.left(), card.bottom() + 50.0 * k), vec2(card.width(), 12.0 * k));
     let words = line.top() - 17.0 * k;
     if let Seen::No(secs) = seen {
-        p.text(pos2(line.center().x, words), Align2::CENTER_CENTER, "It didn't come through.", theme::bold_font(17.0 * k), col::TEXT);
+        p.text(pos2(line.center().x, words), Align2::CENTER_CENTER, "The download stopped.", theme::bold_font(17.0 * k), col::TEXT);
         let b = Rect::from_center_size(pos2(line.center().x, line.top() + 22.0 * k), vec2(150.0, 42.0) * k);
         let pressed = look::gold_button(ui, b, ("again", m.id), "Try again", 17.0 * k).clicked();
         p.text(pos2(line.center().x, b.bottom() + 16.0 * k), Align2::CENTER_CENTER, format!("Trying by itself in {secs} s"), theme::font(14.0 * k), look::QUIET);
@@ -1199,7 +1199,7 @@ mod tests {
                 assert!(words.iter().all(|w| page.contains_rect(w.1)), "{size}: {words:?}");
                 let said = |t: &str| words.iter().find(|w| w.0 == t).map(|w| w.1);
                 let all: Vec<Rect> = match seen {
-                    Seen::No(_) => ["It didn't come through.", "Try again", "Trying by itself in 12 s"].map(|t| said(t).expect(t)).to_vec(),
+                    Seen::No(_) => ["The download stopped.", "Try again", "Trying by itself in 12 s"].map(|t| said(t).expect(t)).to_vec(),
                     _ => ["Getting it ready", "Only the first time you play it"].map(|t| said(t).expect(t)).into_iter().chain(words.iter().find(|w| w.0.ends_with('%')).map(|w| w.1)).collect(),
                 };
                 assert_eq!(all.len(), 3);
