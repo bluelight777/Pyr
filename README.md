@@ -403,17 +403,17 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 
 ![Pyr Casino's lobby: my level and chips, the day's three missions, the Poker Room, the Bonfire and the Phoenix Jackpot](docs/screenshots/casino.jpg)
 
-![Four games at once in one window: a poker table, Ember Dragon, blackjack and roulette](docs/screenshots/split.jpg)
+![Four games at once in one window: a poker table, Zeus on Tilt, blackjack and roulette](docs/screenshots/split.jpg)
 
 <p>
 <img src="docs/screenshots/poker.jpg" width="49%" alt="A poker table: characters round it, the dealer, five cards on the board that can be read at a glance, and my two with what to do">
 <img src="docs/screenshots/cast.jpg" width="49%" alt="One of the 65 people to play as, from head to toe, with their story beside them">
 </p>
 
-![All fourteen slot machines, each paying back 99%: Pyr Sevens, Ember Dragon, Scoville Slots, Deep Sea Treasure, Cosmic Jackpot, Sugar Rush, Gold Rush, Neon Nights, Tomb of Ra, Frostbite Fortune, Moonlit Cauldron, Dragon's Hoard, The Daily Grind and Starlight Cabaret](docs/screenshots/slots.jpg)
+![All seventeen slots, each paying back 99%: Zeus on Tilt, Candy Quake, Mole Money, Fish & Chips, Neon Ronin, Nine Lives, Frostbeard, Last Light, Double Trouble, To the Moon, High Note, The Daily Grind, Sticky Fingers, Fortune of Asgard, Rock Garden, Ember Dragon and Pyr Sevens](docs/screenshots/slots.jpg)
 
 <p>
-<img src="docs/screenshots/ember-dragon.jpg" width="49%" alt="Ember Dragon: the four jackpots over the reels, and an Adult dragon multiplying reel wins by three">
+<img src="docs/screenshots/zeus.jpg" width="49%" alt="Zeus on Tilt: the reels in his temple, and Zeus himself beside them, losing his temper with every win">
 <img src="docs/screenshots/blackjack.jpg" width="49%" alt="Blackjack for seven at one table: the dealer has an ace showing, and it's my turn">
 </p>
 **The app**
