@@ -2314,6 +2314,29 @@ mod tests {
         }
     }
 
+    /// (Dec 29) The PC has something else to do just as it's asked, for a second or for ten. Nobody's seen the question meanwhile, and a tap out of that time doesn't answer it. (The flight landed before anybody had
+    /// seen that it could go on.)
+    #[test]
+    fn a_tap_out_of_a_hitch_isnt_an_answer() {
+        for (taps, gone) in [(false, 0.7), (true, 0.7), (true, 10.0)] {
+            let (mut g, lay, from, mut house) = asked(false, taps);
+            let back = from + gone;
+            let mut now = back;
+            g.steps(now, &lay, &mut house);
+            // (The frame that took so long counts for a tenth of a second of it.)
+            while now < back + 0.38 {
+                assert_eq!(g.button(), None, "{:.2} s after they were gone for {gone} s", now - back);
+                now += 1.0 / 60.0;
+                g.steps(now, &lay, &mut house);
+            }
+            while now < back + 0.6 {
+                now += 1.0 / 60.0;
+                g.steps(now, &lay, &mut house);
+            }
+            assert_eq!((g.button(), g.is()), (Some(("Land", 0)), Is::Asks));
+        }
+    }
+
     /// (Dec 27) With the spins going by themselves a flight nobody says anything about lands after a while, or they'd all wait for it; and else it waits as long as it takes.
     #[test]
     fn a_flight_lands_by_itself_among_auto_spins() {

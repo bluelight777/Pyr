@@ -940,6 +940,12 @@ impl Kit {
         }
     }
 
+    /// There's nothing to be seen of it just now: its pictures aren't there yet, or they're read again (the graphics card has begun anew). All of it stands still meanwhile, and so does whoever stands there: `ticks`
+    /// takes it for the time in which nobody looked.
+    pub(crate) fn unseen(&mut self, now: f64) {
+        self.last.get_or_insert(now);
+    }
+
     /// All that goes by itself, on to `now`.
     fn ticks(&mut self, now: f64) -> f32 {
         let gone = (now - self.last.unwrap_or(now)).max(0.0);
@@ -951,6 +957,8 @@ impl Kit {
         if self.slept > 0.0 {
             self.actor.sleeps(self.slept);
             self.joins = self.joins.map(|on| on + self.slept);
+            // (Nor has anybody seen what's asked meanwhile: a tap out of that time isn't an answer.)
+            self.asked_at += self.slept;
         }
         self.actor.brisk = if self.quick { BRISK } else { 1.0 };
         self.actor.rush = (self.pace() / self.strides()) as f64;
@@ -1665,9 +1673,15 @@ impl<S: Scene> Show<S> {
             self.kit.actor.repaced(now);
             self.again(now);
         }
-        let (next, cuts) = (self.kit.actor.next().filter(|b| *b != ASIDE), self.kit.actor.cuts);
+        let (next, was) = (self.kit.actor.next().filter(|b| *b != ASIDE), self.kit.actor.cuts);
         self.kit.actor.steps(now);
         self.scene.steps(&mut self.kit, dt, now, lay, house);
+        // (Somebody else stands there all at once, who knows of nothing yet. What was held for whoever stood there is held for them: Loki came just as his own trick was, and snapped his fingers after it.)
+        let cuts = self.kit.actor.cuts;
+        if cuts != was {
+            self.told.anew();
+            self.holds = false;
+        }
         // (Several may be over between one frame and the next.)
         let mut before: Option<S::Beat> = self.last.take();
         for _ in 0..8 {
@@ -1713,12 +1727,11 @@ impl<S: Scene> Show<S> {
             self.calls(&beat, if long.is_finite() { long } else { self.scene.takes(&self.kit, &beat) }, now);
             self.doing = Some(Doing { beat, since, long, step: 0 });
         }
-        // (They've begun with what was next, or that's off: they've ears for what comes after it. Or somebody else stands there all at once, who knows of nothing yet.)
-        let cut = self.kit.actor.cuts != cuts;
-        if cut {
+        // (They've begun with what was next, or that's off: they've ears for what comes after it. Or somebody else has come, just now or in what's begun since.)
+        if self.kit.actor.cuts != cuts {
             self.told.anew();
         }
-        if cut || next.is_some_and(|b| self.told.is_off(b, &self.kit.actor)) {
+        if self.kit.actor.cuts != was || next.is_some_and(|b| self.told.is_off(b, &self.kit.actor)) {
             self.again(now);
         }
         if self.doing.is_none() && self.beats.is_empty() && !self.kit.asked {
@@ -2110,7 +2123,7 @@ impl<S: Scene> Game for Show<S> {
         // (As many dots as the bigger of them take, eight across.)
         a.pic(&ctx, "coins", How::AsItIs, ((area.height() * 0.10 * dots) as u32 * 8).clamp(256, 1280));
         if !own || all.iter().any(Option::is_none) {
-            self.kit.last = Some(now);
+            self.kit.unseen(now);
             return false;
         }
         self.kit.open = self.kit.choice.is_some() && self.scene.choices(&self.kit, &lay).is_some();

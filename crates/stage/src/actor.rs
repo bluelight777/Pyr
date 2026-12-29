@@ -432,7 +432,7 @@ impl Actor {
 
     /// They're about to be glad of something, and there's time for that and for the other thing as well, till `by`.
     pub(crate) fn both(&self, act: usize, by: f64, now: f64) -> bool {
-        self.due.filter(|d| !d.sure).is_some_and(|d| d.when.max(now + self.home_in(now) + self.soon(&d)) + self.rest(d.act) + self.till(self.key(act) as f64, HASTE) <= by)
+        self.due.filter(|d| !d.sure || d.beat == ASIDE).is_some_and(|d| d.when.max(now + self.home_in(now) + self.soon(&d)) + self.rest(d.act) + self.till(self.key(act) as f64, HASTE) <= by)
     }
 
     /// How long they need from what an act's about till they're in their place again, where there's something else to be done: by the first way home there is out of it, or to its end.
@@ -468,8 +468,11 @@ impl Actor {
         at.map(|d| (d, there(d))).or_else(|| self.due.filter(|d| d.beat == beat).map(|d| (d, d.when.max(now + self.home_in(now) + self.soon(&d)))))
     }
 
-    /// How long till what they do in that beat comes to what it's about (0: it has, or they don't do anything).
+    /// How long till what they do in that beat comes to what it's about (0: it has, or they don't do anything, or nobody's to be seen).
     pub fn left(&self, beat: u64, now: f64) -> f32 {
+        if !self.there {
+            return 0.0;
+        }
         self.theirs(beat, self.haste(), now).map_or(0.0, |(_, there)| (there - now).max(0.0) as f32)
     }
 
@@ -875,6 +878,18 @@ mod tests {
     fn places(k: &str) -> (char, char) {
         let c: Vec<char> = k.chars().collect();
         if c.len() == 4 { (c[0], c[3]) } else { (*c.last().unwrap(), *c.last().unwrap()) }
+    }
+
+    /// (Dec 29) Where there's no room for them beside it, or no film of them, nothing goes by when they'd be there, and nothing waits for that.
+    #[test]
+    fn who_isnt_to_be_seen_isnt_on_their_way() {
+        for there in [true, false] {
+            let mut a = Actor::new(&CAST);
+            a.there = there;
+            a.steps(0.0);
+            assert!(a.does(2, 0, 0.5, 2.0, 0.0));
+            assert_eq!((a.left(2, 0.1) > 0.5, a.waited(2, 0.0, false, false, 0.1)), (there, there));
+        }
     }
 
     /// Whatever's asked of them and whenever, on any screen: from one picture to the next they never jump. A piece is left at its end, and the next one's begun at its beginning in the same place; and somebody

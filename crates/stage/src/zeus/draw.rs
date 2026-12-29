@@ -88,7 +88,8 @@ impl Zeus {
         let all = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
         all.rect_filled(area, 0.0, Color32::from_rgb(10, 11, 26));
         let Some(pics) = self.pics(&ctx, area) else {
-            self.last = Some(now);
+            // (He stands still as long as there's nothing to be seen, as all of it does: `steps`.)
+            self.last.get_or_insert(now);
             return false;
         };
         let lay = Lay::of(area);

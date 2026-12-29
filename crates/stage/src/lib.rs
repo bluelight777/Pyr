@@ -987,6 +987,99 @@ mod tests {
         }
     }
 
+    /// (Dec 29) Loki's picked while the spins go by themselves, and the very next one begins with his trick: the reels turn on for him till he's snapped his fingers. (He came just as they were held for whoever had
+    /// stood there. So they were held for nobody, and he snapped them a second after they'd gone into step.)
+    #[test]
+    fn a_god_whos_called_between_two_spins_is_waited_for() {
+        use pyr_poker::casino::show::{Bet, Beats, asgard::Beat};
+        let spin = |play: u8, i: u64| {
+            let mut seed = [0x77 ^ play; 32];
+            seed[..8].copy_from_slice(&i.to_le_bytes());
+            told(Bet { machine: ASGARD, bet: 100, play, kept: 0 }, seed)
+        };
+        let steps = |parts: &[Beats]| matches!(<asgard::Asgard as kit::Scene>::beats(parts[0].clone()).into_iter().next(), Some(Beat::Steps { .. }));
+        let dry: Vec<Vec<Beats>> = (0..).map(|i| spin(0, i)).filter(|(_, end)| end.paid == 0 && end.asks == 0).map(|s| s.0).take(5).collect();
+        let tricks: Vec<Vec<Beats>> = (0..).map(|i| spin(1, i)).filter(|(parts, end)| end.asks == 0 && steps(parts)).map(|s| s.0).take(5).collect();
+        for quick in [false, true] {
+            let (mut asked, mut off) = (0, Vec::new());
+            for (before, trick) in dry.iter().zip(&tricks) {
+                // (So long after the one before it's over the next one's there: he comes a tenth of a second after that.)
+                for after in [0.0, 0.03, 0.06, 0.09, 0.12, 0.20] {
+                    let (mut g, mut ears, mut now) = (unseen(ASGARD), Ears::default(), 0.0);
+                    let mut goes = |g: &mut Box<dyn Goes>, play: u8| {
+                        now += 1.0 / 60.0;
+                        g.sets(100, 0, play, quick);
+                        g.goes(now, &mut ears);
+                        now
+                    };
+                    while goes(&mut g, 0) < 3.0 {}
+                    g.spins(&mut Ears::default());
+                    before.iter().cloned().for_each(|p| g.comes(p));
+                    let mut over = goes(&mut g, 1);
+                    while g.is() != Is::Still {
+                        over = goes(&mut g, 1);
+                    }
+                    actor::ASKED.take();
+                    actor::HITS.take();
+                    while after > 0.0 && goes(&mut g, 1) < over + after {}
+                    g.sets(100, 0, 1, quick);
+                    g.spins(&mut Ears::default());
+                    trick.iter().cloned().for_each(|p| g.comes(p));
+                    while g.is() != Is::Still {
+                        goes(&mut g, 1);
+                    }
+                    let his = actor::ASKED.take().into_iter().find(|a| a.of == "Steps").expect("his trick's the first thing in it");
+                    asked += 1;
+                    off.extend(actor::HITS.take().iter().find(|h| h.0 == his.beat).map(|h| h.1));
+                }
+            }
+            let most = off.iter().fold(0.0f64, |a, b| a.max(b.abs()));
+            let what = format!("quick {quick}: he snaps his fingers {} of {asked} times, {most:.2} s off at the most", off.len());
+            println!("{what}");
+            assert!(off.len() * 10 >= asked * 9 && most < 0.12, "{what}");
+        }
+    }
+
+    /// (Dec 29) The graphics card begins anew in the middle of a spin, and for three seconds there's nothing to be seen of it. All of it stands still till its pictures are there again, and so does whoever stands
+    /// beside it. (He went on without the reels: the sword was down three seconds before its duel.)
+    #[test]
+    fn nobody_goes_on_while_theres_nothing_to_see() {
+        use pyr_poker::casino::show::{Bet, Beats, ronin::Beat};
+        let seed = |i: u64| {
+            let mut seed = [0x19; 32];
+            seed[..8].copy_from_slice(&i.to_le_bytes());
+            seed
+        };
+        let duels = |parts: &[Beats]| parts.iter().cloned().flat_map(<ronin::Ronin as kit::Scene>::beats).any(|b| matches!(b, Beat::Duel { .. }));
+        let parts = (0..).map(|i| told(Bet { machine: RONIN, bet: 100, play: 0, kept: 0 }, seed(i)).0).find(|p| duels(p)).unwrap();
+        // What's up of him at each moment of the game's own clock, with nothing to be seen for a while from one frame on.
+        let film = |gone: Option<usize>| {
+            let (mut g, mut ears, mut now) = (kit::Show::<ronin::Ronin>::new(), Ears::default(), 0.0);
+            g.sets(100, 0, 0, false);
+            g.spins(&mut ears);
+            parts.iter().cloned().for_each(|p| g.comes(p));
+            (0..420).map(|n| {
+                for _ in 0..if gone == Some(n) { 180 } else { 0 } {
+                    now += 1.0 / 60.0;
+                    g.kit.unseen(now);
+                }
+                now += 1.0 / 60.0;
+                g.goes(now, &mut ears);
+                (g.kit.clock, g.kit.actor.picture(now))
+            }).collect::<Vec<_>>()
+        };
+        let plain = film(None);
+        assert!(plain.iter().map(|p| p.1).collect::<std::collections::HashSet<_>>().len() > 200, "he hardly moves: this proves nothing");
+        for gone in [20, 60, 100, 140] {
+            for (clock, is) in film(Some(gone)) {
+                // (The frame it's back in counts for a tenth of a second; and a picture sooner or later is all one.)
+                let near = plain.partition_point(|p| p.0 < clock - 0.03);
+                let was: Vec<u64> = plain[near..].iter().take_while(|p| p.0 < clock + 0.03).map(|p| p.1).collect();
+                assert!(was.is_empty() || was.iter().any(|p| p.abs_diff(is) <= 1), "gone from the {gone}th frame on: at {clock:.2} s it's picture {is} of him, and it's one of {was:?} if there's always something to see");
+            }
+        }
+    }
+
     /// (Dec 29) A round that's come to the most there is pays that, and that's what every machine shows: not what its last win would have made it.
     #[test]
     fn the_most_there_is_is_the_most_thats_shown() {

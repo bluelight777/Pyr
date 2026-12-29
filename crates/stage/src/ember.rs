@@ -11,7 +11,7 @@ use egui::{Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Str
 use pyr_poker::casino::show::Beats;
 use pyr_poker::casino::show::ember::{BELL, BELLS, BIG, Beat, CELLS, CHIP, EMBER, NINE, Places, REELS, ROWS, RULES, Win, over as around, sits};
 
-use crate::actor::{Act, Actor, Cast, Mood};
+use crate::actor::{ASIDE, Act, Actor, Cast, LATE, Mood};
 use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
 use crate::files::kept;
@@ -174,6 +174,8 @@ const DOWN: f32 = 0.62;
 const BITES: f64 = 0.75;
 const SIGHT: f32 = 2.6;
 const BITE: u64 = crate::actor::OWN;
+/// How long all of the hearth has been burning as the young one has his arms up for that.
+const ABLAZE: f32 = 0.40;
 const GROW: f32 = 0.28;
 const FILLS: f32 = 1.20;
 
@@ -698,7 +700,8 @@ impl Ember {
                 if let Some(m) = &mut self.meal {
                     (m.fills, m.then, m.hop, m.grows) = (Some(since), *times, None, None);
                 }
-                self.baby.bows(JOYS, real(0.40), now);
+                // (He's heard of it as he bit; and if he couldn't be in time then, he may be now.)
+                self.baby.bows(JOYS, real(ABLAZE), now);
                 self.later(since + 0.10, Due::Pours);
                 // From him the fire goes over all of it.
                 for i in 0..CELLS {
@@ -1759,6 +1762,10 @@ impl Scene for Ember {
                     d.long = t + if *n == NINE { DOWN + 0.08 } else { DOWN };
                     // (And there's another one: he's his mouth open for that before he's off.)
                     (self.bites, self.lands) = (self.bites + 1, None);
+                    // (Or that was the ninth, and all of the hearth burns in a moment: up go his arms. He hears of it while he's still chewing, or he'd be long too late for it.)
+                    if *n == NINE {
+                        self.baby.does(ASIDE, JOYS, now + ((DOWN + 0.08) / k.pace() + ABLAZE / k.strides()) as f64, LATE, now);
+                    }
                     if let Some(till) = self.hops {
                         self.bites_in(k, DOWN, till - DOWN + HOP + 0.06, now);
                     }
@@ -1840,6 +1847,8 @@ impl Scene for Ember {
         if k.slept > 0.0 {
             self.baby.sleeps(k.slept);
         }
+        // (With no film of him it's a still that hops: that needn't open its mouth first.)
+        self.baby.there = !self.baby.filmless();
         self.hears(k, now);
         if self.asked.is_some() || self.meal.is_some() || self.outs.is_some() {
             self.baby.steps(now);
@@ -2070,43 +2079,92 @@ mod tests {
         assert_eq!(lies(&g), was);
     }
 
+    /// Whoever hears what's played.
+    #[derive(Default)]
+    struct Ears(Vec<&'static str>);
+    impl House for Ears {
+        fn film(&mut self, _name: &'static str) -> Option<Box<dyn crate::Film>> {
+            None
+        }
+        fn sound(&mut self, s: Sound) {
+            self.0.push(s.name);
+        }
+        fn music(&mut self, _name: Option<&'static str>) {}
+        fn font(&self, size: f32, _bold: bool) -> egui::FontId {
+            egui::FontId::proportional(size)
+        }
+    }
+
+    /// What's bought for the `i`-th time, and answered one way or the other: what it costs, and all that comes of it.
+    fn dinner(i: u8) -> (u64, Vec<Beats>) {
+        use pyr_poker::casino::show::{Bet, Open, machine, part_seed, round, to_hex};
+        let bought: Vec<(usize, u64)> = machine(crate::EMBER).unwrap().plays.iter().enumerate().filter(|p| !p.1.spins).map(|(i, p)| (i, p.price)).collect();
+        let (play, price) = bought[i as usize % bought.len()];
+        let bet = Bet { machine: crate::EMBER, bet: 100, play: play as u8, kept: 0 };
+        let (seed, mut said) = ([i ^ 0x21; 32], Vec::new());
+        while round(&bet, &seed, &said).unwrap().asks > 0 {
+            said.push(i % 2);
+        }
+        let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed, k))).collect();
+        (price, Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said, since: None }.told().unwrap().0)
+    }
+
+    /// (Dec 29) He's had the ninth, and all of the hearth burns: up go his arms as it does. (He only heard of it as that began, with his mouth still full: he'd have been a second too late for it every time, so he let it be.)
+    #[test]
+    fn hes_glad_as_all_of_the_hearth_burns() {
+        use crate::{Game, Is, actor::HITS};
+        for (quick, every) in [(false, 0), (true, 0), (false, 40)] {
+            let (mut fires, mut off, mut dice) = (0, Vec::new(), 0x2545_f491_4f6c_dd1du64);
+            for i in 0..=255u8 {
+                let (price, parts) = dinner(i);
+                if !parts.iter().cloned().flat_map(<Ember as Scene>::beats).any(|b| matches!(b, Beat::Fills { .. })) {
+                    continue;
+                }
+                let (mut g, mut ears, lay, mut now) = (crate::kit::Show::<Ember>::new(), Ears::default(), lay(PAGES[0]), i as f64 * 1_000.0);
+                g.sets(100, 0, 0, quick);
+                g.buys(price, &mut ears);
+                parts.into_iter().for_each(|p| g.comes(p));
+                HITS.take();
+                let (mut burns, mut arms) = (Vec::new(), Vec::new());
+                while g.is() != Is::Still {
+                    dice ^= dice << 13;
+                    dice ^= dice >> 7;
+                    dice ^= dice << 17;
+                    if every > 0 && dice % every == 0 {
+                        g.hurries();
+                    }
+                    now += 1.0 / 60.0;
+                    g.steps(now, &lay, &mut ears);
+                    if ears.0.drain(..).any(|s| s == "fills") {
+                        burns.push(now);
+                    }
+                    arms.extend(HITS.take().iter().filter(|h| h.0 == ASIDE && h.2 == "joys").map(|_| now));
+                }
+                fires += burns.len();
+                off.extend(burns.iter().filter_map(|b| arms.iter().map(|a| a - b).find(|o| (-0.2..FILLS as f64 + 0.40).contains(o))));
+            }
+            let (least, most) = off.iter().fold((9.0f64, -9.0f64), |(a, b), o| (a.min(*o), b.max(*o)));
+            let what = format!("quick {quick}, pressed on one frame in {every}: his arms are up {} of {fires} times, from {least:+.2} to {most:+.2} s after it's begun", off.len());
+            println!("{what}");
+            // (Where every spin's quick and the next number lies there already, he hasn't the time for both.)
+            assert!(fires >= 8 && off.len() as f64 >= if quick { 0.6 } else { 0.95 } * fires as f64, "{what}");
+        }
+    }
+
     /// (Dec 29) The young one shuts his mouth as he comes down on it: whether every spin's quick or not, and wherever somebody presses on. (Who'd pressed while it all fell, and had done with that as it lay there,
     /// saw him bite a quarter of a second before he was there.)
     #[test]
     fn he_bites_what_he_lands_on() {
         use crate::{Game, Is, actor::{HITS, TOLD}};
-        use pyr_poker::casino::show::{Bet, Open, machine, part_seed, round, to_hex};
-        #[derive(Default)]
-        struct Ears(Vec<&'static str>);
-        impl House for Ears {
-            fn film(&mut self, _name: &'static str) -> Option<Box<dyn crate::Film>> {
-                None
-            }
-            fn sound(&mut self, s: Sound) {
-                self.0.push(s.name);
-            }
-            fn music(&mut self, _name: Option<&'static str>) {}
-            fn font(&self, size: f32, _bold: bool) -> egui::FontId {
-                egui::FontId::proportional(size)
-            }
-        }
-        let bought: Vec<(usize, u64)> = machine(crate::EMBER).unwrap().plays.iter().enumerate().filter(|p| !p.1.spins).map(|(i, p)| (i, p.price)).collect();
         for (quick, every) in [(false, 0), (true, 0), (false, 25), (true, 25), (false, 70)] {
             // (How much later than he came down he shut it, each time; and how often he never did.)
             let (mut off, mut missing, mut dice) = (Vec::new(), 0, 0x2545_f491_4f6c_dd1du64);
             for i in 0..16u8 {
-                let (play, price) = bought[i as usize % bought.len()];
-                let bet = Bet { machine: crate::EMBER, bet: 100, play: play as u8, kept: 0 };
-                let (seed, mut said) = ([i ^ 0x21; 32], Vec::new());
-                while round(&bet, &seed, &said).unwrap().asks > 0 {
-                    said.push(i % 2);
-                }
-                let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed, k))).collect();
-                let open = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said, since: None };
+                let (price, parts) = dinner(i);
                 let (mut g, mut ears, lay, from) = (crate::kit::Show::<Ember>::new(), Ears::default(), lay(PAGES[0]), i as f64 * 1_000.0);
                 g.sets(100, 0, 0, quick);
                 g.buys(price, &mut ears);
-                open.told().unwrap().0.into_iter().for_each(|p| g.comes(p));
+                parts.into_iter().for_each(|p| g.comes(p));
                 let (mut now, mut downs, mut bites) = (from, Vec::new(), std::collections::HashMap::new());
                 HITS.take();
                 TOLD.take();
