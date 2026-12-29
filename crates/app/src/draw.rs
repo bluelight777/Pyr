@@ -710,6 +710,13 @@ fn mixer(ui: &mut egui::Ui, [h, s, v]: [f32; 3]) -> Option<([f32; 3], bool)> {
     out
 }
 
+/// Where the picture's just been pressed. (A tap on a touchpad can be down and up again between two frames: that's pressed too, for a dot or for
+/// words, though nothing's held any more.)
+pub(crate) fn pressed_on(ctx: &egui::Context, picture: &egui::Response) -> Option<Pos2> {
+    let (pressed, from) = ctx.input(|x| (x.pointer.primary_pressed(), x.pointer.press_origin()));
+    if picture.is_pointer_button_down_on() { from.filter(|_| pressed) } else { picture.interact_pointer_pos().filter(|_| pressed && picture.clicked()) }
+}
+
 /// Words being typed at `at`, `px` pixels an em: a box with nothing to see of it but where I am in it (the words are
 /// painted as everyone sees them). `fit`: as much of them as may be there. `begun`: it had the keys before. True once they
 /// go to something else.
@@ -925,21 +932,19 @@ pub(crate) fn share_ink(pens: &mut Pens, engine: &Engine, ui: &mut egui::Ui, ctx
     // those.)
     let resp = ui.interact(i.img.intersect(i.area), id.with("paper"), Sense::click_and_drag());
     let pressed = ctx.input(|x| x.pointer.primary_pressed());
-    if pressed && resp.is_pointer_button_down_on() && !egui::Popup::is_id_open(ctx, id.with("mix")) {
-        if let Some(at) = ctx.input(|x| x.pointer.press_origin()) {
-            let spot_at = spot(i.img, at);
-            put_down_words(&mut pens.hand, acts);
-            if tool == Tool::Text {
-                // (Typed from where I clicked: the click's the middle of the line's height.)
-                let up = ink::letters(ink::thick(nib.size)) * 0.55;
-                pens.hand.words = Some(Writing { on: i.key, at: (spot_at.0, (spot_at.1 - up).max(0.0)), text: String::new(), sent: None });
+    if let Some(at) = pressed_on(ctx, &resp).filter(|_| !egui::Popup::is_id_open(ctx, id.with("mix"))) {
+        let spot_at = spot(i.img, at);
+        put_down_words(&mut pens.hand, acts);
+        if tool == Tool::Text {
+            // (Typed from where I clicked: the click's the middle of the line's height.)
+            let up = ink::letters(ink::thick(nib.size)) * 0.55;
+            pens.hand.words = Some(Writing { on: i.key, at: (spot_at.0, (spot_at.1 - up).max(0.0)), text: String::new(), sent: None });
+        } else {
+            pens.down = Some(i.key);
+            if tool == Tool::Pen {
+                acts.push(Act::DrawStart { on, nib, at: spot_at });
             } else {
-                pens.down = Some(i.key);
-                if tool == Tool::Pen {
-                    acts.push(Act::DrawStart { on, nib, at: spot_at });
-                } else {
-                    pens.hand.pull = Some((spot_at, None));
-                }
+                pens.hand.pull = Some((spot_at, None));
             }
         }
     }
@@ -1259,6 +1264,35 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// A press is told of once, where it was: held, or over again before the next frame (a tap on a touchpad, which did nothing); and one that's on
+    /// something else, never.
+    #[test]
+    fn a_tap_is_a_press() {
+        let ctx = egui::Context::default();
+        let press = |at, down| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() };
+        let (on, off) = (pos2(60.0, 60.0), pos2(300.0, 60.0));
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 1.0;
+            let mut told = None;
+            let _ = ctx.run(egui::RawInput { time: Some(time), events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let picture = ui.interact(Rect::from_min_size(pos2(10.0, 10.0), vec2(200.0, 200.0)), ui.id().with("paper"), Sense::click_and_drag());
+                    told = pressed_on(ctx, &picture);
+                });
+            });
+            told
+        };
+        for (at, is) in [(on, Some(on)), (off, None)] {
+            assert_eq!(frame(vec![egui::Event::PointerMoved(at)]), None);
+            assert_eq!(frame(vec![press(at, true)]), is, "held");
+            assert_eq!(frame(Vec::new()), None);
+            assert_eq!(frame(vec![press(at, false)]), None);
+            assert_eq!(frame(vec![press(at, true), press(at, false)]), is, "a tap");
+            assert_eq!(frame(Vec::new()), None);
+        }
     }
 
     /// Words pulled bigger by their corner, to as big as they get: that doesn't fill egui's sheet of letters.

@@ -858,50 +858,48 @@ impl PyrApp {
 
         // ---- pressed
         let mut words_at = None;
-        if pressed && resp.is_pointer_button_down_on() && !egui::Popup::is_id_open(ctx, id.with("mix")) {
-            if let Some(at) = ctx.input(|x| x.pointer.press_origin()) {
-                self.end_words(whose, acts);
-                // (The page has the keys now: what's typed isn't the chat's.)
-                resp.request_focus();
-                let spot = draw::spot(page, at);
-                match tool {
-                    Tool::Pen => {
-                        let line = engine.board_id(me);
-                        out.extend([Do::Step, Do::Put { id: line, at: (0.0, 0.0), k: 1.0, body: Body::Line { rgb: nib.rgb, size: nib.size, points: vec![spot] } }]);
-                        self.ui.board.doing = Some(Doing::Line { id: line, last: spot, points: 1 });
-                    }
-                    Tool::Line | Tool::Arrow | Tool::Box | Tool::Ring => self.ui.board.doing = Some(Doing::Shape { id: engine.board_id(me), from: spot, sent: None }),
-                    Tool::Text => words_at = Some(at),
-                    Tool::Rubber => {
+        if let Some(at) = draw::pressed_on(ctx, &resp).filter(|_| !egui::Popup::is_id_open(ctx, id.with("mix"))) {
+            self.end_words(whose, acts);
+            // (The page has the keys now: what's typed isn't the chat's.)
+            resp.request_focus();
+            let spot = draw::spot(page, at);
+            match tool {
+                Tool::Pen => {
+                    let line = engine.board_id(me);
+                    out.extend([Do::Step, Do::Put { id: line, at: (0.0, 0.0), k: 1.0, body: Body::Line { rgb: nib.rgb, size: nib.size, points: vec![spot] } }]);
+                    self.ui.board.doing = Some(Doing::Line { id: line, last: spot, points: 1 });
+                }
+                Tool::Line | Tool::Arrow | Tool::Box | Tool::Ring => self.ui.board.doing = Some(Doing::Shape { id: engine.board_id(me), from: spot, sent: None }),
+                Tool::Text => words_at = Some(at),
+                Tool::Rubber => {
+                    out.push(Do::Step);
+                    self.ui.board.doing = Some(Doing::Rub { last: at });
+                }
+                Tool::Hand => {
+                    let on = engine.board(whose, |b| thing_at(b, page, at)).flatten();
+                    self.ui.board.doing = Some(if let Some((corner, fixed)) = corner_at(at) {
                         out.push(Do::Step);
-                        self.ui.board.doing = Some(Doing::Rub { last: at });
-                    }
-                    Tool::Hand => {
-                        let on = engine.board(whose, |b| thing_at(b, page, at)).flatten();
-                        self.ui.board.doing = Some(if let Some((corner, fixed)) = corner_at(at) {
-                            out.push(Do::Step);
-                            Doing::Size { from: corner, fixed, was: places(&held) }
-                        } else if let Some(on) = on {
-                            let had = self.ui.board.picked.contains(&on);
-                            if shift && had {
-                                self.ui.board.picked.retain(|i| *i != on);
-                            } else if !had {
-                                if !shift {
-                                    self.ui.board.picked.clear();
-                                }
-                                self.ui.board.picked.push(on);
-                            }
-                            let now: Vec<Item> = engine.board(whose, |b| self.ui.board.picked.iter().filter_map(|i| b.get(*i)).map(|k| k.item.clone()).collect()).unwrap_or_default();
-                            Doing::Move { from: at, was: places(&now), begun: false }
-                        } else if frame.is_some_and(|f| held.len() > 1 && f.contains(at)) {
-                            Doing::Move { from: at, was: places(&held), begun: false }
-                        } else {
+                        Doing::Size { from: corner, fixed, was: places(&held) }
+                    } else if let Some(on) = on {
+                        let had = self.ui.board.picked.contains(&on);
+                        if shift && had {
+                            self.ui.board.picked.retain(|i| *i != on);
+                        } else if !had {
                             if !shift {
                                 self.ui.board.picked.clear();
                             }
-                            Doing::Frame { from: at, had: self.ui.board.picked.clone() }
-                        });
-                    }
+                            self.ui.board.picked.push(on);
+                        }
+                        let now: Vec<Item> = engine.board(whose, |b| self.ui.board.picked.iter().filter_map(|i| b.get(*i)).map(|k| k.item.clone()).collect()).unwrap_or_default();
+                        Doing::Move { from: at, was: places(&now), begun: false }
+                    } else if frame.is_some_and(|f| held.len() > 1 && f.contains(at)) {
+                        Doing::Move { from: at, was: places(&held), begun: false }
+                    } else {
+                        if !shift {
+                            self.ui.board.picked.clear();
+                        }
+                        Doing::Frame { from: at, had: self.ui.board.picked.clone() }
+                    });
                 }
             }
         }

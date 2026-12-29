@@ -710,6 +710,7 @@ only the first time, and adds to the Keeper's list after.
     nobody knew (each says it has them now, and an open board names who can't see it); a full board began anew for a newcomer at every stroke, and never got there; writing pulled bigger had
     every size of every letter kept on the graphics card (six sizes are, and the rest is made of those: `draw::words`); a changed Pyr could put any board out of reach with a number from far
     ahead, or fill it. `nobody_can_spoil_a_board`, `a_full_board_gets_there`, `its_known_whose_pyr_has_them`, `whoevers_muted_cant_draw`, `words_of_any_size_take_little_room`.
+  - A touchpad's tap can be down and up again between two frames; the pen, the words and the rubber heard nothing of one that short, here or on a share (`draw::pressed_on`, `a_tap_is_a_press`).
 - **Escape gets me out of the share I'm watching** (`esc.rs`; Blue, Dec 27: "when I am in someone's screenshare I want to be able to hit escape to get out of the screen share"). From the full
   screen it's in the window again, as before; in the window the next press stops watching, and the call goes on. One step a press, however long it's held; whatever's open over it goes first (a
   menu, a card, a picker, a dialog, the pen), and so does a message that's being typed. Whatever closes on Escape takes the key (`esc::pressed`), which a test reads the source for.
