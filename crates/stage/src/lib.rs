@@ -300,7 +300,7 @@ mod tests {
                 assert!(whole.contains(&num(&p[0])), "{n}: {name} begins at {}, and that isn't whole", p[0]);
             }
             for (name, h) in v["homes"].as_object().unwrap() {
-                for way in h.as_array().unwrap().iter().filter(|w| w[2].is_u64()) {
+                for way in h.as_array().unwrap() {
                     assert!(whole.contains(&num(&way[1])), "{n}: {name}: the way home from {} isn't whole", way[0]);
                 }
             }
@@ -341,7 +341,16 @@ mod tests {
                 let most = if name.ends_with(" home") { actor::HOMEWARD } else { 85.0 };
                 assert!(far <= most, "{n}: {name} goes {far} dots from one picture to the next");
             }
-            for (name, _) in v["homes"].as_object().unwrap().iter().filter(|(_, h)| h[0][2].is_u64()) {
+            // (Dec 29: "it's too frantic looking". What they did was over in the time it takes to say so.) Sixty pictures a second: a third of a second at least till it comes to what it's about, and a second and a
+            // half for all of it; and none of them's off home from how they stand there in under an eighth.
+            for (name, at) in v["keys"].as_object().into_iter().flatten() {
+                let (at, long) = (at.as_u64().unwrap(), v["pieces"][name][1].as_u64().unwrap());
+                assert!((20..long).contains(&at) && (long >= 90 || name.contains("to")), "{n}: {name} comes to it after {at} pictures, and is over after {long}");
+            }
+            for way in v["homes"].as_object().unwrap().values().flat_map(|h| h.as_array().unwrap()) {
+                assert!(way[2].as_u64().unwrap() >= 8, "{n}: home from {} in {} pictures", way[0], way[2]);
+            }
+            for name in v["homes"].as_object().unwrap().keys() {
                 assert!(moves.contains_key(&format!("{name} home")), "{n}: {name}");
             }
         }
@@ -668,10 +677,6 @@ mod tests {
                 s[..8].copy_from_slice(&i.to_le_bytes());
                 s
             };
-            if !unseen(n).who().finds_home() {
-                println!("{:<18} has the film from before", m.name);
-                continue;
-            }
             for quick in [false, true] {
                 let (mut took, mut held, mut stood, mut asked, mut hits) = ([0.0f64; 2], 0.0f64, 0.0f64, 0, Vec::new());
                 // (The big wins that were celebrated, and at how many of them whoever stands there was glad: a moment before it, or while it was on.)

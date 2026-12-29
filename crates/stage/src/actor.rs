@@ -151,7 +151,7 @@ impl Actor {
         let v: serde_json::Value = serde_json::from_str(cast.pieces).expect("the pieces' list");
         let n = |v: &serde_json::Value| v.as_u64().unwrap();
         let pieces = v["pieces"].as_object().expect("the pieces").iter().map(|(k, p)| (k.clone(), (n(&p[0]), n(&p[1])))).collect();
-        let ways = |h: &serde_json::Value| h.as_array().unwrap().iter().filter(|h| h[2].is_u64()).map(|h| Home { at: n(&h[0]), first: n(&h[1]), many: n(&h[2]) }).collect();
+        let ways = |h: &serde_json::Value| h.as_array().unwrap().iter().map(|h| Home { at: n(&h[0]), first: n(&h[1]), many: n(&h[2]) }).collect();
         let homes = v["homes"].as_object().map(|o| o.iter().map(|(k, h)| (k.clone(), ways(h))).collect()).unwrap_or_default();
         let keys = v["keys"].as_object().map(|o| o.iter().map(|(k, at)| (k.clone(), n(at))).collect()).unwrap_or_default();
         Actor { cast, pieces, homes, keys, film: None, tex: None, mood: 0, wants: 0, brisk: 1.0, on: On::Stands, since: 0.0, speed: 1.0, due: None, at: None, came: false, came_at: f64::NEG_INFINITY, swayed: 0.0, seen: 0.0 }
@@ -161,12 +161,6 @@ impl Actor {
     #[cfg(test)]
     pub(crate) fn joys(&self) -> bool {
         self.cast.joy.is_some()
-    }
-
-    /// (For the tests.) Their film has ways home in it, or they've no need of any.
-    #[cfg(test)]
-    pub(crate) fn finds_home(&self) -> bool {
-        self.cast.moods.iter().all(|m| self.piece(m.stands).1 == 1 || self.homes.get(m.stands).is_some_and(|h| !h.is_empty()))
     }
 
     /// There's no film of them to be had: a still is what there is.
