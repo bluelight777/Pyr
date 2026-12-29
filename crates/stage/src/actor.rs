@@ -42,6 +42,8 @@ pub struct Cast {
     pub pieces: &'static str,
     pub moods: &'static [Mood],
     pub acts: &'static [Act],
+    /// Which of those they do when a big win's celebrated that they weren't asked to be glad of in any other way (none: that's nothing to them, or they're told by themselves).
+    pub joy: Option<usize>,
 }
 
 /// How many pictures a second all of it has.
@@ -153,6 +155,12 @@ impl Actor {
         let homes = v["homes"].as_object().map(|o| o.iter().map(|(k, h)| (k.clone(), ways(h))).collect()).unwrap_or_default();
         let keys = v["keys"].as_object().map(|o| o.iter().map(|(k, at)| (k.clone(), n(at))).collect()).unwrap_or_default();
         Actor { cast, pieces, homes, keys, film: None, tex: None, mood: 0, wants: 0, brisk: 1.0, on: On::Stands, since: 0.0, speed: 1.0, due: None, at: None, came: false, came_at: f64::NEG_INFINITY, swayed: 0.0, seen: 0.0 }
+    }
+
+    /// (For the tests.) Whether they're glad with whoever plays, when a big win's celebrated.
+    #[cfg(test)]
+    pub(crate) fn joys(&self) -> bool {
+        self.cast.joy.is_some()
     }
 
     /// (For the tests.) Their film has ways home in it, or they've no need of any.
@@ -285,6 +293,15 @@ impl Actor {
     pub fn glad(&mut self, act: usize, when: f64, now: f64) {
         if self.idle() && self.came_ago(when) > RESTS {
             self.would(ASIDE, act, when, LATE, now);
+        }
+    }
+
+    /// What's won is celebrated from now on, for so `long`: who hasn't come round to being glad of it (they were in the middle of something) is glad now, once they're through with that and have had their rest.
+    pub fn joins(&mut self, act: Option<usize>, long: f64, now: f64) {
+        let Some(act) = act.or(self.cast.joy) else { return };
+        let when = now.max(self.came_at + RESTS);
+        if !self.busy() && self.came_ago(now) > RESTS / 2.0 && when < now + long {
+            self.would(ASIDE, act, when, (now + long - when).max(LATE), now);
         }
     }
 
@@ -711,6 +728,7 @@ mod tests {
             Mood { stands: "stands3", into: &[Some("3to1"), None, None], sways: 0.0 },
         ],
         acts: &[Act(&[("does1", 72), ("does2", 66), ("does3", 60)])],
+        joy: None,
     };
 
     /// Which piece a picture's of, how far in it, and how long that is; on a way home: from which picture that is.
@@ -927,7 +945,7 @@ mod tests {
     /// Somebody who's one picture as they stand there: they're swaying, and straight by the time they do something; and that's in time too.
     #[test]
     fn they_stand_straight_first() {
-        static ONE: Cast = Cast { film: "him", pieces: r#"{"pieces": {"stands": [0, 1], "strikes": [1, 90]}}"#, moods: &[Mood { stands: "stands", into: &[None], sways: 2.0 }], acts: &[Act(&[("strikes", 34)])] };
+        static ONE: Cast = Cast { film: "him", pieces: r#"{"pieces": {"stands": [0, 1], "strikes": [1, 90]}}"#, moods: &[Mood { stands: "stands", into: &[None], sways: 2.0 }], acts: &[Act(&[("strikes", 34)])], joy: None };
         let mut a = Actor::new(&ONE);
         let mut now = 5.0;
         a.steps(now);

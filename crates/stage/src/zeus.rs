@@ -236,6 +236,7 @@ static CAST: Cast = Cast {
         Mood { stands: "stands3", into: &[Some("3to1"), None, None], sways: 0.0 },
     ],
     acts: &[Act(&[("throws1", 23), ("throws2", 41), ("throws3", 36)])],
+    joy: None,
 };
 const THROWS: usize = 0;
 
@@ -418,6 +419,16 @@ impl Default for Zeus {
 
 fn places(at: Places) -> impl Iterator<Item = usize> {
     (0..CELLS).filter(move |i| at & (1 << i) != 0)
+}
+
+/// Column after column, whether it comes later than the one before it: one more throne in it would do it, of so many it takes.
+fn teases(grid: &Grid, needs: u32) -> impl Iterator<Item = bool> {
+    let mut seen = 0;
+    (0..COLS).map(move |c| {
+        let teased = seen + 1 == needs;
+        seen += (0..ROWS).filter(|r| grid[c * ROWS + r] == THRONE).count() as u32;
+        teased
+    })
 }
 
 /// How long it takes for the holes these leave to be filled: as [`Zeus::falls`] has it.
@@ -611,20 +622,23 @@ impl Zeus {
         }
     }
 
+    /// How many thrones have it: in his seat it takes one less.
+    fn needs(&self) -> u32 {
+        if self.seat.is_some() { 3 } else { 4 }
+    }
+
     /// Puts a whole new grid over its places, column after column. How long till it all lies there.
     fn drops(&mut self, grid: &Grid, since: f64) -> f32 {
-        let need = if self.seat.is_some() { 3 } else { 4 };
-        let (mut seen, mut late) = (0, 0.0f64);
-        for c in 0..COLS {
-            // (One more would do it: what's left to come takes its time. The grid's the grid, whatever it takes.)
-            if seen + 1 == need {
+        let mut late = 0.0f64;
+        for (c, teased) in teases(grid, self.needs()).enumerate() {
+            // (What's left to come takes its time. The grid's the grid, whatever it takes.)
+            if teased {
                 late += takes::TEASE as f64;
             }
             for r in 0..ROWS {
                 let i = c * ROWS + r;
                 let up = (ROWS - 1 - r) as f32;
                 self.cells[i] = Cell { sym: grid[i], from: 5.3 + up * 0.32, at: since + late + c as f64 * 0.062 + up as f64 * 0.010, landed: false, gone: false, ..NOTHING };
-                seen += u32::from(grid[i] == THRONE);
             }
         }
         (self.cells.iter().map(|c| c.lands()).fold(0.0, f64::max) - since) as f32 + 0.09
@@ -687,21 +701,22 @@ impl Zeus {
     }
 
     /// About how long that beat takes, for that (`before`: the one it comes after): rather less than more.
-    fn lasts(beat: &Beat, before: &Beat) -> f32 {
+    fn lasts(&self, beat: &Beat, before: &Beat) -> f32 {
         match beat {
-            Beat::Drop { .. } => 0.9,
+            Beat::Drop { grid } => 0.9 + teases(grid, self.needs()).filter(|t| *t).count() as f32 * takes::TEASE,
             Beat::Fit { at, .. } => 1.1 + at.count_ones() as f32 * 0.055,
             Beat::Burst { .. } => takes::BURST,
             Beat::Fall { .. } => if let Beat::Burst { at, .. } = before { settles(*at) } else { 0.45 },
             Beat::Bolts { hits } => hits.len() as f32 * takes::BOLT + 0.42,
             Beat::Storm { .. } => 1.8,
-            Beat::Over { .. } => 0.10,
-            Beat::Thrones { .. } => 0.26,
+            Beat::Over { won: 0, .. } => 0.10,
+            Beat::Over { mult, .. } => if *mult <= 1 { 0.32 } else { 1.15 },
+            Beat::Thrones { at, pays } => if *pays > 0 { 0.6 + at.count_ones() as f32 * 0.24 } else { 0.26 },
             Beat::Grudge { .. } => 0.02,
             Beat::Seat { .. } => f32::INFINITY,
             Beat::Sits { .. } => 1.6,
             Beat::Spin { n, of } => if n == of { 1.0 } else { 0.16 },
-            Beat::Pile { .. } => 0.5,
+            Beat::Pile { .. } => 0.5 + takes::ORB,
             Beat::More { .. } => 1.1,
             Beat::Most => 0.4,
         }
@@ -712,14 +727,14 @@ impl Zeus {
         let (mut before, mut t) = (beat, long);
         let mut next = None;
         for (i, beat) in self.beats.iter().enumerate() {
-            if t > AHEAD {
+            if t > AHEAD && !self.cues.knows(self.cues.nth + 1 + i as u64) {
                 break;
             }
             if let Some(after) = Self::throws(beat) {
                 next = Some((self.cues.nth + 1 + i as u64, t + after, Self::holds(beat)));
                 break;
             }
-            t += Self::lasts(beat, before);
+            t += self.lasts(beat, before);
             before = beat;
         }
         if let Some((nth, long, waited)) = next {
@@ -841,7 +856,7 @@ impl Zeus {
                 0.4
             }
         };
-        self.calls(&beat, if long.is_finite() { long } else { Self::lasts(&beat, &beat) }, now);
+        self.calls(&beat, if long.is_finite() { long } else { self.lasts(&beat, &beat) }, now);
         self.doing = Some(Doing { beat, since, long, step });
     }
 

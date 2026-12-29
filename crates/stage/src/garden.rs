@@ -1136,6 +1136,7 @@ impl Scene for Garden {
         pieces: include_str!("../assets/garden/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
         acts: &[Act(&[("cheers1", 44), ("cheers2", 37)]), Act(&[("stamps1", 84), ("stamps2", 84)]), Act(&[("waters1", 42), ("waters2", 42)])],
+        joy: Some(CHEERS),
     };
 
     fn new() -> Garden {
@@ -1469,11 +1470,12 @@ impl Scene for Garden {
         match beat {
             Beat::Rain { .. } => 0.5,
             Beat::Reels { .. } => 1.1,
-            Beat::Waters { .. } | Beat::Stamps { .. } => 1.2,
+            Beat::Waters { .. } => 1.2,
+            Beat::Stamps { .. } => 0.75,
             Beat::Wins { .. } => WINS,
             Beat::Suns { .. } => 0.84,
             Beat::Spring { .. } => f32::INFINITY,
-            Beat::Begins { .. } => 1.5,
+            Beat::Begins { .. } => 2.2,
             _ => 0.05,
         }
     }

@@ -662,7 +662,7 @@ impl Scene for Mole {
         asks: "Which gallery? Each is worth the same.",
         home: "Your mole came back up with",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/mole/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cheers", 31)]), Act(&[("laughs", 31)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/mole/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cheers", 31)]), Act(&[("laughs", 31)])], joy: Some(LAUGHS) };
 
     fn new() -> Mole {
         let tools: Yard = std::array::from_fn(|i| [0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 6, 0, 0, 0, 1, 0, 3, 0][i]);
@@ -832,8 +832,10 @@ impl Scene for Mole {
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
         match beat {
-            Beat::Fresh { .. } | Beat::Dig { .. } => 0.9,
-            Beat::Blast { .. } | Beat::Drill { .. } => 1.2,
+            Beat::Fresh { .. } | Beat::Dig { .. } => 0.75,
+            Beat::Sings => 0.9,
+            Beat::Blast { .. } => 1.2,
+            Beat::Drill { .. } => 2.15,
             Beat::Lamps { .. } => 1.35,
             Beat::Lift { .. } => f32::INFINITY,
             Beat::Down { .. } => 1.6,

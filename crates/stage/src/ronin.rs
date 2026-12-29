@@ -518,7 +518,7 @@ impl Scene for Ronin {
         asks: "Whoever wins a reel in there holds it for three rounds. Which hall? Each is worth the same.",
         home: "You kept your honor",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cuts", 55)]), Act(&[("salutes", 45)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cuts", 55)]), Act(&[("salutes", 45)])], joy: Some(SALUTES) };
 
     fn new() -> Ronin {
         // (Something to look at before the first spin.)
@@ -710,10 +710,10 @@ impl Scene for Ronin {
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
         match beat {
-            Beat::Stops { .. } => 1.0,
+            Beat::Stops { .. } => 0.9,
             Beat::Faces { .. } => FACES,
             Beat::Duel { .. } => FAST[3],
-            Beat::Wins { .. } => 1.0,
+            Beat::Wins { .. } => 1.1,
             Beat::Bows { .. } => 0.30,
             Beat::Gates { .. } => 1.0,
             Beat::Dojo { .. } => f32::INFINITY,

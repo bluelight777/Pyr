@@ -674,14 +674,17 @@ mod tests {
             }
             for quick in [false, true] {
                 let (mut took, mut held, mut stood, mut asked, mut hits) = ([0.0f64; 2], 0.0f64, 0.0f64, 0, Vec::new());
+                // (The big wins that were celebrated, and at how many of them whoever stands there was glad: a moment before it, or while it was on.)
+                let (mut big, mut joined) = (0, 0);
                 for (k, waits) in [true, false].into_iter().enumerate() {
                     actor::WAITS.set(waits);
                     actor::HELD.take();
                     actor::ASKED.set(0);
                     actor::HITS.take();
                     let (mut g, mut ears, mut now, mut kept) = (unseen(n), Ears::default(), 0.0, 0);
-                    // A hundred and twenty spins, and three bonuses among them.
-                    for i in 0..123u64 {
+                    let mut heard = 0;
+                    // Six hundred spins, and fifteen bonuses among them.
+                    for i in 0..615u64 {
                         let play = if i % 41 == 40 { bonus } else { 0 };
                         let bet = Bet { machine: n, bet: 100, play: play as u8, kept };
                         let mut said = Vec::new();
@@ -698,6 +701,7 @@ mod tests {
                         if play == bonus { g.buys(m.plays[bonus].price, &mut ears) } else { g.spins(&mut ears) }
                         let from = now;
                         let mut parts = Some(parts);
+                        let mut party: Option<(f64, bool)> = None;
                         while g.is() != Is::Still {
                             // (The house takes a moment to answer.)
                             if now - from > 0.08 {
@@ -706,6 +710,16 @@ mod tests {
                             now += 1.0 / 60.0;
                             g.goes(now, &mut ears);
                             assert!(now - from < 1_500.0, "{}: {i}: it's never over", m.name);
+                            if ears.0[heard..].iter().any(|s| s.starts_with("big")) {
+                                party = Some((now, false));
+                            }
+                            heard = ears.0.len();
+                            if let Some((since, glad)) = &mut party {
+                                *glad |= now - g.who().came_ago(now) > *since - 2.5;
+                            }
+                        }
+                        if let Some((_, glad)) = party.filter(|_| waits) {
+                            (big, joined) = (big + 1, joined + glad as usize);
                         }
                         kept = end.kept;
                     }
@@ -727,11 +741,14 @@ mod tests {
                 let (early, late) = hits.iter().fold((0.0f64, 0.0f64), |(a, b), h| (a.min(h.1), b.max(h.1)));
                 // (Ember's young dragon is told of his bites by himself, as if they were all in the first beat.)
                 let (there, on_it) = (hits.iter().filter(|h| h.0 > 1).count(), hits.iter().filter(|h| h.1 <= 0.1).count());
-                let what = format!("{:<18} {} {:6.0} s, {more:.3} times what it's with nobody waited for; it stood still for {stood:.1} s of that, {held:.2} s at the most; they were there for {there} of {asked}, and {on_it} of {} hits landed to a tenth of a second ({early:+.2} to {late:+.2})", m.name, if quick { "quick" } else { "     " }, took[0], hits.len());
+                let what = format!("{:<18} {} {:6.0} s, {more:.3} times what it's with nobody waited for; it stood still for {stood:.1} s of that, {held:.2} s at the most; they were there for {there} of {asked}, and {on_it} of {} hits landed to a tenth of a second ({early:+.2} to {late:+.2}); glad of {joined} of {big} big wins", m.name, if quick { "quick" } else { "     " }, took[0], hits.len());
                 println!("{what}");
-                // (Where every spin's quick there isn't the time for all of it.)
-                let (longer, all) = if quick { (1.06, 0.40) } else { (1.03, 0.80) };
-                if more > longer || held > kit::MOMENT as f64 + 0.05 || early < -0.1 || late > kit::MOMENT as f64 + 0.1 || (there as f64) < all * asked as f64 || (on_it as f64) < 0.75 * hits.len() as f64 {
+                // (Where every spin's quick there isn't the time for all of it. And here one round comes right after another, with no breath between them: who's just blown on the embers is still at it when
+                // the next of them lie there, and lets those be.)
+                let (longer, all, merry) = if quick { (1.06, 0.40, 0.60) } else { (1.03, 0.75, 0.75) };
+                // (Whoever cheers does it when a win's celebrated, if they aren't in the middle of something. Zeus is no friend of yours.)
+                let glum = unseen(n).who().joys() && (joined as f64) < merry * big as f64;
+                if more > longer || held > kit::MOMENT as f64 + 0.05 || early < -0.1 || late > kit::MOMENT as f64 + 0.1 || (there as f64) < all * asked as f64 || (on_it as f64) < 0.75 * hits.len() as f64 || glum {
                     wrong.push(what);
                 }
             }

@@ -1898,7 +1898,7 @@ impl Scene for Bluff {
         asks: "How many candles? Each way is worth the same.",
         home: "You unwrapped",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/bluff/him.json"), moods: &[Mood { stands: "stands1", into: &[None], sways: 0.0 }], acts: &[Act(&[("spreads", 62)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/bluff/him.json"), moods: &[Mood { stands: "stands1", into: &[None], sways: 0.0 }], acts: &[Act(&[("spreads", 62)])], joy: Some(SPREADS) };
 
     fn new() -> Bluff {
         Bluff {

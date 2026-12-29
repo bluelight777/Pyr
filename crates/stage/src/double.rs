@@ -795,6 +795,7 @@ impl Scene for Double {
         pieces: include_str!("../assets/double/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
         acts: &[Act(&[("spell1", 56), ("spell2", 60)]), Act(&[("cackles1", 37), ("cackles2", 28)])],
+        joy: Some(CACKLE),
     };
 
     fn new() -> Double {
@@ -990,7 +991,7 @@ impl Scene for Double {
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
         match beat {
-            Beat::Fresh { .. } => 1.0,
+            Beat::Fresh { .. } => 0.8,
             Beat::Burst { .. } => 0.68,
             Beat::Fall { .. } => 0.5,
             Beat::Pour { .. } => (THROWN + 0.7) / if self.night.is_some() { FASTER } else { 1.0 },

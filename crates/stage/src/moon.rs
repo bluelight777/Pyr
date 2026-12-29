@@ -1356,6 +1356,7 @@ impl Scene for Moon {
         pieces: include_str!("../assets/moon/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
         acts: &[Act(&[("hops", 35), ("cheers", 47)]), Act(&[("points", 38), ("cheers", 47)]), Act(&[("waves", 60), ("cheers", 47)])],
+        joy: Some(CHEER),
     };
 
     fn new() -> Moon {
@@ -1721,17 +1722,20 @@ impl Scene for Moon {
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
         match beat {
-            Beat::Reels { .. } => 1.1,
+            Beat::Reels { .. } => 0.9,
             Beat::Wins { .. } => 0.95,
             Beat::Fuel { .. } => 0.25,
-            Beat::Red { .. } => COUNTS + 0.55,
-            Beat::Lifts { .. } | Beat::Sky { .. } => 1.35,
+            Beat::Red { .. } => COUNTS + 1.35,
+            Beat::Lifts { .. } => 1.35,
+            Beat::Sky { .. } => 1.9,
             Beat::Moons { at, .. } => 0.55 + at.count_ones() as f32 * 0.24,
             Beat::Where { .. } | Beat::Floats { .. } => f32::INFINITY,
-            Beat::There { .. } | Beat::Lost { .. } => 1.45,
+            Beat::There { .. } => 2.2,
+            Beat::Lost { .. } => 3.5,
             Beat::Lands { .. } => 1.15,
             Beat::Drift { .. } | Beat::Over { .. } => 0.9,
-            Beat::InLine { .. } | Beat::Comet { .. } => 1.0,
+            Beat::InLine { .. } => 1.0,
+            Beat::Comet { .. } => 3.2,
             Beat::Full { .. } => 1.9,
             Beat::Most => 0.4,
         }

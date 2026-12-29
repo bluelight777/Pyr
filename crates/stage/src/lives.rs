@@ -503,7 +503,7 @@ impl Scene for Lives {
         asks: "What do you bring her? Each is worth the same.",
         home: "She lets you off with a purr",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/lives/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 26)]), Act(&[("dances", 31)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/lives/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 26)]), Act(&[("dances", 31)])], joy: Some(DANCES) };
 
     fn new() -> Lives {
         // (Something to look at before the first spin.)
@@ -713,14 +713,15 @@ impl Scene for Lives {
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
         match beat {
-            Beat::Stops { .. } => 1.1,
+            Beat::Stops { .. } => 1.0,
             Beat::Wins { .. } => 0.95,
             Beat::Spreads { .. } => 1.6,
             Beat::Loses { .. } | Beat::Spin { .. } => 0.22,
-            Beat::Wakes { .. } => 2.2,
+            Beat::Wakes { .. } => 3.7,
             Beat::Books { .. } => 1.0,
             Beat::Tomb { .. } => f32::INFINITY,
-            Beat::In { .. } | Beat::Chosen { .. } => 1.6,
+            Beat::In { .. } => 1.6,
+            Beat::Chosen { .. } => 2.0,
             Beat::More { .. } => 1.1,
             _ => 0.06,
         }

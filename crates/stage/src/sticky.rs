@@ -845,6 +845,7 @@ impl Scene for Sticky {
         pieces: include_str!("../assets/sticky/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
         acts: &[Act(&[("cheers1", 58), ("cheers2", 42)]), Act(&[("soups1", 99), ("cheers2", 42)]), Act(&[("grabs1", 42), ("grabs2", 38)])],
+        joy: Some(CHEERS),
     };
 
     fn new() -> Sticky {

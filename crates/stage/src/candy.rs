@@ -455,7 +455,7 @@ impl Scene for Candy {
         asks: "How will you go down? Each way is worth the same.",
         home: "Your miner came back up with",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/candy/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 53)]), Act(&[("cheers", 34)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/candy/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 53)]), Act(&[("cheers", 34)])], joy: Some(CHEERS) };
 
     fn new() -> Candy {
         // (Something to look at before the first spin.)
@@ -623,9 +623,10 @@ impl Scene for Candy {
         match beat {
             Beat::Tips { .. } => 1.95,
             Beat::Fresh { .. } => 1.2,
-            Beat::Strike { .. } => 1.6,
+            Beat::Strike { .. } | Beat::Machines { .. } => 1.25,
             Beat::Burst { .. } | Beat::Fall { .. } => 0.6,
             Beat::Down { .. } => 1.7,
+            Beat::More { .. } => 1.1,
             Beat::Mine { .. } => f32::INFINITY,
             _ => 0.1,
         }

@@ -948,6 +948,7 @@ impl Scene for LastLight {
             Mood { stands: "stands3", into: &[Some("3to1"), None, None], sways: 0.0 },
         ],
         acts: &[Act(&[("lights1", 35), ("lights2", 35), ("lights3", 33)]), Act(&[("lights1", 35), ("cheers", 62), ("lights3", 33)])],
+        joy: Some(CHEERS),
     };
 
     fn new() -> LastLight {
@@ -1177,8 +1178,10 @@ impl Scene for LastLight {
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
         match beat {
             Beat::Glass | Beat::Over { .. } => 0.10,
-            Beat::Fresh { .. } | Beat::Lit { .. } | Beat::Flares { .. } => 0.9,
-            Beat::Burst { .. } | Beat::Burn { .. } => 0.6,
+            Beat::Fresh { .. } | Beat::Flares { .. } => 0.9,
+            Beat::Lit { .. } => 0.45,
+            Beat::Burst { .. } => 0.6,
+            Beat::Burn { .. } => 1.1,
             Beat::Fall { .. } => 0.5,
             Beat::Wildfire { .. } => 2.05,
             Beat::AllLit => 1.9,

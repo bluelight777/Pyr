@@ -322,6 +322,7 @@ const BABY: Cast = Cast {
     pieces: include_str!("../assets/ember/baby.json"),
     moods: &[Mood { stands: "sits", into: &[None], sways: 0.0 }],
     acts: &[Act(&[("snaps", 47)]), Act(&[("joys", 39)])],
+    joy: None,
 };
 
 fn on(lay: &Lay, x: f32, y: f32) -> Pos2 {
@@ -1197,6 +1198,7 @@ impl Scene for Ember {
         pieces: include_str!("../assets/ember/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None], sways: 0.0 }],
         acts: &[Act(&[("blows", 58)]), Act(&[("cheers", 40)]), Act(&[("roars", 52)]), Act(&[("yawns", 100)])],
+        joy: Some(CHEERS),
     };
 
     fn new() -> Ember {

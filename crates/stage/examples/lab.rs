@@ -6,7 +6,7 @@
 //! `LAB_ON=candy`: which machine (Zeus, if it isn't said). `LAB_MUTE=1`: it needn't have its sounds yet.
 //!
 //! What happens, one after another, each once the one before it is over:
-//!   spin:any | none | win | chain:<n> | tease | party:<level> [:<seed to look from>]
+//!   spin:any | none | win | glad (a win of ten to fifteen times the bet) | chain:<n> | tease | party:<level> [:<seed to look from>]
 //!        and on Zeus  bolt | mult:<n> | fit | storm | seat;  on Candy Quake  quake:<n> | times:<n> | strike | mine;  on Mole Money  chest:<kind> | blast | drill | sings | lift;
 //!        on Fish & Chips  eats:<n> | ways:<reels> | koi | tide;  on Neon Ronin  duel:<n> | loses | ko | dojo;  on Nine Lives  wakes (kept:8) | tomb;
 //!        on Frostbeard  freezes:<n> | four (four frozen) | melts | bridge;
@@ -218,6 +218,8 @@ struct Round {
 fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool, god: u8) -> Round {
     let mut parts = what.split(':');
     let kind = parts.next().unwrap_or("any");
+    // (A win they're glad of, that isn't celebrated yet: ten to fifteen times the bet.)
+    let (kind, glad) = if kind == "glad" { ("win", true) } else { (kind, false) };
     let n: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
     let from: u64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(seed);
     for s in from..from + 40_000_000 {
@@ -241,7 +243,7 @@ fn look_for(on: &str, what: &str, seed: u64, kept: u64, glass: bool, god: u8) ->
             "bluff" => of_bluff(kind, n, kept, glass, &mut d),
             _ => of_zeus(kind, n, kept as u32, &mut d),
         };
-        if let Some(r) = r {
+        if let Some(r) = r.filter(|r| !glad || (1_000..1_500).contains(&r.paid)) {
             println!("{what}: seed {s}, pays {:.2} times the bet", r.paid as f64 / 100.0);
             return r;
         }

@@ -1088,6 +1088,7 @@ impl Scene for Asgard {
             Mood { stands: "stands3", into: &[None, None, None], sways: 0.0 },
         ],
         acts: &[Act(&[("cheers1", 48), ("cheers2", 55), ("cheers3", 52)]), Act(&[("acts1", 89), ("acts2", 60), ("acts3", 48)])],
+        joy: Some(CHEERS),
     };
 
     fn new() -> Asgard {

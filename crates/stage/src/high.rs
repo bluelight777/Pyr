@@ -1134,6 +1134,7 @@ impl Scene for High {
         pieces: include_str!("../assets/high/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
         acts: &[Act(&[("sings1", 50), ("sings2", 50)]), Act(&[("cheers1", 25), ("cheers2", 25)])],
+        joy: Some(CHEERS),
     };
 
     fn new() -> High {

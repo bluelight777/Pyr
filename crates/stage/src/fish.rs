@@ -426,7 +426,7 @@ impl Scene for Fish {
         asks: "How long does it stay out? Each tide is worth the same.",
         home: "Gary saved you",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/fish/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("bites", 23)]), Act(&[("thumbs", 28)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/fish/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("bites", 23)]), Act(&[("thumbs", 28)])], joy: Some(THUMBS) };
 
     fn new() -> Fish {
         // (Something to look at before the first spin.)
@@ -608,10 +608,10 @@ impl Scene for Fish {
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
         match beat {
-            Beat::Stops { .. } => 1.2,
+            Beat::Stops { .. } => 0.95,
             Beat::Wins { wins } => 0.95 + 0.15 * (wins.iter().map(|w| w.reels).max().unwrap_or(3) - 3) as f32,
             Beat::Eats { .. } => BITES + 1.05,
-            Beat::Parcels { .. } => 0.9,
+            Beat::Parcels { .. } => 1.25,
             Beat::Tide { .. } => f32::INFINITY,
             Beat::Out { .. } => 1.7,
             Beat::Spin { .. } => 0.25,
