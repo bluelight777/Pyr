@@ -397,16 +397,20 @@ enum Part {
     Shown,
 }
 
-/// What there is to be talked over as somebody speaks: whoever's at the table, and how many cards are on it.
+/// What there is to be talked over as somebody speaks: whoever's at the table, how many cards are on it, and where it says what's just been won.
 struct There {
     seats: Vec<(usize, Part)>,
     board: usize,
+    won: Vec<Rect>,
 }
 
 impl There {
-    fn now(v: &pyr_poker::net::TableView) -> There {
+    fn now(p: &egui::Painter, lay: &Layout, t: &TableLive) -> There {
+        let v = &t.view;
         let part = |s: &SeatView| if !s.in_hand || s.folded { Part::Out } else if s.cards.is_empty() { Part::In } else { Part::Shown };
-        There { seats: v.seats.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| (i, part(s)))).collect(), board: v.board.len() }
+        let won = t.events.iter().filter(|(at, _)| ago(*at) < WON_FOR).filter_map(|(_, e)| if let Event::Won { seats, amounts, .. } = e { Some(seats.iter().zip(amounts)) } else { None }).flatten();
+        let won = won.filter(|(s, _)| t.theirs(**s)).map(|(s, much)| won_all(lay, *s, stands(t, *s), rabbit_there(t), won_words(p, lay, *much).size())).collect();
+        There { seats: v.seats.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| (i, part(s)))).collect(), board: v.board.len(), won }
     }
 
     /// What isn't to be talked over, and how much each matters: the names, chips and faces of whoever's in the hand, cards that can be read (the board's by
@@ -428,6 +432,8 @@ impl There {
                 Part::Shown => all.push((shown_at(lay, i, cards_side(lay, i)), 3.5)),
             }
         }
+        // (What's just been won: "That'll do nicely" was over how much it came to, for as long as it was there.)
+        all.extend(self.won.iter().map(|r| (*r, 40.0)));
         for i in 0..5 {
             let r = board_place(lay, i);
             all.push((r, if i < self.board { 0.6 } else { 0.4 }));
@@ -435,6 +441,54 @@ impl There {
         }
         all
     }
+}
+
+/// How long what somebody's won is on the table.
+const WON_FOR: f32 = 6.6;
+
+/// What somebody's won, as it's written over them. (As big as the table's other words are. It was 18, however big the table: the best moment there is at it, and
+/// the smallest thing on it.)
+fn won_words(p: &egui::Painter, lay: &Layout, much: u64) -> std::sync::Arc<egui::Galley> {
+    let text = format!("+{}", chips_text(much));
+    let font = crate::casino::said_font(&text, theme::bold_font(won_size(lay)));
+    p.layout_no_wrap(text, font, Color32::WHITE)
+}
+
+fn won_size(lay: &Layout) -> f32 {
+    27.0 * lay.w.max(0.9)
+}
+
+/// Whether one of Emberwick's people is in this seat (they stand up out of their ring).
+fn stands(t: &TableLive, seat: usize) -> bool {
+    t.view.seats.get(seat).and_then(|x| x.as_ref()).and_then(super::cast::seated).is_some()
+}
+
+/// Whether the board isn't whole, so "Rabbit hunt" can be over whoever's at the bottom.
+fn rabbit_there(t: &TableLive) -> bool {
+    t.events.iter().map(|(_, e)| if let Event::Street { cards, .. } = e { cards.len() } else { 0 }).sum::<usize>() < 5
+}
+
+/// Where what somebody's won is written, `up` of its way there (0 to 1): over them, no higher than the page goes (over whoever sits at the top of a low one it was
+/// on the bar's buttons). And beside whoever's at the bottom where "Rabbit hunt" is over them, which hid it: its end clear of their picture, their level and
+/// their rank, however much it is.
+fn won_at(lay: &Layout, seat: usize, stands: bool, rabbit: bool, up: f32) -> (Pos2, Align2) {
+    let (z, to, high) = (lay.k, lay.seat(seat), won_size(lay));
+    let rise = 25.0 * z * up;
+    if seat == lay.bottom && rabbit {
+        return (to - vec2(70.0 * z, 6.0 * z + rise), Align2::RIGHT_CENTER);
+    }
+    // (Its foot where it's always been, now it's bigger.)
+    let over = if stands { 91.0 } else { 69.0 } * z + rise + (high - 18.0) / 2.0;
+    (pos2(to.x, (to.y - over).max(lay.page.top() + high * 0.8)), Align2::CENTER_CENTER)
+}
+
+/// All of the way its letters go, for words that big (there's a fifth of air over a line of them, and another under it).
+fn won_all(lay: &Layout, seat: usize, stands: bool, rabbit: bool, size: Vec2) -> Rect {
+    let at = |up: f32| {
+        let (at, align) = won_at(lay, seat, stands, rabbit, up);
+        align.anchor_size(at, size).shrink2(vec2(0.0, 0.2 * size.y))
+    };
+    at(0.0).union(at(1.0)).expand(3.0 * lay.k)
 }
 
 /// Where each of the board's five cards goes.
@@ -1742,12 +1796,13 @@ impl PyrApp {
         for (at, e) in &t.events {
             let Event::Won { seats, amounts, hand, .. } = e else { continue };
             let k = ago(*at);
-            if k > 6.6 {
+            if k > WON_FOR {
                 continue;
             }
             busy = true;
             // (The pot's chips gather in its middle, where its words were.)
             let from = lay.pot();
+            let mut won = Vec::new();
             for (s, amt) in seats.iter().zip(amounts).filter(|(s, _)| t.theirs(**s)) {
                 let to = lay.seat(*s);
                 if k < WIN_HOLD + WIN_FLY + 0.1 {
@@ -1760,19 +1815,15 @@ impl PyrApp {
                 if shown > 0.0 {
                     let r0 = 44.0 * z;
                     // (Somebody's ring is lit behind them: cast.rs.)
-                    if t.view.seats.get(*s).and_then(|x| x.as_ref()).and_then(super::cast::seated).is_none() {
+                    if !stands(t, *s) {
                         p.circle_stroke(to, r0 + 2.0, Stroke::new(3.0f32, gold.gamma_multiply(shown)));
                     }
-                    let rise = 25.0 * z * ease((k - 1.6) / 1.9);
-                    let size = 18.0 * lay.w / lay.k;
-                    let up = 69.0 * z + rise + if t.view.seats.get(*s).and_then(|x| x.as_ref()).and_then(super::cast::seated).is_some() { 22.0 * z } else { 0.0 };
-                    // (No higher than the page goes: over whoever sits at the top of a low one it was on the bar's buttons. And beside whoever's at the bottom
-                    // where "Rabbit hunt" is over them: that hid what they'd won.)
-                    let short: usize = t.events.iter().map(|(_, e)| if let Event::Street { cards, .. } = e { cards.len() } else { 0 }).sum();
-                    // (Its end clear of their picture, their level and their rank, however much it is.)
-                    let (x, up, align) = if *s == lay.bottom && short < 5 { (to.x - 70.0 * z, 6.0 * z + rise, Align2::RIGHT_CENTER) } else { (to.x, up, Align2::CENTER_CENTER) };
-                    p.text(pos2(x, (to.y - up).max(lay.page.top() + size * 0.7)), align, format!("+{}", chips_text(*amt)), theme::bold_font(size), gold.gamma_multiply(shown));
+                    let (at, align) = won_at(lay, *s, stands(t, *s), rabbit_there(t), ease((k - 1.6) / 1.9));
+                    won.push((at, align, format!("+{}", chips_text(*amt)), gold.gamma_multiply(shown)));
                 }
+            }
+            for (at, align, text, colour) in won {
+                crate::casino::glow_text(p, at, align, &text, theme::bold_font(won_size(lay)), colour, Color32::from_rgb(0xff, 0x9a, 0x2e));
             }
             if let Some(h) = hand
                 && k < 6.0
@@ -2340,7 +2391,7 @@ impl PyrApp {
             let z = lay.w.max(1.0);
             let g = p.layout(text.clone(), theme::font(15.0 * z), ink, words_wide(lay, *seat) * z);
             let size = g.size() + vec2(26.0, 16.0) * z;
-            let (middle, tail) = said_at(lay, *seat, *at, || words_at(lay, *seat, size, page, &There::now(&t.view)));
+            let (middle, tail) = said_at(lay, *seat, *at, || words_at(lay, *seat, size, page, &There::now(p, lay, t)));
             let r = Rect::from_center_size(middle, size * pop);
             let fill = Color32::from_rgba_unmultiplied(0xfb, 0xf6, 0xec, (242.0 * a) as u8);
             p.rect_filled(r.translate(vec2(0.0, 4.0)), theme::r(14), Color32::from_black_alpha((90.0 * a) as u8));
@@ -3032,7 +3083,7 @@ mod tests {
                     }
                     let (lay, area, _) = arranged(full, full.top() + 56.0, log, n, 0, grown(percent, n));
                     let z = lay.w.max(1.0);
-                    let all = There { seats: (0..n).map(|i| (i, Part::In)).collect(), board: 5 };
+                    let all = There { seats: (0..n).map(|i| (i, Part::In)).collect(), board: 5, won: Vec::new() };
                     for lines in 1..=3 {
                         for seat in 1..n {
                             let size = vec2(words_wide(&lay, seat) + 26.0, lines as f32 * 18.5 + 16.0) * z;
@@ -3265,6 +3316,42 @@ mod tests {
         }
     }
 
+    /// What a winner says is never over what they've won, all the way up it goes, whoever won and whoever else showed their hand; nor is that over their face or
+    /// off the page. ("That'll do nicely." was right on the "+888".)
+    #[test]
+    fn what_a_winners_won_is_clear_of_their_words() {
+        for (w, h) in [(860.0, 640.0), (1100.0, 700.0), (1290.0, 900.0), (1600.0, 1000.0), (2200.0, 1100.0), (2250.0, 1390.0), (1000.0, 1400.0)] {
+            for (n, percent) in [2, 4, 6, 9].into_iter().flat_map(|n| [100, 200].map(|p| (n, p))) {
+                let full = Rect::from_min_size(pos2(90.0, 30.0), vec2(w, h));
+                let (lay, area, _) = arranged(full, full.top() + 56.0, 0.0, n, 0, grown(percent, n));
+                let z = lay.w.max(1.0);
+                // ("+88", "+1,240", "+1,240,500", in letters half as wide as they're high.)
+                for (seat, letters) in (0..n).flat_map(|i| [3.0, 6.0, 10.0].map(|l| (i, l))) {
+                    let much = vec2(0.47 * letters, 1.5) * won_size(&lay);
+                    for (stands, rabbit) in [(true, false), (false, false), (true, true)] {
+                        let won = won_all(&lay, seat, stands, rabbit, much);
+                        let said = format!("{w} by {h} at {percent}%, seat {seat} of {n}, {letters} letters, rabbit {rabbit}: {won:?}");
+                        assert!(area.expand(4.0).contains_rect(won), "{said}: isn't on the page {area:?}");
+                        // (What stands up out of its ring is 1.42 of it high; whoever's at the top of a low page has it across their hat.)
+                        let face = Rect::from_center_size(lay.seat(seat) - vec2(0.0, 5.0 * lay.k), Vec2::splat(74.0 * lay.k));
+                        assert!(!won.shrink(3.0 * lay.k).intersects(face), "{said}: over their face {face:?}");
+                        if seat == 0 {
+                            continue;
+                        }
+                        for lines in 1..=3 {
+                            let size = vec2(words_wide(&lay, seat) + 26.0, lines as f32 * 18.5 + 16.0) * z;
+                            let there = There { seats: (0..n).map(|i| (i, if i == seat || i == (seat + 1) % n { Part::Shown } else { Part::Out })).collect(), board: 5, won: vec![won] };
+                            let (r, _) = words_at(&lay, seat, size, area, &there);
+                            let on = r.intersect(won);
+                            let much = if on.is_positive() { on.area() / won.area() } else { 0.0 };
+                            assert!(much < 0.06, "{said}: {lines} lines of words over {:.0}% of it, at {r:?}", much * 100.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A hand's over and two of them show what they had, everybody else out of it: what the winner says is on none of what it was won with, the board's corners
     /// or the two hands, where anybody who's out of it could be talked over instead. And it stays where it began, whatever's dealt meanwhile.
     #[test]
@@ -3275,7 +3362,7 @@ mod tests {
                 let (lay, area, _) = arranged(full, full.top() + 56.0, 0.0, n, 0, grown(percent, n));
                 let (k, z) = (lay.k, lay.w.max(1.0));
                 for (seat, other) in (1..n).flat_map(|i| (1..n).map(move |j| (i, j))).filter(|(i, j)| i != j) {
-                    let there = There { seats: (0..n).map(|i| (i, if i == seat || i == other { Part::Shown } else { Part::Out })).collect(), board: 5 };
+                    let there = There { seats: (0..n).map(|i| (i, if i == seat || i == other { Part::Shown } else { Part::Out })).collect(), board: 5, won: Vec::new() };
                     let size = vec2(words_wide(&lay, seat) + 26.0, 3.0 * 18.5 + 16.0) * z;
                     let (r, _) = words_at(&lay, seat, size, area, &there);
                     let said = format!("{w} by {h} at {percent}%, seat {seat} of {n}, {other}'s shown too");

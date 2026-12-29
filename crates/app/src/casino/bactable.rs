@@ -24,7 +24,8 @@ use crate::theme;
 
 /// The art's size, and the part of it that always shows (the table, rail to rail).
 const ART: Vec2 = vec2(1376.0, 774.0);
-const SHOW: Rect = Rect { min: pos2(150.0, 70.0), max: pos2(1226.0, 712.0) };
+/// (All of its rail, and a little floor round it: it was cut off at both ends on most pages.)
+const SHOW: Rect = Rect { min: pos2(96.0, 80.0), max: pos2(1280.0, 678.0) };
 /// Each seat's betting circles' middle on the felt: seat 0 on the dealer's left (the right as
 /// you look), round to seat 4.
 const SEAT_AT: [(f32, f32); SEATS] = [(1100.0, 404.0), (944.0, 514.0), (688.0, 533.0), (432.0, 514.0), (276.0, 404.0)];
@@ -85,8 +86,8 @@ impl Spot {
             Spot::Player => "PLAYER",
             Spot::Banker => "BANKER",
             Spot::Tie => "TIE",
-            Spot::PlayerPair => "P·P",
-            Spot::BankerPair => "B·P",
+            // (Whose is its colour, and what it says pointed at.)
+            Spot::PlayerPair | Spot::BankerPair => "PAIR",
         }
     }
 
@@ -101,13 +102,27 @@ impl Spot {
         }
     }
 
-    /// What's written in its circle, `sr` round, and how big: its word, where that can be read in there; or its letters. (0.16.31: "BANKER" hung over the ring's
-    /// edges, and couldn't be read, on any page but a big one.)
-    fn said(self, p: &egui::Painter, sr: f32) -> (&'static str, f32) {
-        let wide = |s: &str, size: f32| p.layout_no_wrap(s.to_string(), theme::bold_font(size), Color32::WHITE).size().x;
-        let most = if matches!(self, Spot::Player | Spot::Banker) { 11.5 } else { 10.5 };
-        let size = most * (2.0 * sr * 0.84 / wide(self.label(), most));
-        if size >= most * 0.95 { (self.label(), size.min(most * 1.35)) } else { (self.letters(), (sr * 1.12).min(sr * 1.6 * 20.0 / wide(self.letters(), 20.0)).clamp(9.0, 22.0)) }
+    /// The room there is for words in its circle, `sr` round: inside the thin ring there's in the bigger ones, and a little air.
+    fn inside(self, sr: f32) -> f32 {
+        if self.ringed() { sr - 0.17 * sr } else { sr - 2.2 }
+    }
+
+    /// Whether there's a thin gold ring inside its own.
+    fn ringed(self) -> bool {
+        matches!(self, Spot::Player | Spot::Banker)
+    }
+
+    /// What's written in its circle, `sr` round, and in which letters: its word, as big as goes in there; or a letter or two, where it couldn't be read.
+    /// (0.16.31: "BANKER" hung over the ring's edges on any page but a big one. In the narrow letters a table has them in they're half as big again as they were.)
+    fn said(self, p: &egui::Painter, sr: f32) -> (&'static str, egui::FontId) {
+        // (Its letters stand 0.73 of their size high: they're as wide as the circle is there.)
+        let fits = |s: &str| {
+            let g = p.layout_no_wrap(s.to_string(), theme::display_font("anton", 40.0), Color32::WHITE).size().x / 40.0;
+            2.0 * self.inside(sr) / (g * g + 0.73 * 0.73).sqrt()
+        };
+        let word = fits(self.label());
+        let (s, size) = if word >= 11.0 { (self.label(), word) } else { (self.letters(), fits(self.letters())) };
+        (s, theme::display_font("anton", size.clamp(9.0, 26.0)))
     }
 
     fn tip(self) -> &'static str {
@@ -257,6 +272,17 @@ fn call(r: &BacReveal) -> (String, Color32) {
     }
 }
 
+/// What a coup came to for me, with `paid` back of what I `wagered`: said under who won it. (Where I've lost, who won says so.)
+fn for_me(paid: u64, wagered: u64) -> Option<(String, Color32)> {
+    if wagered == 0 || paid < wagered {
+        None
+    } else if paid == wagered {
+        Some(("YOUR BETS COME BACK".to_string(), Color32::from_rgb(0xe4, 0xe4, 0xec)))
+    } else {
+        Some((format!("YOU WIN +{}", chips_text(paid - wagered)), col::WIN))
+    }
+}
+
 impl PyrApp {
     /// Leaves the baccarat table I'm at (standing up first: my bets come back).
     pub fn bac_table_leave(&mut self) {
@@ -320,7 +346,6 @@ impl PyrApp {
             return;
         };
         let v = &live.view;
-        self.bac_board(&p, fit, &v.history);
         // The coup on the table (once dealt, until the next is), on its own clock.
         let shown = matches!(v.stage, BacStage::Shown).then(|| v.last.clone()).flatten();
         if let Some(r) = &shown
@@ -335,6 +360,9 @@ impl PyrApp {
             self.bac_result_for_me(v, r, dealt, now);
         }
         let since = self.poker.casino.bact.dealt.filter(|(c, _)| shown.as_ref().is_some_and(|r| r.coup == *c)).map(|(_, d)| now.duration_since(d).as_secs_f32());
+        // The board has a coup once it's been called. (It had it as the cards were dealt: who'd won was up there before any of them had been turned over.)
+        let told = v.history.len() - usize::from(!v.history.is_empty() && shown.as_ref().zip(since).is_some_and(|(r, t)| t < times(r).result));
+        self.bac_board(&p, fit, &v.history[..told]);
         // My chips while my bets are in.
         let mine_in = v.my_seat.and_then(|m| v.seats.get(m as usize).cloned().flatten()).is_some_and(|x| x.bets.total() > 0);
         if mine_in && v.stage == BacStage::Betting {
@@ -377,18 +405,27 @@ impl PyrApp {
                     p.text(tc, Align2::CENTER_CENTER, total.to_string(), theme::bold_font(rr * 1.15), Color32::WHITE);
                 }
             }
-            // The winner, called; the winning box lit.
+            // The winner, called; the winning box lit. And what that comes to for me, under it. (That was called on a plate of its own, over the cards it had
+            // just been won with.)
             if since >= t.result {
                 let a = ((since - t.result) / 0.3).clamp(0.0, 1.0);
                 let (text, color) = call(r);
                 let pop = ease_back(a);
-                let at = fit.at(CALL_AT);
-                let f = (30.0 * k).clamp(16.0, 34.0) * (0.6 + 0.4 * pop);
-                let g = p.layout_no_wrap(text.clone(), super::said_font(&text, theme::bold_font(f)), color);
-                let plate = Rect::from_center_size(at, g.size() + vec2(40.0, 16.0) * k.max(0.7));
-                p.rect_filled(plate, theme::r(16), Color32::from_black_alpha((215.0 * a) as u8));
+                let f = (30.0 * k).clamp(16.0, 40.0) * (0.6 + 0.4 * pop);
+                let mine = v.my_seat.and_then(|m| v.seats.get(m as usize)?.as_ref()).and_then(|x| for_me(x.paid, x.last_bets.total()));
+                let said = |s: &str, f: f32| p.layout_no_wrap(s.to_string(), super::said_font(s, theme::bold_font(f)), Color32::WHITE).size();
+                let (one, two) = (said(&text, f), mine.as_ref().map_or(Vec2::ZERO, |m| said(&m.0, 0.86 * f)));
+                let gap = if mine.is_some() { 0.10 * f } else { 0.0 };
+                let plate = Rect::from_center_size(fit.at(CALL_AT), vec2(one.x.max(two.x), one.y + gap + two.y) + vec2(44.0, 14.0) * k.max(0.7));
+                p.rect_filled(plate, theme::r(16), Color32::from_black_alpha((228.0 * a) as u8));
                 p.rect_stroke(plate, theme::r(16), Stroke::new(1.5f32, color.gamma_multiply(a)), StrokeKind::Inside);
-                glow_text(&p, at, Align2::CENTER_CENTER, &text, theme::bold_font(f), Color32::WHITE.gamma_multiply(a), color.gamma_multiply(0.7 * a));
+                let top = plate.center().y - (one.y + gap + two.y) / 2.0;
+                glow_text(&p, pos2(plate.center().x, top + one.y / 2.0), Align2::CENTER_CENTER, &text, theme::bold_font(f), Color32::WHITE.gamma_multiply(a), color.gamma_multiply(0.7 * a));
+                if let Some((words, colour)) = &mine {
+                    // (A moment after it: first who's won, then that it's me.)
+                    let b = ((since - t.result - 0.35) / 0.3).clamp(0.0, 1.0);
+                    glow_text(&p, pos2(plate.center().x, top + one.y + gap + two.y / 2.0), Align2::CENTER_CENTER, words, theme::bold_font(0.86 * f), colour.gamma_multiply(b), Color32::from_black_alpha((160.0 * b) as u8));
+                }
                 let pairs: Vec<&str> = [(r.player_pair, "PLAYER PAIR"), (r.banker_pair, "BANKER PAIR")].iter().filter(|x| x.0).map(|x| x.1).collect();
                 if !pairs.is_empty() {
                     p.text(plate.center_bottom() + vec2(0.0, 13.0 * k.max(0.8)), Align2::CENTER_CENTER, pairs.join("  ·  "), theme::bold_font((16.0 * k).max(13.0)), col::GOLD2.gamma_multiply(a));
@@ -430,21 +467,22 @@ impl PyrApp {
         let r = Rect::from_min_max(fit.at((BOARD.min.x, BOARD.min.y)), fit.at((BOARD.max.x, BOARD.max.y)));
         p.rect_filled(r, theme::r(12), Color32::from_black_alpha(110));
         p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.45)), StrokeKind::Inside);
-        let (rows, cols) = (5usize, 14usize);
-        let head = 22.0 * k;
-        let grid = Rect::from_min_max(r.min + vec2(8.0 * k, head), r.max - vec2(8.0 * k, 6.0 * k));
+        // (Rows of four, as big as they go: with five of them what's on each was too small to read.)
+        let (rows, cols) = (4usize, 17usize);
+        let head = 30.0 * k;
+        let grid = Rect::from_min_max(r.min + vec2(10.0 * k, head), r.max - vec2(10.0 * k, 8.0 * k));
         let cell = (grid.width() / cols as f32).min(grid.height() / rows as f32);
         let count = |s: Side| history.iter().filter(|m| m.winner == s).count();
         let words = [(format!("BANKER {}", count(Side::Banker)), written(BANKER_RED)), (format!("PLAYER {}", count(Side::Player)), written(PLAYER_BLUE)), (format!("TIE {}", count(Side::Tie)), written(TIE_GREEN))];
-        let f = (13.5 * k).max(12.0);
-        let mut x = r.left() + 12.0 * k;
+        let f = (15.0 * k).max(12.0);
+        let mut x = r.left() + 14.0 * k;
         for (w, c) in words {
             let g = p.layout_no_wrap(w, theme::bold_font(f), c);
             let wd = g.size().x;
             p.galley(pos2(x, r.top() + head / 2.0 - g.size().y / 2.0), g, c);
             x += wd + 14.0 * k;
         }
-        p.text(pos2(r.right() - 10.0 * k, r.top() + head / 2.0), Align2::RIGHT_CENTER, crate::poker::cards::count(history.len() as u64, "round", "rounds"), theme::font(f), Color32::from_white_alpha(160));
+        p.text(pos2(r.right() - 14.0 * k, r.top() + head / 2.0), Align2::RIGHT_CENTER, crate::poker::cards::count(history.len() as u64, "round", "rounds"), theme::font(f), Color32::from_white_alpha(160));
         // The last ones that fit, column by column.
         let fits = rows * cols;
         let from = history.len().saturating_sub(fits).div_ceil(rows) * rows;
@@ -462,7 +500,7 @@ impl PyrApp {
             if m.natural {
                 p.circle_stroke(c, rr + 1.5, Stroke::new(1.5f32, col::GOLD2));
             }
-            p.text(c, Align2::CENTER_CENTER, m.total.to_string(), theme::bold_font(rr * 1.1), Color32::WHITE);
+            p.text(c, Align2::CENTER_CENTER, m.total.to_string(), theme::bold_font(rr * 1.3), Color32::WHITE);
             if m.banker_pair {
                 p.circle_filled(c + vec2(-rr * 0.7, -rr * 0.7), rr * 0.28, BANKER_RED);
                 p.circle_stroke(c + vec2(-rr * 0.7, -rr * 0.7), rr * 0.28, Stroke::new(1.0f32, Color32::WHITE));
@@ -518,19 +556,6 @@ impl PyrApp {
         }
         let wagered = bets.total();
         let paid = me.paid;
-        let (title, color) = if paid > wagered {
-            ("YOU WIN", col::WIN)
-        } else if paid == wagered {
-            ("PUSH", Color32::from_rgb(0xd8, 0xd8, 0xe0))
-        } else {
-            match r.winner {
-                Side::Banker => ("BANKER WINS", BANKER_RED),
-                Side::Player => ("PLAYER WINS", PLAYER_BLUE),
-                Side::Tie => ("TIE", TIE_GREEN),
-            }
-        };
-        let sub = if paid > wagered { format!("+{}", chips_text(paid - wagered)) } else { String::new() };
-        self.poker.casino.announce(title, sub, color, (0.5, 0.26), back + 0.25);
         if paid > wagered {
             self.poker.casino.sound_in(back + 0.2, Cue::WinSmall, 0.0, 0.8);
             self.poker.casino.sound_in(back + 0.45, Cue::Chips, 0.0, 0.7);
@@ -578,20 +603,22 @@ impl PyrApp {
             // The circle: a ring in its color, its name inside.
             p.circle_filled(sc, sr, Color32::from_rgba_unmultiplied(0x0c, 0x02, 0x05, 110));
             p.circle_stroke(sc, sr, Stroke::new(if spot == Spot::Player || spot == Spot::Banker { 2.0f32 } else { 1.4 }, color.gamma_multiply(0.85)));
-            p.circle_stroke(sc, sr - 3.0 * k, Stroke::new(0.8f32, col::GOLD.gamma_multiply(0.35)));
+            if spot.ringed() {
+                p.circle_stroke(sc, sr - 0.11 * sr, Stroke::new(0.8f32, col::GOLD.gamma_multiply(0.35)));
+            }
             let hit = ui.interact(Rect::from_center_size(sc, vec2(sr, sr) * 2.0), ui.id().with(("bac-spot", i, spot as u8)), Sense::click());
             if me && hit.hovered() {
                 p.circle_filled(sc, sr, Color32::from_white_alpha(22));
             }
             let hit = hit.on_hover_text(spot.tip());
             let chips_r = (sr * if rad > 20.0 { 0.62 } else { 0.8 }).max(7.0);
-            let (word, label_f) = spot.said(&p, sr);
+            let (word, letters) = spot.said(&p, sr);
             match (revealing, result_t) {
                 (true, Some((r, t, res))) => {
                     let stake = spot.of(&last);
                     let paid = spot.paid(&last, r);
                     if stake == 0 {
-                        p.text(sc, Align2::CENTER_CENTER, word, theme::bold_font(label_f), written(color));
+                        p.text(sc, Align2::CENTER_CENTER, word, letters, written(color));
                     } else if t < res {
                         chip_stack(&p, sc + vec2(0.0, sr * 0.2), chips_r, stake);
                     } else {
@@ -634,7 +661,7 @@ impl PyrApp {
                             chip_stack(&p, sc + vec2(0.0, sr * 0.2), chips_r, amount);
                         }
                     } else {
-                        p.text(sc, Align2::CENTER_CENTER, word, theme::bold_font(label_f), written(color));
+                        p.text(sc, Align2::CENTER_CENTER, word, letters, written(color));
                     }
                 }
             }
@@ -841,14 +868,51 @@ mod tests {
             for k in [0.55f32, 0.62, 0.75, 0.9, 1.1, 1.6, 2.2] {
                 for spot in SPOTS {
                     let sr = spot.place().1 * k;
-                    let (word, size) = spot.said(&p, sr);
-                    let g = p.layout_no_wrap(word.into(), theme::bold_font(size), Color32::WHITE).size();
-                    // (A word's as wide as the circle is at the height of its letters.)
-                    assert!((g.x / 2.0).powi(2) + (size * 0.36).powi(2) <= sr * sr * 1.02, "{k}: {word} at {size} in {sr}");
-                    assert!(size >= if sr > 13.0 { 10.9 } else { 9.0 }, "{k}: {word} at {size} in {sr}");
+                    let (word, letters) = spot.said(&p, sr);
+                    let size = letters.size;
+                    let g = p.layout_no_wrap(word.into(), letters, Color32::WHITE).size();
+                    // (A word's as wide as the circle is at the height of its letters, with air between them and the ring.)
+                    let most = if spot.ringed() { 0.89 * sr - 1.0 } else { sr - 1.4 };
+                    assert!((g.x / 2.0).powi(2) + (size * 0.365).powi(2) <= most * most, "{k}: {word} at {size} in {sr}");
+                    assert!(size >= if sr > 13.0 { 11.0 } else { 9.0 }, "{k}: {word} at {size} in {sr}");
+                    // (On his page, 1600 by 1000, the words themselves, and to be read.)
+                    if k >= 1.05 {
+                        assert!(word == spot.label() && size >= 12.0, "{k}: {word} at {size}");
+                    }
                 }
             }
         });
+    }
+
+    /// All of the table's on the page, rail and all, whatever its shape; and what's on it is on its cloth.
+    #[test]
+    fn the_whole_table_is_on_the_page() {
+        // (The rail's outside, and its cloth, in the picture.)
+        let (rail, cloth) = (Rect::from_min_max(pos2(106.0, 90.0), pos2(1272.0, 667.0)), Rect::from_min_max(pos2(166.0, 113.0), pos2(1212.0, 609.0)));
+        for (w, h) in [(620.0, 380.0), (900.0, 500.0), (1290.0, 760.0), (1000.0, 1100.0), (2250.0, 1180.0)] {
+            let room = Rect::from_min_size(pos2(290.0, 140.0), vec2(w, h));
+            let fit = Fit::new(room);
+            let seen = Rect::from_min_max(fit.at((rail.min.x, rail.min.y)), fit.at((rail.max.x, rail.max.y)));
+            assert!(room.contains_rect(seen), "{w} by {h}: {seen:?} of {room:?}");
+        }
+        assert!(cloth.contains_rect(BOARD));
+        for (x, y) in SEAT_AT {
+            assert!(cloth.contains_rect(Rect::from_center_size(pos2(x, y), vec2(130.0, 96.0))), "{x}, {y}");
+        }
+    }
+
+    /// Who's won is called once, and what that comes to for me with it: not on another plate over the cards.
+    #[test]
+    fn a_coup_is_called_once() {
+        assert_eq!(for_me(0, 0), None);
+        assert_eq!(for_me(0, 75), None);
+        assert_eq!(for_me(50, 75), None);
+        assert_eq!(for_me(75, 75).map(|x| x.0).as_deref(), Some("YOUR BETS COME BACK"));
+        assert_eq!(for_me(1_150, 75).map(|x| x.0).as_deref(), Some("YOU WIN +1,075"));
+        let page = include_str!("bactable.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!page.contains(".announce("));
+        // The board's shown what's been called, never the coup whose cards are still being turned over.
+        assert!(page.contains("self.bac_board(&p, fit, &v.history[..told]);") && page.matches("bac_board(").count() == 2);
     }
 
     /// (Dec 25) What's written on the cloth can be read off it: the places to bet, and the count of who's won.
