@@ -265,6 +265,77 @@ pub fn keycode(x11: usize) -> Option<Keycode> {
     })
 }
 
+/// Push to talk's key, as X11 has it.
+///
+/// (0.17.2) On Wayland X11's only one of those who may say it's held, and it's asked on a thread of its own there: an X server that doesn't answer (another program has it to itself for a
+/// while, or it's only now being started) held up the desktop's own word, and Pyr's window's.
+pub enum Held {
+    /// Asked right here.
+    Here(X11Input),
+    /// Asked beside this: what it said last, and when (ms since `began`; 0: nothing yet).
+    Beside { down: std::sync::Arc<std::sync::atomic::AtomicBool>, at: std::sync::Arc<std::sync::atomic::AtomicU64>, began: Instant },
+}
+
+/// What it said longer ago than this is nothing to go by.
+const STALE: Duration = Duration::from_millis(400);
+
+impl Held {
+    /// `beside`: on a thread of its own, for as long as `stop` isn't set, which only asks while it's wanted.
+    pub fn new(beside: bool, key: std::sync::Arc<parking_lot::Mutex<String>>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, wants: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Held {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !beside {
+            return Held::Here(X11Input::new());
+        }
+        let (down, at, began) = (std::sync::Arc::<std::sync::atomic::AtomicBool>::default(), std::sync::Arc::<std::sync::atomic::AtomicU64>::default(), Instant::now());
+        let (d, a) = (down.clone(), at.clone());
+        let _ = std::thread::Builder::new().name("pyr-ptt-x11".into()).spawn(move || {
+            let mut x = X11Input::new();
+            while !stop.load(Relaxed) {
+                if !wants.load(Relaxed) {
+                    std::thread::sleep(super::RESTS);
+                    continue;
+                }
+                let name = key.lock().clone();
+                d.store(x.held(&name), Relaxed);
+                a.store(began.elapsed().as_millis() as u64 + 1, Relaxed);
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        });
+        Held::Beside { down, at, began }
+    }
+
+    /// Whether there's an X server to ask. (Beside: it's no matter.)
+    pub fn here_at_all(&self) -> bool {
+        match self {
+            Held::Here(x) => x.here(),
+            Held::Beside { .. } => true,
+        }
+    }
+
+    pub fn now(&mut self, key: &str) -> bool {
+        match self {
+            Held::Here(x) => x.held(key),
+            Held::Beside { down, at, began } => {
+                let said = at.load(std::sync::atomic::Ordering::Relaxed);
+                down.load(std::sync::atomic::Ordering::Relaxed) && said > 0 && began.elapsed().saturating_sub(Duration::from_millis(said)) < STALE
+            }
+        }
+    }
+}
+
+impl X11Input {
+    /// Whether the key push to talk's on (Pyr's name for it) is held.
+    fn held(&mut self, name: &str) -> bool {
+        use std::str::FromStr;
+        match name {
+            // (The mouse's side buttons, through XInput 2.)
+            "Mouse4" => self.button(8),
+            "Mouse5" => self.button(9),
+            other => Keycode::from_str(other).is_ok_and(|code| self.keys().contains(&code)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +376,22 @@ mod tests {
         assert!(!x.here());
         assert!(x.keys().is_empty());
         assert!(!x.button(8));
+    }
+
+    /// Asked beside the rest, what it said is good for a moment: with the X server not answering, the key isn't held for ever, and nobody waits for it.
+    #[test]
+    fn what_x11_said_a_while_ago_is_nothing_to_go_by() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        let (down, at) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
+        let mut h = Held::Beside { down: down.clone(), at: at.clone(), began: Instant::now() - Duration::from_secs(10) };
+        assert!(!h.now("F13") && h.here_at_all(), "it's said nothing yet");
+        at.store(9_900, Ordering::Relaxed);
+        assert!(h.now("F13"));
+        at.store(9_000, Ordering::Relaxed);
+        assert!(!h.now("F13"), "a second ago");
+        at.store(10_001, Ordering::Relaxed);
+        down.store(false, Ordering::Relaxed);
+        assert!(!h.now("F13"));
     }
 }

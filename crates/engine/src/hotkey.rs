@@ -38,6 +38,8 @@ pub struct PttWatcher {
     pub window: Arc<AtomicBool>,
     #[cfg(target_os = "linux")]
     wayland: Option<wayland::WaylandPtt>,
+    /// (0.17.2) The program in front that has the keys to itself, and since when: Windows keeps them from Pyr there (`win_keys::Keeper`).
+    kept: Arc<Mutex<Option<(String, Instant)>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -85,22 +87,30 @@ impl PttWatcher {
         let key = Arc::new(Mutex::new(key));
         let wanted = Arc::new(AtomicBool::new(on));
         let (st, k, wants) = (stop.clone(), key.clone(), wanted.clone());
+        let kept: Arc<Mutex<Option<(String, Instant)>>> = Arc::default();
+        #[cfg(windows)]
+        let keeps = kept.clone();
         let thread = std::thread::Builder::new()
             .name("pyr-ptt".into())
             .spawn(move || {
+                #[cfg(not(target_os = "linux"))]
                 use device_query::Keycode;
                 // (Linux, 0.16.7: X11 asked through x11rb, see `x11keys`; reconnected if the X
-                // server goes away, where Xlib ended Pyr.)
+                // server goes away, where Xlib ended Pyr. 0.17.2: beside the rest on Wayland.)
                 #[cfg(target_os = "linux")]
-                let mut state = x11keys::X11Input::new();
+                let mut x11 = x11keys::Held::new(!also.is_empty(), k.clone(), st.clone(), wants.clone());
                 #[cfg(target_os = "linux")]
-                let here_at_all = state.here();
+                let here_at_all = x11.here_at_all();
                 #[cfg(not(any(target_os = "linux", windows)))]
                 let state = device_query::DeviceState::checked_new();
                 #[cfg(not(any(target_os = "linux", windows)))]
                 let here_at_all = state.is_some();
                 #[cfg(windows)]
                 let here_at_all = true;
+                #[cfg(windows)]
+                let (mut keeper, mut looked) = (win_keys::Keeper::default(), Instant::now());
+                #[cfg(windows)]
+                win_keys::goes_first();
                 if !here_at_all {
                     if also.is_empty() {
                         tracing::warn!("push-to-talk unavailable: can't read keyboard state");
@@ -115,22 +125,19 @@ impl PttWatcher {
                             down.store(false, Ordering::Relaxed);
                             on_change();
                         }
+                        #[cfg(windows)]
+                        keeps.lock().take();
                         std::thread::sleep(RESTS);
                         continue;
                     }
                     let name = k.lock().clone();
                     #[cfg(target_os = "linux")]
-                    let here = match name.as_str() {
-                        // (The mouse's side buttons, through XInput 2.)
-                        "Mouse4" => state.button(8),
-                        "Mouse5" => state.button(9),
-                        other => Keycode::from_str(other).is_ok_and(|code| state.keys().contains(&code)),
-                    };
+                    let here = x11.now(&name);
                     #[cfg(windows)]
                     let here = match name.as_str() {
                         "Mouse4" => win_keys::side_button(false),
                         "Mouse5" => win_keys::side_button(true),
-                        other => Keycode::from_str(other).ok().and_then(|c| win_keys::number(&c)).is_some_and(win_keys::held),
+                        other => Keycode::from_str(other).is_ok_and(|c| win_keys::talks(&c)),
                     };
                     #[cfg(not(any(target_os = "linux", windows)))]
                     let here = match &state {
@@ -151,7 +158,27 @@ impl PttWatcher {
                     if pressed != was {
                         was = pressed;
                         down.store(pressed, Ordering::Relaxed);
+                        tracing::debug!("push to talk: {}", if pressed { "held" } else { "let go" });
                         on_change();
+                    }
+                    // (Once the key's been passed on: who's in front takes a look at their file, and the microphone isn't to be open for that long.)
+                    #[cfg(windows)]
+                    if looked.elapsed() > RESTS * 2 {
+                        looked = Instant::now();
+                        let by = keeper.look(here);
+                        let mut had = keeps.lock();
+                        if had.as_ref().map(|h| h.0.as_str()) != by {
+                            match (by, had.take()) {
+                                (Some(name), _) => {
+                                    tracing::info!("push to talk: {name} is in front and runs as administrator, so Windows keeps the keys from Pyr");
+                                    *had = Some((name.to_string(), Instant::now()));
+                                }
+                                (None, Some((name, since))) => tracing::info!("push to talk: the keys are heard again ({name} had them for {} s)", since.elapsed().as_secs()),
+                                (None, None) => {}
+                            }
+                            drop(had);
+                            on_change();
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(8));
                 }
@@ -164,6 +191,7 @@ impl PttWatcher {
             window,
             #[cfg(target_os = "linux")]
             wayland,
+            kept,
             thread,
         };
         w.set(&first, on);
@@ -172,6 +200,15 @@ impl PttWatcher {
 
     pub fn set_key(&self, key: &str) {
         *self.key.lock() = key.to_string();
+    }
+
+    /// Pyr's closing, or the one an update put in is about to open: what the desktop had for it is let go of, so that the next one can have it.
+    pub fn let_go(&self) {
+        self.on.store(false, Ordering::Relaxed);
+        #[cfg(target_os = "linux")]
+        if let Some(w) = &self.wayland {
+            w.let_go();
+        }
     }
 
     /// The key, and whether push to talk's the input mode (on Wayland the desktop's shortcut is
@@ -183,6 +220,11 @@ impl PttWatcher {
         if let Some(w) = &self.wayland {
             w.set(on.then_some(key));
         }
+    }
+
+    /// The program that has the keys to itself now, so that push to talk's isn't heard, and for how long it's had them.
+    pub fn kept(&self) -> Option<(String, Duration)> {
+        self.kept.lock().as_ref().map(|(name, since)| (name.clone(), since.elapsed()))
     }
 
     /// On Wayland, what the desktop does with the key, for the settings (None elsewhere).
@@ -441,6 +483,8 @@ impl ComboWatcher {
                     tracing::warn!("the mute shortcut and soundboard keys are unavailable: can't read keyboard state");
                     return;
                 };
+                #[cfg(windows)]
+                win_keys::goes_first();
                 let mut was: Vec<device_query::Keycode> = Vec::new();
                 let mut every_before = false;
                 while !st.load(Ordering::Relaxed) {
@@ -460,7 +504,7 @@ impl ComboWatcher {
                         use device_query::DeviceQuery;
                         state.get_keys()
                     } else {
-                        matter.iter().filter(|k| win_keys::number(k).is_some_and(win_keys::held)).cloned().collect()
+                        matter.iter().filter(|k| win_keys::pressed(k)).cloned().collect()
                     };
                     #[cfg(not(any(target_os = "linux", windows)))]
                     let now = {

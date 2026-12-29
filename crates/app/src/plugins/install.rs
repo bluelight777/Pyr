@@ -449,7 +449,7 @@ impl Wrong {
 
 /// What's wrong with an installed app's files, if anything is: they're to be the ones that were checked as it was installed.
 pub fn wrong(dir: &Path, p: &InstalledPlugin) -> Option<Wrong> {
-    p.files.iter().find_map(|f| {
+    let one = |f: &InstalledFile| {
         if !pyr_proto::library::valid_path(&f.path) {
             return Some(Wrong::Odd);
         }
@@ -457,7 +457,31 @@ pub fn wrong(dir: &Path, p: &InstalledPlugin) -> Option<Wrong> {
             Err(e) => Some(Wrong::Unreadable(f.path.clone(), e)),
             Ok(bytes) => (sha256_hex(&bytes) != f.sha256).then_some(Wrong::Changed),
         }
-    })
+    };
+    // (Four at a time, where there are many: Hearthbound's half a gigabyte is looked at every time it's opened, and that took most of a second, 0.17.1. The first there is in the list
+    // is what's said, whichever was found first.)
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(None::<(usize, Wrong)>);
+    std::thread::scope(|s| {
+        for _ in 0..p.files.len().min(4) {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(f) = p.files.get(n) else { return };
+                    if found.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(at, _)| *at < n) {
+                        return;
+                    }
+                    if let Some(w) = one(f) {
+                        let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
+                        if found.as_ref().is_none_or(|(at, _)| n < *at) {
+                            *found = Some((n, w));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    found.into_inner().unwrap_or_else(|e| e.into_inner()).map(|f| f.1)
 }
 
 /// The plugin's files are still the ones that were checked when it was installed.

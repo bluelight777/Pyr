@@ -11,19 +11,28 @@ use anyhow::{Result, anyhow, bail};
 use eframe::egui::{self, Vec2, vec2};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use pyr_engine::studio::door::{self, News, Picture, Ran, Said};
-use pyr_engine::studio::{About, Line, Looked, Project, Saved, Sort, Who};
+use pyr_engine::studio::{About, Line, Looked, Project, Saved, Sort, Stepped, Who};
 use pyr_proto::made::{Manifest, can_of};
 use serde_json::{Value, json};
 
 use super::disk::Disk;
+use super::friends::{self, Friends};
 use super::little::From;
 use super::running::{self, Around, Asked, Running, Saves};
 use crate::plugins::addon::{AddOn, AddonInfo, Code, Place, Request, Response, Widget};
+use crate::webview::Mouse;
 
 /// A file that's just changed may be the first of a few: it runs again once nothing has changed for this long.
 const SETTLED: Duration = Duration::from_millis(350);
 /// And with an AI at it, that writes one after another: eight files were eight beginnings, before the person's eyes.
 const AN_AIS: Duration = Duration::from_millis(1200);
+/// How long an AI's hand takes from one step to the next, and how long it's at each place it was to go through.
+const A_MOVE: Duration = Duration::from_millis(5);
+const A_CORNER: Duration = Duration::from_millis(20);
+/// And with an AI that's said there's more to come: it's given this long for that, if it doesn't try it before.
+const MORE: Duration = Duration::from_secs(90);
+/// How long a page is given to say what it reads. (One that's busy says it later, to nobody.)
+const SAYS: Duration = Duration::from_millis(500);
 /// How big an app is while nobody has it on their screen.
 const UNSEEN: Vec2 = vec2(960.0, 600.0);
 
@@ -94,6 +103,8 @@ pub struct Now {
     pub icon: Option<(String, Arc<Vec<u8>>)>,
     pub files: Vec<(String, u64)>,
     pub running: Option<Running>,
+    /// Who else has it open, that isn't anybody.
+    pub friends: Friends,
     /// What it goes by between those who play it together: another name each time something in it has changed, so only the
     /// same ones speak to each other.
     pub plays: Option<String>,
@@ -127,11 +138,13 @@ pub struct Now {
     /// Which start this is, and which it last came to: while they differ, it's on its way.
     starts: u64,
     started: u64,
-    /// The last start that the person's been at, and that's noted.
-    used: u64,
+    /// When it was last noted that the person's doing something in it, and in which start of it.
+    used: Option<(u64, Instant)>,
     /// There's a way back from what an AI last did; and one on again, once that's been gone.
     pub can_go_back: bool,
     pub can_go_on: bool,
+    /// A step has left what's saved as it is, and what was saved back then is something else, and there yet: put aside, as this ([`Project::then`]).
+    pub then: Option<i64>,
     /// As it was before what an AI's at now has been kept (that's what goes back with what they had saved); whether the person's changed something by hand since, which is to have a way
     /// back of its own; and when an AI last changed something.
     kept: bool,
@@ -160,6 +173,47 @@ impl Now {
         self.started
     }
 
+    /// Whose page of it that is: a pretend friend's, by their name, or ("") the person's own.
+    pub fn page(&mut self, whose: &str) -> Option<&mut Running> {
+        if whose.is_empty() { self.running.as_mut() } else { self.friends.page(whose) }
+    }
+
+    /// Every page of it there is, and whose that is.
+    fn pages(&mut self) -> Vec<(String, &mut Running)> {
+        let theirs = self.friends.all_mut().iter_mut().filter_map(|f| Some((f.name.clone(), f.run.as_mut()?)));
+        self.running.as_mut().map(|r| (String::new(), r)).into_iter().chain(theirs).collect()
+    }
+
+    /// Each page of it that there's to be is there, and has had time to say what's wrong with it.
+    fn all_settled(&self) -> bool {
+        let together = self.manifest.uses("together");
+        let has = |f: &friends::Friend| if together { f.run.as_ref().is_some_and(Running::settled) && !self.friends.is_away(&f.name) } else { true };
+        self.running.as_ref().is_none_or(Running::settled) && !self.friends.is_away("") && self.friends.all().iter().all(has)
+    }
+
+    /// Whose an AI means: a pretend friend's, by their name, or ("") the person's own.
+    fn whose(&self, who: Option<&str>) -> Result<String> {
+        let who = who.unwrap_or_default().trim();
+        let is = |w: &str| w.trim().eq_ignore_ascii_case(who);
+        if let Some(f) = self.friends.all().iter().find(|f| is(&f.name)) {
+            if f.run.is_none() {
+                bail!("{} is only in the call: they have it open too once it uses `together`.", f.name);
+            }
+            return Ok(f.name.clone());
+        }
+        if ["", "me", "you", "the person", self.around.me.name.as_str()].into_iter().any(is) {
+            return Ok(String::new());
+        }
+        let here: Vec<&str> = self.friends.all().iter().map(|f| f.name.as_str()).collect();
+        bail!(if here.is_empty() { "There are no pretend friends here: studio_friends has some join.".to_string() } else { format!("There's no {who:?} here: it's {}, or nobody for the person's own.", here.join(", ")) })
+    }
+
+    /// What's gone wrong in it, in the person's own or in a pretend friend's.
+    pub fn wrongs(&self) -> Vec<String> {
+        let theirs = self.friends.all().iter().flat_map(|f| f.run.iter().flat_map(|r| r.errors.iter()).map(|e| as_theirs(&f.name, e)));
+        self.running.iter().flat_map(|r| r.errors.iter().cloned()).chain(theirs).collect()
+    }
+
     /// Nothing that runs of it saves anything from now on: what's on the disk is to be what it begins with next. What it had yet to put there is for whoever asked to put there, with
     /// none of this held: the window waits for it.
     #[must_use]
@@ -181,6 +235,11 @@ impl Now {
             _ => Went::Well,
         }
     }
+}
+
+/// What was said in a pretend friend's page, for whoever's making it.
+fn as_theirs(name: &str, what: &str) -> String {
+    if name.is_empty() { what.to_string() } else { format!("As {name}: {what}") }
 }
 
 /// Whether it's all right as it is; and of a skin, whether its words can be read over its picture too.
@@ -262,6 +321,8 @@ const APART: Duration = door::DONE;
 /// Both, for one that's at what it heard here: it says when it's done with that, so till then it's thinking. (Five minutes over a picture, and the half of its work was theirs, and what
 /// Undo went back to.)
 const HEARD: Duration = door::THINKS;
+/// How often it's noted that the person's doing something in it.
+pub const USE: Duration = Duration::from_secs(60);
 /// Why something isn't begun on what it had saved, where that can't be put by first: it might write over the only copy there is.
 const UNKEPT: &str = "couldn't be kept as it was, to come back to";
 /// How long an AI waits for the way back from what it's about to do.
@@ -284,6 +345,7 @@ impl Stage {
                 project,
                 about,
                 running: None,
+                friends: Friends::default(),
                 plays: None,
                 trying: None,
                 tries: Vec::new(),
@@ -304,9 +366,10 @@ impl Stage {
                 rested: false,
                 starts: 0,
                 started: 0,
-                used: 0,
+                used: None,
                 can_go_back: false,
                 can_go_on: false,
+                then: None,
                 kept: false,
                 by_hand: false,
                 did: None,
@@ -363,12 +426,12 @@ impl Stage {
         self.notes_use(&mut self.now.lock());
     }
 
-    /// (Once for each start of it.)
+    /// (Once a minute.)
     fn notes_use(&self, n: &mut Now) {
-        if n.apart || n.used == n.started {
+        if n.apart || n.used.is_some_and(|(start, t)| start == n.started && t.elapsed() < USE) {
             return;
         }
-        n.used = n.started;
+        n.used = Some((n.started, Instant::now()));
         let p = n.project.clone();
         self.disk.does(move || p.used(Saved::Run));
     }
@@ -385,16 +448,18 @@ impl Stage {
             }
             // (Whatever it does after this has a way back of its own. Told more in a window of its own, it was undone together with what they'd been happy with.)
             (n.kept, n.by_hand, n.heard, n.with) = (false, false, false, false);
+            n.friends.ais_leave();
             (wrote, std::mem::take(&mut n.apart), n.project.clone())
         };
         if wrote {
             let me = Arc::downgrade(self);
             self.disk.does(move || {
                 p.is_done();
+                let (can_go_back, can_go_on) = (!p.ways_back().is_empty(), p.can_go_on());
                 if let Some(s) = me.upgrade() {
                     let mut n = s.now.lock();
                     if !n.going {
-                        (n.can_go_back, n.can_go_on) = (!p.ways_back().is_empty(), p.can_go_on());
+                        (n.can_go_back, n.can_go_on) = (can_go_back, can_go_on);
                     }
                 }
             });
@@ -452,6 +517,8 @@ impl Stage {
                 tracing::warn!("what {} had saved couldn't be kept, so it isn't begun on that: {e:#}", project.id);
             }
             let (can_go_back, can_go_on) = (!project.ways_back().is_empty(), project.can_go_on());
+            // (Also the first time it's opened here: it's known on the disk.)
+            let then = project.then();
             let trying = (project.sort == Sort::Plugin).then(|| {
                 let source = files.iter().find(|(p, _)| p == "main.js").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
                 let ctx = s.ctx.clone();
@@ -511,12 +578,16 @@ impl Stage {
                             r.close();
                         }
                         let saves = if !apart { saves } else { Saves::nowhere(if with { saves.had } else { json!({}) }) };
-                        *its = Some(Running::start(&s.ctx, &files, manifest, n.around.clone(), saves, s.disk.clone(), n.size));
+                        *its = Some(Running::start(&s.ctx, &files, manifest, n.friends.around("", &n.around), saves, s.disk.clone(), n.friends.each(n.size, n.manifest.uses("together"))));
                     }
                 }
+                n.friends.begin(&s.ctx, &files, &n.manifest, &n.around, &s.disk, n.size, false);
             }
             // (Not while a step's on its way: that was read before it.)
             let still = !n.going;
+            if still {
+                n.then = then;
+            }
             (n.project, n.looked, n.files, n.trying, n.can_go_back, n.can_go_on, n.plays) = (project, looked, its, trying, can_go_back && still, can_go_on && still, plays);
             n.started = turn;
             n.turn += 1;
@@ -528,29 +599,33 @@ impl Stage {
     /// Each frame (and whenever an AI waits for something of it): what it's said is taken in, and it runs again once what
     /// changed has settled.
     pub fn step(self: &Arc<Self>, around: Option<(Around, Place)>) {
-        let mut n = self.now.lock();
+        let mut now = self.now.lock();
+        let n = &mut *now;
         if let Some((a, p)) = around {
-            if let Some(r) = &mut n.running {
-                r.around(a.clone());
-            }
             (n.around, n.place) = (a, p);
         }
-        if let Some(r) = &mut n.running {
-            let asked = r.step();
-            n.asked.extend(asked);
-        }
-        if n.running.as_ref().is_some_and(|r| r.keeps() && r.been_used()) {
-            self.notes_use(&mut n);
+        // (With a pretend friend there it's between them alone: nothing of it goes to anybody's.)
+        let asked = if n.friends.any() {
+            n.friends.step(&self.ctx, n.running.as_mut(), &n.around)
+        } else if let Some(r) = &mut n.running {
+            r.around(n.around.clone());
+            r.step()
+        } else {
+            Vec::new()
+        };
+        n.asked.extend(asked);
+        if n.running.as_mut().is_some_and(|r| r.keeps() && r.been_used()) {
+            self.notes_use(n);
         }
         // (An AI that was told what to do in a window of its own never listens here, and one that was stopped in the middle can't: it's still on the line. It was theirs no more,
         // with what they had in it gone at its next start.)
         if n.apart && n.asked_at.is_some_and(|t| t.elapsed() > if n.heard { HEARD } else { APART }) {
-            drop(n);
+            drop(now);
             return self.theirs();
         }
         match n.changed {
             Some(t) if t.elapsed() >= n.settles => {
-                drop(n);
+                drop(now);
                 self.start();
             }
             Some(t) => self.ctx.request_repaint_after(n.settles - t.elapsed().min(n.settles)),
@@ -651,6 +726,64 @@ impl Stage {
         self.ctx.request_repaint_after(SETTLED);
     }
 
+    /// So many pretend friends have it open too from now on. (`ais`: an AI has them join, and they go when it's done.)
+    pub fn friends(self: &Arc<Self>, many: usize, ais: bool) {
+        let mut n = self.now.lock();
+        let n = &mut *n;
+        let there = n.friends.all().len();
+        // (An AI sends away those it had join, and none of the person's own.)
+        let go: Vec<String> = n.friends.all().iter().rev().filter(|f| !ais || f.is_ais()).take(there.saturating_sub(many)).map(|f| f.name.clone()).collect();
+        go.iter().for_each(|name| n.friends.leaves(name));
+        let me = n.around.me.name.clone();
+        let came = (there..many).filter_map(|_| n.friends.joins(&me, ais)).count();
+        self.friends_are(n);
+        if came > 0 {
+            self.friends_begin();
+        }
+    }
+
+    /// One of them goes.
+    pub fn friend_leaves(&self, name: &str) {
+        let mut n = self.now.lock();
+        n.friends.leaves(name);
+        self.friends_are(&mut n);
+    }
+
+    /// The person's own knows of them from the next step on; and with none left, that there's nobody but who's really there.
+    fn friends_are(&self, n: &mut Now) {
+        let any = n.friends.any();
+        if let Some(r) = &mut n.running {
+            r.at_least(if any { friends::LEAST } else { Vec2::ZERO });
+            if !any {
+                r.with(vec![running::Person { host: true, ..n.around.me.clone() }]);
+            }
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// Those who've just joined have their page: its files are read on the thread for that. (The others' go on as they are.)
+    fn friends_begin(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        self.disk.does(move || {
+            let Some(s) = me.upgrade() else { return };
+            // (With a start on its way, they begin with that.)
+            let p = Some(s.now.lock()).filter(|n| !Stage::starting(n)).map(|n| n.project.clone());
+            let Some(files) = p.map(|p| p.most_of_it()) else { return };
+            let mut now = s.now.lock();
+            let n = &mut *now;
+            if Stage::starting(n) {
+                return;
+            }
+            // (Changed since, and nobody's said so: they'd have another version of it, and those don't play together.)
+            if n.plays.as_deref() != Some(&running::goes_by(&n.manifest.name, &files)) {
+                drop(now);
+                return s.start();
+            }
+            n.friends.begin(&s.ctx, &files, &n.manifest, &n.around, &s.disk, n.size, true);
+            s.ctx.request_repaint();
+        });
+    }
+
     pub fn run_again(self: &Arc<Self>) {
         if self.now.lock().apart { self.theirs() } else { self.start() }
         self.ctx.request_repaint();
@@ -734,25 +867,36 @@ impl Stage {
     }
 
     /// Goes back to how it was before the last thing an AI was asked for. (With what was saved then, if what's undone has only just begun on that: `Project::back`.)
-    pub fn back(self: &Arc<Self>) {
-        self.goes("Went back a step", |n| n.can_go_back, |p, hold| p.back(hold));
+    /// (False: one's on its way, or there's none.)
+    pub fn back(self: &Arc<Self>) -> bool {
+        self.goes("Went back a step", true, |n| n.can_go_back, |p, hold| p.back(hold))
     }
 
     /// As it was before that, again.
-    pub fn on(self: &Arc<Self>) {
-        self.goes("Put it back", |n| n.can_go_on, |p, hold| p.on(hold));
+    pub fn on(self: &Arc<Self>) -> bool {
+        self.goes("Put it back", true, |n| n.can_go_on, |p, hold| p.on(hold))
     }
 
-    fn goes(self: &Arc<Self>, said: &'static str, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<bool> + Send + 'static) {
+    /// What was saved back then comes back too, once a step has left that as it is: only they know which of the two they want.
+    pub fn saved_then(self: &Arc<Self>) -> bool {
+        let Some(at) = self.now.lock().then else { return false };
+        self.goes("Brought back what was saved then", false, |n| n.then.is_some(), move |p, hold| p.saved_then(at, hold).map(|()| Stepped { went: true, saves: true }))
+    }
+
+    /// (`step`: its files are others after it.)
+    fn goes(self: &Arc<Self>, said: &'static str, step: bool, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<Stepped> + Send + 'static) -> bool {
         {
             let mut n = self.now.lock();
             // (Pressed twice it went two steps, before the first had even been seen.)
             if n.going || !can(&n) {
-                return;
+                return false;
             }
-            (n.can_go_back, n.can_go_on, n.going, n.rested) = (false, false, true, true);
+            (n.can_go_back, n.can_go_on, n.going, n.rested, n.then) = (false, false, true, true, None);
             // (What an AI writes after this has a way back of its own.)
             (n.apart, n.kept, n.by_hand, n.did) = (false, false, false, None);
+            // (The friends it had join were there for what's undone now.)
+            n.friends.ais_leave();
+            self.friends_are(&mut n);
         }
         let me = self.clone();
         self.change(move |p| {
@@ -763,18 +907,21 @@ impl Stage {
                 }
             });
             // (Else it's as it was. If that's an AI's, half done, it's theirs now.)
-            if let Ok(true) = &r {
+            if let Ok(Stepped { went: true, saves }) = r {
                 let mut n = me.now.lock();
-                n.undone += 1;
-                me.line(&mut n, Who::Did, said.into());
+                n.undone += u64::from(step);
+                // (What was saved comes back or stays, by what fits: that's said, or a list that's as it was an hour ago is a riddle.)
+                me.line(&mut n, Who::Did, if step && saves { format!("{said}, with what was saved then") } else { said.into() });
             }
             // (Also where it couldn't be done. What's running of it may save nothing any more: begun again it does. It went on as if all were well, and what was done in it after
             // that was lost.)
+            let then = p.then();
             let mut n = me.now.lock();
-            (n.going, n.changed) = (false, Some(Instant::now()));
+            (n.going, n.changed, n.then) = (false, Some(Instant::now()), then);
             drop(n);
             r.map(drop)
         });
+        true
     }
 
     /// As it is now, to come back to from what an AI does next, before any of that's written: it's waited for. (After whatever's on its way to the disk: with a start going on there, what
@@ -890,6 +1037,11 @@ impl Stage {
     /// Waits till `f` says it's come to something (the app is stepped meanwhile), `most` at the longest.
     fn until<T>(self: &Arc<Self>, most: Duration, mut f: impl FnMut(&mut Now) -> Option<T>) -> Option<T> {
         let t = Instant::now();
+        // (Whoever waits for something of it wants it as it's written by now, though more was to come.)
+        {
+            let mut n = self.now.lock();
+            n.settles = n.settles.min(AN_AIS);
+        }
         loop {
             self.step(None);
             if let Some(v) = f(&mut self.now.lock()) {
@@ -911,12 +1063,13 @@ impl Through {
         self.0.upgrade().ok_or_else(|| anyhow!("The Studio was closed."))
     }
 
-    /// Does something in the app that's running for an AI, and gives it a moment.
-    fn does(&self, after: Duration, what: impl FnOnce(&mut Running)) -> Result<()> {
+    /// Does something in the app that's running for an AI, and gives it a moment. (`whose`: in a pretend friend's.)
+    fn does(&self, after: Duration, whose: Option<&str>, what: impl FnOnce(&mut Running)) -> Result<()> {
         let s = self.stage()?;
         {
             let mut n = s.now.lock();
-            let r = n.running.as_mut().ok_or_else(|| anyhow!("It isn't an app that's running."))?;
+            let whose = n.whose(whose)?;
+            let r = n.page(&whose).ok_or_else(|| anyhow!("It isn't an app that's running."))?;
             // (What saves is the person's own, and nobody's to press in but them.)
             if r.keeps() {
                 bail!("It's still starting: try again in a moment.");
@@ -1002,6 +1155,16 @@ impl door::Studio for Through {
         s.ctx.request_repaint_after(AN_AIS);
     }
 
+    fn more_comes(&self) {
+        if let Ok(s) = self.stage() {
+            s.now.lock().settles = MORE;
+        }
+    }
+
+    fn unheard(&self) -> Vec<String> {
+        self.stage().map(|s| s.words.lock().iter().cloned().collect()).unwrap_or_default()
+    }
+
     fn news(&self) -> News {
         let Ok(s) = self.stage() else { return News::default() };
         // (What its page has said by now.)
@@ -1010,14 +1173,16 @@ impl door::Studio for Through {
         let mut n = s.now.lock();
         let n = &mut *n;
         n.asked_at = Some(Instant::now());
-        let (errors, log, in_use) = match (&mut n.running, &mut n.trying) {
-            (Some(r), _) => r.news(),
-            (_, Some(t)) => {
-                let (errors, log) = std::mem::take(&mut t.fresh);
-                (errors, log, false)
-            }
-            _ => Default::default(),
-        };
+        let (mut errors, mut log, mut in_use) = (Vec::new(), Vec::new(), false);
+        for (name, r) in n.pages() {
+            let (e, l, used) = r.news();
+            errors.extend(e.iter().map(|e| as_theirs(&name, e)));
+            log.extend(l.iter().map(|l| as_theirs(&name, l)));
+            in_use |= used;
+        }
+        if let Some(t) = &mut n.trying {
+            (errors, log) = std::mem::take(&mut t.fresh);
+        }
         News { errors, log, said, in_use, ..News::default() }
     }
 
@@ -1076,29 +1241,38 @@ impl door::Studio for Through {
             (n.apart, n.with, n.asked_at) = (n.project.sort != Sort::Skin, saved, Some(Instant::now()));
         }
         s.start();
+        // (Everybody's, and whose it was where it's a pretend friend's.)
+        let all = |n: &mut Now| {
+            let pages: Vec<(String, Ran)> = n.pages().into_iter().map(|(name, r)| (name, r.ran())).collect();
+            let of = |f: &dyn Fn(&Ran) -> &Vec<String>| pages.iter().flat_map(|(name, r)| f(r).iter().map(|l| as_theirs(name, l)).collect::<Vec<_>>()).collect();
+            Ran { running: !pages.is_empty() && pages.iter().all(|p| p.1.running), errors: of(&|r| &r.errors), log: of(&|r| &r.log), busy: pages.iter().any(|p| p.1.busy) }
+        };
         let ran = s.until(Duration::from_secs(14), |n| match (&n.running, &n.trying) {
             _ if Stage::starting(n) => None,
-            (Some(r), _) => r.settled().then(|| r.ran()),
+            (Some(_), _) => n.all_settled().then(|| all(n)),
             (_, Some(t)) => Some(Ran { running: t.addon.is_some(), errors: t.errors.clone(), log: t.log.clone(), busy: false }),
             _ => Some(Ran::default()),
         })
         .unwrap_or_else(|| {
             // (With what's known of why: a loop that never ends is found out on the way, and was told to nobody.)
-            s.now.lock().running.as_ref().map(Running::ran).unwrap_or_default()
+            all(&mut s.now.lock())
         });
         // (That's all of it told.)
         let mut n = s.now.lock();
-        _ = n.running.as_mut().map(Running::news);
+        n.pages().into_iter().for_each(|(_, r)| _ = r.news());
         _ = n.trying.as_mut().map(|t| std::mem::take(&mut t.fresh));
         drop(n);
         ran
     }
 
-    fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>> {
+    fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration, whose: Option<&str>) -> Result<Vec<Picture>> {
         let s = self.stage()?;
         let sort = s.now.lock().project.sort;
         if sort != Sort::App {
             let (t, skin) = (Instant::now(), sort == Sort::Skin);
+            if whose.is_some() {
+                bail!("Only an app has pretend friends, to be looked at as they have it.");
+            }
             return (0..many).map(|i| {
                 s.until((every * i).saturating_sub(t.elapsed()), |_| None::<()>);
                 let at = t.elapsed().as_millis() as u64;
@@ -1106,56 +1280,181 @@ impl door::Studio for Through {
             }).collect();
         }
         // (What was written a moment ago is to be in it.)
-        let there = s.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.running.as_ref().is_some_and(Running::settled)).then_some(()));
-        let ran = s.now.lock().running.as_ref().map(Running::ran).unwrap_or_default();
-        if there.is_none() || !ran.running {
-            bail!("Its page hasn't come to its end, so there's nothing of it to see: {}", if ran.errors.is_empty() { "it's still loading".to_string() } else { ran.errors.join(" ") });
-        }
+        let there = s.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.running.is_some() && n.all_settled()).then_some(()));
         // (With its page off the window nothing's drawn of it, and the last there is may be from long ago. It's drawn for this: one that comes now, or, if nothing's
         // moved in it for a moment, the last.)
-        let before = {
+        let (whose, before) = {
             let mut n = s.now.lock();
-            let r = n.running.as_mut().ok_or_else(|| anyhow!("It isn't running."))?;
-            if size.is_some() && r.in_use() {
+            let whose: Vec<String> = match whose {
+                Some(w) if w.eq_ignore_ascii_case("all") => n.pages().into_iter().map(|p| p.0).collect(),
+                w => vec![n.whose(w)?],
+            };
+            let mut these: Vec<(String, &mut Running)> = n.pages().into_iter().filter(|p| whose.contains(&p.0)).collect();
+            if let Some((name, r)) = these.iter().find(|(_, r)| there.is_none() || !r.ran().running) {
+                let wrong = r.ran().errors;
+                bail!("Its page hasn't come to its end{}, so there's nothing of it to see: {}", if name.is_empty() { String::new() } else { format!(", as {name} has it") }, if wrong.is_empty() { "it's still loading".to_string() } else { wrong.join(" ") });
+            }
+            if these.is_empty() {
+                bail!("It isn't running.");
+            }
+            if size.is_some() && these.iter().any(|(_, r)| r.in_use()) {
                 bail!("The person's using it just now, and in another size it would jump under their hands: look at it as it is, or in another size a little later.");
             }
-            r.as_big(size);
-            r.looked_at(true)
+            let before: Vec<u64> = these.iter_mut().map(|(_, r)| {
+                r.as_big(size);
+                r.looked_at(true)
+            }).collect();
+            (whose, before)
         };
+        let of_each = |n: &mut Now, is: &dyn Fn(&Running, u64) -> bool| whose.iter().zip(&before).all(|(w, b)| n.page(w).is_none_or(|r| is(r, *b))).then_some(());
         if size.is_some() {
             // (In another size it has itself to lay out first, and that may take it a few pictures.)
-            s.until(Duration::from_secs(3), |n| n.running.as_ref().is_none_or(Running::is_as_big).then_some(()));
+            s.until(Duration::from_secs(3), |n| of_each(n, &|r, _| r.is_as_big()));
             s.until(Duration::from_millis(300), |_| None::<()>);
         } else {
-            s.until(Duration::from_millis(700), |n| n.running.as_ref().is_none_or(|r| r.pictures() > before).then_some(()));
+            s.until(Duration::from_millis(700), |n| of_each(n, &|r, before| r.pictures() > before));
         }
         // (All of them in the one size: made bigger and smaller again for each, it began anew each time, and the person's clicks went nowhere.)
         let (t, mut these) = (Instant::now(), Vec::new());
-        for i in 0..many {
+        for i in 0..many.min((door::PICTURES / whose.len() as u32).max(1)) {
             s.until((every * i).saturating_sub(t.elapsed()), |n| n.running.is_none().then_some(()));
-            these.extend(s.now.lock().running.as_ref().and_then(|r| Some((t.elapsed().as_millis() as u64, r.scale(), r.pixels()?))));
+            let (mut n, at) = (s.now.lock(), t.elapsed().as_millis() as u64);
+            these.extend(whose.iter().filter_map(|w| n.page(w).and_then(|r| Some((at, w.clone(), r.scale(), r.pixels()?)))));
         }
-        let wrong = {
+        let wrong: Vec<String> = {
             let mut n = s.now.lock();
-            let r = n.running.as_mut().ok_or_else(|| anyhow!("It isn't running."))?;
-            r.looked_at(false);
-            r.as_big(None);
-            r.ran().errors
+            whose.iter().flat_map(|w| {
+                let Some(r) = n.page(w) else { return Vec::new() };
+                r.looked_at(false);
+                r.as_big(None);
+                r.ran().errors
+            }).collect()
         };
         // (Made into files once the window can have what it waits for again.)
-        let all: Vec<Picture> = these.into_iter().filter_map(|(at, scale, (size, pixels))| Some(Picture { at, scale, ..running::png(size, &pixels)? })).collect();
+        let all: Vec<Picture> = these.into_iter().filter_map(|(at, of, scale, (size, pixels))| Some(Picture { at, of, scale, ..running::png(size, &pixels)? })).collect();
         if all.is_empty() {
             bail!("There's no picture of it yet: {}", wrong.join(" "));
         }
         Ok(all)
     }
 
-    fn press(&self, x: i32, y: i32, after: Duration) -> Result<()> {
-        self.does(after, |r| r.press(x, y))
+    fn press(&self, at: &[(i32, i32)], after: Duration, whose: Option<&str>) -> Result<()> {
+        let (Some(first), Some(last)) = (at.first(), at.last()) else { return Ok(()) };
+        if at.len() == 1 {
+            return self.does(after, whose, |r| r.press(first.0, first.1));
+        }
+        // (As a hand does it: down, and on from place to place, with a moment for each. All of it at once is one long step to a page, and nothing it was over on the way knows of it.)
+        self.does(Duration::ZERO, whose, |r| r.drags(Mouse::Down, *first))?;
+        for w in at.windows(2) {
+            for p in running::between(w[0], w[1]) {
+                std::thread::sleep(A_MOVE);
+                self.does(Duration::ZERO, whose, |r| r.drags(Mouse::Move, p))?;
+            }
+            // (A page is told where the mouse is once for each picture: gone on from at once, every corner of what's drawn was cut.)
+            std::thread::sleep(A_CORNER);
+        }
+        self.does(after, whose, |r| r.drags(Mouse::Up, *last))
     }
 
-    fn keys(&self, what: &str, after: Duration) -> Result<()> {
-        self.does(after, |r| r.type_keys(what))
+    fn keys(&self, what: &str, after: Duration, whose: Option<&str>) -> Result<bool> {
+        let mut words = false;
+        self.does(after, whose, |r| words = r.type_keys(what))?;
+        Ok(words)
+    }
+
+    fn types(&self, text: &str, after: Duration, whose: Option<&str>) -> Result<()> {
+        self.does(after, whose, |r| r.types(text))
+    }
+
+    fn whats_at(&self, at: (i32, i32), whose: Option<&str>) -> Option<String> {
+        let s = self.stage().ok()?;
+        let (whose, question) = {
+            let mut n = s.now.lock();
+            let whose = n.whose(whose).ok()?;
+            let r = n.page(&whose).filter(|r| !r.keeps())?;
+            (whose, r.asks_whats_at(at))
+        };
+        s.until(SAYS, |n| n.page(&whose).and_then(|r| r.under(question)))
+    }
+
+    fn finds(&self, words: &str, whose: Option<&str>) -> Result<((i32, i32), String)> {
+        let s = self.stage()?;
+        let (whose, question) = {
+            let mut n = s.now.lock();
+            let whose = n.whose(whose)?;
+            let r = n.page(&whose).ok_or_else(|| anyhow!("It isn't an app that's running."))?;
+            if r.keeps() {
+                bail!("It's still starting: try again in a moment.");
+            }
+            (whose, r.asks_where(words))
+        };
+        let there = s.until(SAYS * 2, |n| n.page(&whose).and_then(|r| r.found(question))).ok_or_else(|| anyhow!("Its page doesn't answer: it's busy with something."))?;
+        there.map_err(|all| anyhow!("There's nothing on its screen now that reads {words:?}.{}", if all.is_empty() { " Nor is there anything to press by a name: give `x` and `y`, by a picture.".to_string() } else { format!(" What there is to press: {all}.") }))
+    }
+
+    fn reads(&self, whose: Option<&str>) -> Vec<door::Reads> {
+        let Ok(s) = self.stage() else { return Vec::new() };
+        let asked: Vec<(String, u64)> = {
+            let mut n = s.now.lock();
+            let one = if whose.is_some_and(|w| w.eq_ignore_ascii_case("all")) { None } else { n.whose(whose).ok() };
+            n.pages().into_iter().filter(|(name, _)| one.as_ref().is_none_or(|o| o == name)).map(|(name, r)| (name, r.asks_what_it_reads())).collect()
+        };
+        let says = |n: &mut Now| -> Vec<door::Reads> {
+            asked.iter().filter_map(|(of, q)| n.page(of)?.reads(*q).map(|(text, sounds)| door::Reads { of: of.clone(), text, sounds })).collect()
+        };
+        s.until(SAYS, |n| Some(says(n)).filter(|r| r.len() == asked.len())).unwrap_or_else(|| says(&mut s.now.lock()))
+    }
+
+    fn pretend(&self) -> Vec<String> {
+        self.stage().map(|s| s.now.lock().friends.all().iter().map(|f| f.name.clone()).collect()).unwrap_or_default()
+    }
+
+    fn friends(&self, many: Option<u32>, leaves: Option<&str>, back: Option<&str>) -> Result<Vec<door::Friend>> {
+        let s = self.stage()?;
+        {
+            let mut n = s.now.lock();
+            n.asked_at = Some(Instant::now());
+            if n.project.sort != Sort::App {
+                bail!("Only an app can be tried with pretend friends.");
+            }
+        }
+        // (What was written a moment ago may be what it uses.)
+        s.until(Duration::from_secs(14), |n| (!Stage::starting(n)).then_some(()));
+        if !["together", "call"].iter().any(|u| s.now.lock().manifest.uses(u)) {
+            bail!("It uses neither `together` nor `call`, so it'd know nothing of them. Ask the person whether it may first (studio_ask_to_use).");
+        }
+        if let Some(m) = many.filter(|m| *m as usize > friends::MOST) {
+            bail!("{m} is more than there can be: {} at the most.", friends::MOST);
+        }
+        s.put_apart();
+        if let Some(m) = many {
+            s.friends(m as usize, true);
+        }
+        // (By name: told how many there were to be, the last to have come went, and which that was it was told by nobody.)
+        if let Some(l) = leaves {
+            let l = s.now.lock().whose(Some(l))?;
+            if l.is_empty() {
+                bail!("That's the person themselves: `back` has them close it and open it again.");
+            }
+            s.friend_leaves(&l);
+        }
+        if let Some(b) = back {
+            let mut n = s.now.lock();
+            let b = n.whose(Some(b))?;
+            if !n.friends.any() {
+                bail!("There's nobody here yet who'd see that: have somebody join first.");
+            }
+            n.friends.leaves_and_comes_back(&b);
+        }
+        // (Whoever's joined has it open by then, and whoever left is back.)
+        s.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.all_settled()).then_some(()));
+        let n = s.now.lock();
+        let together = n.manifest.uses("together");
+        let mut there = if n.friends.any() { n.friends.people("", &n.around.me) } else { vec![running::Person { host: true, ..n.around.me.clone() }] };
+        // (In the order they're shown in, on the screen and in pictures of all of them.)
+        there.sort_by_key(|p| n.friends.all().iter().position(|f| f.name == p.name).map_or(0, |i| i + 1));
+        // (In no call, and with no name: it's still somebody.)
+        Ok(there.into_iter().map(|p| door::Friend { host: p.host && together, in_call: !together, name: p.name }).collect())
     }
 
     fn ask_plugin(&self, what: &Value) -> Result<Value> {
@@ -1317,7 +1616,7 @@ mod tests {
         writes("{ \"a\": 1 }");
         writes("{ \"a\": 2 }");
         assert_eq!(p.ways_back().len(), 1, "one step for all it did");
-        assert!(p.back(|| ()).unwrap());
+        assert!(p.back(|| ()).unwrap().went);
         assert_eq!(p.read("skin.json").unwrap(), was);
         // Told something here, there's a way back to how it was then; and what it does after that, once it's listened again, has another.
         s.tell("make it blue");
@@ -1327,7 +1626,7 @@ mod tests {
         assert_eq!(p.ways_back().len(), n);
         assert_eq!(listens(&its, Duration::from_millis(20)), None);
         writes("{ \"a\": 4 }");
-        assert!(p.back(|| ()).unwrap());
+        assert!(p.back(|| ()).unwrap().went);
         assert_eq!(p.read("skin.json").unwrap(), b"{ \"a\": 3 }");
         drop(s);
         let _ = std::fs::remove_dir_all(d);
@@ -1382,7 +1681,7 @@ mod tests {
         assert_eq!(but_size(its.news().log), ["time 1"], "with nothing saved");
         let n = its.news();
         assert_eq!(News { log: but_size(n.log), ..n }, News::default(), "it's been told all of that");
-        let big = its.look(Some((640, 400)), 3, Duration::from_millis(60)).unwrap();
+        let big = its.look(Some((640, 400)), 3, Duration::from_millis(60), None).unwrap();
         assert!(big.len() == 3 && big.iter().all(|p| (p.w, p.h) == (640, 400)) && big[2].at >= 110, "{:?}", big.iter().map(|p| p.at).collect::<Vec<_>>());
         // (What it wrote as it was made that big may come a moment after the pictures of it do.)
         let (mut log, t) = (its.news().log, Instant::now());
@@ -1393,14 +1692,14 @@ mod tests {
         assert_eq!(log.iter().filter(|l| *l == "640 x 400").count(), 1, "it's been made that big once");
         let as_it_was = |n: &mut Now| n.running.as_ref().and_then(|r| r.pixels()).filter(|(z, _)| z[0] < 640).map(|_| ());
         s.until(Duration::from_secs(5), as_it_was).expect("it's as big again as the person has it");
-        its.keys("a b", Duration::from_millis(350)).unwrap();
+        its.keys("a b", Duration::from_millis(350), None).unwrap();
         let n = its.news();
         assert!(n.errors.len() == 1 && n.errors[0].contains("b went wrong") && n.log.contains(&"key a".to_string()) && !n.in_use, "{n:?}");
         assert_eq!(its.news(), News::default());
         // One that begins itself again is on its way, and no loop, however long ago the app was begun.
         s.now.lock().running.as_mut().unwrap().long_ago();
-        its.keys("r", now).unwrap();
-        its.look(None, once, now).unwrap();
+        its.keys("r", now, None).unwrap();
+        its.look(None, once, now, None).unwrap();
         // Nothing's saved as it begins, each time; or what's there is a copy of the person's.
         for _ in 0..2 {
             let ran = its.run(false);
@@ -1413,7 +1712,7 @@ mod tests {
         p.write("index.html", b"<!doctype html><script>console.log('so far'); while (true) {}</script>").unwrap();
         let ran = its.run(false);
         assert!(!ran.running && ran.busy && ran.errors.iter().any(|e| e.contains("a loop")), "{ran:?}");
-        assert!(its.look(None, once, now).err().is_some_and(|e| e.to_string().contains("hasn't come to its end")));
+        assert!(its.look(None, once, now, None).err().is_some_and(|e| e.to_string().contains("hasn't come to its end")));
         // The person's again, as they had it, once they're listened to.
         p.write("index.html", page("").as_bytes()).unwrap();
         s.tell("nice");
@@ -1424,17 +1723,139 @@ mod tests {
         s.may(true);
         s.change(|_| Ok(()));
         // (Pressed at once, before that's begun: it waits, and says that it's only just begun. It was pressed in the person's own, that ran on till then, and saved.)
-        assert!(its.keys("a", now).is_err_and(|e| e.to_string().contains("still starting")));
+        assert!(its.keys("a", now, None).is_err_and(|e| e.to_string().contains("still starting")));
         assert!(its.tries() && s.now.lock().running.as_ref().is_some_and(|r| r.settled() && !r.keeps()));
         assert!(s.now.lock().apart && !its.tries());
         its.theirs();
         s.until(Duration::from_secs(10), |_| has("3").then_some(())).expect("and it's theirs again");
-        assert!(its.press(5, 5, now).is_err() && its.keys("a", now).is_err(), "nobody presses in the person's own");
+        assert!(its.press(&[(5, 5)], now, None).is_err() && its.keys("a", now, None).is_err(), "nobody presses in the person's own");
         // One that was stopped in the middle, and is on the line still.
         assert!(its.tries());
         s.now.lock().asked_at = Instant::now().checked_sub(APART + Duration::from_secs(1));
         s.step(None);
         assert!(!s.now.lock().apart);
+        drop(s);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Alone, somebody who's making a game for several has pretend friends open it too: they hear one another, whoever's had it open longest is the host till they leave, and an AI
+    /// looks at, and presses keys in, whichever it wants. Those it had join go with it; those the person did stay; and what's theirs goes on as somebody joins.
+    #[test]
+    fn its_tried_with_pretend_friends() {
+        use door::Studio as _;
+        if !crate::webview::can() {
+            println!("no web view here: not tried");
+            return;
+        }
+        let _one = crate::webview::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let d = at("friends");
+        let p = pyr_engine::studio::start(&d, Sort::App, "Together", "Rae").unwrap();
+        p.write("app.json", br#"{ "name": "Together", "version": "1.0", "uses": ["call"] }"#).unwrap();
+        p.write("index.html", br#"<!doctype html><style>button, input { position: absolute; left: 200px; width: 80px; height: 30px }</style><body style="margin:0;background:#123">
+            <p style="margin:0">Round <b>1</b></p><button style="top:150px">Go</button><input aria-label="Your guess" style="top:100px"><script>
+            document.querySelector('button').onclick = () => { document.querySelector('b').textContent = '2'; const a = new AudioContext(), o = a.createOscillator(); o.connect(a.destination); o.start(); o.stop(a.currentTime + .01) }
+            document.querySelector('input').oninput = e => console.log(`guess ${e.target.value}`)
+            const both = pyr.together, heard = []
+            const who = () => { try { return pyr.together.people.map(p => p.name + (p.host ? '*' : '')).join(' ') } catch { return 'alone' } }
+            const say = () => console.log(`${who()} / ${pyr.call.map(p => p.name).join(' ')} / ${heard.join(' ')}`)
+            pyr.on('call', say)
+            try { pyr.on('people', say); pyr.on('heard', (d, from) => { heard.push(`${from.name}:${d.key}`); say() }) } catch {}
+            addEventListener('keydown', e => e.key === 'x' ? nobody() : e.target.localName !== 'input' && pyr.together.send({ key: e.key }))
+            for (const [on, says] of [['pointerdown', 'down'], ['pointermove', 'held'], ['pointerup', 'up']]) addEventListener(on, e => { const all = on === 'pointermove' && e.getCoalescedEvents?.() || []; if (on !== 'pointermove' || e.buttons) for (const at of all.length ? all : [e]) console.log(`${says} ${Math.round(at.clientX)} ${Math.round(at.clientY)}`) })
+            console.log('begun')
+        </script>"#).unwrap();
+        let s = Stage::open(&egui::Context::default(), p.clone(), p.about(), rae(), Place::default());
+        s.sized(vec2(300.0, 200.0));
+        let its = Through(Arc::downgrade(&s));
+        let mut log: Vec<String> = Vec::new();
+        let mut hears = |what: &[&str]| {
+            let t = Instant::now();
+            while !what.iter().all(|w| log.iter().any(|l| l == w)) {
+                // (Four browsers at once, beside whatever else there is.)
+                assert!(t.elapsed() < Duration::from_secs(60), "{what:?}: {log:?}");
+                std::thread::sleep(Duration::from_millis(20));
+                log.extend(its.news().log);
+            }
+            std::mem::take(&mut log)
+        };
+        let there = |f: &[door::Friend]| f.iter().map(|f| format!("{}{}{}", f.name, if f.host { "*" } else { "" }, if f.in_call { " (in the call)" } else { "" })).collect::<Vec<_>>();
+        // Only in the call, till it's played together.
+        assert_eq!(there(&its.friends(Some(1), None, None).unwrap()), ["Rae (in the call)", "Mara (in the call)"]);
+        hears(&["alone / Rae Mara / "]);
+        assert!(its.keys("a", Duration::ZERO, Some("Mara")).is_err_and(|e| e.to_string().contains("only in the call")));
+        p.write("app.json", br#"{ "name": "Together", "version": "1.0", "uses": ["call", "together"] }"#).unwrap();
+        assert!(its.run(false).running);
+        assert_eq!(there(&its.friends(Some(2), None, None).unwrap()), ["Rae*", "Mara", "Theo"]);
+        hears(&["Rae* Mara Theo / Rae Mara Theo / ", "As Mara: Mara Rae* Theo / Mara Rae Theo / "]);
+        // What one says the others hear, and not themselves.
+        its.keys("a", Duration::from_millis(200), Some("mara")).unwrap();
+        its.keys("b", Duration::from_millis(200), None).unwrap();
+        let log = hears(&["Rae* Mara Theo / Rae Mara Theo / Mara:a", "As Theo: Theo Rae* Mara / Theo Rae Mara / Mara:a Rae:b", "As Mara: Mara Rae* Theo / Mara Rae Theo / Rae:b"]);
+        assert!(!log.iter().any(|l| l == "begun"), "nobody began again: {log:?}");
+        // Whoever leaves and comes back is no longer the one who's had it open longest.
+        assert_eq!(there(&its.friends(None, None, Some("me")).unwrap()), ["Rae", "Mara*", "Theo"]);
+        let log = hears(&["begun", "As Mara: Mara* Theo / Mara Rae Theo / Rae:b", "As Mara: Mara* Theo Rae / Mara Rae Theo / Rae:b"]);
+        assert!(!log.iter().any(|l| l.starts_with("As Mara: begun")), "{log:?}");
+        // Each of them is looked at, at the same moment, as wide as it's laid out for them; and what goes wrong in one is theirs.
+        let all = its.look(None, 9, Duration::from_millis(60), Some("all")).unwrap();
+        assert_eq!(all.iter().map(|p| p.of.as_str()).collect::<Vec<_>>(), ["", "Mara", "Theo", "", "Mara", "Theo"]);
+        assert!(all[0].at == all[2].at && all[3].at >= 50 && all.iter().all(|p| if p.of.is_empty() { (p.w, p.h) == (300, 200) } else { p.w >= 640 && p.h >= 400 }), "{:?}", all.iter().map(|p| (p.at, p.w, p.h)).collect::<Vec<_>>());
+        assert_eq!(its.look(Some((640, 400)), 1, Duration::ZERO, Some("Theo")).unwrap().iter().map(|p| (p.of.as_str(), p.w)).collect::<Vec<_>>(), [("Theo", 640)]);
+        assert!(its.look(None, 1, Duration::ZERO, Some("Otto")).err().is_some_and(|e| e.to_string().contains("Mara, Theo")));
+        // Something's drawn in one: down at the first place, through the others, and up at the last.
+        its.press(&[(20, 20), (60, 20), (60, 50)], Duration::from_millis(200), Some("Mara")).unwrap();
+        let log = hears(&["As Mara: up 60 50"]);
+        let way: Vec<&str> = log.iter().filter_map(|l| l.strip_prefix("As Mara: ")).filter(|l| l.starts_with("down") || l.starts_with("held")).collect();
+        assert!(way.first() == Some(&"down 20 20") && way.len() >= 4 && way.contains(&"held 60 20"), "{way:?}");
+        its.keys("x", Duration::from_millis(300), Some("Theo")).unwrap();
+        let t = Instant::now();
+        while s.now().wrongs().is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            s.step(None);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(its.news().errors.iter().any(|e| e.starts_with("As Theo: ") && e.contains("nobody is not defined")));
+        // What's under a press is told by what it is, and what each of them reads by itself, with what it's sounded; and words are typed as words.
+        assert_eq!((its.whats_at((230, 165), Some("Mara")).as_deref(), its.whats_at((230, 115), Some("Mara")).as_deref()), (Some("button \"Go\""), Some("box \"Your guess\"")));
+        assert!(its.whats_at((5, 380), Some("Mara")).unwrap().starts_with("the page itself"));
+        let all: Vec<(String, String)> = its.reads(Some("all")).into_iter().map(|r| (r.of, r.text)).collect();
+        assert_eq!(all, ["", "Mara", "Theo"].map(|w| (w.to_string(), "Round 1\nGo".to_string())));
+        // (By what's written on it, too: that's where it's pressed.)
+        assert_eq!(its.finds("go", Some("Mara")).unwrap(), ((240, 165), "button \"Go\"".to_string()));
+        assert_eq!(its.finds("your guess", Some("Mara")).unwrap().1, "box \"Your guess\"");
+        assert!(its.finds("Round", Some("Mara")).is_ok_and(|(_, what)| what.starts_with("p \"Round 1\"")));
+        let none = its.finds("Stop", Some("Mara")).unwrap_err().to_string();
+        assert!(none.contains("nothing on its screen now that reads \"Stop\"") && none.contains("button \"Go\", box \"Your guess\""), "{none}");
+        its.press(&[(230, 165)], Duration::from_millis(300), Some("Mara")).unwrap();
+        let r = |w: &str| { let r = its.reads(Some(w)).remove(0); (r.of, r.text, r.sounds) };
+        assert_eq!((r("Mara"), r("Mara").2, r("Theo")), (("Mara".into(), "Round 2\nGo".into(), 1), 0, ("Theo".into(), "Round 1\nGo".into(), 0)));
+        its.press(&[(230, 115)], Duration::from_millis(200), Some("Mara")).unwrap();
+        its.types("a cat Enter", Duration::from_millis(200), Some("Mara")).unwrap();
+        hears(&["As Mara: guess a cat Enter"]);
+        assert!(its.keys("ArrowLeft", Duration::ZERO, Some("Mara")).is_ok_and(|words| !words) && its.keys("so it is", Duration::ZERO, Some("Mara")).is_ok_and(|words| words));
+        // One goes, by name. The person can't be sent away.
+        assert!(its.friends(Some(4), None, None).is_err() && its.friends(None, Some("me"), None).is_err() && its.pretend() == ["Mara", "Theo"]);
+        assert_eq!(there(&its.friends(None, Some("mara"), None).unwrap()), ["Rae", "Theo*"]);
+        // Theirs again: the AI's friends are gone with it, and the one the person has join stays, and doesn't begin it again.
+        its.theirs();
+        s.until(Duration::from_secs(40), |n| (!Stage::starting(n) && n.running.as_ref().is_some_and(|r| r.settled() && r.keeps())).then_some(())).expect("it's theirs");
+        assert!(its.pretend().is_empty());
+        std::thread::sleep(Duration::from_millis(100));
+        its.news();
+        s.friends(1, false);
+        let joins = |s: &Arc<Stage>| s.until(Duration::from_secs(40), |n| (!Stage::starting(n) && n.friends.any() && n.all_settled()).then_some(())).expect("they've joined");
+        joins(&s);
+        let log = hears(&["Rae* Mara / Rae Mara / ", "As Mara: Mara Rae* / Mara Rae / "]);
+        assert!(!log.iter().any(|l| l == "begun") && s.now().running.as_ref().unwrap().keeps(), "{log:?}");
+        assert!(its.tries());
+        its.friends(Some(2), None, None).unwrap();
+        its.theirs();
+        assert_eq!(its.pretend(), ["Mara"]);
+        joins(&s);
+        hears(&["Rae* Mara / Rae Mara / ", "As Mara: Mara Rae* / Mara Rae / "]);
+        // With nobody there any more it's as it was: alone, and in no call.
+        s.friend_leaves("Mara");
+        assert_eq!(hears(&["Rae* /  / "]), ["Rae* / Rae Mara / ", "Rae* /  / "]);
         drop(s);
         let _ = std::fs::remove_dir_all(d);
     }
@@ -1480,21 +1901,18 @@ mod tests {
         // Then they want more, and it's at that yet. Undo takes that away alone; and the next one what it did before, with what they had by then.
         writes(&s, &p, &script("three", ""));
         assert_eq!(add(&s), "three 1");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "two 1");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 3");
-        goes(&s, Stage::on);
+        goes(&s, |s| assert!(s.on()));
         assert_eq!(add(&s), "two 1");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 4");
         // Pressed twice, it's one step.
-        goes(&s, |s| {
-            s.on();
-            s.on();
-        });
+        goes(&s, |s| assert!(s.on() && !s.on()));
         assert_eq!(add(&s), "two 1");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 5", "with what was done in it when it was gone back to");
         // What they change by hand between two things it writes has a way back.
         writes(&s, &p, &script("four", ""));
@@ -1506,28 +1924,29 @@ mod tests {
         s.until(LONG, |n| n.by_hand.then_some(())).unwrap();
         writes(&s, &p, &script("five", ""));
         ready(&s);
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!((p.read("main.js").unwrap(), add(&s)), (mine.into_bytes(), "mine 6".into()));
         // (That had never run on what they have saved till now.)
-        goes(&s, Stage::back);
-        assert_eq!(add(&s), "one 6");
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!(add(&s), "one 7");
         // Where it can't be done, for something in its way: it's all as it was, and goes on saving.
-        writes(&s, &p, &script("six", ""));
+        // (One that forgets what they had: with all of that there yet, there's nothing to bring back that anything could be in the way of.)
+        writes(&s, &p, &script("six", FORGETS));
         its.theirs();
-        assert_eq!(add(&s), "six 7");
+        assert_eq!(add(&s), "six 1");
         let in_the_way = p.dir.with_extension("undo.new");
         std::fs::create_dir(&in_the_way).unwrap();
-        goes(&s, Stage::back);
-        assert_eq!(add(&s), "six 8");
-        assert!(std::fs::read_to_string(p.saves()).unwrap().contains('8') && !s.now().asked.is_empty(), "and it's said");
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!(add(&s), "six 1", "(it forgets as it begins)");
+        assert!(std::fs::read_to_string(p.saves()).unwrap().contains('1') && !s.now().asked.is_empty(), "and it's said");
         std::fs::remove_dir(&in_the_way).unwrap();
-        goes(&s, Stage::back);
-        assert_eq!(add(&s), "one 7");
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!(add(&s), "one 8");
         // Left while it was at it (Pyr was closed, say): what it had written is theirs the next time, and what they had before comes back from it all the same: also when that's
         // been left once more since. (It had written the same file a moment before, so that was one line, "×2", and wasn't on the disk.)
         writes(&s, &p, &script("seven", ""));
         its.theirs();
-        assert_eq!(add(&s), "seven 8");
+        assert_eq!(add(&s), "seven 9");
         writes(&s, &p, &script("eight", FORGETS));
         assert_eq!(add(&s), "eight 1");
         assert!(s.now().about.talk.last().unwrap().text.ends_with("×2"));
@@ -1540,10 +1959,11 @@ mod tests {
         assert_eq!(add(&s), "eight 1");
         let its = Through(Arc::downgrade(&s));
         assert_eq!(its.undone(), 0);
-        goes(&s, Stage::back);
-        assert_eq!(add(&s), "seven 9");
-        goes(&s, Stage::back);
-        assert_eq!(add(&s), "one 8");
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!(add(&s), "seven 10");
+        // (All they'd had by then is in what they have now, and more: that stays.)
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!(add(&s), "one 11");
         assert_eq!(its.undone(), 2);
         // They've typed the next wish while it was at this one, and the disk's busy with a start as it listens: each version has the way back from it, with what they had saved.
         writes(&s, &p, &script("nine", FORGETS));
@@ -1554,18 +1974,18 @@ mod tests {
         writes(&s, &p, &script("ten", ""));
         its.theirs();
         assert_eq!(add(&s), "ten 2");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "nine 1", "(it forgets as it begins)");
-        goes(&s, Stage::back);
-        assert_eq!(add(&s), "one 9");
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!(add(&s), "one 12");
         // They flip a switch while it's at it, and what it wrote begins by forgetting all they had: that comes back with Undo all the same. (It was gone for good.)
         writes(&s, &p, &script("ten and a half", FORGETS));
         s.change(|_| Ok(()));
         s.until(LONG, |n| n.by_hand.then_some(())).unwrap();
         its.theirs();
         assert_eq!(add(&s), "ten and a half 1");
-        goes(&s, Stage::back);
-        assert_eq!(add(&s), "one 10");
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!(add(&s), "one 13");
         // With the disk at something for longer than it's waited for, that's said, for nothing to be written; and nothing's kept late, with who knows whose half in it.
         let ways = p.ways_back().len();
         s.disk.does(|| std::thread::sleep(KEEPS + Duration::from_millis(700)));
@@ -1577,7 +1997,7 @@ mod tests {
         });
         goes(&s, Stage::start);
         assert_eq!(p.ways_back().len(), ways);
-        assert_eq!(add(&s), "late 11");
+        assert_eq!(add(&s), "late 14");
         s.change({
             let one = script("one", "");
             move |p| p.write("main.js", one.as_bytes())
@@ -1585,32 +2005,38 @@ mod tests {
         s.until(LONG, |n| n.by_hand.then_some(())).unwrap();
         ready(&s);
         // It's done just as what it wrote is being started: that start is one of its tries still, and what they have saved isn't touched before it's been kept.
-        assert_eq!(add(&s), "one 12");
+        assert_eq!(add(&s), "one 15");
         writes(&s, &p, &script("on its way", FORGETS));
         s.disk.does(|| std::thread::sleep(Duration::from_millis(300)));
         s.start();
         its.theirs();
         assert_eq!(add(&s), "on its way 1");
-        // (Pressed by the person, and that's noted, once.)
+        // (Pressed by the person, and that's noted, once a minute.)
         let noted = || std::fs::read_to_string(p.dir.with_extension("back").join(format!("{}.run.json", p.ways_back().last().unwrap()))).unwrap();
-        assert!(noted().contains("\"used\":null"), "{}", noted());
-        s.is_used();
-        s.until(LONG, |_| (!noted().contains("null")).then_some(())).expect("it's noted");
-        goes(&s, Stage::back);
-        assert_eq!(add(&s), "one 13");
+        assert!(noted().contains("\"used\":0"), "{}", noted());
+        for _ in 0..3 {
+            s.is_used();
+        }
+        s.until(LONG, |_| noted().contains("\"used\":1").then_some(())).expect("it's noted");
+        let (tell, done) = std::sync::mpsc::channel();
+        s.disk.does(move || _ = tell.send(()));
+        done.recv_timeout(LONG).unwrap();
+        assert!(noted().contains("\"used\":1"), "{}", noted());
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!(add(&s), "one 16");
         // Where what they have saved can't be kept first, for something in its way, it's left alone, and that's said.
         writes(&s, &p, &script("kept out", FORGETS));
         let in_the_way = p.dir.with_extension("back").join(format!("{}.saves", p.ways_back().last().unwrap()));
         std::fs::create_dir_all(in_the_way.join("a")).unwrap();
         its.theirs();
         assert_eq!((add(&s), add(&s)), ("kept out 1".into(), "kept out 2".into()));
-        assert!(std::fs::read_to_string(p.saves()).unwrap().contains("13"));
+        assert!(std::fs::read_to_string(p.saves()).unwrap().contains("16"));
         assert!(s.now().trying.as_ref().unwrap().errors[0].contains("couldn't be kept as it was"), "{:?}", s.now().trying.as_ref().unwrap().errors);
         std::fs::remove_dir_all(&in_the_way).unwrap();
         goes(&s, Stage::run_again);
         assert_eq!((add(&s), s.now().went()), ("kept out 1".into(), Went::Well));
-        goes(&s, Stage::back);
-        assert_eq!(add(&s), "one 14");
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!(add(&s), "one 17");
         // What they said is there for the next that listens, where whoever heard it has gone by the time it could be told.
         s.tell("and purple");
         let asked = std::cell::Cell::new(0);
@@ -1621,6 +2047,31 @@ mod tests {
         assert_eq!(its.listen(Duration::from_secs(5), &here), None);
         assert_eq!((s.now().about.unheard.clone(), s.waits()), (vec!["and purple".to_string()], true));
         assert_eq!(listens(&its, Duration::from_secs(5)).as_deref(), Some("and purple"));
+        // They've used what it made for a while, and go back a step: what's saved stays as it is, and what was saved back then is theirs to have back too. (Its ten minutes, over at once.)
+        writes(&s, &p, &script("twelve", FORGETS));
+        its.theirs();
+        assert_eq!((add(&s), add(&s)), ("twelve 1".into(), "twelve 2".into()));
+        let one = std::fs::read_to_string(p.dir.with_extension("back").join(format!("{}.saves", p.ways_back().last().unwrap()))).unwrap();
+        let since = p.dir.with_extension("back").join(format!("{}.run.json", p.ways_back().last().unwrap()));
+        std::fs::write(&since, "{\"at\":1,\"used\":10}").unwrap();
+        goes(&s, |s| assert!(s.back()));
+        assert_eq!((add(&s), s.now().then.is_some()), ("one 3".into(), true));
+        goes(&s, |s| assert!(s.saved_then()));
+        assert!(std::fs::read_to_string(p.saves()).unwrap() == one && !one.contains('3'), "{one}");
+        assert!(s.now().then.is_some(), "and that's to be had back again");
+        goes(&s, |s| assert!(s.saved_then()));
+        assert_eq!(add(&s), "one 4");
+        // With more to come that goes with it, it isn't begun: not till that's there, or somebody wants something of it.
+        writes(&s, &p, &script("half of twelve", ""));
+        its.more_comes();
+        let was = s.now().has_started();
+        std::thread::sleep(AN_AIS + Duration::from_millis(200));
+        s.step(None);
+        {
+            let n = s.now();
+            assert!(n.has_started() == was && Stage::starting(&n));
+        }
+        assert_eq!(add(&s), "half of twelve 1");
         // One that's thinking over what it heard here is waited for longer than one that was told in a window of its own.
         writes(&s, &p, &script("eleven", ""));
         for (heard, there) in [(true, true), (false, false)] {

@@ -1,6 +1,9 @@
 //! (Pyr, 0.16.24) Videos' pictures made on the graphics card with OpenGL, as `egui_wgpu::video` makes
 //! them: the same sums, in OpenGL's own words. An OpenGL too old for it (before 3.0) is sent the
 //! picture whole.
+//!
+//! (0.17.3) One that's drawn smaller than it is is drawn from smaller ones of it, which OpenGL makes itself: each half
+//! as big as the last. (With DirectX and Vulkan it's made just as big as it's drawn: that's sharper.)
 
 #![allow(unsafe_code)]
 
@@ -17,6 +20,8 @@ pub(crate) struct Videos {
     /// Made with the first video. (`None` inside: this OpenGL can't.)
     maker: Option<Option<Maker>>,
     all: HashMap<TextureId, Video>,
+    /// How big those are drawn that are drawn smaller than they are.
+    shown: HashMap<TextureId, [u32; 2]>,
 }
 
 struct Maker {
@@ -195,12 +200,40 @@ impl Videos {
             if let Some(v) = self.all.remove(&id) {
                 unsafe { v.delete(&gl) };
             }
+            self.shown.remove(&id);
             painter.free_texture(id);
+        }
+        let mut again: Vec<TextureId> = waiting.shown.iter().map(|s| s.0).collect();
+        for (id, size) in waiting.shown {
+            match size {
+                Some(size) => self.shown.insert(id, size),
+                None => self.shown.remove(&id),
+            };
         }
         for (id, frame) in waiting.frames {
             if let Err(e) = unsafe { self.put(&gl, painter, id, frame.as_ref()) } {
                 log::warn!("A video's frame can't be shown: {e}");
             }
+            again.retain(|a| *a != id);
+            unsafe { self.smaller(&gl, id) };
+        }
+        for id in again {
+            unsafe { self.smaller(&gl, id) };
+        }
+    }
+
+    /// The smaller ones of a picture that's drawn smaller, made of the frame that's on it now.
+    unsafe fn smaller(&self, gl: &glow::Context, id: TextureId) {
+        // (An OpenGL that can't make its pictures can't do this for one of any size either.)
+        let (Some(v), Some(Some(_))) = (self.all.get(&id), &self.maker) else { return };
+        let small = self.shown.get(&id).is_some_and(|s| s[0] < v.size[0] && s[1] < v.size[1]);
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(v.picture));
+            if small {
+                gl.generate_mipmap(glow::TEXTURE_2D);
+            }
+            let filter = if small { glow::LINEAR_MIPMAP_LINEAR } else { glow::LINEAR };
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter as i32);
         }
     }
 

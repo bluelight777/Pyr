@@ -5,7 +5,7 @@
 //!
 //! The program's window stays a window of its own (owned by Pyr's) rather than becoming part
 //! of Pyr's, so nothing Pyr draws can go over it: it steps aside while a menu or dialog is
-//! open, and makes room for toasts and calls ringing. Elsewhere (there are no programs for
+//! open, and has a hole in it where a notice or a call ringing is. Elsewhere (there are no programs for
 //! Linux yet) a program opens in a window of its own, as before.
 
 use std::collections::VecDeque;
@@ -28,6 +28,8 @@ pub enum Asked {
     Update { room: Option<String> },
     /// Pyr Prop Bets' own window, on the server showing in Pyr (answered for that program only).
     Prop(PropAsk),
+    /// (0.17.1) It has something to show: it needn't be waited for any longer (`veil`).
+    Ready,
 }
 
 /// What Pyr Prop Bets' own window asks of the server showing in Pyr: as a prop's card in chat does.
@@ -66,6 +68,7 @@ pub fn asked(line: &str) -> Option<Asked> {
     match v["op"].as_str()? {
         "invite" => Some(Asked::Invite { uid: text("uid")?, room: text("room")? }),
         "update" => Some(Asked::Update { room: text("room") }),
+        "ready" => Some(Asked::Ready),
         "prop_bet" => {
             let min_shares = v["min_shares"].as_f64().filter(|s| s.is_finite() && *s >= 0.0)?;
             Some(Asked::Prop(PropAsk::Bet { id: num("id")?, outcome: outcome()?, chips: num("chips")?, min_shares }))
@@ -228,6 +231,24 @@ impl Program {
         }
     }
 
+    /// (0.17.1) It's opening, out of sight, and there's something of it to see now: it may come up.
+    pub fn drawn(&self) -> bool {
+        #[cfg(windows)]
+        {
+            !self.popped && self.win.drawn()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// It comes up, out of this picture if there is one.
+    pub fn comes_up(&mut self, _picture: Option<super::veil::Picture>) {
+        #[cfg(windows)]
+        self.win.comes_up(_picture);
+    }
+
     /// Its window in Pyr's isn't responding (Windows' own test: nothing taken from its
     /// messages for 5 seconds).
     pub fn hung(&self) -> bool {
@@ -247,20 +268,61 @@ impl Program {
     }
 }
 
-/// What Pyr shows over a program's page, for the program to keep clear of (its window can't
-/// be drawn over).
+/// What Pyr shows over a program's page.
 #[derive(Default, Clone)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Overlays {
     /// A dialog, menu or picture is open: the program steps aside altogether.
     pub covering: bool,
-    /// Toasts, a call ringing: the program makes room for these.
-    pub keep_clear: Vec<Rect>,
+    /// Notices, a call ringing: these are over the program.
+    pub cards: Vec<Card>,
+}
+
+/// Something that's drawn over a program: where, and how round its corners are (points).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Card {
+    pub rect: Rect,
+    pub round: f32,
 }
 
 #[derive(Default)]
 pub struct Programs {
     pub open: Vec<Program>,
+}
+
+/// What a program that's just been started is under till it's open: nothing's seen of its window (`veil`).
+#[cfg(windows)]
+pub type Begun = Option<super::veil::Opening>;
+#[cfg(not(windows))]
+pub type Begun = ();
+
+/// Starts an installed program, once all its files have been looked at: Hearthbound's are half a gigabyte, so never on the window's own thread (all of Pyr stood still for it, from the
+/// click on: 0.17.1).
+pub fn begin(dir: &std::path::Path, p: &InstalledPlugin, launch: &Launch, _repaint: Arc<dyn Fn() + Send + Sync>) -> Result<(Child, Begun), String> {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut child = super::install::spawn(dir, p, launch)?;
+    #[cfg(windows)]
+    {
+        win::adopt(&child);
+        // (Pyr was quit while its files were looked at: it's not to be left behind, with nobody to show it. Nor if that's in the moment before it's taken on: it's among those that end
+        // with Pyr from here on.)
+        win::begun(child.id());
+        if win::closed_already() {
+            let _ = child.kill();
+            let_go_of(&child);
+            return Err(format!("{} wasn't opened: Pyr is closing.", p.name));
+        }
+        let begun = crate::tray::main_window().map(|m| super::veil::Opening::begins(child.id(), m.0 as isize, _repaint));
+        Ok((child, begun))
+    }
+    #[cfg(not(windows))]
+    Ok((child, ()))
+}
+
+/// It's ended, before it was ever taken on.
+pub(super) fn let_go_of(_child: &Child) {
+    #[cfg(windows)]
+    win::not_begun(_child.id());
 }
 
 /// Whether a program ended with this code was ended by Windows itself, as it shut down or its user signed out (0.16.29: Pyr said
@@ -275,21 +337,27 @@ impl Programs {
         self.open.iter().find(|p| p.id == id)
     }
 
-    /// Starts an installed program (after checking its files): inside Pyr on Windows. One
-    /// that's open already is told to join `launch.join`, if that's given.
-    pub fn start(&mut self, dir: &std::path::Path, p: &InstalledPlugin, launch: &Launch, repaint: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
-        if self.get(&p.id).is_some() {
-            if let Some(room) = &launch.join {
-                self.tell(&p.id, json!({"op": "join", "room": room}));
-            }
-            return Ok(());
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut Program> {
+        self.open.iter_mut().find(|p| p.id == id)
+    }
+
+    /// Whether it's open already: then it's told to join `launch.join`, if that's given.
+    pub fn open_already(&self, id: &str, launch: &Launch) -> bool {
+        if self.get(id).is_none() {
+            return false;
         }
-        let mut child = super::install::spawn(dir, p, launch)?;
+        if let Some(room) = &launch.join {
+            self.tell(id, json!({"op": "join", "room": room}));
+        }
+        true
+    }
+
+    /// Takes on a program that's just been started (`begun`): inside Pyr on Windows.
+    pub fn take_on(&mut self, mut child: Child, p: &InstalledPlugin, begun: Begun, repaint: Arc<dyn Fn() + Send + Sync>) {
         #[cfg(windows)]
-        {
-            win::adopt(&child);
-            win::set_repaint(repaint.clone());
-        }
+        win::set_repaint(repaint.clone());
+        #[cfg(not(windows))]
+        let _ = begun;
         let bridge = Bridge::start(&mut child, &p.id, repaint);
         self.open.push(Program {
             id: p.id.clone(),
@@ -302,10 +370,9 @@ impl Programs {
             updating: None,
             closing: false,
             #[cfg(windows)]
-            win: win::Embedded::new(child.id()),
+            win: win::Embedded::new(child.id(), begun),
             child,
         });
-        Ok(())
     }
 
     /// Tells a program something (a line to its input): see `pyr.rs` in Pyropoly for what it
@@ -326,6 +393,11 @@ impl Programs {
         let mut out = Vec::new();
         for p in &self.open {
             for a in std::mem::take(&mut *p.bridge.asked.lock().unwrap_or_else(|e| e.into_inner())) {
+                #[cfg(windows)]
+                if a == Asked::Ready {
+                    p.win.says_so();
+                    continue;
+                }
                 out.push((p.id.clone(), a));
             }
         }
@@ -367,7 +439,10 @@ impl Programs {
             Ok(None) => true,
             status => {
                 #[cfg(windows)]
-                p.win.forget();
+                {
+                    p.win.forget();
+                    win::not_begun(p.win.pid);
+                }
                 let exit = status.ok().flatten();
                 let ok = exit.is_some_and(|s| s.success());
                 let code = exit.and_then(|s| s.code());
@@ -390,10 +465,11 @@ impl Programs {
                     continue;
                 }
                 let here = (shown == Some(p.id.as_str())).then_some(area).flatten();
-                let place = here.filter(|_| !over.covering).map(|a| clear_of(a, &over.keep_clear)).filter(|a| a.width() > 40.0 && a.height() > 40.0);
-                p.win.step(place.map(|a| a * ppp));
+                let place = here.filter(|a| !over.covering && a.width() > 40.0 && a.height() > 40.0);
+                p.win.step(place.map(|a| a * ppp), place.map(|a| holes(a, &over.cards, ppp)).unwrap_or_default());
             }
-            win::set_embedded(self.open.iter().filter(|p| !p.popped).filter_map(|p| p.win.hwnd.map(|h| (h, p.win.pid, p.win.cut_down()))).collect());
+            // (One that's opening has no window here yet, and ends with Pyr all the same.)
+            win::set_embedded(self.open.iter().filter(|p| !p.popped).filter(|p| p.win.hwnd.is_some() || p.win.is_opening()).map(|p| (p.win.hwnd.unwrap_or(0), p.win.pid, p.win.cut_down())).collect());
         }
         #[cfg(not(windows))]
         let _ = (ctx, shown, area, over);
@@ -404,7 +480,10 @@ impl Programs {
     pub fn pop_out(&mut self, id: &str) {
         if let Some(p) = self.open.iter_mut().find(|p| p.id == id) {
             #[cfg(windows)]
-            p.win.release();
+            {
+                p.win.release();
+                win::not_begun(p.win.pid);
+            }
             p.popped = true;
         }
     }
@@ -439,12 +518,13 @@ impl Programs {
     pub fn close(&mut self, id: &str) {
         if let Some(p) = self.open.iter_mut().find(|p| p.id == id) {
             p.closing = true;
+            // (One that's opening has nothing to ask about, and there may be no window of it to ask.)
             #[cfg(windows)]
             if p.win.hung() {
                 tracing::warn!(program = %p.id, "{} isn't responding: Close ends it", p.name);
                 let _ = p.child.kill();
-            } else {
-                p.win.close();
+            } else if p.win.is_opening() || !p.win.close() {
+                let _ = p.child.kill();
             }
             #[cfg(not(windows))]
             let _ = p.child.kill();
@@ -460,10 +540,14 @@ impl Programs {
         if win::closed_already() {
             return;
         }
+        // (And those that have been started this very moment.)
+        #[cfg(windows)]
+        win::ends_begun();
         #[cfg(windows)]
         for p in &mut self.open {
-            if !p.popped {
-                p.win.close();
+            // (One that's opening: nobody's seen it, and it'd go on with no window to be seen and no button for it.)
+            if !p.popped && (p.win.is_opening() || !p.win.close()) {
+                let _ = p.child.kill();
             }
         }
         let until = Instant::now() + Duration::from_millis(1500);
@@ -509,21 +593,36 @@ pub struct Closed {
     pub updating: Option<Option<String>>,
 }
 
-/// `area` less the strips `keep` covers at its top or bottom (whichever side each is nearer).
+/// (0.17.2) A part of a program's page that Pyr's own window is seen through, in pixels from the page's top left corner.
+///
+/// A program's window is over Pyr's, so what Pyr draws there isn't seen. Till 0.17.1 the program was made smaller for a notice, over the whole width of its page, and bigger again after
+/// it. Blue, Dec 26, Hearthbound open: "when hearthbound opens or someone messages me Hearthbound cuts off the bottom to show me some message, this looks terrible". Now it's left as
+/// big as it is, and its window has a hole the shape of the notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Hole {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    /// How round its corners are.
+    pub round: i32,
+}
+
+/// The holes for these, in a page that's at `area` (points; `zoom` pixels each).
 #[cfg_attr(not(windows), allow(dead_code))]
-fn clear_of(area: Rect, keep: &[Rect]) -> Rect {
-    let mut a = area;
-    for k in keep {
-        if !k.intersects(a) {
-            continue;
-        }
-        if k.center().y < a.center().y {
-            a.min.y = a.min.y.max(k.max.y + 8.0);
-        } else {
-            a.max.y = a.max.y.min(k.min.y - 8.0);
+fn holes(area: Rect, cards: &[Card], zoom: f32) -> Vec<Hole> {
+    // (Its page is put on whole pixels, and so are these: right round the card, with the soft edge it's drawn with.)
+    let (x, y) = ((area.min.x * zoom).round(), (area.min.y * zoom).round());
+    let over = cards.iter().filter(|c| c.rect.is_positive() && c.rect.intersects(area));
+    let mut all: Vec<Hole> = Vec::new();
+    for c in over {
+        let r = c.rect * zoom;
+        let h = Hole { left: (r.min.x.floor() - x) as i32, top: (r.min.y.floor() - y) as i32, right: (r.max.x.ceil() - x) as i32, bottom: (r.max.y.ceil() - y) as i32, round: (c.round * zoom).round().max(0.0) as i32 };
+        if !all.contains(&h) {
+            all.push(h);
         }
     }
-    a
+    all
 }
 
 /// What's left of a program's frame around the part it draws in, in pixels (Windows still draws
@@ -532,11 +631,11 @@ fn clear_of(area: Rect, keep: &[Rect]) -> Rect {
 /// draws in fills the page to its edges, and cuts the rest off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
-struct Insets {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
+pub(super) struct Insets {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -552,12 +651,12 @@ impl Insets {
         if ok(i.left) && ok(i.top) && ok(i.right) && ok(i.bottom) { i } else { Insets::default() }
     }
 
-    fn is_none(&self) -> bool {
+    pub fn is_none(&self) -> bool {
         *self == Insets::default()
     }
 
     /// The window's rectangle (x, y, width, height) that puts the part it draws in on `target`.
-    fn around(&self, target: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    pub fn around(&self, target: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
         (target.0 - self.left, target.1 - self.top, target.2 + self.left + self.right, target.3 + self.top + self.bottom)
     }
 }
@@ -585,7 +684,7 @@ pub fn is_embedded(hwnd: isize) -> bool {
 }
 
 #[cfg(windows)]
-mod win {
+pub(super) mod win {
     //! The Windows side: finding a program's window, taking it in, and keeping it in place.
 
     use std::sync::atomic::{AtomicIsize, Ordering};
@@ -595,7 +694,8 @@ mod win {
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, CreateRectRgn, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
+        ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, HRGN, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_DIFF,
+        SetWindowRgn,
     };
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -615,13 +715,41 @@ mod win {
     };
     use windows::core::{BOOL, PCWSTR};
 
-    use super::Insets;
+    use super::{Hole, Insets};
+    use super::super::veil::{Coming, Opening, Picture, STARTING, answers};
 
     /// The frame, title bar and their buttons: what comes off a program's window.
     const FRAME: u32 = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
 
     fn hwnd(h: isize) -> HWND {
         HWND(h as *mut core::ffi::c_void)
+    }
+
+    /// What of a program's window is there: its page (that much of a frame in from the window's own edges, and so big), but for the holes in it.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Cut {
+        pub inset: Insets,
+        pub width: i32,
+        pub height: i32,
+        pub holes: Vec<Hole>,
+    }
+
+    impl Cut {
+        /// As Windows is told of it. (Who's given it has it to free, or gives it to a window.)
+        pub fn region(&self) -> HRGN {
+            let i = &self.inset;
+            unsafe {
+                let all = CreateRectRgn(i.left, i.top, i.left + self.width, i.top + self.height);
+                for h in &self.holes {
+                    // (Windows leaves the last row and column of a round one out.)
+                    let (l, t, r, b) = (i.left + h.left, i.top + h.top, i.left + h.right, i.top + h.bottom);
+                    let hole = if h.round > 1 { CreateRoundRectRgn(l, t, r + 1, b + 1, h.round * 2, h.round * 2) } else { CreateRectRgn(l, t, r, b) };
+                    let _ = CombineRgn(Some(all), Some(all), Some(hole), RGN_DIFF);
+                    let _ = DeleteObject(hole.into());
+                }
+                all
+            }
+        }
     }
 
     /// One program's window.
@@ -633,10 +761,9 @@ mod win {
         /// Where it was put last (screen pixels), and whether it's showing.
         placed: Option<(i32, i32, i32, i32)>,
         showing: bool,
-        /// What's left of its frame (see `Insets`), and the part of its window it's cut down
-        /// to, if any (that much frame, and its page's size).
+        /// What's left of its frame (see `Insets`), and what its window's cut down to, if it is.
         inset: Insets,
-        clipped: Option<(Insets, i32, i32)>,
+        clipped: Option<Cut>,
         /// Told when its windows show, hide or move (see `program_changed`).
         hook: isize,
         /// Its window has been shown in its page since it was taken in; it was hidden when
@@ -652,6 +779,10 @@ mod win {
         /// time and every hundredth: each time it's taken off, the program is made to wait for
         /// Pyr, and its window to change size).
         frame_back: u32,
+        /// (0.17.1) It's opening, out of sight: all that's done with its window till it's open is done there.
+        opening: Option<Opening>,
+        /// It's coming up: till that's over, what its window's cut down to isn't for here to say.
+        coming: Option<Coming>,
     }
 
     impl Drop for Embedded {
@@ -661,13 +792,25 @@ mod win {
     }
 
     impl Embedded {
-        pub fn new(pid: u32) -> Embedded {
-            Embedded { pid, hwnd: None, styles: None, placed: None, showing: false, inset: Insets::default(), clipped: None, hook: 0, shown_once: false, taken_hidden: false, taken_at: None, let_go: None, hung_since: None, frame_back: 0 }
+        pub fn new(pid: u32, opening: Option<Opening>) -> Embedded {
+            Embedded { pid, opening, hwnd: None, styles: None, placed: None, showing: false, inset: Insets::default(), clipped: None, hook: 0, shown_once: false, taken_hidden: false, taken_at: None, let_go: None, hung_since: None, frame_back: 0, coming: None }
         }
 
-        /// `place`: where it goes (physical pixels in Pyr's window), or hidden.
-        pub fn step(&mut self, place: Option<Rect>) {
+        /// `place`: where it goes (physical pixels in Pyr's window), or hidden. `holes`: where Pyr's own window is seen through it.
+        pub fn step(&mut self, place: Option<Rect>, holes: Vec<Hole>) {
             let Some(main) = crate::tray::main_window() else { return };
+            if let Some(o) = &self.opening {
+                o.goes(place.map(|r| {
+                    let mut at = POINT { x: r.min.x.round() as i32, y: r.min.y.round() as i32 };
+                    let _ = unsafe { ClientToScreen(main, &mut at) };
+                    (at.x, at.y, r.width().round() as i32, r.height().round() as i32)
+                }));
+                // (They've gone elsewhere, and nobody's there to see it come up: it's there when they're back.)
+                if place.is_none() && o.ready() {
+                    self.comes_up(None);
+                }
+                return;
+            }
             if self.hwnd.is_some_and(|h| unsafe { !IsWindow(Some(hwnd(h))).as_bool() }) {
                 tracing::info!(pid = self.pid, "a program's window closed: looking for its next one");
                 self.forget();
@@ -680,7 +823,7 @@ mod win {
             // browser's, say) stays its own.
             let let_go = self.let_go.filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(2)).map(|(h, _)| h);
             let found = find_window(self.pid).filter(|(h, _)| Some(*h) != let_go);
-            let starting = self.taken_hidden && self.taken_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(15));
+            let starting = self.taken_hidden && self.taken_at.is_some_and(|t| t.elapsed() < STARTING);
             match (self.hwnd, found) {
                 (None, Some((h, _))) => {
                     tracing::info!(pid = self.pid, window = %describe(hwnd(h)), "taking a program's window in");
@@ -720,7 +863,7 @@ mod win {
                 let style = GetWindowLongPtrW(w, GWL_STYLE) as u32;
                 let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
                 let mut stripped = false;
-                if style & FRAME != 0 || ex & WS_EX_TOOLWINDOW.0 == 0 || ex & WS_EX_APPWINDOW.0 != 0 {
+                if framed(w) {
                     if self.frame_back % 100 == 0 {
                         tracing::info!(pid = self.pid, times = self.frame_back + 1, style = format!("{style:#x}"), ex = format!("{ex:#x}"), "a program put its frame or taskbar button back: off again");
                     }
@@ -764,7 +907,13 @@ mod win {
                             let _ = SetWindowPos(w, None, at.0, at.1, at.2, at.3, flags);
                             self.placed = Some(at);
                         }
-                        self.clip(w, (!self.inset.is_none()).then_some((self.inset, target.2, target.3)));
+                        let cut = !self.inset.is_none() || !holes.is_empty();
+                        let to = cut.then_some(Cut { inset: self.inset, width: target.2, height: target.3, holes });
+                        // (It waits for the window's own program: one that's at its files, or that's stuck, gets it at a later step. With the mouse on Close and its tip over a game that
+                        // had stopped, Pyr's window stopped with it: a reader before 0.17.2.)
+                        if self.clipped == to || answers(w) {
+                            self.clip(w, to);
+                        }
                         // (Hidden meanwhile with Pyr, to the tray say: shown again. And a window
                         // just taken in shows only now, already in its place: 0.13.10.)
                         if !self.showing || !IsWindowVisible(w).as_bool() {
@@ -781,6 +930,28 @@ mod win {
                     }
                 }
             }
+        }
+
+        /// It's opening still, and there's something of it to see.
+        pub fn drawn(&self) -> bool {
+            self.opening.as_ref().is_some_and(|o| o.ready())
+        }
+
+        pub fn says_so(&self) {
+            if let Some(o) = &self.opening {
+                o.says_so();
+            }
+        }
+
+        /// It comes up, out of this picture: from now on it's kept in its place here.
+        pub fn comes_up(&mut self, picture: Option<Picture>) {
+            let Some((t, coming)) = self.opening.take().and_then(|o| o.up(picture)) else { return };
+            self.coming = Some(coming);
+            (self.hwnd, self.styles, self.placed, self.inset) = (Some(t.window), Some(t.styles), t.placed, t.inset);
+            // (What it's cut down to is seen to as it comes up.)
+            self.clipped = t.placed.filter(|_| !t.inset.is_none()).map(|p| Cut { inset: t.inset, width: p.2 - t.inset.left - t.inset.right, height: p.3 - t.inset.top - t.inset.bottom, holes: Vec::new() });
+            (self.showing, self.shown_once, self.taken_hidden, self.taken_at) = (true, true, t.hidden, Some(t.at));
+            ensure_hook();
         }
 
         /// Hears when its windows show, hide or move (so one that moves itself or shows up
@@ -811,13 +982,9 @@ mod win {
                 self.let_go = Some((h, std::time::Instant::now()));
                 unsafe {
                     let _ = ShowWindowAsync(w, SW_HIDE);
-                    SetWindowLongPtrW(w, GWLP_HWNDPARENT, 0);
-                    if let Some((style, ex)) = self.styles {
-                        // (Its look as it was, not whether it showed then.)
-                        let style = (style as u32 & !(WS_VISIBLE.0 | WS_MINIMIZE.0 | WS_MAXIMIZE.0)) as isize;
-                        SetWindowLongPtrW(w, GWL_STYLE, style);
-                        SetWindowLongPtrW(w, GWL_EXSTYLE, ex);
-                        let _ = SetWindowPos(w, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                    match self.styles {
+                        Some(styles) => own_again(w, styles),
+                        None => _ = SetWindowLongPtrW(w, GWLP_HWNDPARENT, 0),
                     }
                 }
             }
@@ -829,22 +996,15 @@ mod win {
         /// frame, no taskbar button, square corners.
         fn take_in(&mut self, h: isize, main: HWND) {
             let w = hwnd(h);
-            unsafe {
-                self.styles = Some((GetWindowLongPtrW(w, GWL_STYLE), GetWindowLongPtrW(w, GWL_EXSTYLE)));
-                // Out of sight until it's in its place (no window of its own, black or with its
-                // title bar, flashing up first: 0.13.10); maximized, its own size again first.
-                let (visible, zoomed) = (IsWindowVisible(w).as_bool(), IsZoomed(w).as_bool());
-                self.taken_hidden = !visible;
-                if zoomed {
-                    let _ = ShowWindowAsync(w, SW_SHOWNOACTIVATE);
-                }
-                if visible || zoomed {
+            // Out of sight until it's in its place (no window of its own, black or with its
+            // title bar, flashing up first: 0.13.10).
+            self.taken_hidden = unsafe { !IsWindowVisible(w).as_bool() };
+            let zoomed = unsafe { IsZoomed(w).as_bool() };
+            self.styles = Some(take(w, main));
+            if !self.taken_hidden || zoomed {
+                unsafe {
                     let _ = ShowWindowAsync(w, SW_HIDE);
                 }
-                SetWindowLongPtrW(w, GWLP_HWNDPARENT, main.0 as isize);
-                strip(w);
-                let square = DWMWCP_DONOTROUND;
-                let _ = DwmSetWindowAttribute(w, DWMWA_WINDOW_CORNER_PREFERENCE, &square as *const _ as *const core::ffi::c_void, std::mem::size_of_val(&square) as u32);
             }
             self.forget_placement();
             self.hwnd = Some(h);
@@ -854,21 +1014,19 @@ mod win {
             ensure_hook();
         }
 
-        /// Cuts its window down to the part it draws in (`Insets`), or (none) back to whole.
-        fn clip(&mut self, w: HWND, to: Option<(Insets, i32, i32)>) {
+        /// Cuts its window down to the part it draws in (`Insets`), with these holes in it, or (none) back to whole.
+        fn clip(&mut self, w: HWND, to: Option<Cut>) {
+            // (It's coming up: that's its opening's to say, till it's up.)
+            if self.coming.as_ref().is_some_and(|c| !c.over()) {
+                return;
+            }
+            self.coming = None;
             if self.clipped == to {
                 return;
             }
             unsafe {
-                match to {
-                    Some((i, width, height)) => {
-                        // (Windows keeps the region and frees it with the window.)
-                        let _ = SetWindowRgn(w, Some(CreateRectRgn(i.left, i.top, i.left + width, i.top + height)), true);
-                    }
-                    None => {
-                        let _ = SetWindowRgn(w, None, true);
-                    }
-                }
+                // (Windows keeps the region and frees it with the window.)
+                let _ = SetWindowRgn(w, to.as_ref().map(Cut::region), true);
             }
             self.clipped = to;
         }
@@ -877,6 +1035,11 @@ mod win {
         /// that started without a frame gets one too).
         pub fn release(&mut self) {
             self.unwatch();
+            if let Some(o) = self.opening.take() {
+                // (It may be at its files yet, and take nothing: that's not waited for here.)
+                o.let_be();
+                return;
+            }
             let Some(h) = self.hwnd else { return };
             self.clip(hwnd(h), None);
             unsafe { give_back(hwnd(h), self.styles) };
@@ -895,19 +1058,25 @@ mod win {
             self.hwnd.is_some_and(|h| hung(hwnd(h)))
         }
 
-        /// Ask it to close, like its own close button would.
-        pub fn close(&mut self) {
-            if let Some(h) = self.hwnd {
-                unsafe {
-                    let _ = PostMessageW(Some(hwnd(h)), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
+        /// It's opening still: nothing's been seen of it.
+        pub fn is_opening(&self) -> bool {
+            self.opening.is_some()
+        }
+
+        /// Ask it to close, like its own close button would (out in a window of its own too). False: it has none to ask.
+        pub fn close(&mut self) -> bool {
+            let Some(h) = self.hwnd.or_else(|| find_window(self.pid).map(|(h, _)| h)) else { return false };
+            unsafe {
+                let _ = PostMessageW(Some(hwnd(h)), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
+            true
         }
 
         /// It quit.
         pub fn forget(&mut self) {
             self.forget_placement();
             self.hwnd = None;
+            self.opening = None;
         }
 
         fn forget_placement(&mut self) {
@@ -923,8 +1092,40 @@ mod win {
         }
     }
 
+    /// A program's window made Pyr's: owned by Pyr's, no frame, no taskbar button, square corners; maximized, its own size again first. Its styles before that.
+    pub fn take(w: HWND, main: HWND) -> (isize, isize) {
+        unsafe {
+            let styles = (GetWindowLongPtrW(w, GWL_STYLE), GetWindowLongPtrW(w, GWL_EXSTYLE));
+            if IsZoomed(w).as_bool() {
+                let _ = ShowWindowAsync(w, SW_SHOWNOACTIVATE);
+            }
+            SetWindowLongPtrW(w, GWLP_HWNDPARENT, main.0 as isize);
+            strip(w);
+            let square = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(w, DWMWA_WINDOW_CORNER_PREFERENCE, &square as *const _ as *const core::ffi::c_void, std::mem::size_of_val(&square) as u32);
+            styles
+        }
+    }
+
+    /// It has a frame, or a taskbar button, that Pyr takes off.
+    pub fn framed(w: HWND) -> bool {
+        let (style, ex) = unsafe { (GetWindowLongPtrW(w, GWL_STYLE) as u32, GetWindowLongPtrW(w, GWL_EXSTYLE) as u32) };
+        style & FRAME != 0 || ex & WS_EX_TOOLWINDOW.0 == 0 || ex & WS_EX_APPWINDOW.0 != 0
+    }
+
+    /// Nobody's again, and as it looked before, though not whether it showed then: a window the program had before it showed another.
+    pub unsafe fn own_again(w: HWND, (style, ex): (isize, isize)) {
+        unsafe {
+            SetWindowLongPtrW(w, GWLP_HWNDPARENT, 0);
+            let style = (style as u32 & !(WS_VISIBLE.0 | WS_MINIMIZE.0 | WS_MAXIMIZE.0)) as isize;
+            SetWindowLongPtrW(w, GWL_STYLE, style);
+            SetWindowLongPtrW(w, GWL_EXSTYLE, ex);
+            let _ = SetWindowPos(w, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+    }
+
     /// A window of its own again (see `Embedded::release`); `styles`: how it was before.
-    unsafe fn give_back(w: HWND, styles: Option<(isize, isize)>) {
+    pub unsafe fn give_back(w: HWND, styles: Option<(isize, isize)>) {
         unsafe {
             SetWindowLongPtrW(w, GWLP_HWNDPARENT, 0);
             let (style, ex) = styles.unwrap_or((GetWindowLongPtrW(w, GWL_STYLE), GetWindowLongPtrW(w, GWL_EXSTYLE)));
@@ -938,14 +1139,14 @@ mod win {
     }
 
     /// A window's outer rectangle on the screen (left, top, right, bottom).
-    fn window_rect(w: HWND) -> Option<(i32, i32, i32, i32)> {
+    pub fn window_rect(w: HWND) -> Option<(i32, i32, i32, i32)> {
         let mut r = RECT::default();
         unsafe { GetWindowRect(w, &mut r) }.ok().map(|_| (r.left, r.top, r.right, r.bottom))
     }
 
     /// What's left of a window's frame around the part it draws in (see `Insets`). A window with
     /// a menu bar or scroll bars of its own has those outside that part too: it's left as it is.
-    fn insets(w: HWND) -> Insets {
+    pub fn insets(w: HWND) -> Insets {
         let style = unsafe { GetWindowLongPtrW(w, GWL_STYLE) } as u32;
         if style & (WS_VSCROLL.0 | WS_HSCROLL.0) != 0 || unsafe { !GetMenu(w).is_invalid() } {
             return Insets::default();
@@ -989,7 +1190,8 @@ mod win {
         unsafe { IsHungAppWindow(w).as_bool() }
     }
 
-    unsafe fn strip(w: HWND) {
+    /// Its frame and its taskbar button off.
+    pub fn strip(w: HWND) {
         unsafe {
             let style = GetWindowLongPtrW(w, GWL_STYLE) as u32;
             let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
@@ -1034,18 +1236,18 @@ mod win {
         "DDEMLEvent",
     ];
 
-    fn class_name(w: HWND) -> String {
+    pub fn class_name(w: HWND) -> String {
         let mut buf = [0u16; 256];
         let n = unsafe { GetClassNameW(w, &mut buf) }.max(0) as usize;
         String::from_utf16_lossy(&buf[..n.min(buf.len())])
     }
 
-    fn helper(class: &str) -> bool {
+    pub fn helper(class: &str) -> bool {
         HELPER_CLASSES.iter().any(|c| class.starts_with(c))
     }
 
     /// A window as pyr.log has it: whether it's showing, its title, class and size.
-    fn describe(w: HWND) -> String {
+    pub fn describe(w: HWND) -> String {
         let visible = unsafe { IsWindowVisible(w).as_bool() };
         let mut buf = [0u16; 256];
         let n = unsafe { GetWindowTextW(w, &mut buf) }.max(0) as usize;
@@ -1058,7 +1260,7 @@ mod win {
     /// helper window (by its styles or its class), nobody's (no owner: so not one Pyr took in),
     /// answering, and the biggest showing; none showing yet (it opens hidden until it's in
     /// Pyr's window), the biggest. Whether it's showing too.
-    fn find_window(pid: u32) -> Option<(isize, bool)> {
+    pub fn find_window(pid: u32) -> Option<(isize, bool)> {
         struct Search {
             pid: u32,
             /// The biggest showing, and the biggest hidden (window, area).
@@ -1110,11 +1312,15 @@ mod win {
     /// One of a program's own windows showed, hid or moved: Pyr steps its programs at once
     /// (puts it back in its place, or takes in a window it showed outside Pyr), even while
     /// nothing in Pyr moves.
-    unsafe extern "system" fn program_changed(_: HWINEVENTHOOK, _event: u32, w: HWND, object: i32, child: i32, _: u32, _: u32) {
+    unsafe extern "system" fn program_changed(_: HWINEVENTHOOK, event: u32, w: HWND, object: i32, child: i32, _: u32, _: u32) {
         if object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || w.is_invalid() {
             return;
         }
         if unsafe { GetAncestor(w, GA_ROOT) } != w {
+            return;
+        }
+        // (Only gone along with Pyr's window: there's nothing to put right. Each step of a drag had all of Pyr laid out and painted anew for that.)
+        if event == EVENT_OBJECT_LOCATIONCHANGE && window_rect(w).is_some_and(|r| WENT_ALONG.lock().unwrap_or_else(|e| e.into_inner()).contains(&(w.0 as isize, (r.0, r.1, r.2 - r.0, r.3 - r.1)))) {
             return;
         }
         let f = REPAINT.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1131,10 +1337,22 @@ mod win {
     struct Follow(isize, isize, (i32, i32, i32, i32), Insets);
 
     static FOLLOW: Mutex<Option<Follow>> = Mutex::new(None);
+    /// Where a program's window was last put as Pyr's was dragged, the newest first: it's told of that a moment after, and there may be a few steps on their way by then.
+    static WENT_ALONG: Mutex<std::collections::VecDeque<(isize, (i32, i32, i32, i32))>> = Mutex::new(std::collections::VecDeque::new());
     static HOOK: AtomicIsize = AtomicIsize::new(0);
     /// The program windows taken in, their processes, and whether Pyr cut the window down (for
     /// hiding to the tray, counting as Pyr in front, and closing with Pyr).
     static EMBEDDED: Mutex<Vec<(isize, u32, bool)>> = Mutex::new(Vec::new());
+    /// Those that have been started and aren't among them yet. (Each is a program that somebody here has hold of, so its number's no other's meanwhile.)
+    static BEGUN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    pub fn begun(pid: u32) {
+        BEGUN.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+    }
+
+    pub fn not_begun(pid: u32) {
+        BEGUN.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != pid);
+    }
 
     fn follow(f: Option<(HWND, HWND, (i32, i32, i32, i32), Insets)>) {
         *FOLLOW.lock().unwrap_or_else(|e| e.into_inner()) = f.map(|(m, w, r, i)| Follow(m.0 as isize, w.0 as isize, r, i));
@@ -1166,21 +1384,27 @@ mod win {
             let mut origin = POINT { x, y };
             let _ = ClientToScreen(hwnd(main), &mut origin);
             let at = inset.around((origin.x, origin.y, cw, ch));
+            {
+                let mut went = WENT_ALONG.lock().unwrap_or_else(|e| e.into_inner());
+                went.truncate(15);
+                went.push_front((prog, at));
+            }
             let _ = SetWindowPos(hwnd(prog), None, at.0, at.1, at.2, at.3, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
         }
     }
 
     pub fn set_embedded(list: Vec<(isize, u32, bool)>) {
+        BEGUN.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| !list.iter().any(|e| e.1 == *p));
         *EMBEDDED.lock().unwrap_or_else(|e| e.into_inner()) = list;
     }
 
     pub fn is_embedded(h: isize) -> bool {
-        EMBEDDED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|e| e.0 == h)
+        h != 0 && EMBEDDED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|e| e.0 == h)
     }
 
     pub fn hide_all() {
         let list = EMBEDDED.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for (h, _, _) in list {
+        for (h, _, _) in list.into_iter().filter(|e| e.0 != 0) {
             unsafe {
                 let _ = ShowWindowAsync(hwnd(h), SW_HIDE);
             }
@@ -1193,10 +1417,29 @@ mod win {
         CLOSED_ALL.load(Ordering::Relaxed)
     }
 
+    fn ends(pid: u32) {
+        if let Ok(p) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) } {
+            unsafe {
+                let _ = TerminateProcess(p, 0);
+                let _ = CloseHandle(p);
+            }
+        }
+    }
+
+    /// Pyr's closing: those that were started and aren't on any page yet end, and what's being started by now isn't.
+    pub fn ends_begun() {
+        CLOSED_ALL.store(true, Ordering::Relaxed);
+        std::mem::take(&mut *BEGUN.lock().unwrap_or_else(|e| e.into_inner())).into_iter().for_each(ends);
+    }
+
     /// Like `Programs::close_all`, from outside the window's frames.
     pub fn close_all_now() {
         CLOSED_ALL.store(true, Ordering::Relaxed);
         let list = std::mem::take(&mut *EMBEDDED.lock().unwrap_or_else(|e| e.into_inner()));
+        // (Opening still, or not even that: nobody's seen them. They went on with no window to be seen and no button for them.)
+        let (opening, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|e| e.0 == 0);
+        opening.iter().for_each(|(_, pid, _)| ends(*pid));
+        ends_begun();
         for (h, _, _) in &list {
             unsafe {
                 let _ = PostMessageW(Some(hwnd(*h)), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -1211,12 +1454,7 @@ mod win {
                 continue;
             }
             if hung(hwnd(h)) {
-                if let Ok(p) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) } {
-                    unsafe {
-                        let _ = TerminateProcess(p, 0);
-                        let _ = CloseHandle(p);
-                    }
-                }
+                ends(pid);
             } else {
                 // Still open (asking something, say): out on its own to finish, whole.
                 unsafe {
@@ -1367,18 +1605,71 @@ mod tests {
         assert!(Insets::measured(window, (400, 400, 500, 500)).is_none(), "more than a frame could be");
     }
 
+    /// What's over a program is seen through it, just where it is, on whole pixels; and the program itself hears nothing of it.
     #[test]
-    fn makes_room_for_what_is_over_it() {
+    fn a_notice_is_seen_through_a_game() {
         let area = Rect::from_min_size(pos2(100.0, 50.0), vec2(800.0, 600.0));
-        assert_eq!(clear_of(area, &[]), area);
-        // Toasts at the bottom right: the program ends above them.
-        let toasts = Rect::from_min_max(pos2(600.0, 500.0), pos2(900.0, 640.0));
-        assert_eq!(clear_of(area, &[toasts]).max.y, 492.0);
-        // A call ringing at the top: it starts below it.
-        let call = Rect::from_min_max(pos2(300.0, 30.0), pos2(640.0, 200.0));
-        let both = clear_of(area, &[toasts, call]);
-        assert_eq!((both.min.y, both.max.y), (208.0, 492.0));
-        // Elsewhere: no change.
-        assert_eq!(clear_of(area, &[Rect::from_min_size(pos2(0.0, 0.0), vec2(50.0, 50.0))]), area);
+        let card = |x: f32, y: f32, w: f32, h: f32| Card { rect: Rect::from_min_size(pos2(x, y), vec2(w, h)), round: 8.0 };
+        assert!(holes(area, &[], 1.5).is_empty());
+        // His screen: a point and a half to a pixel. A notice at the bottom right, one that begins over its page, and one that's nowhere near it.
+        let all = holes(area, &[card(600.0, 500.0, 300.0, 40.5), card(300.0, 30.0, 340.0, 170.0), card(0.0, 0.0, 60.0, 50.0)], 1.5);
+        assert_eq!(all, [Hole { left: 750, top: 675, right: 1200, bottom: 736, round: 12 }, Hole { left: 300, top: -30, right: 810, bottom: 225, round: 12 }]);
+        // Told of twice, it's one; with nothing in it, it's none.
+        assert_eq!(holes(area, &[card(200.0, 100.0, 10.0, 10.0), card(200.0, 100.0, 10.0, 10.0), card(300.0, 100.0, 0.0, 10.0)], 1.0).len(), 1);
+    }
+
+    /// What Windows makes of that: the page is all there but for the notice, corners and all, a frame that's left on the program's window or not.
+    #[cfg(windows)]
+    #[test]
+    fn windows_cuts_just_the_notice_out_of_it() {
+        use windows::Win32::Graphics::Gdi::{DeleteObject, PtInRegion};
+        for inset in [Insets::default(), Insets { left: 8, top: 31, right: 8, bottom: 8 }] {
+            let cut = win::Cut { inset, width: 400, height: 300, holes: vec![Hole { left: 250, top: 240, right: 390, bottom: 290, round: 12 }] };
+            let all = cut.region();
+            let there = |x: i32, y: i32| unsafe { PtInRegion(all, inset.left + x, inset.top + y).as_bool() };
+            assert!(there(0, 0) && there(399, 299) && there(399, 0) && there(0, 299), "its corners");
+            assert!(!there(-1, 5) && !there(5, -1) && !there(400, 5) && !there(5, 300), "and nothing past them");
+            assert!(!there(320, 265) && !there(320, 240) && !there(320, 289) && !there(250, 265) && !there(389, 265), "the notice, side to side");
+            assert!(there(320, 239) && there(320, 290) && there(249, 265) && there(390, 265), "and not a pixel more");
+            assert!(there(250, 240) && there(389, 240) && there(250, 289) && there(389, 289), "round its corners it's the game again");
+            unsafe { _ = DeleteObject(all.into()) };
+        }
+    }
+
+    /// A game that doesn't answer isn't waited for: what's asked of its window waits till there's somebody at it. (With its tip over a game that had stopped, the mouse on Close stopped Pyr.)
+    #[cfg(windows)]
+    #[test]
+    fn a_game_that_doesnt_answer_isnt_waited_for() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE, WS_POPUP};
+        use windows::core::w;
+        let (tell, told) = std::sync::mpsc::channel();
+        let (done, over) = std::sync::mpsc::channel::<()>();
+        // (A window of its own, that's never shown. Its program's at something else for a second and a half.)
+        let its = std::thread::spawn(move || unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 300, 200, None, None, None, None).unwrap();
+            tell.send(h.0 as isize).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            while over.try_recv().is_err() {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let _ = DestroyWindow(h);
+        });
+        let h = HWND(told.recv().unwrap() as *mut core::ffi::c_void);
+        let t = Instant::now();
+        assert!(!super::super::veil::answers(h));
+        assert!(t.elapsed() < Duration::from_millis(700), "{:?}", t.elapsed());
+        while !super::super::veil::answers(h) {
+            assert!(t.elapsed() < Duration::from_secs(20), "it's back at its window, and doesn't answer");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(t.elapsed() > Duration::from_millis(1000));
+        done.send(()).unwrap();
+        its.join().unwrap();
     }
 }

@@ -113,7 +113,9 @@ impl PyrApp {
         // Slides in from above as it starts ringing.
         let age = c.since.elapsed().as_secs_f32();
         let ease = 1.0 - (1.0 - (age / 0.28).clamp(0.0, 1.0)).powi(3);
-        let top = screen.top() + crate::titlebar::HEIGHT + 10.0 - (1.0 - ease) * 24.0;
+        // (0.17.2: under the bar over a game, not across it: a notice goes there.)
+        let game = self.ui.program_bar.is_some();
+        let top = if game { self.ui.under_bar } else { screen.top() + crate::titlebar::HEIGHT + 10.0 } - (1.0 - ease) * 24.0;
         let pos = pos2(screen.center().x - w / 2.0, top);
         let id = egui::Id::new(("incoming-call", &c.server_key, c.channel_id));
         let card = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
@@ -129,8 +131,13 @@ impl PyrApp {
                     self.incoming_call_body(ui, st, s, &c, &name, face, acts);
                 });
         });
-        // (A program open inside Pyr keeps clear of it.)
-        self.ui.overlay_rects.push(card.response.rect);
+        // (It's over a program that's open inside Pyr too.)
+        let r = card.response.rect;
+        self.ui.over_program.push(crate::plugins::programs::Card { rect: r, round: 16.0 });
+        // (Where there's no room for the others beside it, they go under it.)
+        if game && r.right() + 400.0 > screen.right() {
+            self.ui.under_bar = self.ui.under_bar.max(r.bottom() + 10.0);
+        }
         ctx.request_repaint_after(Duration::from_millis(33));
     }
 
@@ -475,7 +482,7 @@ impl PyrApp {
     /// A group in the conversation list: its picture, name and how many are in it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn group_row(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, g: &Group, selected: bool, show_server: bool, acts: &mut Vec<Act>) {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 44.0), Sense::click());
+        let (r, resp) = crate::menu::own(ui, ("conversation", &s.key, g.id), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 44.0), Sense::click()));
         let r = r.translate(vec2(8.0, 0.0));
         if selected || resp.hovered() {
             if selected {
@@ -490,19 +497,15 @@ impl PyrApp {
         let name = s.group_name(g, &st.my_uid);
         let unread = s.mentions.get(&g.id).copied().unwrap_or(0);
         let col = if selected || unread > 0 { theme::TEXT() } else { theme::MUTED() };
-        let room = r.width() - 48.0 - 34.0;
+        let sign = (unread > 0).then(|| crate::trail::pill(&p, r.right_center() - vec2(6.0, 0.0), crate::trail::For::Me, unread, resp.hovered()));
+        let ends = sign.map_or(r.right() - 4.0, |r| r.left() - 6.0);
+        let room = ends - r.left() - 48.0 - if s.voice_in(g.id).is_empty() { 0.0 } else { 26.0 };
         let members = if g.members.len() == 1 { "1 member".to_string() } else { format!("{} members", g.members.len()) };
         let sub = if show_server { format!("{members} · {}", s.name) } else { members };
         crate::emoji::paint_text(&p, pos2(r.left() + 48.0, r.center().y - 7.0), Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col, Some(room));
         p.text(pos2(r.left() + 48.0, r.center().y + 9.0), Align2::LEFT_CENTER, sub, theme::font(11.5), theme::DIM());
-        if unread > 0 {
-            let b = pos2(r.right() - 16.0, r.center().y);
-            p.circle_filled(b, 8.5, theme::LIVE());
-            p.text(b, Align2::CENTER_CENTER, unread.min(99).to_string(), theme::bold_font(10.5), Color32::WHITE);
-        }
         if !s.voice_in(g.id).is_empty() {
-            let x = if unread > 0 { r.right() - 40.0 } else { r.right() - 16.0 };
-            icons::phone(&p, Rect::from_center_size(pos2(x, r.center().y), vec2(15.0, 15.0)), theme::ONLINE());
+            icons::phone(&p, Rect::from_center_size(pos2(ends - 12.0, r.center().y), vec2(15.0, 15.0)), theme::ONLINE());
         }
         if resp.clicked() {
             self.ui.dm = Some((s.key.clone(), g.id));
@@ -555,7 +558,7 @@ impl PyrApp {
         let in_call: Vec<String> = s.voice_in(g.id).iter().map(|p| p.user_id.clone()).collect();
         for uid in &g.members {
             let name = s.member_name(uid);
-            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 40.0), Sense::click());
+            let (row, resp) = crate::menu::own(ui, ("in-group", uid), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 16.0, 40.0), Sense::click()));
             let row = row.translate(vec2(8.0, 0.0));
             if resp.hovered() {
                 ui.painter().rect_filled(row, crate::theme::r(6), theme::HOVER());

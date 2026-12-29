@@ -103,6 +103,31 @@ pub fn beat(what: &'static str) {
     }
 }
 
+/// A new picture of `what` is on its way to the screen: how many there were a second, how long from one to the next, and the longest wait, said every two seconds.
+pub fn picture(what: &str) {
+    /// (Since when, the one before, how many waits there were, all of them, their squares, the longest.)
+    type Waits = (Instant, Instant, u32, f64, f64, f64);
+    static KEPT: Mutex<BTreeMap<String, Waits>> = Mutex::new(BTreeMap::new());
+    if !on() {
+        return;
+    }
+    let now = Instant::now();
+    let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(e) = k.get_mut(what) else {
+        k.insert(what.to_owned(), (now, now, 0, 0.0, 0.0, 0.0));
+        return;
+    };
+    let ms = now.duration_since(e.1).as_secs_f64() * 1000.0;
+    *e = (e.0, now, e.2 + 1, e.3 + ms, e.4 + ms * ms, e.5.max(ms));
+    let secs = now.duration_since(e.0).as_secs_f64();
+    if secs > 2.0 {
+        let n = f64::from(e.2);
+        let mean = e.3 / n;
+        tracing::info!("times: {what}: {:.1} pictures a second, {mean:.2} ± {:.2} ms from one to the next, the longest {:.1}", n / secs, (e.4 / n - mean * mean).max(0.0).sqrt(), e.5);
+        *e = (now, now, 0, 0.0, 0.0, 0.0);
+    }
+}
+
 /// Something that took a while off the screen's thread, since `t`: a line of its own.
 #[allow(dead_code)]
 pub fn took(what: impl std::fmt::Display, t: Instant) {

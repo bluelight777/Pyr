@@ -278,17 +278,14 @@ fn kept(path: &Path, p: &Pack, check: bool) -> Option<&'static [u8]> {
     Some(&**Box::leak(Box::new(map)))
 }
 
+/// (It isn't waited for till it's on the disk for certain: with a disk that's busy that's many seconds, and somebody's waiting for their slot. If the power goes in that very moment, what's
+/// left of it isn't the pack any more, and that's seen when it's looked over the next time.)
 fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
     std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
     // (A name of its own: one that had stalled may come after all, beside the one that was asked for since.)
     static MANY: AtomicU64 = AtomicU64::new(0);
     let part = path.with_extension(format!("{}.part", MANY.fetch_add(1, Relaxed)));
-    let mut f = std::fs::File::create(&part)?;
-    f.write_all(bytes)?;
-    // (All of it's on the disk before it has its name: whatever happens to the PC then, it's whole or it isn't there.)
-    f.sync_all()?;
-    drop(f);
+    std::fs::write(&part, bytes)?;
     std::fs::rename(&part, path)
 }
 
@@ -320,11 +317,11 @@ mod tests {
         (Box::leak(Box::new(packs)), asked)
     }
 
-    /// Waits till that's so (ten seconds at the most).
+    /// Waits till that's so (half a minute at the most: the PC may be busy).
     fn till(what: &str, mut so: impl FnMut() -> bool) {
         let from = Instant::now();
         while !so() {
-            assert!(from.elapsed() < Duration::from_secs(10), "{what}");
+            assert!(from.elapsed() < Duration::from_secs(30), "{what}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }

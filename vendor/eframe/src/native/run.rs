@@ -78,6 +78,9 @@ struct WinitAppWrapper<T: WinitApp> {
     /// (Pyr, 0.16.21) Whether the windows are Wayland's (known at the first redraw asked for).
     wayland: Option<bool>,
 
+    /// (Pyr, 0.17.2) The mouse's buttons that are down on a window of ours.
+    held: Vec<winit::event::MouseButton>,
+
     winit_app: T,
     return_result: Result<(), crate::Error>,
     run_and_return: bool,
@@ -99,6 +102,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         Self {
             redraws: Redraws::default(),
             wayland: None,
+            held: Vec::new(),
             winit_app,
             return_result: Ok(()),
             run_and_return,
@@ -328,12 +332,12 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                     }
                 }
                 UserEvent::PaintAgain => {
-                    // (Pyr, 0.16.24, see `crate::again`)
-                    let root = self
-                        .winit_app
-                        .window_id_from_viewport_id(egui::ViewportId::ROOT);
-                    if let (Some(when), Some(window_id)) = (crate::again::take(), root) {
-                        self.redraws.again_at(window_id, when);
+                    // (Pyr, 0.16.24, see `crate::again`. 0.17.3: each window's asked, and the app says which of
+                    // them has something new.)
+                    if let Some(when) = crate::again::take() {
+                        for window_id in self.winit_app.windows() {
+                            self.redraws.again_at(window_id, when);
+                        }
                     }
                     Ok(EventResult::Wait)
                 }
@@ -370,7 +374,42 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         event_loop_context::with_event_loop_context(event_loop, move || {
             let event_result = match event {
                 winit::event::WindowEvent::RedrawRequested => self.redraw(event_loop, window_id),
-                _ => self.winit_app.window_event(event_loop, window_id, event),
+                // (Pyr, 0.17.1) Only moved, it looks the same: not laid out till it rests (see
+                // `Redraws::moved`).
+                winit::event::WindowEvent::Moved(_) => {
+                    let event_result = self.winit_app.window_event(event_loop, window_id, event);
+                    self.redraws.moved(window_id, Instant::now());
+                    event_result.map(|r| match r {
+                        EventResult::RepaintNext(_) => EventResult::Wait,
+                        r => r,
+                    })
+                }
+                // (Pyr, 0.17.2) The pointer going about with no button down: at a pace of its own (see
+                // `Redraws::pointed`). Dragging something is as smooth as ever.
+                winit::event::WindowEvent::CursorMoved { .. } if self.held.is_empty() => {
+                    let event_result = self.winit_app.window_event(event_loop, window_id, event);
+                    event_result.map(|r| match r {
+                        EventResult::RepaintNext(id) => {
+                            self.redraws.pointed(id, Instant::now());
+                            EventResult::Wait
+                        }
+                        r => r,
+                    })
+                }
+                _ => {
+                    match event {
+                        winit::event::WindowEvent::MouseInput { state, button, .. } => {
+                            self.held.retain(|b| *b != button);
+                            if state.is_pressed() {
+                                self.held.push(button);
+                            }
+                        }
+                        // (Let go of where nobody told us: not held for good.)
+                        winit::event::WindowEvent::Focused(false) => self.held.clear(),
+                        _ => {}
+                    }
+                    self.winit_app.window_event(event_loop, window_id, event)
+                }
             };
 
             self.handle_event_result(event_loop, event_result);

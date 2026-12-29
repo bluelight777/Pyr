@@ -56,7 +56,7 @@ const PAGES: &[Page] = &[
         id: NOTIFICATIONS,
         name: "Notifications",
         group: "App settings",
-        words: "notifications sounds ping chime ring ringtone calls volume test delete messages confirm mute muting streamer mode stream streaming live twitch obs hide privacy camera webcam overlays stage layout",
+        words: "notifications sounds ping chime ring ringtone calls volume test delete messages confirm mute muting desktop notice pop up popup banner toast preview streamer mode stream streaming live twitch obs hide privacy camera webcam overlays stage layout",
     },
     Page {
         id: 5,
@@ -1334,7 +1334,12 @@ impl PyrApp {
                 });
                 match self.engine.ptt_wayland_note() {
                     Some(note) => fine(ui, &wayland_ptt_text(&note)),
-                    None => fine(ui, "Works while other apps are focused, and doesn't block the key in your game."),
+                    None => {
+                        fine(ui, "Works while other apps are focused, and doesn't block the key in your game.");
+                        if cfg!(windows) {
+                            fine(ui, "A program that runs as administrator keeps the keys to itself while it's in front. Pyr tells you when that is, and hears you there too if you start Pyr as administrator.");
+                        }
+                    }
                 }
                 heading(ui, "Release delay");
                 if let Slid::Done(v) = slide(ui, "ptt-delay", draft.ptt_release_ms as f32, 0.0..=1000.0, 10.0, None, |v| format!("{v:.0} ms")) {
@@ -1487,6 +1492,19 @@ impl PyrApp {
         fine(ui, "How loud Pyr's own sounds and ringing are (not people's voices: those are under Voice & Video).");
         divider(ui);
         heading(ui, "Messages");
+        toggle_row(
+            ui,
+            &mut draft.notices,
+            "Show new messages on my desktop",
+            if cfg!(windows) {
+                "With Pyr behind another window, minimized or by the clock, a message that pings you pops up on your desktop too. Click it to go there."
+            } else {
+                "With Pyr behind another window, or on another workspace, a message that pings you shows on your desktop too."
+            },
+        );
+        ui.add_enabled_ui(draft.notices, |ui| {
+            toggle_row(ui, &mut draft.notices_say, "And what they say", "Off, it's only who wrote and where. So it is while you share your screen.");
+        });
         toggle_row(ui, &mut draft.confirm_delete, "Ask before deleting a message", "Holding Shift when you click Delete skips the question either way.");
         heading(ui, "Muting");
         note(ui, "Right-click a channel, a server or a direct message conversation to mute it. What a server pings you for is in the menu under its name.");
@@ -1499,7 +1517,7 @@ impl PyrApp {
             &mut on,
             "Streamer mode",
             "For when you're live: at a poker table your cards stay face down until you peek (hold Space, or point at them), and so does the \
-             hand strength meter; invite links and codes are hidden (Copy still copies them). It's on only when you turn it on.",
+             hand strength meter; invite links and codes are hidden (Copy still copies them), and no messages show on your desktop. It's on only when you turn it on.",
         );
         if on != was {
             self.set_streamer_mode(on);

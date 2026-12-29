@@ -8,6 +8,9 @@ use super::look::{self, INK, QUIET, SAID};
 use super::{col, mix};
 use crate::theme;
 
+/// (What a menu opens on is its own, wherever it's drawn: the same as in the rest of Pyr.)
+pub use crate::menu::own;
+
 /// The room between a menu's rim and its rows.
 const EDGE: f32 = 8.0;
 /// A row's height.

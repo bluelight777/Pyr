@@ -122,7 +122,7 @@ impl Lookups {
 
     /// The picture of the server `code` opens (pyr.gg says it has one), once it's here: asked of pyr.gg in
     /// the background the first time, and again when it's old.
-    fn icon(&self, code: &str, keeper: impl FnOnce() -> Keeper, ctx: &egui::Context) -> Option<Kept> {
+    pub(crate) fn icon(&self, code: &str, keeper: impl FnOnce() -> Keeper, ctx: &egui::Context) -> Option<Kept> {
         let mut m = self.icons.lock();
         if let Some(i) = m.get(code).filter(|i| i.asked.elapsed() < ICON_KEEP) {
             return i.file.clone();
@@ -238,6 +238,19 @@ pub fn links_in(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// What's in the Join box, as a link to join by: a short one, or only the end of it (`directory::typed`); the first in a whole message that was pasted; or what's
+/// there, as it is.
+pub fn typed(text: &str) -> String {
+    let text = text.trim();
+    directory::typed(text).or_else(|| text.contains(char::is_whitespace).then(|| links_in(text).into_iter().next()).flatten()).unwrap_or_else(|| text.to_string())
+}
+
+/// Why nothing can be joined by what was typed: what's wrong with a link, or what one looks like.
+pub fn not_an_invite(text: &str, why: String) -> String {
+    let a_link = text.contains("://") || text.contains("join=") || text.matches('/').count() > 1;
+    if a_link { why } else { "That isn't an invite. An invite looks like pyr.gg/campfire, or just campfire.".to_string() }
 }
 
 /// A full invite link Pyr can join from: `pyr://…`, or the web form on pyr.gg (or either form
@@ -537,6 +550,24 @@ mod tests {
         assert_eq!(name_in(&full), None);
         assert_eq!(name_in("https://pyr.gg/#n=%E2%9C%A8%20Camp&join=x"), Some("✨ Camp".to_string()));
         assert_eq!(name_in("https://pyr.gg/#n=%zz&join=x"), Some("%zz".to_string()));
+    }
+
+    /// What the Join box takes: a name, a link, a message with one in it; and what it says of anything else.
+    #[test]
+    fn whats_typed_to_join_by() {
+        for text in ["brethren", " Brethren ", "pyr.gg/brethren", "https://pyr.gg/brethren", "https://www.pyr.gg/invite/brethren"] {
+            assert_eq!(typed(text), "https://pyr.gg/brethren", "{text}");
+        }
+        assert_eq!(typed("join us: https://pyr.gg/brethren, we're on"), "https://pyr.gg/brethren");
+        let full = format!("pyr://2.24.121.231/abc/{}", pyr_proto::b64::encode(&[3u8; 9]));
+        assert_eq!(typed(&format!(" {full} ")), full);
+        assert_eq!(typed(&format!("here: {full}")), full);
+        assert_eq!(typed("join us tonight"), "join us tonight");
+        let why = || "the link is incomplete".to_string();
+        assert!(not_an_invite("join us tonight", why()).contains("just campfire"));
+        assert!(not_an_invite("ab", why()).contains("just campfire"));
+        assert_eq!(not_an_invite("pyr://2.24.121.231/abc", why()), why());
+        assert_eq!(not_an_invite("2.24.121.231/abc/x", why()), why());
     }
 
     #[test]

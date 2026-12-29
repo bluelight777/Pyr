@@ -87,10 +87,33 @@ pub struct Picture {
     pub at: u64,
     /// How many of these pixels one of the page's own is: a screen's at 150% more often than not.
     pub scale: f32,
+    /// Whose screen it's of: a pretend friend's, by their name (empty: the person's own).
+    pub of: String,
+}
+
+/// What a page reads, as text, and how many sounds it's begun since that was last asked.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Reads {
+    /// Whose (as [`Picture::of`]).
+    pub of: String,
+    pub text: String,
+    pub sounds: u32,
 }
 
 /// As many of them at once.
 pub const PICTURES: u32 = 6;
+/// As many places it's taken through in one go, held down.
+pub const PATH: usize = 200;
+
+/// Somebody who has the app open that's being made: the person, or a pretend friend.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Friend {
+    pub name: String,
+    /// They've had it open longest: it asks them.
+    pub host: bool,
+    /// They're only in the call: it isn't played together, so they have no page of it.
+    pub in_call: bool,
+}
 
 /// It's another project that was meant.
 #[derive(Debug)]
@@ -123,6 +146,8 @@ pub trait Studio: Send + Sync {
     }
     /// A file of it changed: run it again.
     fn changed(&self, did: &str);
+    /// There's more to come that goes with it: it isn't to run again before that's there, or before it's to be tried.
+    fn more_comes(&self) {}
     /// Runs it again, and says how that went after a moment. An AI's tries are apart from what the person has: it starts with nothing saved (`saved`: with a copy of what they
     /// have saved), and nothing it saves is kept. It's the person's again once they're listened to, or the AI's done, or gone.
     fn run(&self, saved: bool) -> Ran;
@@ -160,11 +185,41 @@ pub trait Studio: Send + Sync {
     fn near(&self, _size: Option<(u32, u32)>, _part: [f32; 4]) -> Result<Picture> {
         bail!("Only a skin can be looked at nearer. An app can be looked at in another size, `width` and `height`.")
     }
-    /// So many pictures of it, one after another. (`size`: as it is that wide and high, and not as the person has it.)
-    fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>>;
-    /// (`after`: how long it's given to do something with it.)
-    fn press(&self, x: i32, y: i32, after: Duration) -> Result<()>;
-    fn keys(&self, what: &str, after: Duration) -> Result<()>;
+    /// So many pictures of it, one after another. (`size`: as it is that wide and high, and not as the person has it. `whose`: as a pretend friend has it, by their name; or "all", of
+    /// each of them at the same moment.)
+    fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration, whose: Option<&str>) -> Result<Vec<Picture>>;
+    /// Presses it where the first of these is; with more of them, it's held and taken through them, and let go at the last. (`after`: how long it's given to do something with it.
+    /// `whose`: in a pretend friend's.)
+    fn press(&self, at: &[(i32, i32)], after: Duration, whose: Option<&str>) -> Result<()>;
+    /// Presses keys by their names. True: they weren't names of any, so it's been typed as the words it is.
+    fn keys(&self, what: &str, after: Duration, whose: Option<&str>) -> Result<bool>;
+    /// Types words, whatever they are.
+    fn types(&self, text: &str, after: Duration, whose: Option<&str>) -> Result<()>;
+    /// What's under a place of its picture, as whoever looks at it would call it: `button "Start"`. (None: it doesn't say.)
+    fn whats_at(&self, _at: (i32, i32), _whose: Option<&str>) -> Option<String> {
+        None
+    }
+    /// Where something is in its picture, by what's written on it, and what it is.
+    fn finds(&self, _words: &str, _whose: Option<&str>) -> Result<((i32, i32), String)> {
+        bail!("Give `x` and `y`, by a picture of it.")
+    }
+    /// What it reads now. (`whose` as in `look`. None: it isn't a page, or doesn't say.)
+    fn reads(&self, _whose: Option<&str>) -> Vec<Reads> {
+        Vec::new()
+    }
+    /// So many pretend friends have the app open too, each on a page of their own (none said: as many as there are); one of them goes (`leaves`); and one of them, or the person,
+    /// closes it and opens it again (`back`). Who has it open then, the person first.
+    fn friends(&self, _many: Option<u32>, _leaves: Option<&str>, _back: Option<&str>) -> Result<Vec<Friend>> {
+        bail!("There are no pretend friends here.")
+    }
+    /// What the person has said that nobody's heard yet.
+    fn unheard(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The pretend friends there are, by their names.
+    fn pretend(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// What there is that hasn't been told yet. It's told once.
     fn news(&self) -> News {
         News::default()
@@ -469,7 +524,7 @@ impl Inside {
         let step = p.door_step();
         let step = std::fs::create_dir_all(&step).is_ok().then(|| step.display().to_string());
         let talk = said_last(&p.about());
-        Ok(json!({ "uses": uses, "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes, "step": step, "talk": talk, "window": self.studio.window() }))
+        Ok(json!({ "uses": uses, "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes, "step": step, "talk": talk, "unheard": self.studio.unheard(), "window": self.studio.window(), "friends": self.studio.pretend() }))
     }
 
     /// Writes a file, and says so in the Studio. What it may use isn't changed by that. (`was`: what it's to be in place of, if it's to be that and nothing else.)
@@ -532,8 +587,7 @@ impl Inside {
     fn answer(&self, who: &str, q: &Value, here: &dyn Fn() -> bool) -> Result<Value> {
         let word = |k: &str| q.get(k).and_then(Value::as_str);
         let need = |k: &str| word(k).ok_or_else(|| anyhow!("Give `{k}`."));
-        // (How long it's given for something that's pressed.)
-        let after = || Duration::from_millis(q.get("after").and_then(Value::as_u64).unwrap_or(350).min(2000));
+        let whose = word("as").map(str::trim).filter(|w| !w.is_empty());
         let p = self.project()?;
         // (It's said which project it's for, by who knows: the person may have opened another meanwhile. Every app has an `index.html`: an AI that was at one wrote it over
         // the other's, and told the person in the other's chat. An outside reader, Dec 26.)
@@ -542,6 +596,21 @@ impl Inside {
             tracing::debug!("the Studio has {} open, and an AI asked for {op} in {other}", p.id);
             return Err(Another(format!("The person has opened {:?} in the Studio since, and what you were working on is closed: nothing was done. Call studio_open to see what's there now and go on with that; or say, in this conversation, that you need the other one open.", p.name)).into());
         }
+        let r = self.does_it(who, op, q, &p, whose, here);
+        // (Each file of six that belong together began it anew before the person's eyes.)
+        if r.is_ok() && matches!(op, "write" | "edit") && q.get("more").and_then(Value::as_bool) == Some(true) {
+            self.studio.more_comes();
+        }
+        r
+    }
+
+    fn does_it(&self, who: &str, op: &str, q: &Value, p: &Project, whose: Option<&str>, here: &dyn Fn() -> bool) -> Result<Value> {
+        let word = |k: &str| q.get(k).and_then(Value::as_str);
+        let need = |k: &str| word(k).ok_or_else(|| anyhow!("Give `{k}`."));
+        // (How long it's given for something that's pressed.)
+        let after = || Duration::from_millis(q.get("after").and_then(Value::as_u64).unwrap_or(350).min(2000));
+        // (In whose, and it's said again in the answer: a Pyr from before there were pretend friends says nothing of that.)
+        let done = |()| whose.map_or(json!({}), |w| json!({ "as": w }));
         match op {
             "open" => self.describe(),
             "read" => {
@@ -624,12 +693,22 @@ impl Inside {
             }
             "remove" => {
                 let path = need("path")?;
-                if p.read(path).is_ok() {
-                    self.before(&p)?;
-                }
-                p.remove(path)?;
-                self.studio.changed(&format!("Took out {}", need("path")?));
-                Ok(json!({ "name": p.name }))
+                // (With a film in its folder there's no keeping it as it is, and this is how it gets smaller. Undo can't have it then, so it isn't thrown away, and that's said. The only copy
+                // of it there was went for good, whatever Undo said. An outside reader, Dec 26.)
+                let out = match if p.has(path) { self.before(p) } else { Ok(()) } {
+                    Err(_) if p.is_far_too_big() => Some(self.still(p)?.takes_out(path)?),
+                    r => {
+                        r?;
+                        p.remove(path)?;
+                        None
+                    }
+                };
+                let folder = |out: &std::path::Path| out.parent().and_then(|d| d.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+                self.studio.changed(&match &out {
+                    None => format!("Took out {path}"),
+                    Some(at) => format!("Took out {path}. There's too much in this for Undo to have it, so it's kept: it's in the folder {}, beside this one's", folder(at)),
+                });
+                Ok(json!({ "name": p.name, "kept": out.map(|at| at.display().to_string()) }))
             }
             "rename" => {
                 self.before(&p)?;
@@ -645,30 +724,71 @@ impl Inside {
                 let every = Duration::from_millis(q.get("every").and_then(Value::as_f64).map_or(200, |n| (n as u64).clamp(50, 2000)));
                 let size = side("w", 200, 3840).zip(side("h", 150, 2160));
                 let part: Vec<f32> = q.get("part").and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_f64().map(|n| n as f32).filter(|n| n.is_finite())).collect()).unwrap_or_default();
+                // (None at all: only what it reads.)
+                let none = p.sort == Sort::App && q.get("pictures").and_then(Value::as_f64) == Some(0.0);
                 let s = match part[..] {
                     [x, y, w, h] => vec![self.studio.near(size, [x, y, w, h])?],
-                    _ => self.studio.look(size, many, every)?,
+                    _ if none => Vec::new(),
+                    _ => self.studio.look(size, many, every, whose)?,
                 };
-                let put = |s: &Picture| json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h, "at": s.at, "scale": s.scale });
+                let reads = if p.sort == Sort::App { self.studio.reads(whose) } else { Vec::new() };
+                let put = |s: &Picture| json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h, "at": s.at, "scale": s.scale, "of": s.of });
                 // (Of a skin it's as a window has it: which window that is.)
                 let window = size.or_else(|| self.studio.window()).filter(|_| p.sort == Sort::Skin).map(a_window);
-                Ok(json!({ "pictures": s.iter().map(put).collect::<Vec<_>>(), "window": window, "near": part.len() == 4 }))
+                Ok(json!({ "pictures": s.iter().map(put).collect::<Vec<_>>(), "window": window, "near": part.len() == 4, "reads": reads }))
             }
             "press" => {
-                let at = |k: &str| q.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("Give `{k}`, in the picture's pixels."));
-                let (x, y) = (at("x")? as i32, at("y")? as i32);
+                // (By what's written on it: a button needn't be measured in a picture first. It's looked for once it's known which page that is.)
+                let on = word("on").map(str::trim).filter(|w| !w.is_empty());
+                let at = |k: &str| q.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("Give `on`, what's written on it; or `x` and `y`, in the picture's pixels."));
+                let mut through = vec![if on.is_some() { (0, 0) } else { (at("x")? as i32, at("y")? as i32) }];
+                // (Held down and moved: what's drawn, or taken from one place to another.)
+                for p in q.get("path").and_then(Value::as_array).into_iter().flatten() {
+                    let n = |i: usize, k: &str| p.get(i).or_else(|| p.get(k)).and_then(Value::as_f64);
+                    through.push(n(0, "x").zip(n(1, "y")).map(|(x, y)| (x as i32, y as i32)).ok_or_else(|| anyhow!("`path` is a list of places, each [x, y]."))?);
+                }
+                if through.len() > PATH {
+                    bail!("That goes through {} places: {PATH} at the most, in one go.", through.len());
+                }
                 // (Where it's pressed was picked on what the person has: in one that's just begun something else may be there.)
                 if self.studio.tries() {
                     return Ok(json!({ "begun": true }));
                 }
-                self.studio.press(x, y, after()).map(|()| json!({}))
+                // (What it is that's pressed: a button beside the one that was meant looked the same in the picture after.)
+                let what = match on {
+                    Some(words) => {
+                        let (at, what) = self.studio.finds(words, whose)?;
+                        through[0] = at;
+                        Some(what)
+                    }
+                    None => self.studio.whats_at(through[0], whose),
+                };
+                self.studio.press(&through, after(), whose)?;
+                let mut a = done(());
+                a["what"] = json!(what);
+                Ok(a)
             }
             "keys" => {
                 let keys = need("keys")?;
                 if self.studio.tries() {
                     return Ok(json!({ "begun": true }));
                 }
-                self.studio.keys(keys, after()).map(|()| json!({}))
+                let words = self.studio.keys(keys, after(), whose)?;
+                let mut a = done(());
+                a["words"] = json!(words);
+                Ok(a)
+            }
+            "type" => {
+                let text = need("text")?;
+                if self.studio.tries() {
+                    return Ok(json!({ "begun": true }));
+                }
+                self.studio.types(text, after(), whose).map(done)
+            }
+            "friends" => {
+                let many = q.get("many").and_then(Value::as_f64).map(|n| n.clamp(0.0, 9.0) as u32);
+                let who = |k: &str| word(k).map(str::trim).filter(|w| !w.is_empty());
+                Ok(json!({ "friends": self.studio.friends(many, who("leaves"), who("back"))? }))
             }
             "ask" => {
                 self.studio.tries();
@@ -901,17 +1021,43 @@ mod tests {
             let long = long.unwrap_or(2560);
             Ok([&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &long.to_be_bytes(), &(long / 2).to_be_bytes(), &[8, 6, 0, 0, 0], svg.as_bytes()].concat())
         }
-        fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>> {
+        fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration, whose: Option<&str>) -> Result<Vec<Picture>> {
             let (w, h) = size.unwrap_or((3, 1));
-            Ok((0..many as u64).map(|i| Picture { png: vec![1, 2, 3], w, h, at: i * every.as_millis() as u64, scale: 1.5 }).collect())
+            let of = if whose == Some("all") { vec!["", "Mara"] } else { vec![whose.unwrap_or_default()] };
+            Ok((0..many as u64).flat_map(|i| of.iter().map(move |of| Picture { png: vec![1, 2, 3], w, h, at: i * every.as_millis() as u64, scale: 1.5, of: of.to_string() })).collect())
         }
-        fn press(&self, x: i32, y: i32, after: Duration) -> Result<()> {
-            self.did.lock().push(format!("pressed {x} {y}, {after:?}"));
+        fn press(&self, at: &[(i32, i32)], after: Duration, whose: Option<&str>) -> Result<()> {
+            let at: Vec<String> = at.iter().map(|(x, y)| format!("{x} {y}")).collect();
+            self.did.lock().push(format!("pressed {}, {after:?}{}", at.join(" > "), whose.map_or(String::new(), |w| format!(" as {w}"))));
             Ok(())
         }
-        fn keys(&self, what: &str, _: Duration) -> Result<()> {
-            self.did.lock().push(format!("typed {what}"));
+        fn keys(&self, what: &str, _: Duration, whose: Option<&str>) -> Result<bool> {
+            self.did.lock().push(format!("typed {what}{}", whose.map_or(String::new(), |w| format!(" as {w}"))));
+            Ok(what.contains("there"))
+        }
+        fn types(&self, text: &str, _: Duration, whose: Option<&str>) -> Result<()> {
+            self.did.lock().push(format!("typed the words {text}{}", whose.map(|w| format!(", as {w}")).unwrap_or_default()));
             Ok(())
+        }
+        fn more_comes(&self) {
+            self.did.lock().push("more comes".into());
+        }
+        fn whats_at(&self, (x, _): (i32, i32), _: Option<&str>) -> Option<String> {
+            (x == 1).then(|| "button \"Go\"".into())
+        }
+        fn finds(&self, words: &str, _: Option<&str>) -> Result<((i32, i32), String)> {
+            if words == "Start" { Ok(((40, 30), "button \"Start\"".into())) } else { bail!("there's nothing that reads that") }
+        }
+        fn reads(&self, whose: Option<&str>) -> Vec<Reads> {
+            vec![Reads { of: whose.unwrap_or_default().into(), text: "Round 1".into(), sounds: 2 }]
+        }
+        fn friends(&self, many: Option<u32>, _: Option<&str>, back: Option<&str>) -> Result<Vec<Friend>> {
+            self.did.lock().push(format!("{many:?} friends, {back:?} back"));
+            let f = |name: &str, host: bool| Friend { name: name.into(), host, in_call: false };
+            Ok(vec![f("Blue", back.is_none()), f("Mara", back.is_some())])
+        }
+        fn pretend(&self) -> Vec<String> {
+            vec!["Mara".into()]
         }
         fn news(&self) -> News {
             std::mem::take(&mut self.news.lock())
@@ -1146,7 +1292,45 @@ mod tests {
         // What it presses is pressed in one that's apart from the person's. It's begun for that first, and then nothing's pressed yet.
         f.theirs.store(true, Ordering::Release);
         assert_eq!(l.ask(json!({ "op": "press", "x": 1, "y": 2 })).unwrap()["begun"], true);
-        assert_eq!(l.ask(json!({ "op": "press", "x": 10, "y": 20.6 })).unwrap(), json!({}));
+        assert_eq!(l.ask(json!({ "op": "press", "x": 10, "y": 20.6 })).unwrap(), json!({ "what": null }));
+        // A pretend friend has it open too: what's looked at and pressed in theirs is said to be, and who decides once somebody's closed it and opened it again.
+        let so_far = f.did.lock().len();
+        assert_eq!(l.ask(json!({ "op": "open" })).unwrap()["friends"], json!(["Mara"]));
+        assert_eq!(l.ask(json!({ "op": "press", "x": 1, "y": 2, "as": " Mara " })).unwrap(), json!({ "as": "Mara", "what": "button \"Go\"" }));
+        assert_eq!(l.ask(json!({ "op": "keys", "keys": "a", "as": "Mara" })).unwrap(), json!({ "as": "Mara", "words": false }));
+        // (Words are words, whether they're asked for as that or not. What it reads comes with a picture, and with none.)
+        assert_eq!(l.ask(json!({ "op": "keys", "keys": "Hello there" })).unwrap()["words"], true);
+        l.ask(json!({ "op": "type", "text": "Enter", "as": "Mara" })).unwrap();
+        let last_two = || {
+            let mut d = f.did.lock();
+            let at = d.len() - 2;
+            d.split_off(at)
+        };
+        assert_eq!(last_two(), ["typed Hello there", "typed the words Enter, as Mara"]);
+        let r = l.ask(json!({ "op": "look", "pictures": 0, "as": "Mara" })).unwrap();
+        assert_eq!((r["pictures"].as_array().unwrap().len(), &r["reads"][0]), (0, &json!({ "of": "Mara", "text": "Round 1", "sounds": 2 })));
+        assert_eq!(l.ask(json!({ "op": "look" })).unwrap()["reads"][0]["text"], "Round 1");
+        // (More's to come that goes with it: said once it's written, and not where it couldn't be.)
+        assert!(l.ask(json!({ "op": "write", "path": "no.exe", "text": "1", "more": true })).is_err());
+        l.ask(json!({ "op": "write", "path": "more.js", "text": "1", "more": true })).unwrap();
+        assert_eq!(last_two(), ["Made more.js", "more comes"]);
+        // By what's written on it, and not where nothing reads so.
+        assert_eq!(l.ask(json!({ "op": "press", "on": " Start " })).unwrap()["what"], "button \"Start\"");
+        assert_eq!(f.did.lock().pop().as_deref(), Some("pressed 40 30, 350ms"));
+        assert!(l.ask(json!({ "op": "press", "on": "Stop" })).is_err() && l.ask(json!({ "op": "press", "on": "" })).unwrap_err().to_string().contains("Give `on`"));
+        // Held down and taken through a few places, however an AI writes those.
+        l.ask(json!({ "op": "press", "x": 1, "y": 2, "path": [[3, 4.4], { "x": 5, "y": 6 }] })).unwrap();
+        assert_eq!(f.did.lock().pop().as_deref(), Some("pressed 1 2 > 3 4 > 5 6, 350ms"));
+        assert!(l.ask(json!({ "op": "press", "x": 1, "y": 2, "path": [[3]] })).unwrap_err().to_string().contains("[x, y]"));
+        assert!(l.ask(json!({ "op": "press", "x": 1, "y": 2, "path": vec![[1, 1]; PATH] })).unwrap_err().to_string().contains("201 places"));
+        assert!(f.did.lock().ends_with(&["pressed 1 2, 350ms as Mara".to_string(), "typed a as Mara".into()]), "{:?}", f.did.lock());
+        let of = |v: Value| v["pictures"].as_array().unwrap().iter().map(|p| format!("{} {}", p["of"].as_str().unwrap(), p["at"])).collect::<Vec<_>>();
+        assert_eq!(of(l.ask(json!({ "op": "look", "as": "all", "pictures": 2, "every": 100 })).unwrap()), [" 0", "Mara 0", " 100", "Mara 100"]);
+        assert_eq!(of(l.ask(json!({ "op": "look", "as": "" })).unwrap()), [" 0"]);
+        assert_eq!(l.ask(json!({ "op": "friends", "many": 1 })).unwrap()["friends"][0], json!({ "name": "Blue", "host": true, "in_call": false }));
+        assert_eq!(l.ask(json!({ "op": "friends", "back": "me" })).unwrap()["friends"][1]["host"], true);
+        assert!(f.did.lock().ends_with(&["Some(1) friends, None back".to_string(), "None friends, Some(\"me\") back".into()]), "{:?}", f.did.lock());
+        f.did.lock().truncate(so_far);
         l.ask(json!({ "op": "say", "text": "Made it." })).unwrap();
         // What the person types comes to it while it listens; and nothing's lost that was typed a moment before.
         say.send("make the timer glow".into()).unwrap();

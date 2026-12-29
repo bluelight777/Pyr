@@ -73,11 +73,12 @@ pub fn font_wrong(bytes: &[u8]) -> Option<&'static str> {
     }
     // (And its letters: with lines like any other's, and each letter a thousand times as wide as it's written, every word of Pyr was off the screen. An outside reader, Dec 26.)
     let (mut wide, mut many) = (0.0, 0);
-    for c in ('a'..='z').chain('A'..='Z').chain('0'..='9').chain([' ', '.', ',', '…']) {
-        let id = f.glyph_id(c);
-        if id.0 == 0 {
-            continue;
-        }
+    let ids: Vec<ab_glyph::GlyphId> = (' '..='~').chain(['…']).map(|c| f.glyph_id(c)).filter(|id| id.0 != 0).collect();
+    // (And how far one's moved for the one beside it.)
+    if ids.iter().any(|a| ids.iter().any(|b| { let k = f.kern_unscaled(*a, *b) / em; !k.is_finite() || k.abs() > 2.0 })) {
+        return Some("the font's letters are moved far apart, or over each other: it isn't made for text");
+    }
+    for id in ids {
         let far = |v: f32| !v.is_finite() || (v / em).abs() > 4.0;
         let on = f.h_advance_unscaled(id);
         let out = f.outline(id).is_some_and(|o| [o.bounds.min.x, o.bounds.min.y, o.bounds.max.x, o.bounds.max.y].into_iter().any(far));

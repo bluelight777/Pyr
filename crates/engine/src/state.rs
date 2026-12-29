@@ -58,6 +58,16 @@ pub struct ChannelLog {
     pub loaded: bool,
 }
 
+/// What's new in a conversation: the messages in it that I haven't read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fresh {
+    pub ids: std::collections::BTreeSet<MessageId>,
+    /// Some came while there was no line to the server, and haven't been gone through yet.
+    pub gap: bool,
+    /// There are more than were ever gone through.
+    pub more: bool,
+}
+
 impl ChannelLog {
     pub fn upsert(&mut self, m: Message) {
         match self.messages.binary_search_by_key(&m.id, |x| x.id) {
@@ -150,6 +160,17 @@ pub struct ServerView {
     /// Kept after you've read them, until you leave the conversation (or write in it), so you
     /// can see who wrote what you missed.
     pub new_since: HashMap<ChannelId, MessageId>,
+    /// Which those are, where something's unread (0.17.2; what's left here of a conversation that's been read says nothing: see [`new_in`](ServerView::new_in)).
+    pub fresh: HashMap<ChannelId, Fresh>,
+    /// The newest message this Pyr knows of in each conversation here (0.17.1): with the connection back, what's newer came while it was down
+    /// ([`caught_up`](ServerView::caught_up)).
+    pub heard: HashMap<ChannelId, MessageId>,
+    /// What was newest in each as the connection was made: a message no newer was there by then, whenever its own word of it comes.
+    pub at_ready: HashMap<ChannelId, MessageId>,
+    /// Where something's come that this Pyr was never told of, and it's still to be gone through (`judge::catches_up`).
+    pub behind: HashMap<ChannelId, crate::judge::Behind>,
+    /// Those that came sealed, with their key on its way, in the order they came: what they do here is seen by what's in them (`judge::opened`).
+    pub unjudged: Vec<(ChannelId, MessageId)>,
     /// The invite the Invite dialog shows (None while it's being made; see
     /// `Engine::create_invite`).
     pub invite: Option<MadeInvite>,
@@ -316,6 +337,11 @@ impl ServerView {
             unread: HashSet::new(),
             mentions: HashMap::new(),
             new_since: HashMap::new(),
+            fresh: HashMap::new(),
+            heard: HashMap::new(),
+            at_ready: HashMap::new(),
+            behind: HashMap::new(),
+            unjudged: Vec::new(),
             invite: None,
             invite_error: None,
             invites: None,
@@ -350,10 +376,104 @@ impl ServerView {
         self.features.iter().any(|f| f == feature)
     }
 
+    /// A message came, or one's known to be there.
+    pub fn hears(&mut self, channel: ChannelId, message: MessageId) {
+        let newest = self.heard.entry(channel).or_default();
+        *newest = (*newest).max(message);
+    }
+
+    /// The connection's made, and what's newest in each conversation is known: where something's come that this Pyr was never told of is to be gone through
+    /// ([`behind`](ServerView::behind)). `read`: what I've read up to in each, on this PC. `first`: there's been no connection since Pyr began, so it's what's come since I last read there.
+    /// `counted`: those that have a red mark for it already.
+    pub(crate) fn caught_up(&mut self, first: bool, me: &str, read: &HashMap<ChannelId, MessageId>, counted: &HashSet<ChannelId>) {
+        let channels = self.channels.iter().map(|c| (c.id, c.last_message, c.last_from.clone(), false));
+        let dms = self.dms.iter().map(|d| (d.id, d.last_message, d.last_from.clone(), true));
+        let groups = self.groups.iter().map(|g| (g.id, g.last_message, g.last_from.clone(), true));
+        let all: Vec<_> = channels.chain(dms).chain(groups).collect();
+        self.at_ready.clear();
+        // (Gone while there was no connection.)
+        self.behind.retain(|id, _| all.iter().any(|a| a.0 == *id));
+        let says = self.has(CHANNEL_NEWEST_FEATURE);
+        for (id, last, from, private) in all {
+            let before = self.heard.get(&id).copied();
+            let Some(last) = last else {
+                // (There's nothing in it, any more maybe, so there's nothing new in it. A server before 0.6.4 doesn't say what's newest in a channel.)
+                if (private || says) && self.unread.contains(&id) {
+                    self.nothing_new(id);
+                }
+                continue;
+            };
+            self.hears(id, last);
+            self.at_ready.insert(id, last);
+            // (What was new there may have been taken back while there was no line: all of it, if the newest there is now is one I've read.)
+            if let Some(f) = self.fresh.get_mut(&id) {
+                f.ids.retain(|i| *i <= last);
+            }
+            let read = read.get(&id).copied();
+            if read.is_some_and(|r| r >= last) && self.unread.contains(&id) {
+                self.nothing_new(id);
+            }
+            let mine = from.as_deref() == Some(me);
+            let Some(from) = from.filter(|_| !mine) else {
+                self.behind.remove(&id);
+                // (I've written there since, on another PC of mine: what's before that I've read.)
+                if mine {
+                    self.unjudged.retain(|u| u.0 != id);
+                    self.nothing_new(id);
+                }
+                continue;
+            };
+            let after = match first {
+                // (A channel I've never been in here starts out as read, and somebody's conversation with me with its newest.)
+                true => read.or(private.then_some(last - 1)),
+                // (A conversation that wasn't there before is news itself. A channel I hadn't seen may be an old one that's been opened to me.)
+                false => before.or(private.then_some(0)),
+            };
+            // (Still to be gone through from the last time: it's from there on.)
+            let still = self.behind.remove(&id);
+            let after = still.as_ref().map(|b| b.after).or(after);
+            if let Some(after) = after.filter(|a| *a < last && read.is_none_or(|r| r < last)) {
+                let (pings, counted) = (!first || still.as_ref().is_some_and(|b| b.pings), counted.contains(&id) || still.is_some_and(|b| b.counted));
+                self.behind.insert(id, crate::judge::Behind { after, upto: last, from, pings, counted });
+            }
+        }
+    }
+
     /// Whether I may read this server's audit log (it keeps one, and I'm its owner, an admin, or
     /// have a role with View audit log).
     pub fn can_see_audit_log(&self) -> bool {
         self.has(AUDIT_FEATURE) && self.can(perm::VIEW_AUDIT_LOG)
+    }
+
+    /// How many have come to a conversation that I haven't read. (None: there's nothing new in it. 0: there is, and this Pyr can't say how many.)
+    pub fn new_in(&self, c: ChannelId) -> Option<u32> {
+        self.unread.contains(&c).then(|| self.fresh.get(&c).filter(|f| !(f.gap || f.more) || f.ids.len() > 99).map_or(0, |f| f.ids.len() as u32))
+    }
+
+    /// One's come that I haven't read. (`first`: there was nothing new in that conversation till now.)
+    pub(crate) fn is_new(&mut self, c: ChannelId, id: MessageId, first: bool) {
+        let f = self.fresh.entry(c).or_default();
+        if first {
+            *f = Fresh::default();
+        }
+        f.ids.insert(id);
+    }
+
+    /// There's nothing new in it any more: it's been read, on this PC or another, or taken back, or there's nothing more to be said of it.
+    pub(crate) fn nothing_new(&mut self, c: ChannelId) {
+        self.unread.remove(&c);
+        self.mentions.remove(&c);
+        self.new_since.remove(&c);
+        self.fresh.remove(&c);
+    }
+
+    /// It's been taken back. With the last of what was new in a conversation gone, there's nothing new in it.
+    pub(crate) fn taken_back(&mut self, c: ChannelId, id: MessageId) {
+        let Some(f) = self.fresh.get_mut(&c) else { return };
+        if f.ids.remove(&id) && f.ids.is_empty() && !f.gap && !f.more && !self.mentions.contains_key(&c) {
+            self.unread.remove(&c);
+            self.new_since.remove(&c);
+        }
     }
 
     pub fn dm(&self, channel_id: ChannelId) -> Option<&Dm> {
@@ -734,6 +854,8 @@ pub struct Toast {
     /// error, shown with Accept and Ignore until it's answered (here or anywhere else), taken
     /// back, or closed.
     pub friend: Option<UserId>,
+    /// It's of a message (0.17.2): which server's, and which conversation there. A click on it goes there.
+    pub to: Option<(String, ChannelId)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -831,6 +953,12 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// I'm at my PC as far as Pyr can tell: neither away, nor AFK by my key. (What comes in while I'm not is unread, whatever's open: it was read by nobody, with not
+    /// a sound, and gone from the taskbar by the time they were back.)
+    pub fn at_the_pc(&self) -> bool {
+        !self.my_away && !self.my_afk
+    }
+
     /// I'm AFK, by my AFK key (0.16.22): here, or as a server says from another PC of mine.
     pub fn i_am_afk(&self) -> bool {
         self.my_afk || self.servers.iter().any(|s| s.status.is_connected() && s.me.as_ref().is_some_and(|m| m.afk && m.online))
@@ -963,14 +1091,19 @@ impl AppState {
         if error {
             self.toasts.retain(|t| !(t.error && t.text == text));
         }
-        self.push_toast(text, error, report, None);
+        self.push_toast(text, error, report, None, None);
+    }
+
+    /// Somebody's written to me, or of me: what they said, and which conversation a click on it goes to.
+    pub fn toast_of(&mut self, text: impl Into<String>, key: &str, channel: ChannelId) {
+        self.push_toast(text.into(), false, false, None, Some((key.to_string(), channel)));
     }
 
     /// Someone sent me a friend request: news, not an error. It stays (with Accept and Ignore)
     /// until it's answered or closed; one per person.
     pub fn friend_request(&mut self, text: impl Into<String>, from: &str) {
         self.friend_request_done(from);
-        self.push_toast(text.into(), false, false, Some(from.to_string()));
+        self.push_toast(text.into(), false, false, Some(from.to_string()), None);
     }
 
     /// Their friend request was answered (here or on another computer) or taken back: its
@@ -979,10 +1112,10 @@ impl AppState {
         self.toasts.retain(|t| t.friend.as_deref() != Some(from));
     }
 
-    fn push_toast(&mut self, text: String, error: bool, report: bool, friend: Option<UserId>) {
+    fn push_toast(&mut self, text: String, error: bool, report: bool, friend: Option<UserId>, to: Option<(String, ChannelId)>) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.toasts.push(Toast { id, text, error, at: Instant::now(), report, friend });
+        self.toasts.push(Toast { id, text, error, at: Instant::now(), report, friend, to });
         // Keep a few: passing notices go first, then the oldest of those that stay.
         while self.toasts.len() > 8 {
             let i = self.toasts.iter().position(|t| !t.error && t.friend.is_none()).unwrap_or(0);
@@ -1046,7 +1179,43 @@ pub type SharedFrame = Arc<VideoFrame>;
 
 #[cfg(test)]
 mod tests {
-    use super::{ServerView, has_mention};
+    use super::{Fresh, ServerView, has_mention};
+
+    /// How many are new is said where it's known, and never guessed at.
+    #[test]
+    fn how_many_are_new() {
+        let mut s = ServerView::new("k".into(), "S".into(), String::new());
+        assert_eq!(s.new_in(7), None, "nothing is");
+        let comes = |s: &mut ServerView, id| {
+            let first = s.unread.insert(7);
+            s.is_new(7, id, first);
+        };
+        comes(&mut s, 10);
+        comes(&mut s, 11);
+        comes(&mut s, 11);
+        assert_eq!(s.new_in(7), Some(2), "one that's told of twice is one");
+        // Read: nothing's new, and the next one's the first again.
+        s.unread.remove(&7);
+        assert_eq!(s.new_in(7), None);
+        comes(&mut s, 12);
+        assert_eq!(s.new_in(7), Some(1));
+        // Some came while there was no line: how many isn't known till they've been gone through.
+        s.fresh.get_mut(&7).unwrap().gap = true;
+        comes(&mut s, 15);
+        assert_eq!(s.new_in(7), Some(0));
+        s.taken_back(7, 12);
+        s.taken_back(7, 15);
+        assert!(s.unread.contains(&7), "there may be more");
+        *s.fresh.get_mut(&7).unwrap() = Fresh { ids: (1..=100).collect(), gap: false, more: true };
+        assert_eq!(s.new_in(7), Some(100), "a hundred, and more than that: it's told as 99+ anyway");
+        // The last of them's taken back: nothing's new.
+        *s.fresh.get_mut(&7).unwrap() = Fresh { ids: [20, 21].into(), ..Default::default() };
+        s.taken_back(7, 20);
+        s.taken_back(7, 19);
+        assert_eq!(s.new_in(7), Some(1));
+        s.taken_back(7, 21);
+        assert_eq!((s.new_in(7), s.unread.len()), (None, 0));
+    }
 
     #[test]
     fn any_member_id_has_a_name() {

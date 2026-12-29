@@ -12,11 +12,24 @@ don't trail a frame behind as one drawn in the window would. Both integrations c
 after egui-winit's `handle_platform_output`. Until the app has set any, nothing's different.
 `crates/app/examples/cursor.rs` asks Windows what its pointer is then, without the mouse.
 
+## Whether it has the keyboard (0.17.1)
+
+`src/focus.rs`: both integrations note what the system says of the app's own window as it's said, for any thread to ask (`focus::is`): an app hears of it
+with its next frame, and one that's on another workspace may have none.
+
 ## The window opens where it was left (0.16.29)
 
 `src/place.rs`: the app says where its window goes in the screens' own pixels, and whether it's maximized (`place::open`), and both
 integrations put it there once it's made, before it's first shown (`place::put`). Windows shows a window as it's maximized, to be seen yet
 or not, so it's cloaked meanwhile. The app's side: `crates/app/src/place.rs`.
+
+## The app's other windows (0.17.3)
+
+A share can be in a window of its own beside Pyr's (`crates/app/src/popped.rs`): one of egui's deferred viewports. `src/others.rs`:
+
+- on Windows one's made in the middle of the screen, as big as that has it, with nothing on it, so it's kept unseen from the start (cloaked,
+  as the first one is while it's put where it goes) till the app has it where it's to be, with something on it, and says so (`others::seen`);
+- `others::handle` is what Windows calls it, for what egui has no word for: its corners and its edge, and moving it (`popped/hands.rs`).
 
 ## A page at a size of its own (0.16.29)
 
@@ -63,10 +76,18 @@ show it, all the time. Now:
   window was last painted with is kept (`epi_integration::Painted`). When all that's new is a picture
   on a texture it shows (a video's next frame, a GIF's), the app puts it there and the window's painted
   with the same triangles. The app isn't run.
+  (0.17.3: every window there is is asked, each by itself, and there are three answers: lay it out, paint it
+  as it was, or nothing's new in this one and it rests. A share's in a window of its own then without Pyr's
+  being painted for each of its pictures: `video::Texture::aside`, whose pictures `video::puts` doesn't count.)
+  A video can say how many pixels it's drawn on (`video::Texture::shown`, 0.17.3): the card makes it just that small first,
+  out of all of it (`vendor/egui-wgpu/PYR.md`; on OpenGL by its mipmaps, `native/video_gl.rs`).
 - **Whether a picture's been painted** (`video::Texture::waits`, 0.16.27): it isn't while the window's out of
   sight, which on Wayland nothing else says. The browser that plays YouTube there stops drawing by it.
 - **Live shapes** (`again::live`): shapes drawn afresh each time the window's painted, either way, in
   their own place among the rest: voice meters.
+- **Under a menu of Windows' own** (`again::look`, 0.17.3): such a menu runs a loop of its own on the window's
+  thread till it's closed, and nothing in it wakes winit when the time it sleeps till has come: the window
+  stood still. The app calls this now and then meanwhile (`crates/app/src/goes_on.rs`), and what's due is done.
 - **The event loop sleeps, on every system** (`src/native/redraws.rs`, `run.rs`), as it has on Wayland
   since 0.16.21. It polled from asking winit for a redraw until it came, and Windows sends none to a
   hidden window: with Pyr in the tray, its window's thread went round and round, a whole core of the
@@ -81,6 +102,11 @@ show it, all the time. Now:
 - **The mouse's own motion isn't listened to** (`DeviceEvents::Never`): a gaming mouse reports it a
   thousand times a second and more, to whatever program has the focus, and each had the window laid out
   again, wherever the pointer was. The pointer over the window is heard of as ever.
+- **A window being moved isn't laid out for each step** (`Redraws::moved`, 0.17.1): it looks the same
+  wherever it is, and Windows waits for each step to be seen to, so the window trailed behind the mouse.
+  The app's run once, 60 ms after the last step.
+- **Nor for each move of the pointer over it** (`Redraws::pointed`, 0.17.2, gorpnostic's): with no button down, at most once
+  16 ms after the app was last run. A click, a drag, the wheel, a key or an animation has it run at once.
 
 `redraws.rs` is apart from winit, with tests of its own: Pyr's app has them among its own tests
 (`eframes_redraws` in crates/app/src/main.rs), since Cargo won't run a vendored crate's.

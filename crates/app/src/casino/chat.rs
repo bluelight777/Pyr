@@ -69,10 +69,9 @@ impl PyrApp {
             for i in 0..3 {
                 p.circle_filled(b.center() + vec2((i as f32 - 1.0) * 6.0, 0.0), 1.8, fill);
             }
+            // (Said to everybody here, and so it's never red.)
             if unread > 0 {
-                let at = r.right_top() + vec2(-6.0, 6.0);
-                p.circle_filled(at, 10.0, theme::LIVE());
-                p.text(at, Align2::CENTER_CENTER, if unread > 99 { "99+".to_string() } else { unread.to_string() }, theme::bold_font(10.5), Color32::WHITE);
+                crate::trail::corner(p, r, crate::trail::For::All, unread as u32, col::NIGHT);
             }
             if resp.on_hover_text(if open { "Close the casino's chat" } else { "The casino's chat: everyone in Pyr Casino" }).clicked() {
                 toggle = true;
@@ -129,14 +128,15 @@ impl PyrApp {
                 }
                 for l in shown {
                     // (Its words are what's clicked, not the row they're in: a right click on them never got to that, and "Take down my line" couldn't be had.)
-                    let resp = ui
-                        .horizontal_wrapped(|ui| {
+                    let resp = super::menus::own(ui, ("line", l.id), |ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let words = |t: RichText| egui::Label::new(t.size(13.5)).sense(Sense::click());
                             ui.add(words(RichText::new(&l.name).strong().color(name_color(&l.uid)))) | ui.add(words(RichText::new(&l.text).color(col::TEXT)))
                         })
                         .inner
-                        .on_hover_text(ago(l.at_ms));
+                    })
+                    .on_hover_text(ago(l.at_ms));
                     if l.uid == me || staff {
                         super::menus::right_click(&resp, |ui| {
                             if super::menus::red(ui, crate::icons::trash, if l.uid == me { "Take down my line" } else { "Take this line down" }).clicked() {

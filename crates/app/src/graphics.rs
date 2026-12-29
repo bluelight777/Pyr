@@ -306,6 +306,113 @@ mod tests {
         assert!(r.texture(&id).is_none());
     }
 
+    /// What the card's to make of a picture that's drawn as small as `shown`, worked out here (red, green, blue and opacity, a byte each).
+    fn smaller(px: &[u8], size: [u32; 2], shown: [u32; 2]) -> Vec<u8> {
+        let counts = |far: f64| match far.abs() {
+            t if t >= 2.0 => 0.0,
+            t if t >= 1.0 => ((-0.5 * t + 2.5) * t - 4.0) * t + 2.0,
+            t => (1.5 * t - 2.5) * t * t + 1.0,
+        };
+        let (mut px, mut now) = (px.to_vec(), size.map(|n| n as usize));
+        let shown = shown.map(|n| n as usize);
+        let at = |px: &[u8], now: [usize; 2], x: i64, y: i64, c: usize| {
+            let (x, y) = (x.clamp(0, now[0] as i64 - 1) as usize, y.clamp(0, now[1] as i64 - 1) as usize);
+            f64::from(px[(y * now[0] + x) * 4 + c])
+        };
+        let made = |to: [usize; 2], color: &dyn Fn(i64, i64, usize) -> f64| -> Vec<u8> {
+            let of = |(x, y): (usize, usize)| (0..4).map(move |c| if c == 3 { 255 } else { color(x as i64, y as i64, c).round().clamp(0.0, 255.0) as u8 });
+            (0..to[1]).flat_map(|y| (0..to[0]).map(move |x| (x, y))).flat_map(of).collect()
+        };
+        while now[0] >= 4 * shown[0] && now[1] >= 4 * shown[1] {
+            let half = now.map(|n| n.div_ceil(2));
+            px = made(half, &|x, y, c| [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(a, b)| at(&px, now, 2 * x + a, 2 * y + b, c)).sum::<f64>() / 4.0);
+            now = half;
+        }
+        for way in 0..2 {
+            let to = if way == 0 { [shown[0], now[1]] } else { shown };
+            let times = now[way] as f64 / shown[way] as f64;
+            px = made(to, &|x, y, c| {
+                let middle = ([x, y][way] as f64 + 0.5) * times - 0.5;
+                let (mut all, mut much) = (0.0, 0.0);
+                for i in (middle - 2.0 * times).ceil() as i64..=(middle + 2.0 * times).floor() as i64 {
+                    let k = counts((i as f64 - middle) / times);
+                    all += k * if way == 0 { at(&px, now, i, y, c) } else { at(&px, now, x, i, c) };
+                    much += k;
+                }
+                all / much
+            });
+            now = to;
+        }
+        px
+    }
+
+    /// (0.17.3) A video that's drawn smaller than it is is made just that small, out of all there is of it: as the sums themselves have it,
+    /// whatever size it goes from and to, and with no new frame too. Drawn as big as it is, it's as it came.
+    #[test]
+    fn a_smaller_picture_is_made_of_all_of_it() {
+        let Some((device, queue)) = card() else { return println!("no graphics card here") };
+        let mut r = painter(&device);
+        let id = egui::TextureId::User(1 << 40);
+        let put = |r: &mut egui_wgpu::Renderer, size: [u32; 2], pixels: &[u8]| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            r.put_video(&device, &queue, &mut enc, id, &egui_wgpu::video::Picture::Rgba { size, pixels });
+            r.submit(&queue, [enc.finish()]);
+        };
+        let again = |r: &mut egui_wgpu::Renderer, small: Option<[u32; 2]>| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            r.show_video(id, small);
+            r.finish_videos(&device, &mut enc);
+            r.submit(&queue, [enc.finish()]);
+        };
+        let opaque = |mut px: Vec<u8>| {
+            px.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+            px
+        };
+        let off = |a: &[u8], b: &[u8]| {
+            assert_eq!(a.len(), b.len());
+            a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0)
+        };
+        let sizes = [([1280u32, 720u32], [426u32, 240u32]), ([1280, 720], [1201, 676]), ([1280, 720], [320, 180]), ([1280, 720], [233, 131]), ([321, 181], [100, 57]), ([64, 48], [63, 47])];
+        for (n, (size, small)) in sizes.into_iter().enumerate() {
+            let px = opaque(noise(n as u32 + 9, (size[0] * size[1] * 4) as usize));
+            r.show_video(id, Some(small));
+            put(&mut r, size, &px);
+            let by = off(&shown(&device, &queue, &mut r, id, small), &smaller(&px, size, small));
+            println!("{size:?} as {small:?}: off by {by} at the most");
+            assert!(by <= 2, "{size:?} as {small:?}: off by {by}");
+        }
+        // Another size with the same frame, as its window's pulled; and as it came once it isn't drawn smaller.
+        let size = [640, 360];
+        let px = opaque(noise(77, 640 * 360 * 4));
+        put(&mut r, size, &px);
+        for small in [[250, 141], [120, 68]] {
+            again(&mut r, Some(small));
+            assert!(off(&shown(&device, &queue, &mut r, id, small), &smaller(&px, size, small)) <= 2, "{small:?}");
+        }
+        for whole in [None, Some(size), Some([900, 506])] {
+            again(&mut r, whole);
+            assert_eq!(off(&shown(&device, &queue, &mut r, id, size), &px), 0, "{whole:?}");
+        }
+        // Fine lines, a pixel each: straight from the whole of it there's some of them and nothing of the rest, and so they'd flicker as they
+        // move. Made smaller it's the even grey they are from far off.
+        let lines: Vec<u8> = (0..640 * 360).flat_map(|i| [if i % 640 % 2 == 0 { 255 } else { 0 }; 3].into_iter().chain([255])).collect();
+        put(&mut r, size, &lines);
+        let small = [213, 120];
+        let spread = |px: &[u8]| {
+            let light: Vec<u8> = px.chunks(4).map(|p| p[0]).collect();
+            // (Not at the sides, where there's nothing past the last line.)
+            let inside = light.chunks(small[0] as usize).flat_map(|r| &r[3..r.len() - 3]);
+            inside.clone().max().unwrap() - inside.min().unwrap()
+        };
+        let straight = spread(&shown(&device, &queue, &mut r, id, small));
+        again(&mut r, Some(small));
+        let made = spread(&shown(&device, &queue, &mut r, id, small));
+        println!("fine lines: {straight} between the lightest and the darkest straight from it, {made} made smaller");
+        assert!(straight > 150 && made < 12, "{straight}, {made}");
+        r.free_texture(&id);
+        assert!(r.texture(&id).is_none());
+    }
+
     /// (0.16.24) Pictures go to the card by way of a few buffers, a strip at a time: whole, wherever in
     /// a texture they go, the biggest too.
     #[test]

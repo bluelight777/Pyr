@@ -11,8 +11,8 @@ use pyr_proto::made::{self, CANS, What};
 
 use super::pages::{Stands, pill, sort_icon, stands, told};
 use super::running::Asked;
-use super::stage::{Photo, Stage, Went};
-use super::{Side, code};
+use super::stage::{Now, Photo, Stage, Went};
+use super::{Side, code, friends};
 use crate::app::{Act, PyrApp};
 use crate::settings::paint_switch;
 use crate::{icons, theme};
@@ -81,12 +81,18 @@ impl PyrApp {
                 c.set_clip_rect(r.intersect(ui.clip_rect()));
                 c
             };
-            let mut c = inside(ui, l, "desk-left");
-            self.desk_left(&mut c, &stage);
-            let mut c = inside(ui, m, "desk-middle");
+            // (Played by three, side by side, there was little left of it between what's said and what it uses.)
+            let big = self.studio.big && stage.now().project.sort == Sort::App;
+            if !big {
+                let mut c = inside(ui, l, "desk-left");
+                self.desk_left(&mut c, &stage);
+            }
+            let mut c = inside(ui, if big { all } else { m }, "desk-middle");
             self.desk_middle(&mut c, st, &stage);
-            let mut c = inside(ui, r, "desk-right");
-            self.desk_right(&mut c, &stage);
+            if !big {
+                let mut c = inside(ui, r, "desk-right");
+                self.desk_right(&mut c, &stage);
+            }
         });
         self.desk_asks(ctx, &stage);
         self.desk_share(ctx, st, &stage);
@@ -198,7 +204,10 @@ impl PyrApp {
             Some(w) if listens => format!("{w} is connected"),
             Some(w) if works => format!("{w} is working{been}"),
             Some(w) => format!("{w} is here"),
-            None => "No AI connected".to_string(),
+            None => match self.studio.coming.filter(|c| c.on_its_way()) {
+                Some(c) => format!("{} is coming…", c.name),
+                None => "No AI connected".to_string(),
+            },
         };
         let to_do = if works { "Change" } else if who.is_some() { "Start" } else { "Connect" };
         // (With no room for all of it, its name: the light says the rest, and so does resting on it.)
@@ -233,9 +242,13 @@ impl PyrApp {
     }
 
     /// One that's on in their own Pyr lets go of what it has saved: that may be put back with the rest. It begins again as the project does.
-    fn own_rests(&mut self, stage: &Arc<Stage>) {
+    /// (`goes`: what's to be done meanwhile. Where that isn't, one's on its way already, say, it goes on as it was: it stayed off with its switch on.)
+    fn own_rests(&mut self, stage: &Arc<Stage>, goes: impl FnOnce(&Arc<Stage>) -> bool) {
         let id = stage.now().project.id.clone();
         self.plugins.own_rests(&id);
+        if !goes(stage) && self.plugins.own_on(&id) {
+            self.plugins.own_goes_on(&id);
+        }
     }
 
     fn desk_say(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
@@ -247,9 +260,9 @@ impl PyrApp {
         let idle = guests.last().filter(|g| !g.works).map(|g| g.who.clone());
         guests.retain(|g| g.works);
         ui.add_space(8.0);
-        let (talk, asks, can_go_back, can_go_on, sort) = {
+        let (talk, asks, can_go_back, can_go_on, sort, then) = {
             let n = stage.now();
-            (n.about.talk.clone(), n.ask.is_some(), n.can_go_back, n.can_go_on, n.project.sort)
+            (n.about.talk.clone(), n.ask.is_some(), n.can_go_back, n.can_go_on, n.project.sort, n.then)
         };
         let box_h = 76.0;
         let room = ui.available_height() - box_h - 8.0;
@@ -284,14 +297,23 @@ impl PyrApp {
                 ui.horizontal(|ui| {
                     let link = |ui: &mut egui::Ui, words: &str| ui.add(egui::Button::new(RichText::new(words).font(theme::font(13.0)).color(theme::LINK())).frame(false)).clicked();
                     if can_go_back && link(ui, if talk.is_empty() { "Undo" } else { "Undo what it did" }) {
-                        self.own_rests(stage);
-                        stage.back();
+                        self.own_rests(stage, Stage::back);
                     }
                     if can_go_on && link(ui, "Put it back") {
-                        self.own_rests(stage);
-                        stage.on();
+                        self.own_rests(stage, Stage::on);
                     }
                 });
+            }
+            // (Which of the two they want nobody else can know.)
+            if let Some(at) = then.filter(|_| !writes) {
+                ui.add_space(6.0);
+                ui.label(RichText::new("What's saved in it stays as you have it now.").font(theme::font(13.0)).color(theme::MUTED()));
+                // (By when: it's there till it's wanted, and there may have been more said and done since.)
+                let when = crate::chat::when(at).replacen("Today", "today", 1).replacen("Yesterday", "yesterday", 1);
+                let words = RichText::new(format!("Bring back what it had saved before ({when})")).font(theme::font(13.0)).color(theme::LINK());
+                if ui.add(egui::Button::new(words).frame(false).wrap()).on_hover_text("What's saved now is kept: you can have that back again").clicked() {
+                    self.own_rests(stage, Stage::saved_then);
+                }
             }
         });
         // What to say.
@@ -442,14 +464,16 @@ impl PyrApp {
     // ----- the middle: it, running -----------------------------------------------------------------------------------------
 
     fn desk_middle(&mut self, ui: &mut egui::Ui, st: &AppState, stage: &Arc<Stage>) {
-        let (sort, running, errors, over, starting, apart, id) = {
+        let (sort, running, errors, over, starting, apart, id, friends) = {
             let n = stage.now();
             let (running, errors, over) = match (&n.running, &n.trying) {
-                (Some(r), _) => (r.ready && r.over.is_none(), r.errors.clone(), r.over.clone()),
+                (Some(r), _) => (r.ready && r.over.is_none(), n.wrongs(), r.over.clone()),
                 (_, Some(t)) => (t.addon.is_some(), t.errors.clone(), None),
                 _ => (n.skin.is_some(), Vec::new(), None),
             };
-            (n.project.sort, running, errors, over, Stage::starting(&n), n.apart, n.project.id.clone())
+            // (How many pretend friends there are; none, where there's nothing it could make of them.)
+            let friends = (n.project.sort == Sort::App && ["together", "call"].iter().any(|u| n.manifest.uses(u)) || n.friends.any()).then(|| n.friends.all().len());
+            (n.project.sort, running, errors, over, Stage::starting(&n), n.apart, n.project.id.clone(), friends)
         };
         ui.horizontal(|ui| {
             ui.set_height(24.0);
@@ -458,6 +482,17 @@ impl PyrApp {
                 icons::refresh(ui.painter(), r.shrink(5.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() }, 0.0);
                 if resp.on_hover_text(if sort == Sort::Skin { "Read its files again" } else { "Start it again" }).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     stage.run_again();
+                }
+                if sort == Sort::App {
+                    let big = self.studio.big;
+                    ui.add_space(2.0);
+                    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                    icons::fullscreen(ui.painter(), r.shrink(5.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() }, big);
+                    let tip = if big { "What's said, and what it uses, beside it again" } else { "Give it the whole page" };
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+                    if resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        self.studio.big = !big;
+                    }
                 }
                 if sort == Sort::Skin {
                     let on = self.studio.wear;
@@ -476,8 +511,24 @@ impl PyrApp {
                     let (sw, a) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
                     paint_switch(ui, sw, on, a.hovered(), a.id.with("switch"));
                     let b = ui.add(egui::Label::new(RichText::new("On in your Pyr").font(theme::font(14.5)).color(if on { theme::TEXT() } else { theme::MUTED() })).selectable(false).sense(Sense::click()));
-                    if (a | b).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if on { "Turn it off in your own Pyr" } else { "Use it for real, in your own Pyr, as it is now and after each change" }).clicked() {
+                    if (a | b).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if on { "Turn it off in your own Pyr" } else if apart { "Use it for real, in your own Pyr: as it was till now, and as your AI has it once that's done" } else { "Use it for real, in your own Pyr, as it is now and after each change" }).clicked() {
                         self.plugins.set_own(&id, !on, apart);
+                    }
+                }
+                // (A game for several couldn't be tried by whoever was making it, till somebody else was there.)
+                if let Some(there) = friends.filter(|n| *n < friends::MOST) {
+                    ui.add_space(6.0);
+                    let words = ui.painter().layout_no_wrap(if there == 0 { "Pretend friend".to_string() } else { "One more".to_string() }, theme::font(14.5), theme::BODY());
+                    let wide = ui.available_width() > words.size().x + 150.0;
+                    let (r, resp) = ui.allocate_exact_size(vec2(26.0 + if wide { words.size().x + 8.0 } else { 0.0 }, 26.0), Sense::click());
+                    let c = if resp.hovered() { theme::TEXT() } else { theme::MUTED() };
+                    icons::add_person(ui.painter(), Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(17.0, 17.0)), c);
+                    if wide {
+                        ui.painter().galley_with_override_text_color(pos2(r.left() + 28.0, r.center().y - words.size().y / 2.0), words, c);
+                    }
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add a pretend friend"));
+                    if resp.on_hover_text("Try it as somebody else too: they're in it with you, on a page of their own beside yours, and it's all on this PC").on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        stage.friends(there + 1, false);
                     }
                 }
                 // (What there's room for: in a small window it ran on under the switch.)
@@ -491,6 +542,8 @@ impl PyrApp {
                         Sort::Skin if running && self.studio.wear => if ui.available_width() > 140.0 { "All of Pyr wears it" } else { "You're in it" },
                         Sort::Skin if running => "On here alone",
                         _ if running && apart => "Being tried out: what's saved in it now isn't kept",
+                        Sort::App if running && friends == Some(1) => "You and a pretend friend",
+                        Sort::App if running && friends > Some(1) => "You and pretend friends",
                         Sort::Plugin if running => "Try it here",
                         _ if running => "Running in your Pyr",
                         _ if starting => "Starting…",
@@ -518,16 +571,19 @@ impl PyrApp {
         stage.sized(main.size());
         stage.window_is(ui.ctx().content_rect().size());
         let first = first_shape(ui);
+        let mut pressed = None;
         match sort {
             Sort::App => {
-                if let Some(r) = &mut stage.now().running {
-                    match &over {
-                        Some(why) => {
-                            ui.painter().rect_filled(main, theme::r(10), theme::SIDE());
-                            ui.painter().text(main.center(), Align2::CENTER_CENTER, why, theme::font(14.5), theme::MUTED());
-                        }
-                        None => r.show(ui, main, CornerRadius::same(10), taken),
+                let mut n = stage.now();
+                let n = &mut *n;
+                match (&over, &mut n.running) {
+                    (Some(why), _) => {
+                        ui.painter().rect_filled(main, theme::r(10), theme::SIDE());
+                        ui.painter().text(main.center(), Align2::CENTER_CENTER, why, theme::font(14.5), theme::MUTED());
                     }
+                    _ if n.friends.any() => pressed = friends_shown(ui, n, main, taken),
+                    (None, Some(r)) => r.show(ui, main, CornerRadius::same(10), taken),
+                    _ => {}
                 }
             }
             Sort::Plugin => {
@@ -538,6 +594,12 @@ impl PyrApp {
                 let mut c = ui.new_child(UiBuilder::new().id_salt("little-skin-at").max_rect(main).layout(Layout::top_down(Align::Min)));
                 self.little_skin(&mut c, main);
             }
+        }
+        match pressed {
+            Some(Pressed::Leaves(name)) => stage.friend_leaves(&name),
+            Some(Pressed::Back(name)) => stage.now().friends.leaves_and_comes_back(&name),
+            Some(Pressed::More) => stage.friends(friends.unwrap_or(0) + 1, false),
+            None => {}
         }
         if sort != Sort::App {
             self.stage_photo(ui, stage, main, first);
@@ -556,7 +618,7 @@ impl PyrApp {
             let whole = ui.interact(r, ui.id().with("studio-wrong"), Sense::click());
             if whole.on_hover_text(errors.join("\n")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 // (To the AI, in the words it was said in: it's what'll put it right.)
-                self.studio.side = Side::Say;
+                (self.studio.side, self.studio.big) = (Side::Say, false);
                 let went = format!("This went wrong in it: {}", errors.last().cloned().unwrap_or_default());
                 if !self.studio.talk.contains(&went) {
                     let typed = self.studio.talk.trim_end();
@@ -724,6 +786,109 @@ impl PyrApp {
             });
         });
     }
+}
+
+/// What was pressed over one of those who have it open: they leave; they (or, with no name, the person) close it and open it again; or somebody's to join them.
+enum Pressed {
+    Leaves(String),
+    Back(String),
+    More,
+}
+
+/// A small thing to press, that says what it does.
+fn a_press(ui: &egui::Ui, r: Rect, what: (&str, &str), tip: &str, icon: impl FnOnce(&egui::Painter, Rect, Color32)) -> bool {
+    let resp = ui.interact(r, ui.id().with(what), Sense::click());
+    icon(ui.painter(), r.shrink(6.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+    resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// It as each of them has it, the person's own first, with whose it is over it. (One that isn't played together there's one of, and who's in the call over that.)
+fn friends_shown(ui: &mut egui::Ui, n: &mut Now, room: Rect, taken: bool) -> Option<Pressed> {
+    let mut did = None;
+    let together = n.manifest.uses("together");
+    let host = n.friends.host().map(str::to_string);
+    let names: Vec<String> = std::iter::once(String::new()).chain(n.friends.all().iter().map(|f| f.name.clone())).collect();
+    let line = |ui: &egui::Ui, r: Rect, name: &str, x: f32| -> (f32, Option<Pressed>) {
+        let mut did = None;
+        let words = ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, if name.is_empty() { "You" } else { name }, theme::bold_font(14.0), theme::TEXT());
+        let mut x = words.right() + 7.0;
+        if together && host.as_deref() == Some(name) {
+            let c = Rect::from_center_size(pos2(x + 7.0, r.center().y), vec2(15.0, 15.0));
+            icons::crown(ui.painter(), c, theme::OWNER());
+            let who = if name.is_empty() { "You've".to_string() } else { format!("{name} has") };
+            ui.interact(c.expand(4.0), ui.id().with(("host", name)), Sense::hover()).on_hover_text(format!("{who} had it open longest: that's the host, who it asks when somebody has to decide"));
+            x = c.right() + 7.0;
+        }
+        if !name.is_empty() {
+            let gone = Rect::from_center_size(pos2(if together { r.right() - 13.0 } else { x + 8.0 }, r.center().y), vec2(26.0, 26.0));
+            if a_press(ui, gone, ("leaves", name), &format!("{name} leaves"), icons::close) {
+                did = Some(Pressed::Leaves(name.to_string()));
+            }
+            x = gone.right() + 12.0;
+        }
+        if together {
+            let back = Rect::from_center_size(pos2(r.right() - if name.is_empty() { 13.0 } else { 39.0 }, r.center().y), vec2(26.0, 26.0));
+            let tip = if name.is_empty() { "Close it and open it again, as the others see it".to_string() } else { format!("{name} closes it and opens it again") };
+            if a_press(ui, back, ("back", name), &tip, |p, r, c| icons::refresh(p, r, c, 0.0)) {
+                did = Some(Pressed::Back(name.to_string()));
+            }
+        }
+        (x + 10.0, did)
+    };
+    if !together {
+        let top = Rect::from_min_size(room.min, vec2(room.width(), friends::LINE));
+        let mut x = room.left() + 2.0;
+        for name in &names {
+            let (next, d) = line(ui, top, name, x);
+            (x, did) = (next, did.or(d));
+        }
+        if let Some(r) = &mut n.running {
+            r.show(ui, Rect::from_min_max(pos2(room.left(), top.bottom()), room.max), CornerRadius::same(10), taken);
+        }
+        return did;
+    }
+    let (places, free) = friends::places(room, names.len());
+    // (Three of them left a hole in the page.)
+    if let Some(r) = free.filter(|_| names.len() <= friends::MOST) {
+        let r = r.with_min_y(r.top() + friends::LINE);
+        let resp = ui.interact(r, ui.id().with("one-more"), Sense::click());
+        let c = if resp.hovered() { theme::TEXT() } else { theme::MUTED() };
+        ui.painter().rect_stroke(r, theme::r(10), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
+        icons::add_person(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 16.0), vec2(26.0, 26.0)), c);
+        ui.painter().text(r.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, "One more", theme::font(14.5), c);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add a pretend friend"));
+        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            did = Some(Pressed::More);
+        }
+    }
+    for (name, r) in names.iter().zip(places) {
+        let (top, its) = (Rect::from_min_size(r.min, vec2(r.width(), friends::LINE)), Rect::from_min_max(pos2(r.left(), r.top() + friends::LINE), r.max));
+        did = did.or(line(ui, top, name, r.left() + 2.0).1);
+        let away = n.friends.is_away(name);
+        match n.page(name) {
+            Some(p) if p.over.is_none() => {
+                let mut c = ui.new_child(UiBuilder::new().id_salt(("as", name)).max_rect(its));
+                p.show(&mut c, its, CornerRadius::same(10), taken || away);
+                // (Whose the keyboard is.)
+                if p.typing {
+                    ui.painter().rect_stroke(its, theme::r(10), Stroke::new(1.5f32, theme::EMBER()), StrokeKind::Outside);
+                }
+            }
+            p => {
+                ui.painter().rect_filled(its, theme::r(10), theme::MAIN());
+                match p.and_then(|p| p.over.clone()) {
+                    Some(why) => _ = ui.painter().text(its.center(), Align2::CENTER_CENTER, why, theme::font(14.5), theme::MUTED()),
+                    None => crate::films::spinner(ui, its.center(), 20.0),
+                }
+            }
+        }
+        if away {
+            ui.painter().rect_filled(its, theme::r(10), theme::MAIN().gamma_multiply(0.8));
+            ui.painter().text(its.center(), Align2::CENTER_CENTER, if name.is_empty() { "You've left it, and you're back in a moment".to_string() } else { format!("{name} has left, and is back in a moment") }, theme::font(14.5), theme::BODY());
+        }
+    }
+    did
 }
 
 /// Which picture of the window is the one that was asked for here.

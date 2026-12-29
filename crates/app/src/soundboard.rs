@@ -29,6 +29,17 @@ const GRID_W: f32 = COLS as f32 * CELL.x + (COLS - 1) as f32 * GAP;
 const WIDTH: f32 = GRID_W + RAIL_W + 10.0;
 /// The narrowest a sound is still a name.
 const LEAST_CELL: f32 = 100.0;
+/// In the compact window it's a sheet as wide as that, but for this much at its edges and inside its own (0.17.1; Blue, Dec 26: "I opened soundboard, this
+/// looks terrible, please improve it so it looks acceptable in compact mode": it was wider than the window, and its left side was cut off).
+const SLIM_EDGE: f32 = 6.0;
+const SLIM_PAD: f32 = 10.0;
+/// A sound there: its name can take two lines, on something as big as a thumb. The least it's wide, and room at the right for the bar that scrolls.
+const SLIM_CELL_H: f32 = 44.0;
+const SLIM_LEAST: f32 = 116.0;
+const SLIM_BAR: f32 = 7.0;
+/// How tall all the rest of the sheet is: its volume, the search, the row of what there is, and its foot, with what's between them and round them.
+const SLIM_REST: f32 = 2.0 * (SLIM_PAD + 1.0) + 40.0 + 34.0 + 32.0 + 34.0 + 5.0 * SLIM_GAP;
+const SLIM_GAP: f32 = 6.0;
 /// Six rows of sounds.
 const GRID_H: f32 = 6.0 * (CELL.y + GAP);
 /// The longest a sound can be, in seconds (a frame under the limit, see `soundboard::prepare`).
@@ -52,8 +63,14 @@ struct Sized {
 }
 
 impl Sized {
-    /// In a window `window` wide: as it comes, or (compact mode's) fewer in a row, and those as wide as fits.
-    fn of(window: f32) -> Sized {
+    /// In a window `window` wide: as it comes, or (compact mode's, `slim`) as many in a row as there's room for, all the way across.
+    fn of(window: f32, slim: bool) -> Sized {
+        if slim {
+            let width = window - 2.0 * (SLIM_EDGE + SLIM_PAD + 1.0);
+            let grid = width - SLIM_BAR;
+            let cols = (((grid + GAP) / (SLIM_LEAST + GAP)).floor() as usize).max(1);
+            return Sized { cols, cell: vec2((grid - (cols - 1) as f32 * GAP) / cols as f32, SLIM_CELL_H), width };
+        }
         // (Its margins and line, and a little off the window's edges.)
         let width = WIDTH.min(window - 2.0 * (12.0 + 1.0 + 8.0));
         let grid = width - RAIL_W - 10.0;
@@ -69,8 +86,14 @@ fn grid_height(slim: bool, y: f32) -> f32 {
     if !slim {
         return GRID_H;
     }
-    GRID_H.min((y - crate::titlebar::HEIGHT - 8.0 - 12.0 - 111.0).max(2.0 * (CELL.y + GAP)))
+    // (Under the server's name and what's beside it, if two rows fit there; over those too in a window that's lower than that.)
+    let row = SLIM_CELL_H + GAP;
+    let (under, over) = (y - SLIM_UP - SLIM_REST - crate::compact::TOP - SLIM_EDGE, y - SLIM_UP - SLIM_REST - crate::titlebar::HEIGHT - 4.0);
+    if under >= 2.0 * row { under.min(9.0 * row) } else { over.max(1.6 * row) }
 }
+
+/// How far its foot is over the button it's of.
+const SLIM_UP: f32 = 10.0;
 
 #[derive(Default)]
 pub struct SoundboardUi {
@@ -327,21 +350,22 @@ impl PyrApp {
         // A sound's right-click menu open: Escape closes just the menu.
         let menu_open = egui::Popup::is_any_open(ctx);
         let slim = self.compact.on();
-        let resp = egui::Area::new(Id::new("soundboard"))
-            .order(egui::Order::Foreground)
-            .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(pos2(anchor.center().x, anchor.top() - 12.0))
-            // Kept a little in from the window's edges (from the voice panel it would
-            // otherwise sit flush against the left one).
-            .constrain_to(ctx.content_rect().shrink(8.0))
+        let area = egui::Area::new(Id::new("soundboard")).order(egui::Order::Foreground);
+        let area = if slim {
+            area.pivot(Align2::LEFT_BOTTOM).fixed_pos(pos2(ctx.content_rect().left() + SLIM_EDGE, anchor.top() - SLIM_UP)).constrain_to(ctx.content_rect().shrink(SLIM_EDGE - 1.0))
+        } else {
+            // (Kept a little in from the window's edges: from the voice panel it would otherwise sit flush against the left one.)
+            area.pivot(Align2::CENTER_BOTTOM).fixed_pos(pos2(anchor.center().x, anchor.top() - 12.0)).constrain_to(ctx.content_rect().shrink(8.0))
+        };
+        let resp = area
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(theme::SIDE())
                     .stroke(Stroke::new(1.0f32, theme::LINE()))
                     .corner_radius(14)
-                    .inner_margin(egui::Margin::same(12))
+                    .inner_margin(egui::Margin::same(if slim { SLIM_PAD as i8 } else { 12 }))
                     .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) })
-                    .show(ui, |ui| self.soundboard_contents(ui, st, &call_key, grid_height(slim, anchor.top()), acts));
+                    .show(ui, |ui| self.soundboard_contents(ui, st, &call_key, slim, grid_height(slim, anchor.top()), acts));
             });
         // Closes on a click outside it (its buttons toggle it), or Escape (which first stops
         // waiting for keys, when it is).
@@ -349,16 +373,20 @@ impl PyrApp {
             i.pointer.any_click()
                 && i.pointer.interact_pos().is_some_and(|p| !resp.response.rect.contains(p) && !anchors.iter().any(|a| a.1.contains(p)))
         });
-        let escape = !was_recording && !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let escape = self.ui.sb.open && !was_recording && !menu_open && crate::esc::pressed(ctx);
         if self.ui.sb.open && ((outside && !egui::Popup::is_any_open(ctx)) || escape) {
             self.close_soundboard();
         }
     }
 
-    fn soundboard_contents(&mut self, ui: &mut egui::Ui, st: &AppState, call_key: &str, grid_h: f32, acts: &mut Vec<Act>) {
+    fn soundboard_contents(&mut self, ui: &mut egui::Ui, st: &AppState, call_key: &str, slim: bool, grid_h: f32, acts: &mut Vec<Act>) {
         let mut sbui = std::mem::take(&mut self.ui.sb);
-        let sized = Sized::of(ui.ctx().content_rect().width());
+        let sized = Sized::of(ui.ctx().content_rect().width(), slim);
         ui.set_width(sized.width);
+        if slim {
+            ui.set_max_width(sized.width);
+            ui.spacing_mut().item_spacing.y = SLIM_GAP;
+        }
         let now = ui.input(|i| i.time);
         let keys_ok = self.engine.sound_keys_available();
 
@@ -389,7 +417,7 @@ impl PyrApp {
                     let typing = if needs_modifier(&combo) { " In Pyr's message boxes it still types; in other apps it plays it whenever you press it in a call." } else { "" };
                     acts.push(Act::Toast(format!("{label} now plays {}.{typing}", sound.name), false));
                 }
-            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            } else if crate::esc::pressed(ui.ctx()) {
                 sbui.recording = None;
                 sbui.key_hint = None;
                 self.engine.record_sound_key(false);
@@ -397,15 +425,33 @@ impl PyrApp {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
 
-        // How loud it all is, first of all: anyone's sounds, for me (0.16.24, see board_volume).
-        {
+        // How loud it all is, first of all: anyone's sounds, for me (0.16.24, see board_volume). In the compact window it's all on one line, and the way out of the
+        // sheet's beside it.
+        if slim {
+            let (r, _) = ui.allocate_exact_size(vec2(sized.width, 40.0), Sense::hover());
+            let shut = Rect::from_min_max(pos2(r.right() - 38.0, r.top()), r.max);
+            let line = Rect::from_min_max(r.min, pos2(shut.left() - SLIM_GAP, r.bottom()));
+            ui.painter().rect_filled(line, crate::theme::r(10), theme::ELEV());
+            let set = &st.settings;
+            if let Some(t) = crate::board_volume::bar(ui, ui.id().with("soundboard-volume"), line.shrink2(vec2(5.0, 4.0)), set.soundboard_volume, set.soundboard_off, self.engine.sounds_playing()) {
+                acts.push(t.act());
+            }
+            let b = ui.interact(shut, ui.id().with("soundboard-shut"), Sense::click());
+            ui.painter().rect_filled(shut, crate::theme::r(10), if b.hovered() { theme::ELEV2() } else { theme::ELEV() });
+            icons::close(ui.painter(), Rect::from_center_size(shut.center(), vec2(14.0, 14.0)), if b.hovered() { theme::TEXT() } else { theme::MUTED() });
+            if b.on_hover_text("Close (Esc)").clicked() {
+                sbui.open = false;
+            }
+        } else {
             let (r, _) = ui.allocate_exact_size(vec2(sized.width, crate::board_volume::BOARD_H), Sense::hover());
             let set = &st.settings;
             if let Some(t) = crate::board_volume::board(ui, r, set.soundboard_volume, set.soundboard_off, self.engine.sounds_playing()) {
                 acts.push(t.act());
             }
         }
-        ui.add_space(2.0);
+        if !slim {
+            ui.add_space(2.0);
+        }
 
         // Search, stop.
         let mut play_first = false;
@@ -413,7 +459,7 @@ impl PyrApp {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut sbui.search)
                     .hint_text("Find the perfect sound")
-                    .desired_width(sized.width - 54.0)
+                    .desired_width(if slim { sized.width - 20.0 - 34.0 - ui.spacing().item_spacing.x } else { sized.width - 54.0 })
                     .margin(egui::Margin::symmetric(10, 7))
                     .id(Id::new("sound-search")),
             );
@@ -428,7 +474,7 @@ impl PyrApp {
             }
             let playing = self.engine.sounds_playing();
             let tip = if playing { "Stop every sound playing" } else { "Stops sounds playing (nothing is now)" };
-            if icon_button(ui, 30.0, tip, false, |p, r, c| icons::stop(p, r, if playing { theme::LIVE() } else { c })).clicked() && playing {
+            if icon_button(ui, if slim { 34.0 } else { 30.0 }, tip, false, |p, r, c| icons::stop(p, r, if playing { theme::LIVE() } else { c })).clicked() && playing {
                 acts.push(Act::StopSounds);
             }
             if playing {
@@ -447,7 +493,9 @@ impl PyrApp {
                 };
             });
         }
-        ui.add_space(4.0);
+        if !slim {
+            ui.add_space(4.0);
+        }
 
         // What there is.
         let q = sbui.search.trim().to_lowercase();
@@ -490,42 +538,31 @@ impl PyrApp {
             sections.push(Section { title: format!("Results for \u{201c}{}\u{201d}", sbui.search.trim()), rail: Rail::Pyr, cells: found });
         }
 
-        let ctx = ui.ctx().clone();
+        // What there is, to jump to: down the side; in the compact window in a row over the sounds, which have all its width to themselves.
+        if slim {
+            ui.allocate_ui(vec2(sized.width, 32.0), |ui| {
+                egui::ScrollArea::horizontal().id_salt("sound-rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, sec) in sections.iter().enumerate().take(if q.is_empty() { usize::MAX } else { 0 }) {
+                            if self.sound_rail(ui, st, sec) {
+                                sbui.jump = Some(i);
+                            }
+                        }
+                        if !q.is_empty() {
+                            ui.label(RichText::new(&sections[0].title).size(12.5).color(theme::MUTED()));
+                        }
+                    });
+                });
+            });
+        }
         ui.horizontal_top(|ui| {
-            // The rail: jump to a section.
-            if q.is_empty() {
+            if q.is_empty() && !slim {
                 ui.vertical(|ui| {
                     ui.set_width(RAIL_W);
                     ui.spacing_mut().item_spacing.y = 4.0;
                     for (i, sec) in sections.iter().enumerate() {
-                        let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                        if resp.hovered() {
-                            ui.painter().rect_filled(rect, crate::theme::r(8), theme::HOVER());
-                        }
-                        match &sec.rail {
-                            Rail::Favorites => icons::star(ui.painter(), rect.shrink(7.0), theme::GLOW(), true),
-                            Rail::Recent => icons::clock(ui.painter(), rect.shrink(8.0), theme::MUTED()),
-                            Rail::Pyr => icons::flame(ui.painter(), rect.shrink(5.0)),
-                            Rail::Server(k) => {
-                                let s = st.server(k);
-                                let tex = s.and_then(|s| self.server_icon(&ctx, s));
-                                let r = rect.shrink(3.0);
-                                match tex {
-                                    Some(t) => {
-                                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                                        ui.painter().add(egui::epaint::RectShape::filled(r, crate::theme::r(8), Color32::WHITE).with_texture(t, uv));
-                                    }
-                                    None => {
-                                        ui.painter().rect_filled(r, crate::theme::r(8), theme::ELEV2());
-                                        let initials: String = s
-                                            .map(|s| s.name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase())
-                                            .unwrap_or_default();
-                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, initials, theme::bold_font(11.0), theme::TEXT());
-                                    }
-                                }
-                            }
-                        }
-                        if resp.on_hover_text(&sec.title).clicked() {
+                        if self.sound_rail(ui, st, sec) {
                             sbui.jump = Some(i);
                         }
                     }
@@ -533,9 +570,16 @@ impl PyrApp {
             }
             // (A scroll area lays out like the row it's in: its contents go down a column.)
             egui::ScrollArea::vertical().id_salt("sound-grid").max_height(grid_h).min_scrolled_height(grid_h).auto_shrink([false, false]).show(ui, |ui| ui.vertical(|ui| {
-                ui.set_width(sized.width - RAIL_W - 10.0 + 4.0);
+                ui.set_width(if slim { sized.width - 2.0 } else { sized.width - RAIL_W - 10.0 + 4.0 });
+                if slim {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                }
                 for (i, sec) in sections.iter().enumerate() {
                     let h = ui.horizontal(|ui| {
+                        // (The words are in the row over the sounds already.)
+                        if slim && !q.is_empty() {
+                            return;
+                        }
                         if let Rail::Favorites = sec.rail {
                             let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                             icons::star(ui.painter(), r, theme::GLOW(), true);
@@ -553,7 +597,9 @@ impl PyrApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = GAP;
                             for c in row {
-                                self.sound_cell(ui, st, c, sized.cell, &mut sbui, now, keys_ok, acts);
+                                // (The same sound can be among the favorites, the last ones played and its server's.)
+                                let whose = ("sound", std::mem::discriminant(&sec.rail), &c.sound.server, &c.sound.id);
+                                crate::menu::own(ui, whose, |ui| self.sound_cell(ui, st, c, sized.cell, slim, &mut sbui, now, keys_ok, acts));
                             }
                         });
                         ui.add_space(GAP - ui.spacing().item_spacing.y);
@@ -564,9 +610,15 @@ impl PyrApp {
         });
 
         // Adding sounds to the call's server.
-        ui.add_space(2.0);
-        ui.separator();
-        ui.horizontal(|ui| {
+        if !slim {
+            ui.add_space(2.0);
+            ui.separator();
+        }
+        let foot = ui.horizontal(|ui| {
+            if slim {
+                ui.set_min_size(vec2(sized.width, 34.0));
+                ui.set_max_width(sized.width);
+            }
             let s = st.server(call_key).filter(|s| s.has(SOUNDBOARD_FEATURE));
             match s {
                 Some(s) if s.can(perm::MANAGE_EMOJI) => {
@@ -576,16 +628,30 @@ impl PyrApp {
                         self.ui.dialog = Some(Dialog::SoundEditor);
                         sbui.open = false;
                     }
-                    ui.label(RichText::new(format!("{} of {MAX_SERVER_SOUNDS} on {}", s.info.sounds.len(), s.name)).size(12.0).color(theme::DIM()));
+                    let (n, on) = (s.info.sounds.len(), &s.name);
+                    if slim {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(format!("{n} of {MAX_SERVER_SOUNDS}")).size(12.0).color(theme::DIM())).on_hover_text(format!("{on} has {n} sounds of its own, of {MAX_SERVER_SOUNDS} at the most."));
+                        });
+                    } else {
+                        ui.label(RichText::new(format!("{n} of {MAX_SERVER_SOUNDS} on {on}")).size(12.0).color(theme::DIM()));
+                    }
                 }
                 Some(_) => {
-                    ui.label(RichText::new("Click a sound to play it for everyone here. Right-click it for more.").size(12.0).color(theme::DIM()));
+                    let says = "Click a sound to play it for everyone here. Right-click it for more.";
+                    ui.add(egui::Label::new(RichText::new(says).size(12.0).color(theme::DIM())).wrap());
                 }
                 None => {
-                    ui.label(RichText::new("This server needs updating for its own sounds; Pyr's play anywhere.").size(12.0).color(theme::DIM()));
+                    let says = "This server needs updating for its own sounds; Pyr's play anywhere.";
+                    ui.add(egui::Label::new(RichText::new(says).size(12.0).color(theme::DIM())).wrap());
                 }
             }
         });
+        // (Tests look at how wide it all came out.)
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("sound-foot"), foot.response.rect));
+        let _ = foot;
         let closing = !sbui.open;
         self.ui.sb = sbui;
         if closing {
@@ -593,8 +659,38 @@ impl PyrApp {
         }
     }
 
+    /// The button that jumps to a part of what there is. Whether it was pressed.
+    fn sound_rail(&mut self, ui: &mut egui::Ui, st: &AppState, sec: &Section) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, crate::theme::r(8), theme::HOVER());
+        }
+        match &sec.rail {
+            Rail::Favorites => icons::star(ui.painter(), rect.shrink(7.0), theme::GLOW(), true),
+            Rail::Recent => icons::clock(ui.painter(), rect.shrink(8.0), theme::MUTED()),
+            Rail::Pyr => icons::flame(ui.painter(), rect.shrink(5.0)),
+            Rail::Server(k) => {
+                let s = st.server(k);
+                let tex = s.and_then(|s| self.server_icon(ui.ctx(), s));
+                let r = rect.shrink(3.0);
+                match tex {
+                    Some(t) => {
+                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        ui.painter().add(egui::epaint::RectShape::filled(r, crate::theme::r(8), Color32::WHITE).with_texture(t, uv));
+                    }
+                    None => {
+                        ui.painter().rect_filled(r, crate::theme::r(8), theme::ELEV2());
+                        let initials: String = s.map(|s| s.name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()).unwrap_or_default();
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, initials, theme::bold_font(11.0), theme::TEXT());
+                    }
+                }
+            }
+        }
+        resp.on_hover_text(&sec.title).clicked()
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn sound_cell(&mut self, ui: &mut egui::Ui, st: &AppState, c: &Cell, size: Vec2, sbui: &mut SoundboardUi, now: f64, keys_ok: bool, acts: &mut Vec<Act>) {
+    fn sound_cell(&mut self, ui: &mut egui::Ui, st: &AppState, c: &Cell, size: Vec2, slim: bool, sbui: &mut SoundboardUi, now: f64, keys_ok: bool, acts: &mut Vec<Act>) {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         if !ui.is_rect_visible(rect) {
             return;
@@ -619,14 +715,16 @@ impl PyrApp {
         let ctx = ui.ctx().clone();
         let mut custom = |id: &str| -> Option<egui::TextureId> { if key.is_empty() { None } else { self.custom_emoji_tex(&ctx, &key, id) } };
         paint_emoji(ui.painter(), Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(22.0, 22.0)), &sound.emoji, &mut custom);
-        // Its name, cut with "…" to fit (leaving room for the hear-it button when pointed at).
-        let room = rect.width() - 40.0 - if inside { 28.0 } else { 6.0 };
-        let mut job = egui::text::LayoutJob::simple(sound.name.clone(), theme::font(13.0), theme::TEXT(), room);
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
+        let combo = st.settings.sound_keys.iter().find(|(_, s)| s.same(sound)).map(|(k, _)| k.clone());
+        // Its name, cut with "…" to fit (leaving room for the hear-it button when pointed at). In the compact window it has two lines, and stays as it is: the
+        // button comes over the end of it.
+        let two = slim && combo.is_none();
+        let room = rect.width() - 40.0 - if inside && !slim { 28.0 } else { 6.0 };
+        let mut job = egui::text::LayoutJob::simple(sound.name.clone(), theme::font(if slim { 12.5 } else { 13.0 }), theme::TEXT(), room);
+        job.wrap.max_rows = if two { 2 } else { 1 };
+        job.wrap.break_anywhere = !two;
         job.wrap.overflow_character = Some('…');
         let g = ui.fonts_mut(|f| f.layout_job(job));
-        let combo = st.settings.sound_keys.iter().find(|(_, s)| s.same(sound)).map(|(k, _)| k.clone());
         // With a key: the key under its name.
         let lift = if combo.is_some() { 7.0 } else { 0.0 };
         ui.painter().galley(pos2(rect.left() + 36.0, rect.center().y - lift - g.size().y / 2.0), g, theme::TEXT());
@@ -650,6 +748,9 @@ impl PyrApp {
         let mut previewed = false;
         if inside {
             let pv = ui.interact(pr, ui.id().with(("hear", &sound.server, &sound.id)), Sense::click());
+            if slim {
+                ui.painter().rect_filled(Rect::from_min_max(pos2(pr.left() - 4.0, rect.top() + 3.0), rect.max - vec2(3.0, 3.0)), crate::theme::r(6), fill);
+            }
             ui.painter().rect_filled(pr, crate::theme::r(7), if pv.hovered() { theme::HOVER() } else { theme::ELEV() });
             icons::speaker(ui.painter(), pr.shrink(6.0), if pv.hovered() { theme::TEXT() } else { theme::MUTED() });
             if pv.on_hover_text("Hear it yourself (nobody else does)").clicked() {
@@ -1238,22 +1339,25 @@ mod tests {
     #[test]
     fn it_fits_the_window_its_in() {
         for w in [960.0, 1280.0, 3840.0] {
-            assert_eq!(Sized::of(w), Sized { cols: COLS, cell: CELL, width: WIDTH }, "{w}");
+            assert_eq!(Sized::of(w, false), Sized { cols: COLS, cell: CELL, width: WIDTH }, "{w}");
         }
-        for w in [300.0f32, 320.0, 340.0, 400.0, 460.0, 500.0] {
-            let s = Sized::of(w);
-            assert!(s.width + 26.0 <= w - 8.0, "{w}: {s:?}");
-            assert!(s.cols >= 2 && s.cell.x >= LEAST_CELL, "{w}: {s:?}");
-            assert!(s.cols as f32 * s.cell.x + (s.cols - 1) as f32 * GAP <= s.width - RAIL_W - 10.0 + 0.01, "{w}: {s:?}");
+        for w in [300.0f32, 320.0, 340.0, 400.0, 460.0, 500.0, 700.0] {
+            let s = Sized::of(w, true);
+            assert!((s.width + 2.0 * (SLIM_EDGE + SLIM_PAD + 1.0) - w).abs() < 0.01, "{w}: all the way across: {s:?}");
+            assert!(s.cols >= 2 && s.cell.x >= SLIM_LEAST, "{w}: {s:?}");
+            assert!((s.cols as f32 * s.cell.x + (s.cols - 1) as f32 * GAP + SLIM_BAR - s.width).abs() < 0.01, "{w}: {s:?}");
         }
         // As tall as it was in the full window, wherever its button is (a direct message's call has them in the middle);
         // and in compact mode's at its lowest, between its top and its buttons.
         for y in [crate::compact::FULL_LEAST.y - 110.0, crate::compact::FULL_LEAST.y * 0.55, 1300.0] {
             assert_eq!(grid_height(false, y), GRID_H, "{y}");
         }
-        let button = crate::compact::SLIM_LEAST.y - 53.0;
-        assert!(grid_height(true, button) + 111.0 + 12.0 + crate::titlebar::HEIGHT <= button, "{}", grid_height(true, button));
-        assert_eq!(grid_height(true, crate::compact::SLIM.y - 20.0), GRID_H);
+        let row = SLIM_CELL_H + GAP;
+        let lowest = crate::compact::SLIM_LEAST.y - 53.0;
+        assert!(grid_height(true, lowest) + SLIM_REST + SLIM_UP + crate::titlebar::HEIGHT <= lowest + 0.01, "{}", grid_height(true, lowest));
+        let usual = crate::compact::SLIM.y - 53.0;
+        assert!(grid_height(true, usual) >= 5.0 * row && grid_height(true, usual) + SLIM_REST + SLIM_UP + crate::compact::TOP <= usual, "{}", grid_height(true, usual));
+        assert_eq!(grid_height(true, 1400.0), 9.0 * row);
     }
 
     #[test]

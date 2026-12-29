@@ -15,6 +15,7 @@ pub mod code;
 pub mod desk;
 pub mod disk;
 mod draw;
+pub mod friends;
 pub mod last;
 pub mod little;
 pub mod pages;
@@ -90,10 +91,61 @@ struct Back {
     /// What was to be sent in couldn't be got ready, and why.
     unsent: Option<String>,
     ais: Option<Vec<ais::Ai>>,
-    connected: Vec<(&'static str, Result<(), String>)>,
+    /// What came of clicking on one of them.
+    brought: Vec<Came>,
     toasts: Vec<(String, bool)>,
     /// Projects that were left with something changed a moment before, once that's on the disk. (Whether it's to go on as it was here: what's in it is an AI's, half done.)
     left: Vec<(String, bool)>,
+}
+
+/// Which AI that was, and what came of the click on it, with the window that was opened for it, if one was.
+type Came = (&'static str, Result<(ais::Brought, Option<crate::terminal::Window>), String>);
+
+/// An AI that was clicked, on its way in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coming {
+    pub name: &'static str,
+    /// When that was, and since when what came of it has been known.
+    clicked: Instant,
+    since: Instant,
+    /// What came of the click. (None yet: it's being seen to.)
+    pub brought: Option<ais::Brought>,
+    /// The window that was opened for it has closed.
+    closed: bool,
+}
+
+impl Coming {
+    fn new(name: &'static str) -> Coming {
+        Coming { name, clicked: Instant::now(), since: Instant::now(), brought: None, closed: false }
+    }
+
+    /// It may well come yet. After this long it can be clicked again.
+    pub fn on_its_way(&self) -> bool {
+        !self.closed && self.brought != Some(ais::Brought::SetUp) && self.since.elapsed() < Duration::from_secs(60)
+    }
+
+    /// Whether that's the one that was clicked. (In a window of its own it came after that; and one that was there already has asked for something since. Another Claude Code of theirs, with
+    /// nothing to do with this, was taken for the one that was on its way. An outside reader, Dec 26.)
+    pub fn is(&self, g: &Guest) -> bool {
+        g.who == self.name && if matches!(self.brought, Some(ais::Brought::Opened { .. })) { g.since >= self.clicked } else { g.last >= self.clicked }
+    }
+
+    /// What's said meanwhile. (`there`: its program has found Pyr, and hasn't been told to work here.)
+    pub fn words(&self, there: bool) -> String {
+        use ais::Brought::*;
+        let (name, long) = (self.name, self.since.elapsed().as_secs());
+        match self.brought {
+            None | Some(SetUp) => String::new(),
+            Some(Opened { .. }) if self.closed => format!("{name}'s window closed before it had come in. Click on it to open it again."),
+            Some(Opened { first: true }) if !there && long < 45 => format!("{name} is opening in a window of its own. The first time, it asks if you trust the folder Pyr gave it: choose “Yes, I trust this folder” there, and it comes in by itself."),
+            Some(Opened { .. }) if long < 20 => format!("{name} is opening in a window of its own, and comes in by itself. It can touch the project that's open here, and nothing else."),
+            // (It never comes where it's to sign in first, say, or is at its limit: "comes in by itself" was said for good.)
+            Some(Opened { .. }) => format!("{name} hasn't come in yet. Look at its window{}: it says there what it's waiting for.", if cfg!(windows) { ", on the taskbar" } else { "" }),
+            Some(Typed { .. }) if there || long < 20 => format!("{name} is open with the words typed in. Press Enter there."),
+            // (It looks for programs like Pyr's as it starts, and at no other time.)
+            Some(Typed { .. }) => format!("{name} is open with the words typed in: press Enter there. If it says it can't find Pyr, it was open before Pyr was added: right-click its icon by the clock, choose Quit, and click on it here again."),
+        }
+    }
 }
 
 pub struct Studio {
@@ -112,6 +164,8 @@ pub struct Studio {
     /// What's to be made, and what it's to be called.
     pub naming: Option<(Sort, String)>,
     pub side: Side,
+    /// An app that's being made has the whole desk, with nothing beside it.
+    pub big: bool,
     pub open: Option<Open>,
     /// What was typed in a file that couldn't be written, and isn't the one that's open: by its project and its name, for when it's opened again.
     left: HashMap<(String, String), String>,
@@ -138,13 +192,13 @@ pub struct Studio {
     left_off: Vec<(String, bool)>,
     /// The project that was closed last, and the thread that what's still to be written of it is on.
     last: Option<(String, disk::Disk)>,
-    /// The AIs on this PC, once they've been looked for, and the one that's being set up.
+    /// The AIs on this PC, once they've been looked for, and the one that was clicked last.
     pub ais: Option<Vec<ais::Ai>>,
-    pub connecting: Option<&'static str>,
+    pub coming: Option<Coming>,
+    its_window: Option<crate::terminal::Window>,
     pub connect_open: bool,
     /// It was opened to have an AI begin: none was at work then.
     connect_waits: bool,
-    pub just_connected: Option<&'static str>,
     pub publish: bool,
     pub contact: String,
     pub agree: bool,
@@ -172,6 +226,16 @@ fn listed(config: &Path) -> Vec<(Project, Option<i64>)> {
     pyr_engine::studio::list(config).into_iter().map(|p| (p.clone(), p.about().sent.last().map(|s| s.number))).collect()
 }
 
+/// A project with what's known of it, or why it isn't opened: with that not to be read just now, nothing that was said in it would have been kept.
+fn known(p: anyhow::Result<Project>) -> Result<(Project, About), String> {
+    let p = p.map_err(|e| format!("{e:#}"))?;
+    let about = p.about();
+    if about.unread {
+        return Err(format!("{} can't be opened just now: something else on this PC has its notes open. Try again in a moment.", p.name));
+    }
+    Ok((p, about))
+}
+
 impl Studio {
     pub fn new(config: &Path) -> Studio {
         Studio {
@@ -186,6 +250,7 @@ impl Studio {
             opening: false,
             naming: None,
             side: Side::default(),
+            big: false,
             open: None,
             left: HashMap::new(),
             asked_for: None,
@@ -204,10 +269,10 @@ impl Studio {
             left_off: Vec::new(),
             last: None,
             ais: None,
-            connecting: None,
+            coming: None,
+            its_window: None,
             connect_open: false,
             connect_waits: false,
-            just_connected: None,
             publish: false,
             contact: String::new(),
             agree: false,
@@ -251,7 +316,7 @@ impl Studio {
                 }
                 Ok(p)
             });
-            let r = r.map(|p| (p.clone(), p.about())).map_err(|e| format!("{e:#}"));
+            let r = known(r);
             back.lock().opened = Some(r);
             ctx.request_repaint();
         });
@@ -263,7 +328,7 @@ impl Studio {
         // (One that was open a moment ago has something on its way to the disk yet, what was said last maybe: it's read once that's there, on the thread that writes it.)
         let disk = self.last.as_ref().filter(|l| l.0 == id).map_or(&self.disk, |l| &l.1);
         disk.does(move || {
-            let r = pyr_engine::studio::open(&config, &id).map(|p| (p.clone(), p.about())).map_err(|e| format!("{e:#}"));
+            let r = known(pyr_engine::studio::open(&config, &id));
             back.lock().opened = Some(r);
             ctx.request_repaint();
         });
@@ -302,12 +367,16 @@ impl Studio {
                 self.talks.insert(s.now().project.id.clone(), talk);
             }
             s.shut();
-            let running = s.now().running.take();
+            let (running, friends) = {
+                let mut n = s.now();
+                (n.running.take(), std::mem::take(&mut n.friends))
+            };
             if let Some(r) = running {
                 r.close();
             }
+            drop(friends);
         }
-        (self.open, self.asked_for, self.publish, self.connect_open, self.asked) = (None, None, false, false, None);
+        (self.open, self.asked_for, self.publish, self.connect_open, self.asked, self.coming) = (None, None, false, false, None, None);
         self.tried = little::Tried::default();
     }
 
@@ -377,7 +446,13 @@ impl Studio {
                 stage.keep_about(&n);
             }
             None => self.disk.does(move || {
+                // (Without its number the next version of it would be another thing: that's waited for.)
                 let mut a = p.about();
+                for _ in 0..5 {
+                    if a.unread {
+                        a = p.about();
+                    }
+                }
                 a.sent.push(s);
                 if let Err(e) = p.keep_about(&a) {
                     tracing::warn!("the Studio couldn't note what was sent in: {e:#}");
@@ -479,23 +554,61 @@ impl Studio {
         });
     }
 
-    pub fn connect(&mut self, ctx: &egui::Context, ai: &ais::Ai) {
+    /// One of them was clicked: it's brought in. (On a thread of its own. It waits for programs that aren't Pyr's, and what's typed is to be written meanwhile.)
+    pub fn bring(&mut self, ctx: &egui::Context, ai: &ais::Ai) {
         let Some(exe) = crate::connector::connector() else { return };
-        self.connecting = Some(ai.name);
-        let (args, back, ctx, ai) = (crate::connector::args(&self.config), self.back.clone(), ctx.clone(), ai.clone());
-        self.disk.does(move || {
-            let r = ais::connect(&ai, &exe, &args);
+        (self.coming, self.its_window) = (Some(Coming::new(ai.name)), None);
+        let (config, back, ctx, ai) = (self.config.clone(), self.back.clone(), ctx.clone(), ai.clone());
+        let name = ai.name;
+        let made = std::thread::Builder::new().name("pyr-studio-ai".into()).spawn(move || {
+            let args = crate::connector::args(&config);
+            let r = ais::bring(&ai, &exe, &args, &config);
+            let v = ais::here(&exe, &args);
             let mut b = back.lock();
-            b.connected.push((ai.name, r));
-            b.ais = Some(ais::here(&exe, &args));
+            b.brought.push((ai.name, r));
+            b.ais = Some(v);
             ctx.request_repaint();
         });
+        if let Err(e) = made {
+            self.back.lock().brought.push((name, Err(format!("{name} couldn't be opened: {e}"))));
+        }
+    }
+
+    /// What came of it; and whether it's in.
+    fn comes(&mut self, brought: Vec<Came>, guests: &[Guest]) {
+        for (name, r) in brought {
+            match r {
+                Ok((how, window)) => {
+                    if let Some(c) = self.coming.as_mut().filter(|c| c.name == name) {
+                        (c.since, c.brought) = (Instant::now(), Some(how));
+                        self.its_window = window;
+                    }
+                }
+                Err(e) => {
+                    // (Another may have been clicked since, and be on its way.)
+                    self.coming.take_if(|c| c.name == name);
+                    self.toasts.push((e, true));
+                }
+            }
+        }
+        if let Some(c) = self.coming.as_mut().filter(|_| self.its_window.as_ref().is_some_and(crate::terminal::Window::is_over)) {
+            c.closed = true;
+            self.its_window = None;
+        }
+        if let Some(c) = self.coming.take_if(|c| guests.iter().any(|g| g.works && c.is(g))) {
+            self.its_window = None;
+            if matches!(c.brought, Some(ais::Brought::Opened { .. })) {
+                let config = self.config.clone();
+                self.disk.does(move || ais::came(&config, c.name));
+            }
+        }
     }
 
     /// The graphics card was opened anew: what runs is drawn on it again.
     pub fn again(&self) {
         if let Some(s) = &self.stage {
-            s.now().running.iter().for_each(Running::again);
+            let n = s.now();
+            n.running.iter().chain(n.friends.all().iter().filter_map(|f| f.run.as_ref())).for_each(Running::again);
         }
     }
 
@@ -511,19 +624,16 @@ impl Studio {
         if let Some(v) = b.ais {
             self.ais = Some(v);
         }
-        for (name, r) in b.connected {
-            self.connecting = None;
-            match r {
-                Ok(()) => self.just_connected = Some(name),
-                Err(e) => self.toasts.push((e, true)),
-            }
+        if self.coming.is_some() || !b.brought.is_empty() {
+            let guests = self.guests();
+            self.comes(b.brought, &guests);
         }
         match b.opened {
             Some(Ok((p, about))) => {
                 self.close();
                 self.opening = false;
                 if let Some((a, place)) = around.clone() {
-                    self.side = Side::Say;
+                    (self.side, self.big) = (Side::Say, false);
                     (self.wear, self.picks, self.kept) = (true, Default::default(), None);
                     self.talk = self.talks.remove(&p.id).unwrap_or_default();
                     let s = Stage::open(ctx, p, about, a, place);
@@ -588,9 +698,8 @@ impl Studio {
         {
             let mut n = s.now();
             n.seen = seen;
-            if let Some(r) = &mut n.running {
-                r.watched(seen);
-            }
+            let n = &mut *n;
+            n.running.iter_mut().chain(n.friends.all_mut().iter_mut().filter_map(|f| f.run.as_mut())).for_each(|r| r.watched(seen));
         }
         // What's typed is written once the typing stops, and what an AI wrote meanwhile is read again.
         if let Some(o) = &self.open {
@@ -728,7 +837,8 @@ impl PyrApp {
                 let mut n = s.now();
                 let n = &mut *n;
                 name = n.project.name.clone();
-                let its = n.plays.as_deref().zip(n.running.as_mut());
+                // (With pretend friends it's played with them, and nobody in the call is in it.)
+                let its = n.plays.as_deref().zip(n.running.as_mut()).filter(|_| !n.friends.any());
                 together(&engine, &st, &mut self.studio.plays, its);
                 asked = std::mem::take(&mut n.asked);
             }
@@ -771,6 +881,55 @@ mod tests {
         s.connect_waits = false;
         assert!(!s.has_begun(&[ai(true)]));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// One that was clicked: what's said while it's on its way, that it's in once it works here (and only it), that its window opens small the next time, and that one that
+    /// didn't come can be clicked again.
+    #[test]
+    fn one_that_was_clicked_comes_in() {
+        use ais::Brought;
+        let (mut s, d) = studio("clicked");
+        std::fs::create_dir_all(pyr_engine::studio::dir(&d).join("_ai")).unwrap();
+        let guest = |who: &str, works: bool| Guest { id: 1, who: who.into(), since: Instant::now(), listens: false, works, at_it: None, busy: false, last: Instant::now(), wrote: false, writes: false, listened: false, undone: 0 };
+        let ago = |s: u64, brought: Brought| Coming { since: Instant::now() - Duration::from_secs(s), brought: Some(brought), ..Coming::new("Claude Code") };
+        // (One of theirs that has nothing to do with this: it's been there since before that.)
+        let theirs = guest("Claude Code", true);
+        std::thread::sleep(Duration::from_millis(5));
+        s.coming = Some(Coming::new("Claude Code"));
+        assert!(s.coming.unwrap().on_its_way() && s.coming.unwrap().words(false).is_empty());
+        s.comes(vec![("Claude Code", Ok((Brought::Opened { first: true }, None)))], &[]);
+        assert!(s.coming.unwrap().words(false).contains("Yes, I trust this folder"));
+        assert!(s.coming.unwrap().words(true).contains("comes in by itself") && !s.coming.unwrap().words(true).contains("trust"));
+        assert!(!s.coming.unwrap().is(&theirs) && s.coming.unwrap().is(&guest("Claude Code", false)));
+        s.comes(Vec::new(), std::slice::from_ref(&theirs));
+        assert!(s.coming.is_some());
+        // It says for no longer than it's likely that it comes in by itself, whether its program has found Pyr or not; and that its window's gone, if it is.
+        for there in [false, true] {
+            assert!(ago(30, Brought::Opened { first: false }).words(there).contains("Look at its window") && ago(50, Brought::Opened { first: true }).words(there).contains("Look at its window"));
+        }
+        let gone = Coming { closed: true, ..ago(3, Brought::Opened { first: false }) };
+        assert!(gone.words(true).contains("closed") && !gone.on_its_way());
+        assert!(!ago(3, Brought::Typed { new: true }).words(false).contains("Quit") && ago(30, Brought::Typed { new: true }).words(false).contains("choose Quit"));
+        assert!(!ago(61, Brought::Opened { first: false }).on_its_way() && !ago(0, Brought::SetUp).on_its_way());
+        // Another that's at work here isn't it, and neither is it while it only knows of Pyr.
+        s.comes(Vec::new(), &[guest("Claude", true), guest("Claude Code", false)]);
+        assert!(s.coming.is_some());
+        s.comes(Vec::new(), &[guest("Claude Code", true)]);
+        assert!(s.coming.is_none());
+        soon("it's noted that it came", || pyr_engine::studio::dir(&d).join("_ai").join("claude-code.came").is_file());
+        // One that was open already comes in by doing something here.
+        s.coming = Some(Coming { brought: Some(Brought::Typed { new: false }), ..Coming::new("Claude Code") });
+        s.comes(Vec::new(), std::slice::from_ref(&theirs));
+        assert!(s.coming.is_some());
+        s.comes(Vec::new(), &[Guest { last: Instant::now(), ..theirs }]);
+        assert!(s.coming.is_none());
+        // And one that couldn't be opened says why: that's no word on another.
+        s.coming = Some(Coming::new("Claude Code"));
+        s.comes(vec![("Codex", Err("Codex didn't take it.".into()))], &[]);
+        assert!(s.coming.is_some() && s.toasts.pop().is_some());
+        s.comes(vec![("Claude Code", Err("Claude Code didn't open: no".into()))], &[]);
+        assert_eq!((s.coming, s.toasts.pop()), (None, Some(("Claude Code didn't open: no".to_string(), true))));
+        let _ = std::fs::remove_dir_all(d);
     }
 
     /// What's sent in is noted with its project by the number it's given, also after a try that failed, and one that couldn't even be got ready. Sent and never noted,
@@ -927,7 +1086,7 @@ mod tests {
         s.write_open();
         soon("it's written", || q.read("index.html").is_ok_and(|b| b == mine.as_bytes()));
         till(&mut s, "it's said", &|s| s.toasts.iter().any(|t| t.0.contains("changed while you typed")));
-        assert!(q.back(|| ()).unwrap());
+        assert!(q.back(|| ()).unwrap().went);
         assert_eq!(q.read("index.html").unwrap(), b"<p>an AI's");
         let _ = std::fs::remove_dir_all(d);
     }

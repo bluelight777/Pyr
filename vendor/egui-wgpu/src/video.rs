@@ -6,6 +6,9 @@
 //! makes the picture of them, on a texture that's drawn like any other. The sums are the ones the
 //! processor did (BT.601, limited range, each color for its four pixels), so it's the same picture.
 //! (0.16.25: a film can be written another way, as HD video is or with all of its range: see `Colors`.)
+//!
+//! (0.17.3) One that's shown smaller than it is can be made that small first, out of all of it
+//! (`Renderer::show_video`, `smaller.wgsl`).
 
 use crate::{Renderer, Texture};
 
@@ -97,6 +100,42 @@ pub(crate) struct Video {
     size: [u32; 2],
     picture: wgpu::Texture,
     made_of: Option<MadeOf>,
+    /// It, made as small as it's shown, if that's smaller; and whether that's still to be done with the picture
+    /// there is (it's shown another size since).
+    small: Option<Small>,
+    waits: bool,
+}
+
+/// What makes pictures smaller: made with the first one that's shown smaller than it is (Pyr 0.17.3).
+pub(crate) struct Shrinker {
+    halved: wgpu::RenderPipeline,
+    smaller: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+/// A picture that's made smaller, a step at a time.
+struct Small {
+    size: [u32; 2],
+    steps: Vec<Step>,
+}
+
+struct Step {
+    halves: bool,
+    from: wgpu::BindGroup,
+    onto: wgpu::TextureView,
+}
+
+/// How a picture of `size` gets as small as it's `shown`: how big it is after each step, and whether that one halves it. It's halved while
+/// there's four times too much of it, which costs next to nothing; then it's made just that wide, and just that high.
+fn steps(size: [u32; 2], shown: [u32; 2]) -> Vec<([u32; 2], bool)> {
+    let mut now = size;
+    let mut out = Vec::new();
+    while (0..2).all(|i| now[i] >= 4 * shown[i].max(1)) {
+        now = now.map(|n| n.div_ceil(2));
+        out.push((now, true));
+    }
+    out.extend([([shown[0], now[1]], false), (shown, false)]);
+    out
 }
 
 struct MadeOf {
@@ -161,9 +200,187 @@ impl Maker {
     }
 }
 
+impl Shrinker {
+    fn new(device: &wgpu::Device) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("egui_video_smaller"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("smaller.wgsl").into()),
+        });
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("egui_video_smaller"),
+            entries: &[
+                entry(
+                    0,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(1, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+            ],
+        });
+        let all = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("egui_video_smaller"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = |fragment| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("egui_video_smaller"),
+                layout: Some(&all),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("all_of_it"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let (halved, smaller) = (pipeline("halved"), pipeline("smaller"));
+        Self { halved, smaller, layout }
+    }
+
+    /// What's to be done with `picture`, which is as big as `size`, to have it as big as it's `shown`; and what it's on then.
+    fn small(&self, device: &wgpu::Device, picture: &wgpu::Texture, size: [u32; 2], shown: [u32; 2]) -> (Small, wgpu::TextureView) {
+        let mut from = picture.create_view(&Default::default());
+        let mut was = size;
+        let mut all = Vec::new();
+        for (now, halves) in steps(size, shown) {
+            let (across, down) = (was[0] as f32 / now[0] as f32, was[1] as f32 / now[1] as f32);
+            let way = if now[0] == was[0] { [0.0, 1.0, down, 0.0] } else { [1.0, 0.0, across, 0.0] };
+            let bytes: Vec<u8> = way.iter().flat_map(|v: &f32| v.to_ne_bytes()).collect();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("egui_video_smaller"),
+                size: bytes.len() as u64,
+                usage: wgpu::BufferUsages::UNIFORM,
+                mapped_at_creation: true,
+            });
+            buffer.slice(..).get_mapped_range_mut().copy_from_slice(&bytes);
+            buffer.unmap();
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("egui_video_smaller"),
+                size: wgpu::Extent3d { width: now[0], height: now[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("egui_video_smaller"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&from) },
+                    wgpu::BindGroupEntry { binding: 1, resource: buffer.as_entire_binding() },
+                ],
+            });
+            all.push(Step { halves, from: bind, onto: texture.create_view(&Default::default()) });
+            from = texture.create_view(&Default::default());
+            was = now;
+        }
+        (Small { size: shown, steps: all }, from)
+    }
+}
+
 impl Renderer {
-    /// A video's next frame onto `id`'s texture (made, or made again, for a frame of another size).
+    /// (Pyr, 0.17.3) `id`'s video is drawn as big as that (pixels), and all of it: where that's smaller than its frames are, it's made just that
+    /// small, out of all there is of them. `None`: it's drawn as it comes. (For what's painted next: see `finish_videos`.)
+    pub fn show_video(&mut self, id: epaint::TextureId, size: Option<[u32; 2]>) {
+        let size = size.filter(|s| s[0] > 0 && s[1] > 0);
+        let was = match size {
+            Some(s) => self.videos_shown.insert(id, s),
+            None => self.videos_shown.remove(&id),
+        };
+        if was != size
+            && let Some(v) = self.videos.get_mut(&id)
+        {
+            v.waits = true;
+        }
+    }
+
+    /// (Pyr, 0.17.3) The pictures of those that are shown another size now, and have no new frame, are made that small. (Once the frames there are
+    /// have been put on.)
+    pub fn finish_videos(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+        let waiting: Vec<_> = self.videos.iter().filter(|(_, v)| v.waits).map(|(id, _)| *id).collect();
+        for id in waiting {
+            self.make_smaller(device, encoder, id);
+        }
+    }
+
+    /// `id`'s picture, made as small as it's shown, if it's shown smaller than it is.
+    fn make_smaller(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, id: epaint::TextureId) {
+        let Some(video) = self.videos.get_mut(&id) else { return };
+        video.waits = false;
+        let shown = self.videos_shown.get(&id).copied().filter(|s| s[0] < video.size[0] && s[1] < video.size[1]);
+        if video.small.as_ref().map(|s| s.size) != shown {
+            let view = match shown {
+                Some(shown) => {
+                    let maker = self.video_shrinker.get_or_insert_with(|| Shrinker::new(device));
+                    let (small, view) = maker.small(device, &video.picture, video.size, shown);
+                    video.small = Some(small);
+                    view
+                }
+                None => {
+                    video.small = None;
+                    video.picture.create_view(&Default::default())
+                }
+            };
+            let bind_group = self.video_bind_group(device, &view);
+            if let Some(t) = self.textures.get_mut(&id) {
+                t.bind_group = bind_group;
+            }
+        }
+        let (Some(maker), Some(small)) = (&self.video_shrinker, self.videos.get(&id).and_then(|v| v.small.as_ref())) else { return };
+        for step in &small.steps {
+            let mut pass = onto(encoder, &step.onto);
+            pass.set_pipeline(if step.halves { &maker.halved } else { &maker.smaller });
+            pass.set_bind_group(0, &step.from, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// What egui draws a video's picture by.
+    fn video_bind_group(&mut self, device: &wgpu::Device, picture: &wgpu::TextureView) -> wgpu::BindGroup {
+        let options = epaint::textures::TextureOptions::LINEAR;
+        let sampler = self.samplers.entry(options).or_insert_with(|| crate::renderer::create_sampler(options, device));
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("egui_video"),
+            layout: &self.texture_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(picture) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        })
+    }
+
+    /// A video's next frame onto `id`'s texture (made, or made again, for a frame of another size), as small as it's shown.
     pub fn put_video(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        id: epaint::TextureId,
+        frame: &Picture<'_>,
+    ) {
+        self.put_frame(device, queue, encoder, id, frame);
+        self.make_smaller(device, encoder, id);
+    }
+
+    fn put_frame(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -200,18 +417,7 @@ impl Renderer {
             self.uploads.picture(device, queue, encoder, texture, [0, 0], size, 1, bytes, size[0] as usize);
         }
         let Some(maker) = &self.video_maker else { return };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("egui_video"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &made_of.onto,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
+        let mut pass = onto(encoder, &made_of.onto);
         pass.set_pipeline(&maker.pipeline);
         pass.set_bind_group(0, &made_of.from, &[]);
         pass.draw(0..3, 0..1);
@@ -264,17 +470,39 @@ impl Renderer {
                 (picture, Some(MadeOf { planes, colors: p.colors, from, onto }))
             }
         };
-        let options = epaint::textures::TextureOptions::LINEAR;
-        let sampler = self.samplers.entry(options).or_insert_with(|| crate::renderer::create_sampler(options, device));
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("egui_video"),
-            layout: &self.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&picture.create_view(&Default::default())) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
-            ],
-        });
-        self.textures.insert(id, Texture { texture: Some(picture.clone()), bind_group, options: Some(options) });
-        self.videos.insert(id, Video { size, picture, made_of });
+        let bind_group = self.video_bind_group(device, &picture.create_view(&Default::default()));
+        let options = Some(epaint::textures::TextureOptions::LINEAR);
+        self.textures.insert(id, Texture { texture: Some(picture.clone()), bind_group, options });
+        self.videos.insert(id, Video { size, picture, made_of, small: None, waits: false });
+    }
+}
+
+/// All of `view`, to be drawn on.
+fn onto<'a>(encoder: &'a mut wgpu::CommandEncoder, view: &wgpu::TextureView) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("egui_video"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::steps;
+
+    /// It's halved while that leaves more than twice what's shown, then made just that wide, then just that high.
+    #[test]
+    fn a_picture_gets_smaller_a_step_at_a_time() {
+        assert_eq!(steps([1920, 1080], [960, 540]), [([960, 1080], false), ([960, 540], false)]);
+        assert_eq!(steps([1920, 1080], [480, 270]), [([960, 540], true), ([480, 540], false), ([480, 270], false)]);
+        assert_eq!(steps([3840, 2160], [360, 203]), [([1920, 1080], true), ([960, 540], true), ([360, 540], false), ([360, 203], false)]);
+        assert_eq!(steps([1921, 1081], [1900, 1069]), [([1900, 1081], false), ([1900, 1069], false)]);
     }
 }

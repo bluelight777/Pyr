@@ -7,9 +7,9 @@
 //! messages keep coming in, like Discord. Only the icon's Quit Pyr (or Settings → Quit)
 //! ends it.
 //!
-//! Unread messages show here too: a dot on the icon (red for mentions and direct messages,
-//! light for the rest) with where they are in its tooltip, and the same dot on the taskbar
-//! button while the window is open.
+//! Unread messages show here too: a speech bubble on the icon (red for mentions and direct
+//! messages, the color of embers for the rest) with where they are in its tooltip, and the same
+//! sign on the taskbar button, with how many in it, while the window is open.
 //!
 //! While you talk, the icon's campfire burns (0.16.24, see [`crate::tray_fire`]).
 //!
@@ -37,19 +37,21 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
-    ITaskbarList3, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
-    NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW, TaskbarList,
+    ITaskbarList3, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+    NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS, Shell_NotifyIconW, TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, CheckMenuRadioItem, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FindWindowW, FlashWindowEx, GetCursorPos, GetForegroundWindow, GetIconInfo, GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO,
+    DestroyWindow, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GetCursorPos, GetForegroundWindow, GetIconInfo, GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO,
     IMAGE_ICON, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR,
     LoadImageW, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SW_SHOWNOACTIVATE, SetForegroundWindow,
     SetMenuDefaultItem, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_MOUSEMOVE, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_MOUSEMOVE, WM_NULL, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
+
+use crate::unread::For;
 
 /// Class of our hidden window. Its title names the config folder (see [`window_name`]).
 const CLASS: PCWSTR = w!("PyrTray");
@@ -69,6 +71,8 @@ const WM_PYR_UPDATE: u32 = WM_APP + 6;
 /// Someone's calling (or a call was missed) while Pyr isn't in front: say so (see
 /// `watch_unread`).
 const WM_PYR_CALL: u32 = WM_APP + 7;
+/// Somebody's written while Pyr isn't in front (see `tell_note`).
+const WM_PYR_NOTE: u32 = WM_APP + 8;
 /// Enter or Space on the icon (NIN_SELECT | NINF_KEY).
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const ICON_ID: u32 = 1;
@@ -99,11 +103,10 @@ struct State {
     taskbar_created: u32,
     /// What the icon shows now: the plain icon, or one with a dot, and the tooltip.
     shown: (HICON, String),
-    /// The icon with a light dot, and with a red one; and the taskbar's light dot and red
-    /// badges, by what they say (1 to 9, 9+), made when first needed.
-    dotted: [Option<HICON>; 2],
-    taskbar_dots: [Option<HICON>; 2],
-    taskbar_badges: std::collections::HashMap<String, HICON>,
+    /// The icon with the sign that something's waiting on it, by whose that is; and the taskbar's
+    /// signs, by that and by what they say (1 to 9, 9+). Made when first needed.
+    signed: std::collections::HashMap<For, HICON>,
+    taskbar_signs: std::collections::HashMap<(For, String), HICON>,
     /// The taskbar, for its button's dot (`None` if Windows wouldn't give it to us).
     taskbar: Option<Option<ITaskbarList3>>,
 }
@@ -122,6 +125,12 @@ static UNREAD: std::sync::Mutex<Option<crate::unread::Unread>> = std::sync::Mute
 static CALL_NOTE: std::sync::Mutex<Option<(String, String, bool)>> = std::sync::Mutex::new(None);
 /// A new Pyr to tell of with a Windows notice (0.16.25).
 static UPDATE_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Somebody's written: what to say of it with a Windows notice (0.17.1; see the engine's `notes`).
+static NOTE: std::sync::Mutex<Option<pyr_engine::notes::Note>> = std::sync::Mutex::new(None);
+/// The conversation the notice that's up is about; and once that's been clicked, the one to go to, till the window's there to.
+static ABOUT: std::sync::Mutex<Option<(String, pyr_proto::control::ChannelId)>> = std::sync::Mutex::new(None);
+static CLICKED: std::sync::Mutex<Option<(String, pyr_proto::control::ChannelId)>> = std::sync::Mutex::new(None);
 
 /// The icon is showing, so hiding the window is safe: there's a way back.
 static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -150,6 +159,9 @@ pub fn window_in_front() -> Option<bool> {
     unsafe {
         let front = GetForegroundWindow();
         let ours = front == main || crate::plugins::programs::is_embedded(front.0 as isize);
+        // (Development builds: `PYR_DEV_IN_FRONT`, for a trial on a desktop nobody's at, where nothing's ever in front.)
+        #[cfg(debug_assertions)]
+        let ours = ours || pyr_proto::env_set("DEV_IN_FRONT");
         Some(ours && IsWindowVisible(main).as_bool() && !IsIconic(main).as_bool())
     }
 }
@@ -234,14 +246,14 @@ impl Tray {
                 tip: tip.to_string(),
                 taskbar_created,
                 shown: (icon, tip.to_string()),
-                dotted: [None; 2],
-                taskbar_dots: [None; 2],
-                taskbar_badges: std::collections::HashMap::new(),
+                signed: std::collections::HashMap::new(),
+                taskbar_signs: std::collections::HashMap::new(),
                 taskbar: None,
             })
         });
         TRAY.store(tray.0 as isize, Ordering::Relaxed);
         *REST.lock().unwrap_or_else(|e| e.into_inner()) = unsafe { icon_pixels(icon) }.filter(|(_, w, h)| w == h).map(|(px, w, _)| (px, w));
+        crate::goes_on::listen(main, engine.clone());
         watch_unread(engine.clone());
         watch_voice(engine);
         if add_icon() {
@@ -262,7 +274,7 @@ impl Drop for Tray {
         if let Some(s) = STATE.with(|s| s.borrow_mut().take()) {
             unsafe {
                 let _ = DestroyWindow(s.tray);
-                for icon in [Some(s.icon)].into_iter().chain(s.dotted).chain(s.taskbar_dots).flatten().chain(s.taskbar_badges.values().copied()) {
+                for icon in std::iter::once(s.icon).chain(s.signed.values().copied()).chain(s.taskbar_signs.values().copied()) {
                     if !icon.is_invalid() {
                         let _ = DestroyIcon(icon);
                     }
@@ -285,6 +297,8 @@ fn watch_unread(engine: Arc<Engine>) {
         // (The people asking to draw on my screen I've been told of.)
         let mut asked: Vec<(String, u32, std::time::Instant)> = Vec::new();
         let mut missed_told = engine.state().missed_calls;
+        // (0.17.2) The programs that keep push to talk's key from Pyr while they're in front, that I've been told of.
+        let mut kept_told: Vec<String> = Vec::new();
         loop {
             std::thread::sleep(Duration::from_millis(700));
             let tray = TRAY.load(Ordering::Relaxed);
@@ -323,6 +337,19 @@ fn watch_unread(engine: Arc<Engine>) {
                     note = note.or_else(|| Some((format!("Missed call from {}", st.last_missed_from), "They called while you were away.".to_string(), false)));
                 }
                 note
+            };
+            // Nobody hears me, and I'd not know: once for each program. (I'm in a call, and not muted; it's been in front for a moment, not just on its way by.)
+            let kept = crate::app::key_kept(&engine).filter(|k| k.1 > Duration::from_millis(1200) && !kept_told.contains(&k.0)).map(|k| k.0);
+            let kept = kept.filter(|_| engine.state().call.as_ref().is_some_and(|c| !c.muted && !c.deafened));
+            let note = match kept {
+                Some(name) if note.is_none() => {
+                    let said = "Windows keeps your keys to it alone, as it runs as administrator. In any other window push to talk works.";
+                    engine.shared.state.write().toast(format!("Push to talk can't hear your key while {name} is in front. {said}"), false);
+                    let note = (format!("Push to talk can't hear you in {name}"), said.to_string(), false);
+                    kept_told.push(name);
+                    Some(note)
+                }
+                _ => note,
             };
             // (Not in Do Not Disturb: the call shows in Pyr, quietly.)
             if note.is_some() && window_in_front() != Some(true) && !engine.state().settings.dnd {
@@ -385,7 +412,7 @@ fn watch_voice(engine: Arc<Engine>) {
             fire.step(dt.min(0.083), voice);
             let tray = HWND(TRAY.load(Ordering::Relaxed) as *mut core::ffi::c_void);
             if fire.out() || tray.is_invalid() {
-                // Settled: the icon as it was, its dot as it is now.
+                // Settled: the icon as it was, its sign as it is now.
                 fire = Default::default();
                 BURNING.store(false, Ordering::Relaxed);
                 unsafe {
@@ -395,9 +422,9 @@ fn watch_voice(engine: Arc<Engine>) {
             }
             BURNING.store(true, Ordering::Relaxed);
             let (mut px, side) = (f.draw(&fire), f.side());
-            let level = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, unread_level);
-            if level > 0 {
-                crate::unread::corner_dot(&mut px, side, side, level == 2);
+            let sign = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|u| u.sign());
+            if let Some((whose, _)) = sign {
+                crate::unread::corner_mark(&mut px, side, side, whose);
             }
             unsafe {
                 if let Some(icon) = icon_from_pixels(&px, side, side) {
@@ -411,54 +438,39 @@ fn watch_voice(engine: Arc<Engine>) {
     });
 }
 
-/// 0: nothing, 1: unread messages, 2: mentions or direct messages.
-fn unread_level(u: &crate::unread::Unread) -> usize {
-    if u.pings > 0 {
-        2
-    } else if u.any() {
-        1
-    } else {
-        0
-    }
-}
-
-/// Show what's unread on the icon (its dot and tooltip) and on the taskbar button (UI thread).
+/// Show what's unread on the icon (its sign and tooltip) and on the taskbar button (UI thread).
 fn show_unread() {
     let Some(u) = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-    let level = unread_level(&u);
+    let sign = u.sign();
     let what = if u.pings > 0 {
         format!("{} mention{} or direct message{}", u.pings, if u.pings == 1 { "" } else { "s" }, if u.pings == 1 { "" } else { "s" })
     } else {
-        "Unread messages".to_string()
+        format!("Unread messages: {}", u.places.join(", "))
     };
     // Only GDI in here, which sends no window messages, so the state can stay borrowed.
     let todo = STATE.with(|cell| {
         let mut b = cell.try_borrow_mut().ok()?;
         let s = b.as_mut()?;
-        let icon = match level {
-            0 => s.icon,
-            _ => *s.dotted[level - 1].get_or_insert_with(|| unsafe { dotted_icon(s.icon, level == 2) }.unwrap_or(s.icon)),
+        let icon = match sign {
+            None => s.icon,
+            Some((whose, _)) => *s.signed.entry(whose).or_insert_with(|| unsafe { signed_icon(s.icon, whose) }.unwrap_or(s.icon)),
         };
         s.shown = (icon, u.tooltip(&s.tip));
         let nid = icon_data(s);
-        // The taskbar button: a red badge with how many mentions and direct messages (9+ past
-        // nine), like Discord's; the light dot for other unread messages.
+        // The taskbar button: the same sign, with how many (9+ past nine) in it: red for mentions and
+        // direct messages, the color of embers for other new messages.
         let (cx, cy) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
-        let dot = match level {
-            0 => None,
-            1 => Some(*s.taskbar_dots[0].get_or_insert_with(|| unsafe { dot_icon(cx, cy) }.unwrap_or_default())),
-            _ => {
-                let label = crate::unread::badge_label(u.pings);
-                Some(*s.taskbar_badges.entry(label.clone()).or_insert_with(|| unsafe { badge_icon(cx, cy, &label) }.unwrap_or_default()))
-            }
-        };
+        let dot = sign.map(|(whose, n)| {
+            let label = crate::unread::label(n);
+            *s.taskbar_signs.entry((whose, label.clone())).or_insert_with(|| unsafe { sign_icon(cx, cy, whose, &label) }.unwrap_or_default())
+        });
         let taskbar = s.taskbar.get_or_insert_with(taskbar_list).clone();
         Some((nid, s.main, dot, taskbar))
     });
     let Some((mut nid, main, dot, taskbar)) = todo else { return };
     unsafe {
         if SHOWN.load(Ordering::Relaxed) {
-            // (While the icon's fire burns, the next of its pictures has the dot.)
+            // (While the icon's fire burns, the next of its pictures has the sign.)
             let icon = if BURNING.load(Ordering::Relaxed) { Default::default() } else { NIF_ICON };
             nid.uFlags = icon | NIF_TIP | NIF_SHOWTIP;
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -570,31 +582,20 @@ unsafe fn icon_from_pixels(px: &[u8], w: usize, h: usize) -> Option<HICON> {
     }
 }
 
-/// The tray icon with a dot in its bottom right corner.
-unsafe fn dotted_icon(icon: HICON, red: bool) -> Option<HICON> {
+/// The tray icon with the sign that something's waiting over its upper right corner.
+unsafe fn signed_icon(icon: HICON, whose: For) -> Option<HICON> {
     unsafe {
         let (mut px, w, h) = icon_pixels(icon)?;
-        crate::unread::corner_dot(&mut px, w, h, red);
+        crate::unread::corner_mark(&mut px, w, h, whose);
         icon_from_pixels(&px, w, h)
     }
 }
 
-/// Just a light dot, for the taskbar button's corner.
-unsafe fn dot_icon(w: i32, h: i32) -> Option<HICON> {
-    let (w, h) = (w.max(8) as usize, h.max(8) as usize);
-    let mut px = vec![0u8; w * h * 4];
-    let unit = w as f32 / 16.0;
-    let ring = 1.0 * unit;
-    let r = w as f32 / 2.0 - ring - 0.5;
-    crate::unread::paint_dot(&mut px, w, h, (w as f32 / 2.0, h as f32 / 2.0), r, ring, crate::unread::LIGHT);
-    unsafe { icon_from_pixels(&px, w, h) }
-}
-
-/// The taskbar button's red badge with a number on it.
-unsafe fn badge_icon(w: i32, h: i32, label: &str) -> Option<HICON> {
-    let (w, h) = (w.max(8) as usize, h.max(8) as usize);
-    let px = crate::unread::badge_pixels(w, h, label);
-    unsafe { icon_from_pixels(&px, w, h) }
+/// The taskbar button's sign, with how many are waiting in it.
+unsafe fn sign_icon(w: i32, h: i32, whose: For, says: &str) -> Option<HICON> {
+    let n = w.min(h).max(8) as usize;
+    let px = crate::unread::bubble_pixels(n, whose, says);
+    unsafe { icon_from_pixels(&px, n, n) }
 }
 
 /// Whether the icon is showing (so the close button may hide the window).
@@ -614,9 +615,15 @@ pub fn ensure_icon() -> bool {
 
 /// A little notice from the icon (Windows shows it as a toast).
 pub fn notify(title: &str, text: &str) {
+    notice(title, text, NIIF_INFO, None);
+}
+
+/// (`about`: the conversation a click on it goes to; else it's only Pyr's window that comes up.)
+fn notice(title: &str, text: &str, how: NOTIFY_ICON_INFOTIP_FLAGS, about: Option<(String, pyr_proto::control::ChannelId)>) {
+    *ABOUT.lock().unwrap_or_else(|e| e.into_inner()) = about;
     let Some(mut nid) = with_state(icon_data) else { return };
     nid.uFlags = NIF_INFO;
-    nid.dwInfoFlags = NIIF_INFO;
+    nid.dwInfoFlags = how;
     for (dst, src) in nid.szInfoTitle.iter_mut().zip(title.encode_utf16().take(63)) {
         *dst = src;
     }
@@ -657,6 +664,23 @@ fn hide_main_now() {
         // Programs open inside Pyr hide with it.
         crate::plugins::programs::hide_all();
     }
+}
+
+/// Pyr's window is there to be seen again, if it was minimized or hidden in the tray. (0.17.3: a share goes back into it.) The keyboard stays with
+/// whatever has it.
+pub fn unhide() {
+    let Some((main, ctx)) = with_state(|s| (s.main, s.ctx.clone())) else { return };
+    // SAFETY: this thread's own window.
+    unsafe {
+        let how = match (IsIconic(main).as_bool(), IsWindowVisible(main).as_bool()) {
+            (true, _) => SW_SHOWNOACTIVATE,
+            (_, false) => SW_SHOWNA,
+            _ => return,
+        };
+        let _ = ShowWindow(main, how);
+        refresh_pointer(main);
+    }
+    ctx.request_repaint();
 }
 
 fn show_main() {
@@ -782,7 +806,10 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
         let _ = SetForegroundWindow(tray);
         let align = if GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0 { TPM_RIGHTALIGN } else { TPM_LEFTALIGN };
         let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | align;
+        // (Pyr goes on under it, and push to talk's key is nothing to it.)
+        let on = crate::goes_on::GoesOn::under_a_menu(tray, &engine);
         let cmd = TrackPopupMenu(menu, flags, x, y, None, tray, None).0 as usize;
+        drop(on);
         let _ = PostMessageW(Some(tray), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         cmd
@@ -852,6 +879,47 @@ pub fn tell_update(version: &str) {
     }
 }
 
+/// (0.17.1) Somebody's written, and Pyr's window isn't in front: a Windows notice says who, where and what. (From the engine's threads: the window procedure shows it.
+/// Several at once are one notice, the last one's: of those that are to me, if there's one of them.)
+pub fn tell_note(note: pyr_engine::notes::Note) {
+    {
+        let mut n = NOTE.lock().unwrap_or_else(|e| e.into_inner());
+        // (The window's been told of that one, and hasn't come to it yet.)
+        if n.as_ref().is_some_and(|waiting| waiting.to_me && !note.to_me) {
+            return;
+        }
+        *n = Some(note);
+    }
+    let tray = TRAY.load(Ordering::Relaxed);
+    if tray != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(tray as *mut core::ffi::c_void)), WM_PYR_NOTE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// The conversation of a notice that's been clicked, once.
+pub fn clicked_note() -> Option<(String, pyr_proto::control::ChannelId)> {
+    CLICKED.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+fn show_note() {
+    let Some(n) = NOTE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    // (They may be back by now.)
+    if window_in_front() == Some(true) {
+        return;
+    }
+    // (With no sound of Windows' own: Pyr's has been heard, or they'd have none.)
+    notice(&n.title, &n.text, NIIF_INFO | NIIF_NOSOUND, n.channel.map(|c| (n.server.clone(), c)));
+    // To me: the taskbar button flashes too, three times, and stays lit.
+    if let (true, Some(main)) = (n.to_me, main_window()) {
+        let info = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: main, dwFlags: FLASHW_TRAY, uCount: 3, dwTimeout: 0 };
+        unsafe {
+            let _ = FlashWindowEx(&info);
+        }
+    }
+}
+
 /// Says what a check for updates asked for from the menu found, with a Windows notice (the
 /// window may well be hidden); and a release that's out by itself.
 fn tell_update_answers() {
@@ -883,7 +951,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TRAY => {
             match (lparam.0 as u32) & 0xffff {
                 // The icon, or one of its notices (someone calling, say), clicked.
-                NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK => show_main(),
+                NIN_SELECT | NIN_KEYSELECT => show_main(),
+                NIN_BALLOONUSERCLICK => {
+                    if let Some(about) = ABOUT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        *CLICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(about);
+                    }
+                    show_main();
+                }
                 WM_CONTEXTMENU => {
                     let x = (wparam.0 & 0xffff) as u16 as i16 as i32;
                     let y = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
@@ -913,7 +987,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             tell_call();
             LRESULT(0)
         }
+        WM_PYR_NOTE => {
+            show_note();
+            LRESULT(0)
+        }
         WM_PYR_QUIT => quit_now("asked to by another launch, like the installer"),
+        WM_TIMER if crate::goes_on::ticked(msg, wparam) => LRESULT(0),
         WM_ENDSESSION if wparam.0 != 0 => {
             // Windows is signing out or shutting down: save what quitting would save.
             if let Some(engine) = with_state(|s| s.engine.clone()) {
@@ -1034,6 +1113,19 @@ fn wide(s: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Several before Windows has been told of the first: it's one that's to me that's shown, if there is one, and the last of those. (A channel's right after it had a direct message's
+    /// place, and there was nothing to see of that.)
+    #[test]
+    fn one_to_me_isnt_lost_to_one_that_isnt() {
+        let note = |title: &str, to_me| pyr_engine::notes::Note { server: "camp".into(), channel: Some(1), title: title.into(), text: "hi".into(), bare: "New message.".into(), to_me };
+        let waits = || NOTE.lock().unwrap().as_ref().map(|n| n.title.clone());
+        for (title, to_me, then) in [("#clips", false, "#clips"), ("#general", false, "#general"), ("Mara", true, "Mara"), ("#clips", false, "Mara"), ("Theo", true, "Theo")] {
+            tell_note(note(title, to_me));
+            assert_eq!(waits().as_deref(), Some(then));
+        }
+        NOTE.lock().unwrap().take();
+    }
 
     #[test]
     fn window_name_is_stable_and_per_folder() {

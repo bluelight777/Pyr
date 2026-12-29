@@ -5,6 +5,7 @@ mod app;
 mod audit;
 mod appearance;
 mod autostart;
+mod board_art;
 mod board_volume;
 mod calls;
 mod casino;
@@ -28,12 +29,16 @@ mod links;
 mod shots;
 mod avatar_edit;
 mod emoji;
+mod esc;
 mod emoji_picker;
 mod films;
 mod songs;
 mod fixes;
 mod forward;
 mod gallery;
+mod game_notice;
+#[cfg(windows)]
+mod goes_on;
 #[cfg(debug_assertions)]
 mod heap;
 mod game_bridge;
@@ -47,9 +52,11 @@ mod soundboard;
 mod sounds;
 mod spell;
 mod images;
+mod tips;
 mod titlebar;
 mod instance;
 mod invites;
+mod join_card;
 mod updating;
 mod looks;
 mod markdown;
@@ -63,6 +70,7 @@ mod server_card;
 mod server_gifs;
 mod server_menu;
 mod pieces;
+mod popped;
 mod place;
 mod play_invites;
 mod plugins;
@@ -77,6 +85,7 @@ mod share_note;
 mod share_picker;
 mod stage;
 mod studio;
+mod terminal;
 mod textbox;
 mod theme;
 #[cfg(windows)]
@@ -100,9 +109,13 @@ mod tray {
         false
     }
     pub fn notify(_title: &str, _text: &str) {}
+    pub fn clicked_note() -> Option<(String, pyr_proto::control::ChannelId)> {
+        None
+    }
     pub fn hide_main() {}
     pub fn prepare_exit() {}
 }
+mod trail;
 mod unread;
 /// (eframe's schedule of the window's redraws, here for its tests: see vendor/eframe/PYR.md.)
 #[cfg(test)]
@@ -112,6 +125,9 @@ mod eframes_redraws;
 #[cfg(test)]
 #[path = "../../../vendor/eframe/src/native/away.rs"]
 mod eframes_away;
+/// (And that egui rests while the mouse only goes over the window: see vendor/egui/PYR.md.)
+#[cfg(test)]
+mod eguis_rest;
 mod update;
 // (0.16.7) Pyr in your home folder on Linux, updating itself without a password.
 #[cfg(target_os = "linux")]
@@ -121,6 +137,7 @@ mod update_chip;
 mod watchdog;
 mod webview;
 mod youtube;
+mod whiteboard;
 mod zoom;
 
 use std::sync::Arc;
@@ -281,7 +298,8 @@ fn main() -> eframe::Result<()> {
         let w = window.clone();
         Arc::new(move || {
             if let Some(c) = w.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                c.request_repaint();
+                // (Pyr's own window, by name: egui takes it for the one that's being laid out just then, and that may be a share's: popped.rs.)
+                c.request_repaint_of(egui::ViewportId::ROOT);
             }
         })
     };
@@ -342,6 +360,9 @@ fn main() -> eframe::Result<()> {
                                 // (0.16.25) A server here that runs a newer Pyr: a release is out.
                                 let u = updater.clone();
                                 engine.on_newer_pyr(move |version| u.heard_of(version));
+                                // (0.17.1) Somebody's written, and Pyr's window isn't in front.
+                                let by = Arc::downgrade(&engine);
+                                engine.on_note(move |note| show_note(&by, note));
                                 *slot = Some((engine.clone(), updater.clone()));
                                 (engine, updater)
                             }
@@ -353,6 +374,9 @@ fn main() -> eframe::Result<()> {
                         // while it's hidden in the tray or minimized (see Engine::set_focus_probe).
                         #[cfg(windows)]
                         engine.set_focus_probe(tray::window_in_front);
+                        // (And on Linux what it last said to the window itself: on another workspace that's drawn no frame to hear of it in.)
+                        #[cfg(target_os = "linux")]
+                        engine.set_focus_probe(eframe::focus::is);
                         // Writes what Pyr was doing to the log if its window ever stops
                         // responding.
                         watchdog::start(engine.clone());
@@ -446,10 +470,10 @@ fn main() -> eframe::Result<()> {
 /// Development builds only: `PYR_DEV_VOICE` puts a made-up voice in place of the
 /// microphone (`speech`: words and pauses, deep and bright sounds; a WAV file, 48 kHz mono of 16
 /// bits: that, over and over; anything else: silence), and plays nothing, to see voice meters and
-/// speaking rings on a PC without sound. Never in release builds.
+/// speaking rings on a PC without sound (what would have been heard can be measured: `dev_ears`). Never in release builds.
 #[cfg(debug_assertions)]
 fn dev_voice() -> Option<pyr_engine::AudioIoFactory> {
-    use pyr_engine::audio::{AudioInput, AudioOutput};
+    use pyr_engine::audio::AudioInput;
     let v = pyr_proto::env_var("DEV_VOICE").filter(|v| !v.is_empty())?;
     let speech = v == "speech";
     // (The sound's from the 45th byte on, in a file with nothing else in it.)
@@ -473,7 +497,28 @@ fn dev_voice() -> Option<pyr_engine::AudioIoFactory> {
                 }
             }
         });
-        (AudioInput::Synthetic(input), AudioOutput::None)
+        (AudioInput::Synthetic(input), dev_ears())
+    }))
+}
+
+/// Development builds only: with `PYR_DEV_HEARS` (a file), what would have come out of the speakers goes into it as one
+/// line for every half second: when, and how loud (dBFS). Nothing's played, as without it.
+#[cfg(debug_assertions)]
+fn dev_ears() -> pyr_engine::audio::AudioOutput {
+    use pyr_engine::audio::AudioOutput;
+    let Some(to) = pyr_proto::env_var("DEV_HEARS").filter(|v| !v.is_empty()) else { return AudioOutput::None };
+    let (mut sum, mut n, begun) = (0.0f64, 0usize, std::time::Instant::now());
+    AudioOutput::Synthetic(Box::new(move |x| {
+        sum += x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>();
+        n += x.len();
+        if n >= 48_000 {
+            use std::io::Write;
+            let db = 10.0 * (sum / n as f64).max(1e-12).log10();
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&to) {
+                let _ = writeln!(f, "{:.1} {db:.1}", begun.elapsed().as_secs_f32());
+            }
+            (sum, n) = (0.0, 0);
+        }
     }))
 }
 
@@ -496,6 +541,23 @@ fn ping_update(engine: &Engine, version: &str) {
     engine.desktop_note(&format!("Pyr {version} is out"), "Click Update at the top of Pyr's window. Pyr restarts and puts you back where you were.");
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = version;
+}
+
+/// (0.17.1) What the engine has to say on the desktop (see its `notes`), by the system's own notices.
+fn show_note(engine: &std::sync::Weak<Engine>, note: pyr_engine::notes::Note) {
+    #[cfg(debug_assertions)]
+    tracing::info!("on the desktop: {} | {}", note.title, note.text);
+    #[cfg(windows)]
+    {
+        let _ = engine;
+        tray::tell_note(note);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(e) = engine.upgrade() {
+        e.desktop_note(&note.title, &note.text);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = (engine, note);
 }
 
 #[cfg(not(debug_assertions))]

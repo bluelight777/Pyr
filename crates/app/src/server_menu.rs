@@ -169,7 +169,7 @@ impl PyrApp {
         });
         // A click anywhere else shuts it, and Escape (the name's own click is its own).
         let elsewhere = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !under.contains(p)));
-        if done || elsewhere || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if done || elsewhere || crate::esc::pressed(ctx) {
             self.ui.server_menu = None;
         }
     }

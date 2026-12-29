@@ -269,7 +269,8 @@ pub fn on_played(shared: &Arc<Shared>, key: &str, from: SessionId, epoch: u16, s
         return;
     }
     let joined = joined(shared);
-    {
+    let mut board = None;
+    'app: {
         let mut n = shared.play.now.lock();
         let n = &mut *n;
         // (`look` hasn't come by since I came into this call.)
@@ -281,6 +282,11 @@ pub fn on_played(shared: &Arc<Shared>, key: &str, from: SessionId, epoch: u16, s
             return;
         }
         n.newest.insert(from, (epoch, seq));
+        // (A whiteboard's: no app of anyone's.)
+        if note.app == pyr_proto::whiteboard::APP {
+            board = Some(note.data);
+            break 'app;
+        }
         let known = n.others.iter().position(|(s, o)| *s == from && o.app == note.app);
         match note.word {
             Word::Here => {
@@ -320,6 +326,9 @@ pub fn on_played(shared: &Arc<Shared>, key: &str, from: SessionId, epoch: u16, s
                 m.came.push_back((from, note.data));
             }
         }
+    }
+    if let Some(data) = board {
+        return crate::whiteboard::on_said(shared, from, &data);
     }
     (shared.repaint)();
 }

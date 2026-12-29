@@ -305,6 +305,11 @@ impl Images {
         self.get_as(ctx, key, file.map(Into::into), max_side, false)
     }
 
+    /// The picture there is by this key, if it's unpacked: it isn't asked for.
+    pub fn there(&self, key: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+        self.held.get(key).and_then(|h| h.tex.frame(0.0))
+    }
+
     /// Just the first frame of a moving picture (for pictures that only move now and then:
     /// the frames are decoded under another key when they do, see `get`).
     pub fn get_still(&mut self, ctx: &egui::Context, key: &str, file: Option<impl Into<Kept>>, max_side: u32) -> &Tex {
@@ -339,19 +344,21 @@ impl Images {
 
     /// (0.16.24) Puts every picture that was playing on the window in `pass` on the frame it's at by
     /// now, on the texture it's shown with: all it takes for the window to be painted again without
-    /// laying it out (see `eframe::again`). How long until the next of them has another.
-    pub fn play_on(&self, pass: u64) -> Option<Duration> {
-        let mut next: Option<Duration> = None;
+    /// laying it out (see `eframe::again`). How long until the next of them has another, and (0.17.3) whether any has gone on.
+    pub fn play_on(&self, pass: u64) -> (Option<Duration>, bool) {
+        let (mut next, mut gone_on): (Option<Duration>, bool) = (None, false);
         for h in self.held.values() {
             let Tex::Ready(Picture { first, moves: Some(m), .. }) = &h.tex else { continue };
             let mut show = m.show.borrow_mut();
             let Some((_, ahead)) = show.plays.filter(|p| p.0 == pass) else { continue };
             let (i, left) = m.frames.at(clock() + ahead);
+            let was = show.player.at();
             if m.put(&mut show, i, first) {
                 next = Some(next.map_or(left, |n| n.min(left)));
+                gone_on |= was != Some(i);
             }
         }
-        next
+        (next, gone_on)
     }
 
     /// Picture `key`'s own color, once it's been decoded (profile pictures only: "av:" keys).
@@ -1177,6 +1184,8 @@ pub enum PickFor {
     /// Files for the project that's open in the Studio; and the picture behind the chat of a skin that is.
     StudioFile,
     StudioPicture,
+    /// Pictures for someone's whiteboard in the call (0.17.3).
+    Whiteboard(pyr_proto::control::SessionId),
 }
 
 type Picked = (PickFor, Vec<(String, Vec<u8>)>);
@@ -1692,20 +1701,23 @@ mod tests {
         let t0 = std::time::Instant::now();
         let (mut changes, mut asleep) = (0, Duration::ZERO);
         while t0.elapsed() < Duration::from_millis(600) {
-            let left = images.play_on(pass).expect("it's playing");
+            let was = changes;
+            let (left, gone_on) = images.play_on(pass);
+            let left = left.expect("it's playing");
             assert!(left <= Duration::from_millis(50));
             let delta = ctx.tex_manager().write().take_delta();
             assert!(delta.set.iter().all(|d| d.0 == id) && delta.free.is_empty(), "on the texture it's shown with");
             changes += delta.set.len();
+            assert_eq!(gone_on, changes > was, "it says so when there's another frame, and only then");
             std::thread::sleep(left);
             asleep += left;
         }
         assert!((8..=13).contains(&changes), "{changes} frames in 600 ms, asleep for {asleep:?}");
         // Shown still, or not at all: it rests.
         let (_, pass) = show(&mut images, 0.0);
-        assert_eq!(images.play_on(pass), None);
+        assert_eq!(images.play_on(pass), (None, false));
         let (_, shown) = show(&mut images, 0.2);
-        assert!(images.play_on(shown).is_some() && images.play_on(shown + 1).is_none());
+        assert!(images.play_on(shown).0.is_some() && images.play_on(shown + 1) == (None, false));
         // What's due is put on a beat, so many at once don't have the window painted for each.
         let beats: std::collections::HashSet<_> = (0..40).map(|i| (next_beat(Duration::from_micros(20_000 + i * 100)).duration_since(t0).as_secs_f64() * 600.0).round() as i64).collect();
         assert!(beats.len() <= 2, "{beats:?}");

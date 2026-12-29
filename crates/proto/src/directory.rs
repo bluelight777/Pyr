@@ -83,6 +83,15 @@ pub fn short_code(input: &str) -> Option<String> {
     (is_code(&code) && !is_reserved(&code)).then_some(code)
 }
 
+/// What somebody types to join a server by, as its short link: one written any way [`short_code`] reads, or only the end of it (Blue, Dec 26: "the ability to
+/// just type: brethren to connect to our server or https://pyr.gg/brethren both should work"), with whatever a chat leaves round it. None for anything else, a
+/// full invite included.
+pub fn typed(input: &str) -> Option<String> {
+    let s = input.trim_matches(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '`' | '*' | ',' | '.' | '!' | ';' | ':'));
+    let code = short_code(s).or_else(|| short_code(&format!("{DIRECTORY}/{}", s.trim_start_matches('/'))))?;
+    Some(short_url(&code))
+}
+
 /// `s` without `prefix` (in any case), if it starts with it.
 fn strip_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     s.get(..prefix.len()).filter(|p| p.eq_ignore_ascii_case(prefix)).map(|_| &s[prefix.len()..])
@@ -279,6 +288,52 @@ mod tests {
         }
         assert_eq!(short_url("qrslmnov"), "https://pyr.gg/qrslmnov");
         assert_eq!(short_code(&short_url("qrslmnov")).as_deref(), Some("qrslmnov"));
+    }
+
+    /// The Join box takes the end of a link as well as the whole of it, and nothing that's neither.
+    #[test]
+    fn the_end_of_a_link_is_enough() {
+        for input in [
+            "brethren",
+            "  Brethren ",
+            "/brethren",
+            "brethren/",
+            "\"brethren\"",
+            "brethren.",
+            "invite/brethren",
+            "pyr.gg/brethren",
+            "PYR.GG/BRETHREN",
+            "www.pyr.gg/brethren",
+            "https://pyr.gg/brethren",
+            "http://pyr.gg/brethren/",
+            "<https://pyr.gg/brethren>",
+            "(https://pyr.gg/invite/brethren),",
+            "https://pyr.gg/brethren?from=discord",
+        ] {
+            assert_eq!(typed(input).as_deref(), Some("https://pyr.gg/brethren"), "{input}");
+        }
+        assert_eq!(typed("qrslmnov").as_deref(), Some("https://pyr.gg/qrslmnov"));
+        assert_eq!(typed("brethren-of-blood").as_deref(), Some("https://pyr.gg/brethren-of-blood"));
+        for input in [
+            "",
+            " ",
+            "/",
+            "ab",
+            "pyr.gg",
+            "https://pyr.gg/",
+            "download",
+            "join us",
+            "2.24.121.231",
+            "2.24.121.231/abc/eIbQ7wcA9qSj",
+            "pyr://2.24.121.231/abc/eIbQ7wcA9qSj",
+            "https://pyr.gg/#n=Camp&join=2.24.121.231/abc/eIbQ7wcA9qSj",
+            "https://example.com/brethren",
+            "example.com/brethren",
+            "https://pyr.gg.evil.example/brethren",
+            "é",
+        ] {
+            assert_eq!(typed(input), None, "{input}");
+        }
     }
 
     #[test]

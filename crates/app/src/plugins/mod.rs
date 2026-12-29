@@ -24,10 +24,12 @@ pub mod scripts;
 pub(crate) mod shelf;
 pub mod skins;
 pub mod source;
+pub mod opening;
 pub mod ui;
+pub mod veil;
 pub mod wine;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -96,7 +98,8 @@ pub enum SkinsTab {
 #[derive(Default)]
 struct Work {
     fetching: bool,
-    fetched: Option<Result<Library, String>>,
+    /// The list, or none: it's the one there is.
+    fetched: Option<Result<Option<Library>, String>>,
     /// Installs in progress: (bytes done, total), by plugin id (`skin:<id>` for a skin).
     installing: HashMap<String, (u64, u64)>,
     installed: Vec<(String, Result<InstalledPlugin, String>)>,
@@ -108,14 +111,30 @@ struct Work {
     /// Add-ons started in the background: (id, what came of it, tried rather than installed).
     started: Vec<(String, Result<AddOn, String>, bool)>,
     icons: Vec<pictures::Came>,
+    /// Programs that were to be opened: started, or why not.
+    begun: Vec<BegunProgram>,
     /// Programs whose files were gone or blocked when looked at again just after installing
     /// (antivirus often takes a new program away within seconds): what to tell the person.
     rechecked: Vec<String>,
 }
 
+/// A program that was to be opened, once its files had been looked at.
+struct BegunProgram {
+    p: InstalledPlugin,
+    launch: install::Launch,
+    child: Result<(std::process::Child, programs::Begun), String>,
+    /// Its files aren't its own any more, or can't be read; and they were got again just now, for this.
+    wrong: bool,
+    mended: bool,
+}
+
 /// (0.16.29) How long after Pyr starts the Library's looked at, before anyone's asked to see it, and how often again.
 const LOOK_AHEAD: Duration = Duration::from_secs(12);
 const LOOK_AGAIN: Duration = Duration::from_secs(6 * 60 * 60);
+/// (0.17.1) How soon again while its pages are looked at: whoever's just put a new version up looks for its button there. (It only asks whether there's anything new:
+/// `library::fetch`.) As it's opened, that's no sooner than this after the last time.
+pub const LOOK_WHILE: Duration = Duration::from_secs(60);
+const LOOK_OPENED: Duration = Duration::from_secs(5);
 
 /// How long after installing a program its files are looked at again.
 const RECHECK_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
@@ -230,6 +249,16 @@ pub struct Plugins {
     look_at: Instant,
     /// The list was asked for by itself: if it can't be had, nobody's told.
     quietly: bool,
+    /// The page of a program that's opening; where covers are on the page now; and the last one's cover, made soft.
+    pub scene: Option<opening::Scene>,
+    covers: opening::Covers,
+    soft: Option<opening::Soft>,
+    /// Programs whose files are being looked at before they open: since when, and what they're to be told.
+    beginning: HashMap<String, (Instant, install::Launch)>,
+    /// Closed before it had begun: it ends as soon as it's handed over.
+    unwanted: HashMap<String, u32>,
+    /// It was looked for again with nobody asking, as every minute while its page is up: with a list there already, one that doesn't come isn't worth a word.
+    again: bool,
     looking: bool,
     /// The Skins page's cards as last shown: how wide their pictures were unpacked, and since when it's been waiting for them.
     pub card_side: Option<u32>,
@@ -306,15 +335,18 @@ pub struct Plugins {
     disk: crate::studio::disk::Disk,
 }
 
-/// Which start of one it is (the last one's the one), and whether what that saves is to go nowhere any more. And it's off for a moment, to go on as it was before. (`used`: the last
-/// start that the person's been at, and that's noted.)
+/// Which start of one it is (the last one's the one), and whether what that saves is to go nowhere any more. And it's off for a moment, to go on as it was before. (`used`: when it
+/// was last noted that the person's doing something in it.)
 #[derive(Default)]
 struct Turn {
     n: Arc<AtomicU64>,
     held: Arc<Mutex<bool>>,
     rests: bool,
-    used: u64,
+    used: Option<Instant>,
 }
+
+/// What's said of one that Pyr didn't start, though it would have.
+pub const NOT_STARTED: &str = "It wasn't started: ";
 
 /// The version of one I'm making that's on in this very Pyr (`Project::own_version`).
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -390,6 +422,12 @@ impl Plugins {
             coming: Default::default(),
             look_at: Instant::now() + LOOK_AHEAD,
             quietly: false,
+            scene: None,
+            covers: HashMap::new(),
+            soft: None,
+            beginning: HashMap::new(),
+            unwanted: HashMap::new(),
+            again: false,
             looking: false,
             card_side: None,
             dressing: None,
@@ -504,7 +542,11 @@ impl Plugins {
         let _ = std::thread::Builder::new().name("pyr-plugin-own".into()).spawn(move || {
             let id = format!("{OWN}{project}");
             let r = pyr_engine::studio::open(&config, &project).map_err(|e| format!("{e:#}")).and_then(|p| {
-                let was = || serde_json::from_slice::<Version>(&std::fs::read(p.own_version()).ok()?).ok();
+                // (There, and not to be read just now, isn't none: what's in the project was begun in its place, and that may be an AI's half.)
+                let was = || {
+                    let b = pyr_engine::studio::there(&p.own_version()).map_err(|e| format!("{NOT_STARTED}the version that was on can't be read just now ({e})."))?;
+                    Ok::<Option<Version>, String>(b.and_then(|b| serde_json::from_slice(&b).ok()))
+                };
                 let now = || {
                     let read = |f: &str| p.read(f).map_err(|e| format!("{e:#}"));
                     let manifest = serde_json::from_slice(&read("plugin.json")?).map_err(|e| format!("plugin.json can't be read: {e}"))?;
@@ -524,7 +566,7 @@ impl Plugins {
                     }
                     Ok(scripts::On { id: id.clone(), manifest: v.manifest, addon, timers })
                 };
-                match was().filter(|_| again) {
+                match if again { was()? } else { None } {
                     Some(v) => {
                         p.goes_on(Saved::Own, &v.goes_by());
                         run(v)
@@ -535,7 +577,7 @@ impl Plugins {
                         // (The one before has saved till this moment. With another version about to begin on that it's kept, to come back with Undo; and where it can't be, this one
                         // doesn't begin.)
                         let r = now().and_then(|v| {
-                            let given = p.begins_on(Saved::Own, &p.most_of_it(), &v.goes_by()).map_err(|e| format!("what it has saved couldn't be kept first, to come back to: {e:#}"))?;
+                            let given = p.begins_on(Saved::Own, &p.most_of_it(), &v.goes_by()).map_err(|e| format!("{NOT_STARTED}what it has saved couldn't be kept first, to come back to ({e:#}). The one before goes on."))?;
                             let r = run(v);
                             // (The one before goes on, then, and saves more.)
                             if r.is_err() && turn.load(Ordering::Acquire) == n {
@@ -545,7 +587,13 @@ impl Plugins {
                         });
                         match r {
                             // (It was off for a step back, to one that doesn't start: the one that was on is better than none.)
-                            Err(e) if rested => was().map_or(Err(e), run),
+                            Err(e) if rested => match was() {
+                                Ok(Some(v)) => {
+                                    p.goes_on(Saved::Own, &v.goes_by());
+                                    run(v)
+                                }
+                                _ => Err(e),
+                            },
                             r => r,
                         }
                     }
@@ -821,7 +869,16 @@ impl Plugins {
     /// Fetches the list (if it isn't already being fetched, and wasn't just now).
     pub fn refresh(&mut self, force: bool) {
         self.quietly = false;
-        if !force && self.fetched_at.is_some_and(|t| t.elapsed() < Duration::from_secs(10 * 60)) {
+        if force {
+            self.look(Duration::ZERO);
+        } else {
+            self.look(Duration::from_secs(10 * 60));
+        }
+    }
+
+    /// Fetches it unless it was so lately.
+    fn look(&mut self, ago: Duration) {
+        if self.fetched_at.is_some_and(|t| t.elapsed() < ago) {
             return;
         }
         {
@@ -831,7 +888,7 @@ impl Plugins {
             }
             w.fetching = true;
         }
-        self.fetched_at = Some(Instant::now());
+        (self.fetched_at, self.again) = (Some(Instant::now()), false);
         let (dir, work, repaint) = (self.dir.clone(), self.work.clone(), self.repaint.clone());
         let _ = std::thread::Builder::new().name("pyr-library".into()).spawn(move || {
             let _ = std::fs::create_dir_all(&dir);
@@ -850,6 +907,14 @@ impl Plugins {
 
     /// (0.16.29) Whether the Library's pages are being looked at (told every frame): what's still to come comes as fast as it can.
     pub fn looked_at(&mut self, on: bool) {
+        if on {
+            self.quietly = false;
+            let was = self.fetched_at;
+            self.look(if self.looking { LOOK_WHILE } else { LOOK_OPENED });
+            if self.looking && was.is_some() && self.fetched_at != was {
+                self.again = true;
+            }
+        }
         if self.looking == on {
             return;
         }
@@ -926,11 +991,50 @@ impl Plugins {
         if self.listed(id) == Some(false) {
             return Err(format!("{} was taken out of the Pyr Library, so Pyr won't open it. Remove it.", p.name));
         }
-        let Err(why) = self.programs.start(&self.dir, &p, launch, self.repaint.clone()) else { return Ok(()) };
-        match install::wrong(&self.dir, &p) {
-            Some(install::Wrong::Unreadable(..) | install::Wrong::Changed) => self.mend(&p, launch, why),
-            _ => Err(why),
+        if !self.programs.open_already(id, launch) {
+            self.begin(p, launch.clone(), false);
         }
+        Ok(())
+    }
+
+    /// Its files are looked at, all of them, and it's started: on a thread of its own, and `step` hears of it.
+    fn begin(&mut self, p: InstalledPlugin, launch: install::Launch, mended: bool) {
+        if let Some((_, l)) = self.beginning.get_mut(&p.id) {
+            // (On its way already: it's to go to this room, then.)
+            l.join = launch.join.or(l.join.take());
+            return;
+        }
+        self.beginning.insert(p.id.clone(), (Instant::now(), launch.clone()));
+        let (dir, work, repaint) = (self.dir.clone(), self.work.clone(), self.repaint.clone());
+        let (id, l) = (p.id.clone(), launch.clone());
+        let made = std::thread::Builder::new().name("pyr-opens".into()).spawn(move || {
+            let child = programs::begin(&dir, &p, &launch, repaint.clone());
+            let wrong = child.is_err() && matches!(install::wrong(&dir, &p), Some(install::Wrong::Unreadable(..) | install::Wrong::Changed));
+            work.lock().begun.push(BegunProgram { p, launch, child, wrong, mended });
+            repaint();
+        });
+        if let Err(e) = made {
+            self.beginning.remove(&id);
+            self.said.push(Outcome::Refused(format!("{id} couldn't be opened{}: {e}", l.join.map(|_| " to join").unwrap_or_default())));
+        }
+    }
+
+    /// Closes a program, whatever it's at: also while its files are looked at, before there's any of it.
+    pub fn close_program(&mut self, id: &str) {
+        if self.beginning.remove(id).is_some() {
+            // (Each time: opened, closed, opened and closed again in the time it's looked at, the second came up after all.)
+            *self.unwanted.entry(id.to_string()).or_default() += 1;
+        }
+        self.programs.close(id);
+    }
+
+    /// Whether it's being opened: its files are being looked at.
+    pub fn is_beginning(&self, id: &str) -> bool {
+        self.beginning.contains_key(id)
+    }
+
+    pub fn any_beginning(&self) -> bool {
+        !self.beginning.is_empty()
     }
 
     /// (0.16.29) An installed program's files are gone, or aren't its own any more: they're got again from the Library, each
@@ -1090,7 +1194,7 @@ impl Plugins {
     /// do (send messages, show notices).
     pub fn step(&mut self) -> Vec<Outcome> {
         let mut out = Vec::new();
-        let (fetched, installed, started, icons, installed_skins, rechecked, installed_made, started_made) = {
+        let (fetched, installed, started, icons, installed_skins, rechecked, installed_made, started_made, begun) = {
             let mut w = self.work.lock();
             (
                 w.fetched.take(),
@@ -1101,13 +1205,14 @@ impl Plugins {
                 std::mem::take(&mut w.rechecked),
                 std::mem::take(&mut w.installed_made),
                 std::mem::take(&mut w.started_made),
+                std::mem::take(&mut w.begun),
             )
         };
-        // (What's saved in one I'm making is more and more my own from now on, once for each start of it.)
+        // (What's saved in one I'm making is more and more my own from now on. Noted once a minute.)
         for project in std::mem::take(&mut self.scripts.used).iter().filter_map(|id| id.strip_prefix(OWN)) {
             let Some(t) = self.own_turns.get_mut(project) else { continue };
-            let n = t.n.load(Ordering::Acquire);
-            if std::mem::replace(&mut t.used, n) != n {
+            if t.used.is_none_or(|t| t.elapsed() >= crate::studio::stage::USE) {
+                t.used = Some(Instant::now());
                 let (config, project) = (self.config.clone(), project.to_string());
                 self.disk.does(move || {
                     if let Ok(p) = pyr_engine::studio::open(&config, &project) {
@@ -1177,7 +1282,10 @@ impl Plugins {
                 // (What ran of it before goes on. The Studio says what's wrong with it.)
                 // (Said once. It's still to be on, and that's said once it is: it was on then without a word, beside another of its name.)
                 Err(e) if id.starts_with(OWN) => {
-                    if self.just_on.contains(&id) && !self.broken.contains_key(&id) {
+                    // (Pyr's own doing is said by Pyr: the Studio knows nothing of that.)
+                    if e.starts_with(NOT_STARTED) && self.broken.get(&id) != Some(&e) {
+                        out.push(Outcome::Refused(format!("On in your Pyr: {}{}", e[..1].to_lowercase(), &e[1..])));
+                    } else if self.just_on.contains(&id) && !self.broken.contains_key(&id) {
                         out.push(Outcome::Refused(format!("It'll be on in your Pyr once it starts: {e}")));
                     }
                     self.broken.insert(id, e);
@@ -1227,6 +1335,39 @@ impl Plugins {
         for e in rechecked {
             out.push(Outcome::Refused(e));
         }
+        for mut b in begun {
+            if let Some(n) = self.unwanted.get_mut(&b.p.id) {
+                *n -= 1;
+                if *n == 0 {
+                    self.unwanted.remove(&b.p.id);
+                }
+                if let Ok((child, _)) = &mut b.child {
+                    let _ = child.kill().and_then(|()| child.wait());
+                    programs::let_go_of(child);
+                }
+                continue;
+            }
+            let room = self.beginning.remove(&b.p.id).and_then(|(_, l)| l.join).filter(|r| b.launch.join.as_ref() != Some(r));
+            match b.child {
+                Ok((child, begun)) => {
+                    self.programs.take_on(child, &b.p, begun, self.repaint.clone());
+                    // (Asked to go to a room while it was on its way.)
+                    self.programs.open_already(&b.p.id, &install::Launch { join: room, ..b.launch });
+                    if b.mended {
+                        out.push(Outcome::Opened(b.p.id));
+                    }
+                }
+                Err(e) if b.mended => out.push(Outcome::Refused(format!("{} lost its files again, right after Pyr got them again. {e}", b.p.name))),
+                Err(e) if b.wrong => {
+                    // (With the room they asked for meanwhile.)
+                    let launch = install::Launch { join: room.or(b.launch.join), ..b.launch };
+                    if let Err(e) = self.mend(&b.p, &launch, e) {
+                        out.push(Outcome::Refused(e));
+                    }
+                }
+                Err(e) => out.push(Outcome::Refused(e)),
+            }
+        }
         for r in installed_skins {
             match r {
                 Ok(s) => {
@@ -1247,7 +1388,9 @@ impl Plugins {
         if let Some(r) = fetched {
             match r {
                 Ok(lib) => {
-                    self.library = Some(without_pyrs_own(lib));
+                    if let Some(lib) = lib {
+                        self.library = Some(without_pyrs_own(lib));
+                    }
                     self.library_error = None;
                     self.quietly = false;
                     self.fetch_icons();
@@ -1260,7 +1403,7 @@ impl Plugins {
                         out.push(Outcome::Refused(format!("{name} was taken out of the Pyr Library, so it was turned off.")));
                     }
                     // (Those waiting for the list to be got again.)
-                    let waiting: Vec<(String, Option<Entry>)> = self.mending.keys().map(|id| (id.clone(), self.library.as_ref().and_then(|l| l.find(id)).cloned())).collect();
+                    let waiting: Vec<(String, Option<Entry>)> = self.mending.keys().filter(|id| self.progress(id).is_none()).map(|id| (id.clone(), self.library.as_ref().and_then(|l| l.find(id)).cloned())).collect();
                     for (id, e) in waiting {
                         match e {
                             Some(e) => self.install(&e),
@@ -1278,13 +1421,16 @@ impl Plugins {
                 }
                 Err(e) => {
                     tracing::info!("app list: {e}");
-                    for (id, _) in std::mem::take(&mut self.mending) {
+                    // (Those whose files are on their way need no list for it: they were said to have failed, and weren't opened once they were there.)
+                    let waiting: Vec<String> = self.mending.keys().filter(|id| self.progress(id).is_none()).cloned().collect();
+                    for id in waiting {
+                        self.mending.remove(&id);
                         out.push(Outcome::Refused(format!("{} is missing some of its files, and the Pyr Library can't be reached to get them again: {e}", self.installed.get(&id).map_or(id.as_str(), |p| &p.name))));
                     }
                     // (Nobody asked: nothing's said, and it's asked for again as soon as somebody does.)
                     if std::mem::take(&mut self.quietly) {
                         self.fetched_at = None;
-                    } else {
+                    } else if !self.again || self.library.is_none() {
                         self.library_error = Some(e);
                     }
                 }
@@ -1302,10 +1448,7 @@ impl Plugins {
                     // (Its files got again: open now, as it was asked to be.)
                     if let Some(launch) = self.mending.remove(&id) {
                         self.mended.insert(id.clone(), Instant::now());
-                        match self.programs.start(&self.dir, &p, &launch, self.repaint.clone()) {
-                            Ok(()) => out.push(Outcome::Opened(id)),
-                            Err(e) => out.push(Outcome::Refused(format!("{name} lost its files again, right after Pyr got them again. {e}"))),
-                        }
+                        self.begin(p, launch, true);
                         continue;
                     }
                     if kind == Kind::Addon {
@@ -1591,7 +1734,7 @@ mod tests {
         s.start_own("countdown");
         assert!(till(&mut s, "it's the new one", |s| says(s).as_deref() == Some("two 2")).is_empty() && !s.broken.contains_key(&id));
         // The Library's list, that knows nothing of it, takes nothing away; and one by that name from there, switched on after it, is the one that's on.
-        s.work.lock().fetched = Some(Ok(Library::default()));
+        s.work.lock().fetched = Some(Ok(Some(Library::default())));
         till(&mut s, "the list's here", |s| s.library.is_some());
         assert!(s.scripts.get(&id).is_some());
         let theirs = |n: &str| Made { id: n.into(), what: What::Plugin, manifest: pyr_proto::made::Manifest { name: "countdown ".into(), version: "1".into(), ..Default::default() }, files: Vec::new(), installed_at: 0, enabled: true };
@@ -1666,33 +1809,45 @@ mod tests {
         s.start_own("countdown");
         till(&mut s, "it's on", |s| says(s).as_deref() == Some("an AI 61"));
         s.own_rests("countdown");
-        assert!(p.back(|| ()).unwrap());
-        assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":60}");
+        assert!(p.back(|| ()).unwrap().went);
+        // (All that was there is in what there is now, and one more: that stays.)
+        assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":61}");
         s.own_goes_on("countdown");
-        till(&mut s, "the one before is on", |s| says(s).as_deref() == Some("quick 61"));
+        till(&mut s, "the one before is on", |s| says(s).as_deref() == Some("quick 62"));
         // Flipped off and on while an AI's at it: it's the version that was on that goes on, on all they have. (Its half was, and emptied that.)
         p.keep().unwrap();
         p.write("main.js", format!("pyr.saved = {{}}\n{}", script("half")).as_bytes()).unwrap();
         s.set_own("countdown", false, true);
         s.set_own("countdown", true, true);
-        till(&mut s, "it goes on as it was", |s| says(s).as_deref() == Some("quick 62"));
+        till(&mut s, "it goes on as it was", |s| says(s).as_deref() == Some("quick 63"));
         // Once that's theirs it begins here; and with one that empties their list and then falls over, that's as it was.
         p.write("main.js", format!("pyr.saved = {{}}\n{}\nthrow new Error('no')", script("half")).as_bytes()).unwrap();
         s.start_own("countdown");
         till(&mut s, "it doesn't start", |s| s.broken.contains_key(&id));
-        assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":62}");
-        assert_eq!(says(&s).as_deref(), Some("quick 62"));
+        assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":63}");
+        assert_eq!(says(&s).as_deref(), Some("quick 63"));
         p.write("main.js", format!("pyr.saved = {{}}\n{}", script("whole")).as_bytes()).unwrap();
         s.start_own("countdown");
         till(&mut s, "it's the AI's", |s| says(s).as_deref() == Some("whole 1"));
-        // They're back an hour later, press something in it, and Undo.
-        s.scripts.ask(&id, Request::Command { name: "due".into(), args: String::new() }, scripts::From::Command(None), Place::default(), None);
+        // They press something in it: that's noted with what's kept of theirs, once a minute, and by nobody else's asking. (Its panel's drawn meanwhile.)
+        let noted = |n: u32| std::fs::read_to_string(p.dir.with_extension("back").join(format!("{}.own.json", p.ways_back().last().unwrap()))).unwrap().contains(&format!("\"used\":{n},"));
+        s.scripts.ask(&id, Request::PanelAt { at: "channels".into() }, scripts::From::Draw("channels".into()), Place::default(), None);
         s.step();
+        assert!(s.own_turns["countdown"].used.is_none() && noted(0));
+        for _ in 0..2 {
+            s.scripts.ask(&id, Request::Command { name: "due".into(), args: String::new() }, scripts::From::Command(None), Place::default(), None);
+            s.step();
+        }
+        let t = Instant::now();
+        while !noted(1) {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         s.own_rests("countdown");
-        assert!(p.back(|| ()).unwrap());
-        assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":62}");
+        assert!(p.back(|| ()).unwrap().went);
+        assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":63}");
         s.own_goes_on("countdown");
-        till(&mut s, "the one before is on once more", |s| says(s).as_deref() == Some("quick 63"));
+        till(&mut s, "the one before is on once more", |s| says(s).as_deref() == Some("quick 64"));
         // Pyr's opened again: it's on, and nothing's said.
         let t = Instant::now();
         while pyr_engine::studio::on_here(&c) != ["countdown"] {
@@ -1704,7 +1859,7 @@ mod tests {
         p.write("main.js", b"pyr.saved = {}\npyr.panel(").unwrap();
         let mut s = Plugins::new(&c, Arc::new(|| {}));
         assert!(till(&mut s, "it's on the next time", |s| s.scripts.get(&id).is_some()).is_empty());
-        assert_eq!(says(&s).as_deref(), Some("quick 64"));
+        assert_eq!(says(&s).as_deref(), Some("quick 65"));
         s.set_own("countdown", false, false);
         assert!(s.scripts.get(&id).is_none() && says(&s).is_none());
         let t = Instant::now();
@@ -1723,6 +1878,14 @@ mod tests {
     #[test]
     fn an_app_that_lost_a_file_gets_it_again_and_opens() {
         use pyr_proto::release::sha256_hex;
+        fn sees_whats_wrong(p: &mut Plugins) {
+            let t = Instant::now();
+            while !p.mending.contains_key("tool") {
+                assert!(t.elapsed() < Duration::from_secs(20));
+                std::thread::sleep(Duration::from_millis(10));
+                p.step();
+            }
+        }
         let config = library::temp_dir("lost-a-file");
         let (run, art) = (b"#!/bin/sh\nsleep 20\n".to_vec(), b"pictures".repeat(300));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1773,7 +1936,8 @@ mod tests {
         asked.lock().clear();
         let launch = install::Launch { name: "Blue".into(), join: None };
         p.open_program("tool", &launch).unwrap();
-        assert!(p.programs.get("tool").is_none(), "it opened without its file");
+        // (Its files are looked at first, and that's not waited for here: it's on its way.)
+        assert!(p.programs.get("tool").is_none() && p.is_beginning("tool"));
         let said = until(&mut p, "open", &mut |o| matches!(o, Outcome::Opened(id) if id == "tool"));
         assert_eq!(*asked.lock(), ["art.pak"]);
         assert_eq!(said, [("Some of Tool's files are missing or damaged. Pyr is getting them again, and then it opens.".to_string(), false)]);
@@ -1786,8 +1950,8 @@ mod tests {
         }
         // Gone again so soon: something's taking it, and it's said.
         std::fs::remove_file(home.join("tool")).unwrap();
-        let e = p.open_program("tool", &launch).unwrap_err();
-        assert!(e.contains("lost its files again") && e.contains("tool"), "{e}");
+        p.open_program("tool", &launch).unwrap();
+        until(&mut p, "it's said", &mut |o| matches!(o, Outcome::Refused(e) if e.contains("lost its files again") && e.contains("tool")));
         // Another time, one that was changed; and with no list, it's got again once the list comes.
         p.mended.clear();
         std::fs::write(home.join("tool"), b"something else").unwrap();
@@ -1795,11 +1959,29 @@ mod tests {
         p.fetched_at = Some(Instant::now());
         p.work.lock().fetching = true;
         p.open_program("tool", &launch).unwrap();
-        p.step();
-        assert!(p.mending.contains_key("tool") && p.progress("tool").is_none());
-        p.work.lock().fetched = Some(Ok(list.unwrap()));
+        sees_whats_wrong(&mut p);
+        assert!(p.progress("tool").is_none());
+        p.work.lock().fetched = Some(Ok(list));
         until(&mut p, "open again", &mut |o| matches!(o, Outcome::Opened(id) if id == "tool"));
         assert_eq!(std::fs::read(home.join("tool")).unwrap(), run);
+        p.programs.kill("tool");
+        // Its files on their way already, and a look at the list that comes to nothing meanwhile: that's nothing to do with them. And the room they asked for as it was looked at goes along.
+        p.mended.clear();
+        while p.programs.get("tool").is_some() {
+            p.programs.step(&eframe::egui::Context::default(), None, None, &Default::default());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_file(home.join("art.pak")).unwrap();
+        p.open_program("tool", &launch).unwrap();
+        p.open_program("tool", &install::Launch { join: Some("room 9".into()), ..launch.clone() }).unwrap();
+        sees_whats_wrong(&mut p);
+        assert_eq!(p.mending.get("tool").and_then(|l| l.join.clone()).as_deref(), Some("room 9"));
+        p.work.lock().installing.insert("tool".into(), (1, 2));
+        p.work.lock().fetched = Some(Err("no connection".into()));
+        for o in p.step() {
+            assert!(!matches!(&o, Outcome::Refused(_)), "{o:?}");
+        }
+        until(&mut p, "open with its room", &mut |o| matches!(o, Outcome::Opened(id) if id == "tool"));
         p.programs.kill("tool");
         // And with no Library to be had: said, not sent in.
         p.mended.clear();
@@ -1810,9 +1992,58 @@ mod tests {
         std::fs::remove_file(home.join("art.pak")).unwrap();
         p.library = None;
         p.open_program("tool", &launch).unwrap();
+        sees_whats_wrong(&mut p);
         p.work.lock().fetched = Some(Err("no connection".into()));
         let said = until(&mut p, "said so", &mut |o| matches!(o, Outcome::Refused(t) if t.contains("the Pyr Library can't be reached to get them again: no connection")));
         assert!(said.iter().all(|s| !s.1) && p.mending.is_empty(), "{said:?}");
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    /// Closed while its files are looked at, it's never there: what had been started by then is ended, and the next time it opens as ever. (Close did nothing, and it opened all the same.)
+    #[cfg(unix)]
+    #[test]
+    fn closed_before_it_had_begun() {
+        use std::os::unix::fs::PermissionsExt;
+        let config = library::temp_dir("closed-early");
+        let mut p = Plugins::new(&config, Arc::new(|| {}));
+        let home = p.dir.join("tool");
+        std::fs::create_dir_all(&home).unwrap();
+        let pid = config.join("pid");
+        let run = format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n", pid.display());
+        std::fs::write(home.join("tool"), &run).unwrap();
+        std::fs::set_permissions(home.join("tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = pyr_proto::library::File { path: "tool".into(), url: String::new(), sha256: pyr_proto::release::sha256_hex(run.as_bytes()), size: run.len() as u64 };
+        p.installed.plugins.push(serde_json::from_value(serde_json::json!({ "id": "tool", "name": "Tool", "kind": "program", "version": "1", "run": "tool", "files": [file], "permissions": [], "installed_at": 1, "enabled": true })).unwrap());
+        let launch = install::Launch { name: "Blue".into(), join: None };
+        let goes = |p: &mut Plugins, till: &dyn Fn(&Plugins) -> bool| {
+            let from = Instant::now();
+            while !till(p) {
+                assert!(from.elapsed() < Duration::from_secs(20), "it never came to that");
+                assert!(p.step().iter().all(|o| !matches!(o, Outcome::Refused(_))));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        p.open_program("tool", &launch).unwrap();
+        assert!(p.is_beginning("tool"));
+        p.close_program("tool");
+        assert!(!p.is_beginning("tool"));
+        goes(&mut p, &|p| p.unwanted.is_empty());
+        assert!(p.programs.get("tool").is_none());
+        if let Ok(n) = std::fs::read_to_string(&pid) {
+            assert!(!std::path::Path::new(&format!("/proc/{}", n.trim())).exists(), "it's left running");
+        }
+        // Opened and closed twice over in the time it's looked at: neither of them's there.
+        for _ in 0..2 {
+            p.open_program("tool", &launch).unwrap();
+            p.close_program("tool");
+        }
+        assert_eq!(p.unwanted.get("tool"), Some(&2));
+        goes(&mut p, &|p| p.unwanted.is_empty());
+        (0..20).for_each(|_| _ = p.step());
+        assert!(p.programs.get("tool").is_none() && !p.is_beginning("tool"));
+        p.open_program("tool", &launch).unwrap();
+        goes(&mut p, &|p| p.programs.get("tool").is_some());
+        p.programs.kill("tool");
         let _ = std::fs::remove_dir_all(config);
     }
 

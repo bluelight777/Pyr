@@ -87,6 +87,49 @@
   }
   Object.defineProperty(window, 'pyr', { value: Object.freeze(pyr), enumerable: true })
 
+  // What an AI that's making it is told beside a picture, or in place of one: what's under a press, what it reads now, and whether it's sounded. (It can't hear, and two
+  // pictures in three were looked at for a word. None of this is there before it's asked for: that's in the Studio alone.)
+  const short = (t, n) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
+  const PRESSED = 'button, a, input, select, textarea, label, summary, [role], [onclick]'
+  const named = e => short(e.getAttribute('aria-label') || e.labels?.[0]?.innerText || (e.localName === 'canvas' ? '' : e.innerText) || (/^(button|submit|reset)$/.test(e.type) ? e.value : '') || e.placeholder || e.title || e.alt || '', 60)
+  const called = at => {
+    const e = at?.closest?.(PRESSED) || at
+    if (!e || e === document.documentElement || e === document.body) return 'the page itself, where there\'s nothing'
+    const kind = e.getAttribute('role') || (e.localName === 'a' ? 'link' : e.localName === 'input' ? (/^(button|submit|reset|checkbox|radio|range)$/.test(e.type) ? e.type : 'box') : e.localName === 'textarea' ? 'box' : e.localName)
+    const name = named(e)
+    const by = e.id ? `#${e.id}` : typeof e.className === 'string' && e.className ? `.${e.className.trim().split(/\s+/)[0]}` : ''
+    return `${kind}${name ? ` "${name}"` : by && ` ${by}`}${e.disabled ? ' (it\'s disabled)' : ''}`
+  }
+  // (Where it's to be pressed: its middle, if that's its own and on the screen.)
+  const middle = e => {
+    const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
+    const at = r.width > 0 && r.height > 0 && document.elementFromPoint(x, y)
+    return at && (e.contains(at) || at.contains(e)) ? [x, y] : null
+  }
+  // What's called so: just so before what begins so before what has that in it, and what's there to be pressed before what only says it.
+  const find = words => {
+    const want = short(words, 80).toLowerCase()
+    let best = null, how = 9
+    for (const e of [...document.body.querySelectorAll('*')].slice(0, 4000)) {
+      const press = e.matches(PRESSED)
+      const name = (press ? named(e) : short([...e.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join(' '), 200)).toLowerCase()
+      const like = !name || !want ? 9 : name === want ? 0 : name.startsWith(want) ? 1 : name.includes(want) ? 2 : 9
+      const at = like + (press ? 0 : 0.5) < how && middle(e)
+      if (at) [best, how] = [{ x: at[0], y: at[1], text: called(e) }, like + (press ? 0 : 0.5)]
+    }
+    return best || { text: [...document.querySelectorAll('button, a, input, select, textarea, summary, [role=button], [onclick]')].filter(middle).slice(0, 20).map(called).join(', ') }
+  }
+  let sounds = -1
+  const hears_sounds = () => {
+    if (sounds >= 0) return
+    sounds = 0
+    for (const [of, what] of [[window.AudioScheduledSourceNode, 'start'], [window.HTMLMediaElement, 'play'], [window.SpeechSynthesis, 'speak']]) {
+      const own = of?.prototype[what]
+      if (own) of.prototype[what] = function (...a) { sounds++; return own.apply(this, a) }
+    }
+  }
+  const reads = () => (document.body?.innerText || '').split('\n').map(l => short(l, 200)).filter(Boolean).join('\n').slice(0, 1500)
+
   // What Pyr tells it.
   Object.defineProperty(window, '__pyr', { value: (what, v) => {
     if (what === 'call') { call = kept(v.map(kept)); say('call', call) }
@@ -95,6 +138,9 @@
     if (what === 'theme') { theme = kept(v); paint(); say('theme', theme) }
     if (what === 'copy') send('copy', { text: String(getSelection() || '') || (() => { const e = document.activeElement; try { return e.value.slice(e.selectionStart, e.selectionEnd) } catch { return '' } })(), cut: !!v })
     if (what === 'cut') document.execCommand('delete')
+    if (what === 'at') send('at', { n: v.n, text: called(document.elementFromPoint(v.x, v.y)) })
+    if (what === 'find') send('at', { n: v.n, ...find(v.words) })
+    if (what === 'reads') { hears_sounds(); send('reads', { n: v.n, text: reads(), sounds }); sounds = 0 }
     if (what === 'keep') { look(); send('kept') }
   } })
 

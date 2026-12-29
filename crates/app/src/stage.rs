@@ -21,31 +21,31 @@ fn stats_room(width: f32, n: f32) -> f32 {
 
 #[derive(Clone)]
 pub(crate) struct Tile {
-    key: VideoKey,
-    user_id: String,
-    name: String,
+    pub key: VideoKey,
+    pub(crate) user_id: String,
+    pub name: String,
     speaking: bool,
     muted: bool,
     /// In the AFK channel, where nobody's heard (0.16.23): muted, and nobody's doing.
     quiet: bool,
     deaf: bool,
-    is_me: bool,
+    pub is_me: bool,
     screen: bool,
     /// Screen share we are (or could be) watching.
     watching: bool,
     has_camera: bool,
     volume: f32,
     /// Screen share that carries sound (on a person's own tile: theirs, while they share).
-    has_sound: bool,
+    pub(crate) has_sound: bool,
     /// A person's own tile, while they're sharing their screen (its volume is in their menu
     /// too).
     streaming: bool,
-    stream_volume: f32,
+    pub(crate) stream_volume: f32,
     face: Option<egui::TextureId>,
     /// Their colors (top, bottom), from their picture (see `PyrApp::tile_tint`).
     tint: Option<(Color32, Color32)>,
     /// Who's watching this screen share (names).
-    viewers: Vec<String>,
+    pub(crate) viewers: Vec<String>,
     /// I've muted their soundboard sounds.
     sb_muted: bool,
     /// I can server mute or deafen them (a moderator): the server, and whether they are now
@@ -62,10 +62,10 @@ pub(crate) struct Tile {
     trust: Trust,
     /// (0.16.22) What I can do on a screen share ([`crate::draw::may_draw`]), and whether its
     /// server passes drawings on at all.
-    draw: crate::draw::MayDraw,
-    draw_feature: bool,
+    pub(crate) draw: crate::draw::MayDraw,
+    pub(crate) draw_feature: bool,
     /// They walked away (their AFK key, 0.16.22).
-    afk: bool,
+    pub afk: bool,
 }
 
 /// A soundboard sound someone played, shown over their tile.
@@ -90,6 +90,13 @@ pub(crate) fn stream_volume_slider(ui: &mut egui::Ui, uid: &str, has_sound: bool
     } else {
         ui.label(RichText::new("Their stream has no sound").size(12.0).color(theme::DIM()));
     }
+}
+
+/// Where a tile is on the page, `whose`'s own (see `menu::own`): the big spot goes to whoever talks, and a menu that's open on somebody stays
+/// theirs when it does. (It takes its room as `allocate_rect` does.)
+pub(crate) fn on_the_page(ui: &mut egui::Ui, whose: VideoKey, rect: Rect, sense: Sense) -> egui::Response {
+    ui.advance_cursor_after_rect(rect);
+    ui.interact(rect, ui.id().with(("tile", whose.session, whose.track)), sense)
 }
 
 fn grid_layout(n: usize, area: Rect, gap: f32) -> Vec<Rect> {
@@ -146,8 +153,19 @@ fn focus_layout(tiles: &[Tile], focus: VideoKey, area: Rect, gap: f32) -> Vec<(u
     v
 }
 
+/// Someone in my call, for what's said of a share's road ("your", "Mara's").
+pub(crate) fn whose(st: &AppState, session: u32) -> Option<String> {
+    let call = st.call.as_ref()?;
+    if session == call.session {
+        return Some("your".to_string());
+    }
+    let s = st.server(&call.server_key)?;
+    let p = s.voice_in(call.channel_id).into_iter().find(|p| p.session == session)?;
+    Some(format!("{}'s", s.member_name(&p.user_id)))
+}
+
 /// Fit (contain) or fill (cover) an image of `size` into `rect`; returns (draw rect, uv rect).
-fn fit(rect: Rect, size: egui::Vec2, cover: bool) -> (Rect, Rect) {
+pub(crate) fn fit(rect: Rect, size: egui::Vec2, cover: bool) -> (Rect, Rect) {
     let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     if size.x <= 0.0 || size.y <= 0.0 {
         return (rect, full_uv);
@@ -169,6 +187,17 @@ fn fit(rect: Rect, size: egui::Vec2, cover: bool) -> (Rect, Rect) {
         let w = rect.height() * ia;
         (Rect::from_center_size(rect.center(), vec2(w, rect.height())), full_uv)
     }
+}
+
+/// `r` on whole pixels, and how many of them it is: a picture that's made just that big is drawn a pixel for a pixel there.
+pub(crate) fn on_pixels(r: Rect, ppp: f32) -> (Rect, [u32; 2]) {
+    let (corner, size) = ((r.min.to_vec2() * ppp).round(), (r.size() * ppp).round().max(vec2(1.0, 1.0)));
+    (Rect::from_min_size((corner / ppp).to_pos2(), size / ppp), [size.x as u32, size.y as u32])
+}
+
+/// Whether they're as big as each other, as good as.
+pub(crate) fn same_size(a: Rect, b: Rect) -> bool {
+    (a.size() - b.size()).abs().max_elem() < 0.01
 }
 
 impl PyrApp {
@@ -194,27 +223,12 @@ impl PyrApp {
                         // (A direct message's call has its chat right under it.)
                         if dm_with.is_none() {
                             let open = self.ui.call_chat_open;
-                            let unread = s.unread.contains(&call.channel_id);
-                            let mentions = s.mentions.get(&call.channel_id).copied().unwrap_or(0);
-                            let tip = match (open, unread) {
-                                (true, _) => "Hide chat",
-                                (false, true) => "Show chat (new messages)",
-                                (false, false) => "Show chat",
+                            let tip = if open { "Hide chat" } else { "Show chat" };
+                            // The call's chat has messages you haven't seen: the button says so, and how many (0.17.2; it was a white dot on its corner).
+                            let b = match crate::trail::of(s, call.channel_id).filter(|_| !open) {
+                                Some((whose, n)) => crate::trail::button(ui, 32.0, whose, n, wide, tip),
+                                None => icon_button(ui, 32.0, tip, open, |p, r, c| icons::chat(p, r, c)),
                             };
-                            let b = icon_button(ui, 32.0, tip, open, |p, r, c| icons::chat(p, r, c));
-                            // The call's chat has messages you haven't seen: a badge on its
-                            // button, like the channel list's.
-                            if !open && (unread || mentions > 0) {
-                                let c = b.rect.right_top() + vec2(-3.0, 4.0);
-                                if mentions > 0 {
-                                    ui.painter().circle_filled(c, 8.0, theme::STAGE());
-                                    ui.painter().circle_filled(c, 6.5, theme::LIVE());
-                                    ui.painter().text(c, egui::Align2::CENTER_CENTER, mentions.min(9).to_string(), theme::bold_font(9.0), Color32::WHITE);
-                                } else {
-                                    ui.painter().circle_filled(c, 5.0, theme::STAGE());
-                                    ui.painter().circle_filled(c, 3.5, theme::TEXT());
-                                }
-                            }
                             if b.clicked() {
                                 self.ui.call_chat_open = !open;
                             }
@@ -348,6 +362,9 @@ impl PyrApp {
                 if p.tracks.iter().any(|t| t.id == track::SCREEN) {
                     tiles.push(self.call_tile(ctx, st, s, call, p, true));
                 }
+                if self.ui.board.shows(call.session) == Some(p.session) {
+                    tiles.push(Tile { key: crate::whiteboard::key(p.session), speaking: false, ..self.call_tile(ctx, st, s, call, p, false) });
+                }
             }
             if self.ui.focus.map(|f| !tiles.iter().any(|t| t.key == f)).unwrap_or(false) {
                 self.ui.focus = None;
@@ -382,6 +399,10 @@ impl PyrApp {
                 match tiles.get(i).cloned() {
                     Some(t) => {
                         let is_big = big == Some(t.key);
+                        if t.key.track == crate::whiteboard::TRACK {
+                            self.board_tile(ui, ctx, st, &t, rect, acts);
+                            continue;
+                        }
                         self.tile(ui, ctx, st, &t, rect, is_big, crate::meter::Style::now(&st.settings), acts)
                     }
                     None => {
@@ -406,47 +427,13 @@ impl PyrApp {
 
     /// `p`'s tile in the call: theirs, or (`screen`) their screen's.
     pub(crate) fn call_tile(&mut self, ctx: &egui::Context, st: &AppState, s: &ServerView, call: &pyr_engine::state::CallView, p: &pyr_proto::control::VoiceParticipant, screen: bool) -> Tile {
+        if screen {
+            return screen_tile(st, s, call, p);
+        }
         let me = p.session == call.session;
         let name = s.member_name(&p.user_id);
         let trust = crate::trust::shown(st, &p.user_id, &name).map(|(t, _)| t).unwrap_or(Trust::Unknown);
         let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&p.user_id);
-        if screen {
-            let key = VideoKey { session: p.session, track: track::SCREEN };
-            return Tile {
-                key,
-                user_id: p.user_id.clone(),
-                name,
-                speaking: false,
-                muted: false,
-                quiet: false,
-                deaf: false,
-                is_me: me,
-                screen: true,
-                watching: me || call.watching.contains(&key),
-                has_camera: false,
-                volume: st.user_volumes.get(&p.user_id).copied().unwrap_or(1.0),
-                has_sound: p.tracks.iter().any(|t| t.id == track::SCREEN_AUDIO),
-                streaming: false,
-                stream_volume: st.stream_volumes.get(&p.user_id).copied().unwrap_or(1.0),
-                face: None,
-                tint: None,
-                viewers: p
-                    .tracks
-                    .iter()
-                    .find(|t| t.id == track::SCREEN)
-                    .map(|t| t.viewers.iter().filter_map(|v| s.voice.get(v)).map(|v| s.member_name(&v.user_id)).collect())
-                    .unwrap_or_default(),
-                sb_muted: false,
-                moderate: None,
-                server: s.key.clone(),
-                can_dm,
-                pop: None,
-                trust,
-                draw: crate::draw::may_draw(s, p.session, call.session),
-                draw_feature: s.has(pyr_proto::control::SCREEN_DRAW_FEATURE),
-                afk: false,
-            };
-        }
         let has_cam = p.tracks.iter().any(|t| t.id == track::CAMERA);
         // (A moving picture moves while they talk.)
         let face = self.face_moving(ctx, s, &p.user_id, call.speaking.contains(&p.session));
@@ -517,7 +504,11 @@ impl PyrApp {
         // (0.16.24: gone in on their screen, a drag moves it about.)
         let zooms = t.screen && rect.height() >= crate::zoom::LEAST;
         let gone_in = zooms && self.ui.zooms.get(&t.key).is_some_and(|z| z.on());
-        let resp = ui.allocate_rect(rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
+        let resp = on_the_page(ui, t.key, rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
+        // (0.17.3: Escape gets out of it.)
+        if t.screen && t.watching && !t.is_me {
+            self.ui.esc.shows(t.key, rect);
+        }
         // Their voice meter, in `style` (not on a screen share's tile: theirs is on their own).
         let style = if t.screen { crate::meter::Style::Off } else { style };
         let p = ui.painter_at(rect);
@@ -540,12 +531,18 @@ impl PyrApp {
         match tex {
             Some((id, size)) => {
                 let (whole, uv) = fit(rect, size, !t.screen);
+                // (0.17.3) In the slim window a share's made just as small as it's shown there: on whole pixels.
+                let slim = (t.screen && self.compact.on()).then(|| on_pixels(whole, ctx.pixels_per_point()));
+                let whole = slim.map_or(whole, |s| s.0);
                 if t.screen {
                     p.rect_filled(rect, crate::theme::r(12), Color32::BLACK);
                 }
                 let over = ui.rect_contains_pointer(rect);
                 // Where all of the picture is, and what of it shows: everything, or the part gone in on.
-                let img = if zooms { self.ui.zooms.entry(t.key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pen == Some(t.key)) } else { whole };
+                let img = if zooms { self.ui.zooms.entry(t.key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pens.pen == Some(t.key)) } else { whole };
+                if let (Some((_, pixels)), Some(on)) = (slim, self.textures.get_mut(&t.key)) {
+                    on.small = same_size(img, whole).then_some(pixels);
+                }
                 let (r, uv) = if zooms { crate::zoom::shown(rect, img) } else { (whole, uv) };
                 // The picture itself rounded like the tile (whatever's behind shows round it).
                 let radius = crate::theme::rf(12.0).min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
@@ -553,15 +550,7 @@ impl PyrApp {
                 if t.screen && !t.is_me {
                     let fps = self.fps.get(&t.key).map(|f| f.2).unwrap_or(0.0);
                     // (0.16.24: and what's holding it back, if something is: its sender says.)
-                    let whose = |session: u32| {
-                        let call = st.call.as_ref()?;
-                        if session == call.session {
-                            return Some("your".to_string());
-                        }
-                        let s = st.server(&call.server_key)?;
-                        let p = s.voice_in(call.channel_id).into_iter().find(|p| p.session == session)?;
-                        Some(format!("{}'s", s.member_name(&p.user_id)))
-                    };
+                    let whose = |session: u32| whose(st, session);
                     let note = self.engine.video_note(t.key);
                     quality = Some(crate::share_note::said(&t.name, size.y as u32, fps, note.as_ref(), rect.width() >= 520.0, whose));
                 }
@@ -575,6 +564,7 @@ impl PyrApp {
                         mine: t.is_me,
                         pointer: over,
                         full: false,
+                        button: None,
                     };
                     pen = self.share_ink(ui, ctx, st, ink, acts);
                 }
@@ -627,7 +617,8 @@ impl PyrApp {
                     }
                     if !t.is_me {
                         let b = Rect::from_center_size(pos2(x, y + btn_h / 2.0), vec2(140f32.min(rect.width() - 16.0), btn_h));
-                        let br = ui.put(b, theme::primary_button("Watch Stream"));
+                        let watch = egui::UiBuilder::new().id(ui.id().with(("watch", t.key.session))).max_rect(b).layout(Layout::centered_and_justified(egui::Direction::TopDown));
+                        let br = ui.scope_builder(watch, |ui| ui.add(theme::primary_button("Watch Stream"))).inner;
                         if br.clicked() {
                             acts.push(Act::Watch { session: t.key.session, track: track::SCREEN, on: true });
                             // Like Discord: the stream you start watching takes the big spot.
@@ -747,6 +738,11 @@ impl PyrApp {
             icons::fullscreen(&p, b.shrink(9.0), theme::TEXT(), false);
             go_full |= br.on_hover_text("Full screen (double-click)").clicked();
         }
+        // Their whiteboard, at the top right: with the pointer on them, or while there's something on it.
+        let boards = !t.screen && self.boards_here(st, t.key.session, &t.user_id);
+        if boards {
+            self.board_button(ui, st, t, rect);
+        }
         // A click on it (once it's surely not the start of a double-click).
         let mut clicked = false;
         if can_full && resp.double_clicked() && !pen {
@@ -828,6 +824,11 @@ impl PyrApp {
                 }
                 ui.separator();
             }
+            // (0.17.3: on my own tile and on my share's.)
+            if is_me && crate::app::sharing(st) {
+                crate::app::stop_sharing(ui, st, acts);
+                ui.separator();
+            }
             if !is_me {
                 // Mute this person (or just their stream's sound) on this PC, like Discord.
                 let (now, label) = if screen { (svol, "Mute stream") } else { (vol, "Mute") };
@@ -879,12 +880,21 @@ impl PyrApp {
                 }
                 ui.separator();
             }
-            if screen && watching && !is_me && crate::menu::item(ui, crate::icons::stop, "Stop watching").clicked() {
+            if screen && watching && !is_me && crate::menu::item_keys(ui, crate::icons::stop, "Stop watching", "Esc").clicked() {
                 acts.push(Act::Watch { session: key.session, track: track::SCREEN, on: false });
+                ui.close();
+            }
+            if boards && crate::menu::item(ui, crate::icons::whiteboard, "Whiteboard").clicked() {
+                self.open_board(key.session);
                 ui.close();
             }
             if can_full && crate::menu::item(ui, |p, r, c| crate::icons::fullscreen(p, r, c, false), "Full screen").clicked() {
                 self.ui.fullscreen = Some(key);
+                ui.close();
+            }
+            // (0.17.3: in the slim window, into one of its own.)
+            if can_full && self.compact.on() && screen && watching && !is_me && crate::menu::item(ui, crate::icons::pop_out, "Pop out").clicked() {
+                acts.push(Act::Popped { key, on: true });
                 ui.close();
             }
             if can_full && zooms {
@@ -997,7 +1007,7 @@ impl PyrApp {
             let f = if resp.hovered() { fill.gamma_multiply(1.25) } else { fill };
             ui.painter().rect_filled(r, crate::theme::r((size / 2.0) as u8), f);
             draw(ui.painter(), Rect::from_center_size(r.center(), vec2(24.0, 24.0)));
-            resp.on_hover_text(tip)
+            crate::tips::on(resp, tip)
         };
         let base = theme::HOVER();
         let on = theme::lit();
@@ -1139,6 +1149,23 @@ fn afk_line(ui: &mut egui::Ui, deaf: bool) {
 mod tests {
     use super::*;
 
+    /// (0.17.3) In the slim window a share's on whole pixels, at any of the sizes a screen's things can have, and never none.
+    #[test]
+    fn a_picture_on_whole_pixels() {
+        for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for i in 0..40 {
+                let r = Rect::from_min_size(pos2(7.0 + i as f32 * 0.37, 90.0 - i as f32 * 0.71), vec2(120.0 + i as f32 * 3.3, 67.5 + i as f32 * 1.86));
+                let (on, [w, h]) = on_pixels(r, ppp);
+                let is_whole = |v: f32| (v * ppp - (v * ppp).round()).abs() < 0.01;
+                assert!([on.min.x, on.min.y, on.max.x, on.max.y].into_iter().all(is_whole), "{on:?} at {ppp}");
+                assert!((on.width() * ppp - w as f32).abs() < 0.01 && (on.height() * ppp - h as f32).abs() < 0.01);
+                assert!((on.min - r.min).length() <= 0.71 / ppp + 0.001 && (on.max - r.max).length() <= 1.5 / ppp, "{r:?} is at {on:?}");
+            }
+        }
+        assert_eq!(on_pixels(Rect::from_min_size(pos2(1.0, 1.0), vec2(0.1, 0.1)), 1.5).1, [1, 1]);
+        assert!(same_size(Rect::from_min_size(pos2(0.0, 0.0), vec2(9.0, 5.0)), Rect::from_min_size(pos2(40.0, 2.0), vec2(9.0, 5.004))));
+    }
+
     /// The numbers beside the call's buttons: written with room for them, left out where there isn't;
     /// and the buttons fit in the narrowest window's bar.
     #[test]
@@ -1148,11 +1175,11 @@ mod tests {
         assert!(CALL_BUTTONS * 54.0 + (CALL_BUTTONS - 1.0) * 14.0 + 18.0 <= 480.0);
     }
 
-    #[test]
-    fn focus_row_shrinks_to_fit_narrow_windows() {
-        let tile = |session: u32| Tile {
+    /// Somebody in a call.
+    fn somebody(session: u32) -> Tile {
+        Tile {
             key: VideoKey { session, track: track::CAMERA },
-            user_id: String::new(),
+            user_id: format!("u{session}"),
             name: String::new(),
             speaking: false,
             muted: false,
@@ -1178,10 +1205,80 @@ mod tests {
             draw: Default::default(),
             draw_feature: false,
             afk: false,
+        }
+    }
+
+    /// (Dec 27) Blue: "when Prog tries to adjust Chimbita's volume it's not working". A menu belonged to the spot it was opened on: whoever talked next took
+    /// the big spot and the open menu with it, and the slider moved their volume. It's the person's now, wherever they're drawn from then on.
+    #[test]
+    fn a_menu_stays_with_whoever_it_was_opened_on() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
+        let button = |at: egui::Pos2, button, pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: Default::default() };
+        // (`first`: who's there and who has the big spot when the menu's opened, on `whose`; `then`: the same from there on. Returns whose menu it is by then,
+        // and everybody's volume once its slider has been pulled all the way down.)
+        let pulled = |named: bool, first: (&[u32], u32), then: (&[u32], u32), whose: u32| {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut volumes = std::collections::BTreeMap::from([(1, 1.0f32), (2, 1.0), (3, 1.0), (4, 1.0)]);
+            let mut frame = |(there, big): (&[u32], u32), events: Vec<egui::Event>| {
+                let (mut open, mut places) = (None, Vec::new());
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(area), events, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let tiles: Vec<Tile> = there.iter().map(|s| somebody(*s)).collect();
+                        for (i, r) in focus_layout(&tiles, somebody(big).key, area, 10.0) {
+                            let (t, who) = (&tiles[i], there[i]);
+                            places.push((who, r));
+                            let resp = if named { on_the_page(ui, t.key, r, Sense::click()) } else { ui.allocate_rect(r, Sense::click()) };
+                            egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                                crate::menu::style(ui);
+                                let top = ui.cursor().top();
+                                if let Some(v) = crate::menu::volume(ui, ("volume", &t.user_id), volumes[&who]) {
+                                    volumes.insert(who, v);
+                                }
+                                open = Some((who, Rect::from_x_y_ranges(ui.min_rect().x_range(), top..=top + 30.0)));
+                            });
+                        }
+                    });
+                });
+                (open, places, volumes.clone())
+            };
+            let at = frame(first, vec![]).1.iter().find(|p| p.0 == whose).unwrap().1.center();
+            for e in [egui::Event::PointerMoved(at), button(at, egui::PointerButton::Secondary, true), button(at, egui::PointerButton::Secondary, false)] {
+                frame(first, vec![e]);
+            }
+            frame(first, vec![]);
+            assert_eq!(frame(first, vec![]).0.map(|o| o.0), Some(whose), "it opens on whoever was clicked");
+            frame(then, vec![]);
+            let (whose_now, slider) = frame(then, vec![]).0.expect("it's still open");
+            // (The knob's at 100%, the middle of its track; the numbers beside it take 66.)
+            let knob = pos2(slider.left() + (slider.width() - 66.0) / 2.0, slider.center().y);
+            let end = pos2(slider.left() + 4.0, knob.y);
+            for e in [egui::Event::PointerMoved(knob), button(knob, egui::PointerButton::Primary, true), egui::Event::PointerMoved(end), button(end, egui::PointerButton::Primary, false)] {
+                frame(then, vec![e]);
+            }
+            let volumes = frame(then, vec![]).2;
+            (whose_now, volumes.into_iter().filter(|v| v.1 != 1.0).collect::<Vec<_>>())
         };
+        let all: &[u32] = &[1, 2, 3];
+        // Somebody else talks and has the big spot; the menu was opened on who had it, or on somebody in the row.
+        for (whose, talks) in [(2, 3), (2, 1), (3, 1)] {
+            for had in [2, 3] {
+                assert_eq!(pulled(true, (all, had), (all, talks), whose), (whose, vec![(whose, 0.0)]), "{whose}'s menu, {had} big and then {talks}");
+            }
+        }
+        // Somebody comes in, or goes, while a share (here: 4's place) stays big.
+        assert_eq!(pulled(true, (&[4, 2, 3], 4), (&[4, 1, 2, 3], 4), 3), (3, vec![(3, 0.0)]), "one more before them in the row");
+        assert_eq!(pulled(true, (&[4, 1, 2, 3], 4), (&[4, 2, 3], 4), 2), (2, vec![(2, 0.0)]), "one less");
+        // (As it was: named by the order they're drawn in, it's the next one's menu and their volume.)
+        assert_eq!(pulled(false, (all, 2), (all, 3), 2), (3, vec![(3, 0.0)]));
+        assert_eq!(pulled(false, (&[4, 2, 3], 4), (&[4, 1, 2, 3], 4), 3), (2, vec![(2, 0.0)]));
+    }
+
+    #[test]
+    fn focus_row_shrinks_to_fit_narrow_windows() {
         for (w, n) in [(1400.0, 4), (620.0, 4), (380.0, 4), (300.0, 6), (1000.0, 2)] {
             let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 700.0));
-            let tiles: Vec<Tile> = (1..=n).map(tile).collect();
+            let tiles: Vec<Tile> = (1..=n).map(somebody).collect();
             let rects = focus_layout(&tiles, tiles[0].key, area, 10.0);
             assert_eq!(rects.len(), n as usize);
             assert_eq!(rects[0].0, 0, "the focused tile comes first");
@@ -1237,9 +1334,12 @@ impl PyrApp {
             }
             return false;
         };
+        if key.track == crate::whiteboard::TRACK {
+            return self.board_full(ctx, st, key.session, acts);
+        }
         let texture = st.call.as_ref().and_then(|_| self.texture(key));
         // (With the pen in hand, Esc puts it down first: `share_ink` takes it.)
-        let exit_key = self.ui.pen != Some(key) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let exit_key = self.ui.pens.pen != Some(key) && crate::esc::pressed(ctx);
         let Some((id, size)) = texture.filter(|_| !exit_key) else {
             self.ui.fullscreen = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -1266,7 +1366,7 @@ impl PyrApp {
             let resp = ui.allocate_rect(rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
             let (whole, uv) = fit(rect, size, false);
             let over = ui.rect_contains_pointer(rect);
-            let img = if screen { self.ui.zooms.entry(key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pen == Some(key)) } else { whole };
+            let img = if screen { self.ui.zooms.entry(key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pens.pen == Some(key)) } else { whole };
             let (r, uv) = if screen { crate::zoom::shown(rect, img) } else { (whole, uv) };
             let mut mesh = egui::Mesh::with_texture(id);
             mesh.add_rect_with_uv(r, uv, Color32::WHITE);
@@ -1282,7 +1382,7 @@ impl PyrApp {
                     .and_then(|c| st.server(&c.server_key).map(|s| (crate::draw::may_draw(s, key.session, c.session), s.has(pyr_proto::control::SCREEN_DRAW_FEATURE), c.session == key.session)))
                     .unwrap_or_default();
                 pens = feature && (mine || may != crate::draw::MayDraw::No);
-                self.share_ink(ui, ctx, st, crate::draw::ShareInk { key, img, area: rect, may, feature, mine, pointer: moving, full: true }, acts)
+                self.share_ink(ui, ctx, st, crate::draw::ShareInk { key, img, area: rect, may, feature, mine, pointer: moving, full: true, button: None }, acts)
             };
             if moving {
                 let bar = Rect::from_min_size(rect.left_top(), vec2(rect.width(), 52.0));
@@ -1329,6 +1429,47 @@ impl PyrApp {
             self.ui.fullscreen_on = false;
         }
         true
+    }
+}
+
+/// The tile of what `p`'s sharing: their screen. (Of the state alone, so a share that's out in a window of its own has it too: popped.rs.)
+pub(crate) fn screen_tile(st: &AppState, s: &ServerView, call: &pyr_engine::state::CallView, p: &pyr_proto::control::VoiceParticipant) -> Tile {
+    let me = p.session == call.session;
+    let name = s.member_name(&p.user_id);
+    let key = VideoKey { session: p.session, track: track::SCREEN };
+    Tile {
+        key,
+        user_id: p.user_id.clone(),
+        trust: crate::trust::shown(st, &p.user_id, &name).map(|(t, _)| t).unwrap_or(Trust::Unknown),
+        name,
+        speaking: false,
+        muted: false,
+        quiet: false,
+        deaf: false,
+        is_me: me,
+        screen: true,
+        watching: me || call.watching.contains(&key),
+        has_camera: false,
+        volume: st.user_volumes.get(&p.user_id).copied().unwrap_or(1.0),
+        has_sound: p.tracks.iter().any(|t| t.id == track::SCREEN_AUDIO),
+        streaming: false,
+        stream_volume: st.stream_volumes.get(&p.user_id).copied().unwrap_or(1.0),
+        face: None,
+        tint: None,
+        viewers: p
+            .tracks
+            .iter()
+            .find(|t| t.id == track::SCREEN)
+            .map(|t| t.viewers.iter().filter_map(|v| s.voice.get(v)).map(|v| s.member_name(&v.user_id)).collect())
+            .unwrap_or_default(),
+        sb_muted: false,
+        moderate: None,
+        server: s.key.clone(),
+        can_dm: !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&p.user_id),
+        pop: None,
+        draw: crate::draw::may_draw(s, p.session, call.session),
+        draw_feature: s.has(pyr_proto::control::SCREEN_DRAW_FEATURE),
+        afk: false,
     }
 }
 

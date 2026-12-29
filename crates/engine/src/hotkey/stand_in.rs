@@ -95,7 +95,15 @@ pub enum Do {
     /// Its idle clock: nothing touched for as long as was asked, or something just now.
     Quiet,
     Touched,
+    /// It ends the connection.
+    HangUp,
 }
+
+/// What it says to whoever asks for a shortcut that's somebody else's.
+pub const TAKEN: &str = "Combination is taken";
+
+/// A stand-in's end of a connection: what it was asked, and what tells it what to do.
+pub type End = (Arc<Mutex<Vec<String>>>, mpsc::Sender<Do>);
 
 fn string(b: &[u8], at: &mut usize) -> String {
     let len = u32::from_ne_bytes(b[*at..*at + 4].try_into().unwrap()) as usize;
@@ -135,7 +143,13 @@ const OFFERS: [(u32, &str, u32); 3] = [(5, "wl_seat", 7), (7, "hyprland_global_s
 /// seat, Hyprland's global shortcuts and the idle clock; what's asked of it is written down as the
 /// protocol has it (its wire: each message the object, the size and the request, then its arguments);
 /// and it does what it's told.
-pub fn wayland(mut s: UnixStream) -> (Arc<Mutex<Vec<String>>>, mpsc::Sender<Do>) {
+pub fn wayland(s: UnixStream) -> End {
+    wayland_where(s, Arc::default())
+}
+
+/// The same, where these shortcuts are taken already: it ends the connection of whoever asks for one
+/// of them, as Hyprland's protocol has it.
+pub fn wayland_where(mut s: UnixStream, taken: Arc<Mutex<Vec<String>>>) -> End {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let (tx, rx) = mpsc::channel::<Do>();
     let h = heard.clone();
@@ -190,6 +204,15 @@ pub fn wayland(mut s: UnixStream) -> (Arc<Mutex<Vec<String>>>, mpsc::Sender<Do>)
                     let id = u(&b, &mut at);
                     let (sid, app, desc, trig) = (string(&b, &mut at), string(&b, &mut at), string(&b, &mut at), string(&b, &mut at));
                     h.lock().push(format!("register {app}:{sid} ({desc}; {trig})"));
+                    if taken.lock().contains(&format!("{app}:{sid}")) {
+                        // wl_display.error: which object, the code, and why; and that's the end of it.
+                        let mut a = manager.to_ne_bytes().to_vec();
+                        a.extend_from_slice(&0u32.to_ne_bytes());
+                        a.extend(arg_str(TAKEN));
+                        out.extend(msg(1, 0, &a));
+                        let _ = s.write_all(&out);
+                        return;
+                    }
                     shortcuts.push((id, format!("{app}:{sid}")));
                 } else if obj == notifier && (op == 1 || op == 2) {
                     // get_idle_notification, get_input_idle_notification: new id, after how long, seat.
@@ -215,6 +238,7 @@ pub fn wayland(mut s: UnixStream) -> (Arc<Mutex<Vec<String>>>, mpsc::Sender<Do>)
                     Do::LetGoOf(names) => of(names).into_iter().for_each(|id| out.extend(msg(id, 1, &when))),
                     Do::Quiet => out.extend(msg(clock, 0, &[])),
                     Do::Touched => out.extend(msg(clock, 1, &[])),
+                    Do::HangUp => return,
                 }
             }
             if !out.is_empty() && s.write_all(&out).is_err() {

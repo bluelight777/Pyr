@@ -108,12 +108,18 @@ impl PyrApp {
         let screen = ctx.content_rect();
         // It stands on the voice panel, if that's there, and points to it.
         let panel = self.ui.voice_panel.filter(|(_, pass)| *pass == ctx.cumulative_pass_nr()).map(|(r, _)| r);
-        let foot = panel.map_or(pos2(screen.left() + 84.0, screen.bottom() - 16.0), |r| pos2(r.left() + 8.0, r.top() - 12.0));
+        // (0.17.2: with a game open it's under the bar over that, as what else waits for an answer is. At the foot of the page it stood on what the game's played with.)
+        let game = self.ui.program_bar.is_some();
+        let foot = match panel {
+            _ if game => pos2(screen.left() + 84.0, self.ui.under_bar),
+            Some(r) => pos2(r.left() + 8.0, r.top() - 12.0),
+            None => pos2(screen.left() + 84.0, screen.bottom() - 16.0),
+        };
         let pos = pos2(foot.x - (1.0 - here) * 36.0, foot.y);
         let (title, about) = says(&noise);
         let (engine, stream, opened) = (self.engine.clone(), card.stream.clone(), card.opened);
         let mut answer = None;
-        let shown = egui::Area::new(egui::Id::new("noise-card")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(pos).constrain(false).show(ctx, |ui| {
+        let shown = egui::Area::new(egui::Id::new("noise-card")).order(egui::Order::Foreground).pivot(if game { Align2::LEFT_TOP } else { Align2::LEFT_BOTTOM }).fixed_pos(pos).constrain(false).show(ctx, |ui| {
             ui.set_opacity(here);
             let edge = Stroke::new(1.0_f32, theme::EMBER().gamma_multiply(0.6));
             let frame = egui::Frame::new()
@@ -135,7 +141,7 @@ impl PyrApp {
                     ui.add_space(12.0);
                     answer = buttons(ui, &noise);
                 });
-            if panel.is_some() {
+            if panel.is_some() && !game {
                 // (The little point under it, over the frame's own edge.)
                 let r = frame.response.rect;
                 let (x, y) = (r.left() + 27.0, r.bottom() - 1.0);
@@ -148,8 +154,12 @@ impl PyrApp {
         if card.leaving.is_none() {
             acts.extend(answer.map(Act::Noise));
         }
-        // (A program open inside Pyr keeps clear of it.)
-        self.ui.overlay_rects.push(shown.response.rect);
+        // (It's over a program that's open inside Pyr too. The others are at the other side of the window: they go under it only where there's no room beside it.)
+        let r = shown.response.rect;
+        self.ui.over_program.push(crate::plugins::programs::Card { rect: r, round: 14.0 });
+        if game && r.right() + 400.0 > screen.right() {
+            self.ui.under_bar = self.ui.under_bar.max(r.bottom() + 10.0);
+        }
     }
 
     /// What was answered.

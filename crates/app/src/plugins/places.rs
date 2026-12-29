@@ -4,8 +4,9 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Align2, Key, Rect, RichText, Stroke, pos2, vec2};
+use eframe::egui::{self, Align2, Rect, RichText, Stroke, pos2, vec2};
 use pyr_engine::Engine;
+use pyr_engine::notes::Note;
 use pyr_engine::state::{AppState, ServerView};
 use pyr_proto::control::{Channel, ChannelId, Message};
 use serde_json::{Value, json};
@@ -23,20 +24,13 @@ struct ForThem {
 }
 
 impl Hands for ForThem {
-    fn sound(&self) {
-        self.engine.shared.play(pyr_engine::sfx::Sound::Message);
+    fn rings(&self, note: Note) {
+        self.engine.shared.rings(note);
     }
 
     fn ping(&self, name: &str, text: &str) {
-        self.sound();
-        let dnd = {
-            let mut st = self.engine.shared.state.write();
-            st.toast(format!("{name}: {text}"), false);
-            st.settings.dnd
-        };
-        if !dnd && !self.engine.shared.window_in_front() {
-            crate::tray::notify(name, text);
-        }
+        self.engine.shared.state.write().toast(format!("{name}: {text}"), false);
+        self.rings(Note::of_an_app(name, text));
         self.repaint();
     }
 
@@ -99,7 +93,7 @@ impl PyrApp {
         if hears != self.pings_heard {
             self.pings_heard = hears;
             let to = self.plugins.scripts.pinged().filter(|_| hears);
-            *self.engine.shared.ping_to.lock() = to.map(|f| Box::new(f) as Box<dyn Fn(Value) -> bool + Send + Sync>);
+            *self.engine.shared.ping_to.lock() = to.map(|f| Box::new(f) as Box<dyn Fn(Value, Note) -> bool + Send + Sync>);
         }
     }
 
@@ -178,11 +172,12 @@ impl PyrApp {
                 ui.label(RichText::new(name).font(theme::font(11.5)).color(theme::DIM()));
             });
         });
+        self.ui.over_program.push(super::programs::Card { rect: shown.response.rect, round: 12.0 });
         let values = Value::Object(o.values.clone().into_iter().collect());
         let r = shown.response.rect;
         // (Not at the press it was opened with, and a list that's open from it goes over its edge.)
         let elsewhere = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.expand(6.0).contains(p))) && !egui::Popup::is_any_open(ctx);
-        if elsewhere || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if elsewhere || crate::esc::pressed(ctx) {
             self.plugins.scripts.open = None;
             return;
         }
@@ -283,7 +278,7 @@ impl PyrApp {
         for (nth, (id, at)) in all.into_iter().enumerate() {
             let Some(name) = self.plugins.scripts.get(&id).map(|o| o.name().to_string()) else { continue };
             let mut open = true;
-            egui::Window::new(RichText::new(name).font(theme::bold_font(15.0)))
+            let shown = egui::Window::new(RichText::new(name).font(theme::bold_font(15.0)))
                 .id(egui::Id::new(("plugin-window", &id, at)))
                 .open(&mut open)
                 .resizable([true, false])
@@ -298,6 +293,10 @@ impl PyrApp {
                         self.plugin_panel(ui, &id, at, place, here.clone());
                     });
                 });
+            // (Seen through a game that's open, too.)
+            if let Some(w) = &shown {
+                self.ui.over_program.push(super::programs::Card { rect: w.response.rect, round: ctx.style().visuals.window_corner_radius.nw as f32 });
+            }
             if !open && at == "side" {
                 self.plugins.scripts.sides_up = false;
             } else if !open {

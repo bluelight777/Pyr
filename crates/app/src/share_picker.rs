@@ -201,6 +201,14 @@ fn sources(ui: &mut egui::Ui, screens: &[ScreenSource], chosen: &mut Option<Stri
 impl PyrApp {
     /// The share picker's dialog (`room`: the most its contents can take up).
     pub(crate) fn share_picker(&mut self, ui: &mut egui::Ui, st: &AppState, selected: Option<String>, room: f32, acts: &mut Vec<Act>, close: &mut bool) {
+        // Development builds only: with `PYR_DEV_SHARE=test:pattern` that's shared at once, and nothing's looked at to pick from
+        // (a trial has no business with the PC's real screens).
+        #[cfg(debug_assertions)]
+        if let Some(src) = pyr_proto::env_var("DEV_SHARE").filter(|s| !s.is_empty()) {
+            acts.push(Act::StartScreen(src));
+            *close = true;
+            return;
+        }
         crate::compact::dialog_width(ui, WIDTH);
         crate::dialogs::title(ui, "Share your screen");
         ui.label(RichText::new("Pick a whole screen or one window.").size(13.0).color(theme::readable(theme::MUTED(), theme::SIDE(), 5.0)));

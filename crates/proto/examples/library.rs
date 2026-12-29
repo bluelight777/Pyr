@@ -191,6 +191,9 @@ fn file(files: &Path, rel: &str) -> Result<File> {
     Ok(File { path: name, url: format!("files/{rel}"), sha256: pyr_proto::release::sha256_hex(&bytes), size: bytes.len() as u64 })
 }
 
+/// As long as what a program is may be said (its `summary`): three lines of its card, and it's never cut off (Blue, Dec 26, of six that were).
+const CARD: usize = 110;
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -202,6 +205,7 @@ fn main() -> Result<()> {
             let days: i64 = get("--valid-days").map(|d| d.parse()).transpose()?.unwrap_or(library::VALID_DAYS);
             let mut plugins = Vec::new();
             for d in described.plugins {
+                anyhow::ensure!(d.summary.chars().count() <= CARD, "{}: what it is (summary) is {} letters, and its card has room for {CARD}", d.id, d.summary.chars().count());
                 // A program's files keep their places in its folder: what follows
                 // <id>/<version>/<system>/ (Pyropoly's assets/fonts/OFL.txt), else their names.
                 let list = |l: &[String], system: &str| {
@@ -376,6 +380,24 @@ fn main() -> Result<()> {
             let out = get("--out").context("--out")?;
             std::fs::write(&out, serde_json::to_string_pretty(&library::sign(&key, &lib))?)?;
             println!("wrote {out}: {} plugins, {} skins, signed with the release key", lib.plugins.len(), lib.skins.len());
+        }
+        // (0.17.1) New words for programs that are listed already, their files as they are: `--in` is the list that's up, `--words` {"id": "what it is, in a line or two"}. For the
+        // Keeper to take in.
+        Some("words") => {
+            let key = load_key(&get("--key").context("--key")?)?;
+            let mut lib = library::open_whole(&std::fs::read_to_string(get("--in").context("--in")?)?, &key.user_id()).map_err(anyhow::Error::msg)?;
+            let words: std::collections::BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(get("--words").context("--words")?)?)?;
+            lib.plugins.retain(|p| words.contains_key(&p.id));
+            (lib.skins, lib.made) = (Vec::new(), Vec::new());
+            for p in &mut lib.plugins {
+                let w = &words[&p.id];
+                anyhow::ensure!(!w.trim().is_empty() && w.chars().count() <= CARD, "{}: {} letters, and a card has room for {CARD}", p.id, w.chars().count());
+                p.summary = w.clone();
+                println!("{} {}: {w}", p.id, p.version);
+            }
+            anyhow::ensure!(lib.plugins.len() == words.len(), "one of them isn't listed");
+            (lib.issued, lib.expires) = (now(), now() + library::VALID_DAYS * 86_400);
+            std::fs::write(get("--out").context("--out")?, serde_json::to_string_pretty(&library::sign(&key, &lib))?)?;
         }
         Some("refresh") => {
             let key = load_key(&get("--key").context("--key")?)?;

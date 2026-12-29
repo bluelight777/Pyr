@@ -26,6 +26,8 @@ mod desktop_note;
 pub mod desk_window;
 pub mod idle;
 pub mod ink;
+pub mod ink_text;
+pub mod judge;
 pub mod qos;
 pub mod rest;
 pub mod ring;
@@ -49,6 +51,7 @@ pub mod errors {
     }
 }
 pub mod net;
+pub mod notes;
 pub mod play;
 pub mod plugin_source;
 pub mod plugins;
@@ -68,6 +71,7 @@ pub mod verify;
 pub mod video;
 #[cfg(target_os = "linux")]
 mod wl;
+pub mod whiteboard;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -100,7 +104,7 @@ pub const STREAM_AUDIO_KBPS: u32 = 128;
 pub fn stream_audio_source(source_id: &str) -> Option<audio::stream::StreamAudioSource> {
     use audio::stream::StreamAudioSource;
     // (The test pattern and the synthetic test screens, see video/testsrc.rs.)
-    if source_id == video::capture::TEST_PATTERN_ID || source_id == video::testsrc::MOTION_ID || source_id == video::testsrc::TEXT_ID {
+    if source_id == video::capture::TEST_PATTERN_ID || source_id == video::testsrc::MOTION_ID || source_id == video::testsrc::TEXT_ID || source_id.starts_with(video::testsrc::FILM_ID) {
         return Some(StreamAudioSource::Synthetic);
     }
     #[cfg(windows)]
@@ -188,6 +192,11 @@ pub struct Shared {
     /// One of Pyr's own boxes to type in has the keys (a key on its own that's a shortcut then
     /// just types; see `hotkey::going_off`). Set from the app's frames.
     pub typing: AtomicBool,
+    /// The same of the app's other windows (0.17.3, a share that's out in one of its own): which of them it is, by its number, and 0
+    /// for none. Whichever has the keys is in front, and Pyr's own isn't.
+    typing_aside: AtomicU64,
+    /// The conversation that's open is scrolled up to what's older (0.17.1): what comes in below isn't seen. Set from the app's frames.
+    pub(crate) reading_older: AtomicBool,
     /// Asks the system directly whether the window is in front (`None`: it can't tell). The app
     /// only runs frames while its window is showing, so after it's hidden to the tray or
     /// minimized `window_focused` still says what the last frame saw.
@@ -221,9 +230,13 @@ pub struct Shared {
     /// Who has a say in whether a message's ping is heard (0.17.0: the plugins that are on, by way of the app). Told of one
     /// it sees to the sound itself; false when it can't.
     #[allow(clippy::type_complexity)]
-    pub ping_to: Mutex<Option<Box<dyn Fn(serde_json::Value) -> bool + Send + Sync>>>,
+    pub ping_to: Mutex<Option<Box<dyn Fn(serde_json::Value, notes::Note) -> bool + Send + Sync>>>,
+    /// Shows something on the desktop (0.17.1; see [`rings`](Shared::rings)): the app's.
+    note_to: Mutex<Option<Box<dyn Fn(notes::Note) + Send + Sync>>>,
     /// The apps I have open that are played together, and who else has them open (see `play`).
     pub(crate) play: play::Play,
+    /// The whiteboards of everyone in the call (see `whiteboard`).
+    pub(crate) boards: whiteboard::Boards,
     pub(crate) next_line: std::sync::atomic::AtomicU32,
     /// Read marks changed that aren't saved yet (see `mark_read`).
     read_unsaved: AtomicBool,
@@ -486,6 +499,11 @@ impl Shared {
         self.window_focused.load(Ordering::Relaxed)
     }
 
+    /// Whether what's pressed now is being typed in Pyr. (Pyr's own box has the keys only while its window's in front.)
+    pub fn typing_now(&self) -> bool {
+        self.typing_aside.load(Ordering::Relaxed) != 0 || self.typing.load(Ordering::Relaxed) && self.window_in_front()
+    }
+
     /// (0.16.25) A server said which Pyr it runs. One newer than this: the updater's told, the first time
     /// each one's heard of. (Only that it should look: what it does about it is its own to check.)
     pub(crate) fn heard_of_pyr(&self, version: &str) {
@@ -506,7 +524,12 @@ impl Shared {
     /// Whether you're looking at this conversation right now (open, with the window in front).
     pub fn looking_at(&self, key: &str, channel_id: ChannelId) -> bool {
         let open = self.active_view.lock().as_ref().map(|(k, c)| k == key && *c == channel_id).unwrap_or(false);
-        open && self.window_in_front()
+        open && self.reads(self.state.read_recursive().at_the_pc())
+    }
+
+    /// Whether what comes in to the conversation that's open is seen as it comes: the window's in front, I'm there (`at_the_pc`), and it's at its newest.
+    pub(crate) fn reads(&self, at_the_pc: bool) -> bool {
+        at_the_pc && !self.reading_older.load(Ordering::Relaxed) && self.window_in_front()
     }
 
     /// Remember that you've read `channel_id` up to `id` (what comes after is unread after a
@@ -523,6 +546,11 @@ impl Shared {
                 self.read_unsaved.store(true, Ordering::Relaxed);
             }
         }
+    }
+
+    /// What I've read up to in a conversation, on this PC.
+    pub(crate) fn read_upto(&self, key: &str, channel_id: ChannelId) -> Option<MessageId> {
+        self.config.lock().last_read.get(key)?.get(&channel_id).copied()
     }
 
     /// A channel just got unread messages: if this PC has no read mark for it yet, everything
@@ -690,10 +718,27 @@ impl Shared {
         }
     }
 
-    /// A message pings me: its sound, now or once those who have a say in it have had it.
-    pub(crate) fn pinged(&self, p: serde_json::Value) {
-        if !self.ping_to.lock().as_ref().is_some_and(|to| to(p)) {
-            self.play(sfx::Sound::Message);
+    /// A message pings me: heard and shown, now or once those who have a say in it have had it.
+    pub(crate) fn pinged(&self, p: serde_json::Value, note: notes::Note) {
+        if !self.ping_to.lock().as_ref().is_some_and(|to| to(p, note.clone())) {
+            self.rings(note);
+        }
+    }
+
+    /// Something's there for me: its sound, and with Pyr's window behind another, minimized or by the clock a notice on the desktop. (That's neither in Do Not Disturb nor
+    /// in streamer mode; and while I share my screen it says who and where alone, as others are looking.)
+    pub fn rings(&self, note: notes::Note) {
+        self.play(sfx::Sound::Message);
+        let (shows, says) = {
+            let st = self.state.read_recursive();
+            let s = &st.settings;
+            (s.notices && !s.dnd && !s.streamer_mode, s.notices_say && !st.call.as_ref().is_some_and(|c| c.screen_on))
+        };
+        if !shows || self.window_in_front() {
+            return;
+        }
+        if let Some(to) = self.note_to.lock().as_ref() {
+            to(if says { note } else { note.without_words() });
         }
     }
 
@@ -774,6 +819,7 @@ impl Shared {
 
     /// Tear down the call without telling the server (it already knows, or is gone).
     pub fn end_call_local(&self, reason: &str) {
+        whiteboard::clear(self);
         let call = self.call.lock().take();
         if let Some(c) = call {
             c.shutdown(false);
@@ -1086,8 +1132,10 @@ impl Engine {
             sfx,
             songs: Default::default(),
             window_focused: AtomicBool::new(true),
+            reading_older: AtomicBool::new(false),
             newer_pyr: Mutex::new((None, None)),
             typing: AtomicBool::new(false),
+            typing_aside: AtomicU64::new(0),
             focus_probe: Mutex::new(None),
             video_gen: [AtomicU64::new(0), AtomicU64::new(0)],
             video_rates: Arc::default(),
@@ -1096,7 +1144,9 @@ impl Engine {
             ear: Mutex::default(),
             ink: Arc::default(),
             ping_to: Default::default(),
+            note_to: Default::default(),
             play: Default::default(),
+            boards: Default::default(),
             pen: Mutex::default(),
             next_line: Default::default(),
             read_unsaved: AtomicBool::new(false),
@@ -1146,9 +1196,8 @@ impl Engine {
         } else {
             None
         };
-        // (Pyr's own box has the keys only while its window's in front.)
         let s2 = shared.clone();
-        let typing: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || s2.typing.load(Ordering::Relaxed) && s2.window_in_front());
+        let typing: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || s2.typing_now());
         let keys = if opts.push_to_talk {
             let combos = anywhere_combos(&shared.state.read_recursive().settings);
             let s2 = shared.clone();
@@ -2792,7 +2841,7 @@ impl Engine {
         let shared = self.shared.clone();
         self.shared
             .rt
-            .block_on(async { tokio::time::timeout(wait, sealed::history(&shared, key, &h, channel_id, before, limit, wait / 2)).await })
+            .block_on(async { tokio::time::timeout(wait, sealed::history(&shared, key, &h, channel_id, (before, 0), limit, wait / 2)).await })
             .map_err(|_| anyhow!("The server didn't answer in time."))?
             .map_err(|e| anyhow!(e))
     }
@@ -2969,12 +3018,27 @@ impl Engine {
         self.shared.typing.store(typing, Ordering::Relaxed);
     }
 
+    /// The same of the app's `window`th other window, which has the keys (or hasn't any more: another may by now).
+    pub fn set_typing_aside(&self, window: u64, typing: bool) {
+        let aside = &self.shared.typing_aside;
+        if typing {
+            aside.store(window, Ordering::Relaxed);
+        } else {
+            let _ = aside.compare_exchange(window, 0, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+
     /// Push to talk's key held in Pyr's own window (the app says, each frame): heard on Wayland,
     /// where nothing else sees it there (see `hotkey::wayland`).
     pub fn set_window_ptt(&self, held: bool) {
         if let Some(p) = &self._ptt {
             p.window.store(held, Ordering::Relaxed);
         }
+    }
+
+    /// The program in front that keeps push to talk's key from Pyr, and since how long: it runs as administrator, and Windows lets nobody else hear keys there (0.17.2).
+    pub fn ptt_kept(&self) -> Option<(String, std::time::Duration)> {
+        self._ptt.as_ref().and_then(|p| p.kept())
     }
 
     /// On Wayland, what the desktop does with push to talk's key (for the settings); None
@@ -2986,6 +3050,16 @@ impl Engine {
     /// Whether the window is in front (see `Shared::window_focused`).
     pub fn set_window_focused(&self, focused: bool) {
         self.shared.window_focused.store(focused, Ordering::Relaxed);
+    }
+
+    /// The conversation that's open is scrolled up, away from its newest messages (see `Shared::reading_older`).
+    pub fn set_reading_older(&self, older: bool) {
+        self.shared.reading_older.store(older, Ordering::Relaxed);
+    }
+
+    /// (0.17.1) How something's shown on the desktop (see `Shared::rings`): asked from the engine's own threads, so it shouldn't dawdle.
+    pub fn on_note(&self, to: impl Fn(notes::Note) + Send + Sync + 'static) {
+        *self.shared.note_to.lock() = Some(Box::new(to));
     }
 
     /// How to ask the system whether the window is in front, for when the app isn't running
@@ -3060,6 +3134,14 @@ impl Engine {
             }
             Some(c) => {
                 st.muted_channels.remove(&(key.to_string(), c));
+            }
+        }
+        // (0.17.2) What was new there has nothing more to say, or its mark stayed on the server, the title and the taskbar, and with muted channels out of sight nothing in the list said
+        // why. What's to me still does; and in a server that's muted, so do direct messages and groups.
+        if muted && let Some(s) = st.server_mut(key) {
+            let quiet: Vec<ChannelId> = channel.map_or_else(|| s.channels.iter().map(|c| c.id).collect(), |c| vec![c]);
+            for c in quiet.into_iter().filter(|c| s.unread.contains(c) && !s.mentions.contains_key(c)).collect::<Vec<_>>() {
+                s.nothing_new(c);
             }
         }
     }
@@ -3161,14 +3243,16 @@ impl Engine {
     }
 
     /// Tell the engine what the user is looking at. Its unread markers clear once the window is
-    /// in front: what comes in while you're in another window stays unread until you're back.
+    /// in front: what comes in while you're in another window stays unread until you're back
+    /// (and what comes while you're away from the PC, or have scrolled up, until you're there).
     pub fn set_active_channel(&self, key: &str, channel_id: ChannelId) {
         let here = (key.to_string(), channel_id);
         let left = self.shared.active_view.lock().replace(here.clone());
         if let Some((k, c)) = left.filter(|l| *l != here) {
             self.left_view(&k, c);
         }
-        if !self.shared.window_in_front() {
+        let there = self.shared.state.read_recursive().at_the_pc();
+        if !self.shared.reads(there) {
             return;
         }
         let newest = {
@@ -4307,10 +4391,25 @@ impl Engine {
     }
 
     /// The pen down on `on`'s screen share, which I'm watching and whose sharer lets people draw
-    /// (0.16.22): in one of [`ink::COLORS`] and [`ink::WIDTHS`], at `at` on the picture (0 to 1
-    /// across it, and down it).
-    pub fn draw_start(&self, on: SessionId, color: u8, width: u8, at: (f32, f32)) {
-        ink::start(&self.shared, on, color, width, at);
+    /// (0.16.22), at `at` on the picture (0 to 1 across it, and down it).
+    pub fn draw_start(&self, on: SessionId, nib: ink::Nib, at: (f32, f32)) {
+        ink::start(&self.shared, on, nib, at);
+    }
+
+    /// A shape ([`ink::Shape::points`]) or words (their top left corner the one point) as they are now,
+    /// until they're `done` (0.17.3).
+    pub fn draw_whole(&self, on: SessionId, nib: ink::Nib, points: Vec<(f32, f32)>, text: Option<String>, done: bool) {
+        ink::pull(&self.shared, on, nib, points, text, done);
+    }
+
+    /// What's in hand let go of, as if it had never been.
+    pub fn draw_drop(&self) {
+        ink::drop_it(&self.shared);
+    }
+
+    /// The last thing I drew there taken back for everyone, or all of it.
+    pub fn draw_undo(&self, on: SessionId, all: bool) {
+        if all { ink::clear_mine(&self.shared, on) } else { ink::undo(&self.shared, on) }
     }
 
     pub fn draw_to(&self, at: (f32, f32)) {
@@ -4345,6 +4444,35 @@ impl Engine {
     /// The apps the others in my call have open.
     pub fn playing(&self) -> Vec<(SessionId, String)> {
         play::open_there(&self.shared)
+    }
+
+    /// Something done to `owner`'s whiteboard, one after another (0.17.3, see `whiteboard`).
+    pub fn board_do(&self, owner: SessionId, all: Vec<whiteboard::Do>) {
+        whiteboard::act(&self.shared, owner, all);
+    }
+
+    /// `owner`'s whiteboard, to look at; none while nothing's been put on it.
+    pub fn board<R>(&self, owner: SessionId, f: impl FnOnce(&whiteboard::Board) -> R) -> Option<R> {
+        whiteboard::look(&self.shared, owner, f)
+    }
+
+    /// Whether `who`'s Pyr has whiteboards (it's told mine so), and whose in the call has none: they can't see any.
+    pub fn board_known(&self, who: SessionId) -> bool {
+        whiteboard::known(&self.shared, who)
+    }
+
+    pub fn boards_unseen(&self) -> Vec<SessionId> {
+        whiteboard::unseen(&self.shared)
+    }
+
+    /// A picture on a whiteboard: its bytes, or how much of it has come (0 to 1).
+    pub fn board_picture(&self, id: pyr_proto::whiteboard::PicId) -> Result<Arc<Vec<u8>>, f32> {
+        whiteboard::picture(&self.shared, id)
+    }
+
+    /// A number for something new of mine (`me`) on a whiteboard.
+    pub fn board_id(&self, me: SessionId) -> pyr_proto::whiteboard::Id {
+        whiteboard::new_id(&self.shared, me)
     }
 
     /// Each line drawn on `on`'s share now (see [`ink::Board::each`]); false when there are none.
@@ -4951,6 +5079,14 @@ impl Engine {
 
     /// Save config (e.g. last-read markers) before quitting.
     pub fn shutdown(&self) {
+        // (0.17.2) The keys the desktop passes on, before the next Pyr asks for them.
+        if let Some(p) = &self._ptt {
+            p.let_go();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(t) = &self._there {
+            t.let_go();
+        }
         self.leave_voice();
         self.stop_mic_test();
         self.let_messages_go(std::time::Duration::from_secs(3));
@@ -5026,6 +5162,7 @@ pub(crate) fn join_voice_on(shared: &Arc<Shared>, key: &str, channel_id: Channel
                 }
             }
             Ok(()) => {
+                whiteboard::came(&shared);
                 // A private conversation's call: ring the others.
                 if let Some(video) = after.ring {
                     let h = shared.servers.lock().get(&key).cloned();
@@ -5072,6 +5209,7 @@ pub(crate) fn leave_voice_on(shared: &Arc<Shared>) {
         // Hanging up stops ringing whoever we were calling.
         st.outgoing_call = None;
     }
+    whiteboard::clear(shared);
     let call = shared.call.lock().take();
     if let Some(c) = call {
         c.shutdown(true);
@@ -5412,6 +5550,7 @@ pub(crate) fn resume_voice(shared: Arc<Shared>, key: String) {
             (shared.repaint)();
             return;
         }
+        whiteboard::came(&shared);
         if r.camera || r.screen.is_some() {
             shared.state.write().resume_offer =
                 Some(ResumeOffer { server_key: key.clone(), channel_id: r.channel_id, camera: r.camera, screen: r.screen.is_some() });

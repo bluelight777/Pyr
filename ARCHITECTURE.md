@@ -255,6 +255,8 @@ more of the processor than Discord's own).
   (`vendor/eframe/PYR.md`). A video's next frame, a GIF's, a voice meter: the triangles it was last
   painted with are painted again with the new picture on its texture. Minimized or in the tray nothing's
   painted at all, and the event loop sleeps between things to do.
+- **The mouse going over the window** has it laid out sixty times a second at most, not for each move
+  (`Redraws::pointed`, `vendor/egui/PYR.md`). A click, a drag, the wheel or an animation is seen to at once.
 - **The graphics card.** On Windows, DirectX 12 alone, its memory asked for as it's needed
   (`app::graphics`); what's sent to it goes by way of a few buffers used again and again; a video's
   frames go as their decoder made them, and the card works out the picture (`vendor/egui-wgpu/PYR.md`,
@@ -612,12 +614,57 @@ and which spot of the picture is in the middle, so it's the same place in it wha
 or is shown at, in its tile or full screen. What's drawn on it goes by where the whole picture would be
 (`ShareInk::img`, past the tile's edges), so it lands on the same spot of the sharer's screen.
 
+## Whiteboards (0.17.3)
+
+Everyone in a call has a page the others can look at and draw on (`pyr_engine::whiteboard`; what's said:
+`pyr_proto::whiteboard`; in the app, `whiteboard.rs`, with the pen's toolbar from `draw.rs`).
+
+- **On the way.** What's done to a board goes as something an app says when playing together
+  (`Request::Play`, `Word::Said`, under the name `pyr/whiteboard`): sealed with the call's key, to everyone in
+  the call. A server that has `PLAY_FEATURE` passes it on as it does a game's, so none needs updating, and an
+  older Pyr knows no app of that name and leaves it. The engine keeps under the server's limit for those
+  (a line being drawn first, then the rest, pictures' parts last).
+- **What's on it.** Things (`Item`): lines (shapes too), words and pictures, each with a place, a size and a
+  stamp (a counter, and who). Of two changes to a thing the later stamp stands, so everyone ends up with the
+  same whatever order they came in. Places are parts of the page, which is 16:9 everywhere.
+- **Whose counts.** The owner's. They say every few seconds, and to whoever comes, what's on it in short
+  (`Op::State`); a Pyr that has something else asks for all of it, and for pictures it's missing. What the owner
+  says about the paper and who may draw is taken from them alone, and while it's locked they take nobody else's
+  changes. Nobody's shown anything from someone they've blocked.
+- **Pictures** are made small before they go (1280 across and 256 KB at most: `images::small_still`), named by
+  their hash, checked against it when they've come, and read off the window's thread.
+- **How long.** Leaving the call clears mine, and someone gone takes theirs. A lost connection that comes back
+  to the same call keeps it.
+- **Back and forth** is each person's own: steps (`Do::Step` begins one) of how things were before.
+- **What it's made of** (`board_art.rs`). The page is in a slim frame with a ledge under it, both drawn: a white one's
+  dark (papers 0 and 1), a blackboard's wooden (2 and 3), the same four papers as before on the wire. What lies on the
+  ledge and an empty board's words are pictures (`tools/make-board-art.py`), made at the size they're shown, off the
+  window's thread (`casino::sharp`). On the blackboard a line's chalk: the same line as ever with a grain in it that goes
+  by the place on the board, so what's drawn costs what it did.
+- **The toolbar** is the pen's on shares too, and it's plain: a colour is a flat square, all of them in one lighter box,
+  and a thickness a flat round drop of ink, so neither's taken for the other. Ink as dark as the bar has a fine bright
+  edge there. Each drop's line is twice as thick as the last's (`board_art::STOPS`); pulled along them it's any size
+  there is, and the line itself is shown over it on a piece of the board's paper.
+
 ## Drawing on a screen share (0.16.22)
 
 People watching a screen share draw on it (`pyr_engine::ink`; in the app, `draw.rs`). A line is
-its points on the picture (0 to 1 across it and down it), one of five colours and one of three
-thicknesses (a part of the picture's height), so it lands on the same spot, as thick in
-proportion, however big each Pyr shows the share.
+its points on the picture (0 to 1 across it and down it), a colour and a thickness (a part of
+the picture's height), so it lands on the same spot, as thick in proportion, however big each
+Pyr shows the share.
+
+- **More than lines (0.17.3).** Any colour and size (`ink::Nib`), shapes, words, taking back. What a
+  message says of those comes after its points, where a Pyr before 0.17.3 doesn't look: that one draws
+  the line in the nearest of its five colours and three thicknesses. A shape (`ink::Shape`) is the
+  points of a line, its corners there twice so `ink::smooth` leaves them sharp, so every Pyr that has
+  drawing shows it. While it's still being pulled, and for words, all of it is sent each time as
+  version 2 of the message, in place of what came before; an older Pyr leaves those, and gets the
+  shape when it's let go. Words don't show there.
+- **Words** are in the same letters everywhere (`ink_text`: Archivo Black, then Inter), whatever a
+  skin's font is: the app writes them with egui, the sharer's own screen is painted by the engine,
+  and a test holds the two to the same size.
+- **One edge.** Lines of one colour drawn one after another have one dark edge round all of them
+  (`ink::joins`), not one each across the others; round a dark colour it's light.
 
 - **On the way.** The drawer sends a part of the line about every 25 ms
   (`proto::draw::DrawPart`), sealed with their call key under a track of its own

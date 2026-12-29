@@ -266,14 +266,13 @@ impl PyrApp {
         // here counts as read while the window is in front, and anywhere else as unread. Said
         // again while it has unread messages, which clears them once the window is in front.
         let here = (key.clone(), channel);
-        if self.compact.aside() {
-            // (Compact mode's window, opened out for Settings, say: it's only behind them, and nobody asked for it.)
-            if self.ui.active_view.is_some() {
-                acts.push(Act::ClearActive);
+        // (Compact mode's window, opened out for Settings, say: it's only behind them, and nobody asked for it. Nor is it read with the settings over it.)
+        if !self.compact.aside() && !matches!(self.ui.dialog, Some(crate::app::Dialog::Settings { .. })) {
+            self.ui.reads = Some(self.ui.chat_scroll.get(&here).is_some_and(|m| m.shown && !m.stuck));
+            if s.unread.contains(&channel) || s.mentions.contains_key(&channel) || self.ui.active_view.as_ref() != Some(&here) {
+                acts.push(Act::SetActive { key: key.clone(), channel });
+                self.ui.active_view = Some(here);
             }
-        } else if s.unread.contains(&channel) || s.mentions.contains_key(&channel) || self.ui.active_view.as_ref() != Some(&here) {
-            acts.push(Act::SetActive { key: key.clone(), channel });
-            self.ui.active_view = Some(here);
         }
         if !in_call_panel && dm_with.is_none() && group.is_none() {
             self.ui.channel.insert(key.clone(), channel);
@@ -621,7 +620,13 @@ impl PyrApp {
             let max = (room_next + body - view).max(0.0);
             let shift = room_next - room;
             let anchor = at_the_top(&placed, shift, offset);
-            self.ui.chat_scroll.insert(memo_key, ChatScroll { id: out.id, stuck: offset >= max - 1.0, anchor, shown, since, h: body, room: room_next });
+            // (0.17.1) Scrolled up, and something's come in below: a button says so, and goes there.
+            let mut stuck = offset >= max - 1.0;
+            if shown && !stuck && new_below(ui, panel, came_since(s, log, &st.my_uid, &st.blocked)) {
+                stuck = true;
+                ui.ctx().request_repaint();
+            }
+            self.ui.chat_scroll.insert(memo_key, ChatScroll { id: out.id, stuck, anchor, shown, since, h: body, room: room_next });
             if offset < 40.0 && !log.complete && log.loaded && !log.loading && body > view {
                 acts.push(Act::LoadHistory { key: key.clone(), channel, older: true });
             }
@@ -701,8 +706,12 @@ impl PyrApp {
         if chat_diag().0 && let Ok(mut t) = TIMED.lock() {
             t.3 += 1;
         }
-        self.message(ui, st, s, log, m, grouped, names, acts);
-        let h = ui.cursor().top() - y;
+        // (What's in a message is its own, see `menu::own`, while others come in and go by: the menu on a name, a film's slider that's in hand, the
+        // box it's being changed in. It takes the room it would have taken here.)
+        let mut its = ui.new_child(egui::UiBuilder::new().id(ui.id().with(("message", m.id))));
+        self.message(&mut its, st, s, log, m, grouped, names, acts);
+        let h = its.cursor().top() - y;
+        ui.add_space(h);
         self.ui.msg_heights.entry(chat.clone()).or_default().insert(m.id, MsgHeight { h, w, grouped, sig, fonts });
     }
 
@@ -1182,7 +1191,7 @@ impl PyrApp {
                             }
                         });
                     });
-                if pressed_outside(ui, &area.response, tools) || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if pressed_outside(ui, &area.response, tools) || crate::esc::pressed(ui.ctx()) {
                     self.ui.react_picker = None;
                 }
             }
@@ -1211,7 +1220,7 @@ impl PyrApp {
                 }
                 let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
                 ui.label(RichText::new("escape to cancel • enter to save").size(11.0).color(theme::DIM()));
-                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                if crate::esc::pressed(ui.ctx()) {
                     self.ui.editing = None;
                 } else if enter {
                     if text.trim() != m.content.trim() && !text.trim().is_empty() {
@@ -1876,7 +1885,7 @@ impl PyrApp {
                 // look at the keys ourselves: held, asked of the desktop (X11, Windows), or
                 // (0.16.18, Wayland, where they can't be asked) the V let go of after a press
                 // egui kept as a paste. Once a press, either way.
-                let swallowed = paste_swallowed(ui, &mut self.ui.v_seen);
+                let swallowed = paste_swallowed(ui.ctx(), &mut self.ui.v_key);
                 if files_ok && resp.has_focus() {
                     let down = ui.input(|i| i.modifiers.command) && paste_keys_down();
                     let by_keys = down && !self.ui.paste_down;
@@ -1959,8 +1968,10 @@ impl PyrApp {
                 } else if sb.clicked() {
                     resp.request_focus();
                 }
-                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                // (The box has lost the focus by the time Escape's heard of: it's had back, to go on typing without the reply.)
+                if self.ui.reply.is_some() && (resp.has_focus() || resp.lost_focus()) && crate::esc::pressed(ui.ctx()) {
                     self.ui.reply = None;
+                    resp.request_focus();
                 }
                 if self.ui.gif_picker {
                     let id = egui::Id::new(("composer-gif", &key, ch.id));
@@ -1984,7 +1995,7 @@ impl PyrApp {
                         self.ui.gif_picker = false;
                         ui.ctx().memory_mut(|m| m.request_focus(composer_id));
                     }
-                    if pressed_outside(ui, &area.response, gb.rect) || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    if pressed_outside(ui, &area.response, gb.rect) || crate::esc::pressed(ui.ctx()) {
                         self.ui.gif_picker = false;
                         ui.ctx().memory_mut(|m| m.request_focus(composer_id));
                     }
@@ -2013,12 +2024,15 @@ impl PyrApp {
                         }
                         ui.ctx().memory_mut(|m| m.request_focus(composer_id));
                     }
-                    if pressed_outside(ui, &area.response, eb.rect) || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    if pressed_outside(ui, &area.response, eb.rect) || crate::esc::pressed(ui.ctx()) {
                         self.ui.composer_emoji = false;
                     }
                 }
             });
         });
+        if draft.is_empty() {
+            self.ui.esc.nothing_in(egui::Id::new(("composer", &key, ch.id)));
+        }
         if draft != before {
             if !draft.is_empty() && self.ui.last_typing.map(|t| t.elapsed() > Duration::from_secs(3)).unwrap_or(true) {
                 self.ui.last_typing = Some(Instant::now());
@@ -2194,16 +2208,22 @@ fn paste_files(app: &mut PyrApp, draft: &(String, ChannelId), limit: u64, ctx: &
 /// asked of the desktop, as `paste_keys_down` asks X, which sees only its own windows' keys, so a
 /// picture copied there never pasted. Prog, on Omarchy: "I have trouble both pasting an image in
 /// here".)
-fn paste_swallowed(ui: &egui::Ui, v_seen: &mut bool) -> bool {
-    ui.input(|i| {
+///
+/// (0.17.3) Only with Ctrl (or Cmd) held then, or a moment before: a V typed somewhere else, a box that has just closed or another
+/// program, and let go of here is nobody's paste. (Every frame, whether what it says is used or not.)
+pub(crate) fn paste_swallowed(ctx: &egui::Context, v: &mut VKey) -> bool {
+    const MOMENT: f64 = 1.0;
+    ctx.input(|i| {
+        if i.modifiers.command {
+            v.till = i.time + MOMENT;
+        }
         let mut swallowed = false;
         for e in &i.events {
-            if let egui::Event::Key { key: egui::Key::V, pressed, .. } = e {
+            if let egui::Event::Key { key: egui::Key::V, pressed, modifiers, .. } = e {
                 if *pressed {
-                    *v_seen = true;
+                    v.seen = true;
                 } else {
-                    swallowed |= !*v_seen;
-                    *v_seen = false;
+                    swallowed |= !std::mem::take(&mut v.seen) && (modifiers.command || i.time < v.till);
                 }
             }
         }
@@ -2211,8 +2231,17 @@ fn paste_swallowed(ui: &egui::Ui, v_seen: &mut bool) -> bool {
     })
 }
 
+/// What's been seen of the V key and of Ctrl, for `paste_swallowed`.
+#[derive(Default)]
+pub struct VKey {
+    /// It was pressed, and hasn't been let go of since.
+    seen: bool,
+    /// Ctrl was held a moment ago, still, until then (egui's time).
+    till: f64,
+}
+
 /// V and Ctrl (or Cmd) are held right now.
-fn paste_keys_down() -> bool {
+pub(crate) fn paste_keys_down() -> bool {
     use device_query::Keycode;
     // (Linux, 0.16.7: through x11rb, never Xlib's; none held without an X server, where
     // `DeviceState::new` ended Pyr.)
@@ -2556,7 +2585,7 @@ impl PyrApp {
         let Some((key, a)) = self.ui.viewer.clone() else { return };
         // Who keeps the server's GIFs can make this one of them.
         let gifs_of = st.server(&key).filter(|s| crate::server_gifs::can_manage(s)).map(|s| s.name.clone());
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut close = crate::esc::pressed(ctx);
         let state = self.engine.file(&key, &a.id);
         let bytes = match &state {
             pyr_engine::files::FileState::Ready(b) => Some(b.clone()),
@@ -2751,6 +2780,44 @@ fn kept_inside(ctx: &egui::Context, id: egui::Id, pivot: egui::Align2, at: egui:
 }
 
 /// Discord's red "NEW" line: where the messages you hadn't seen start.
+/// How many have come to a conversation that weren't seen: those from its "NEW" line on, but mine and those of people I've blocked. (None once they've been read, though the line's
+/// still there.)
+fn came_since(s: &ServerView, log: &ChannelLog, me: &str, blocked: &std::collections::HashSet<String>) -> usize {
+    let channel = log.messages.last().map_or(0, |m| m.channel_id);
+    if !s.unread.contains(&channel) {
+        return 0;
+    }
+    let Some(since) = s.new_since.get(&channel) else { return 0 };
+    log.messages.iter().rev().take_while(|m| m.id >= *since).filter(|m| m.author != me && !blocked.contains(&m.author)).count()
+}
+
+/// "2 new messages", at the bottom of the conversation's part of the window. Whether it's been clicked.
+fn new_below(ui: &egui::Ui, panel: Rect, n: usize) -> bool {
+    let id = ui.id().with("new below");
+    let up = ui.ctx().animate_bool_with_time(id, n > 0, 0.18);
+    if n == 0 {
+        return false;
+    }
+    let words = crate::trail::words(crate::trail::For::All, n as u32);
+    let ink = theme::on_ember();
+    let words = ui.painter().layout_no_wrap(words, theme::bold_font(13.0), ink);
+    let size = vec2(words.size().x + 46.0, 30.0);
+    let r = Rect::from_center_size(pos2(panel.center().x, panel.bottom() - 27.0 + 10.0 * (1.0 - up)), size);
+    let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter().clone().with_clip_rect(panel);
+    let round = egui::CornerRadius::same(15);
+    p.add(egui::Shadow { offset: [0, 3], blur: 14, spread: 0, color: Color32::from_black_alpha((110.0 * up) as u8) }.as_shape(r, round));
+    let fill = if resp.is_pointer_button_down_on() { theme::EMBER().lerp_to_gamma(Color32::BLACK, 0.12) } else if resp.hovered() { theme::EMBER().lerp_to_gamma(Color32::WHITE, 0.12) } else { theme::EMBER() };
+    p.rect_filled(r, round, fill.gamma_multiply(up));
+    p.galley_with_override_text_color(pos2(r.left() + 15.0, r.center().y - words.size().y / 2.0), words, ink.gamma_multiply(up));
+    // An arrow down.
+    let (c, line) = (pos2(r.right() - 19.0, r.center().y), Stroke::new(2.0f32, ink.gamma_multiply(up)));
+    p.line_segment([c - vec2(0.0, 5.0), c + vec2(0.0, 5.0)], line);
+    p.line_segment([c + vec2(-4.0, 1.0), c + vec2(0.0, 5.0)], line);
+    p.line_segment([c + vec2(4.0, 1.0), c + vec2(0.0, 5.0)], line);
+    resp.clicked()
+}
+
 fn new_divider(ui: &mut egui::Ui) {
     ui.add_space(8.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
@@ -3646,6 +3713,41 @@ mod delete_tests {
         assert!(said.ends_with("The 2 replies to it will say it was deleted."), "{said}");
         let just_reactions = Message { reactions: vec![Reaction { emoji: "👍".into(), users: vec!["b".into()] }], ..msg(9, None) };
         assert_eq!(goes_with_it(&just_reactions, &log).as_deref(), Some("1 reaction goes with it."));
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    /// How many are said to have come in below: those from the "NEW" line on that others wrote, and none once they've been read, though the line's there still.
+    #[test]
+    fn whats_come_in_below_is_counted() {
+        let msg = |id: MessageId, author: &str| serde_json::from_value::<Message>(serde_json::json!({ "id": id, "channel_id": 7, "author": author, "content": "hi", "created_at": 1 })).unwrap();
+        let (mut s, mut log) = (ServerView::new("camp".into(), "Camp".into(), String::new()), ChannelLog::default());
+        for (id, who) in [(1, "mara"), (2, "mara"), (3, "me"), (4, "pest"), (5, "theo")] {
+            log.upsert(msg(id, who));
+        }
+        let blocked = std::collections::HashSet::from(["pest".to_string()]);
+        let n = |s: &ServerView| came_since(s, &log, "me", &blocked);
+        assert_eq!(n(&s), 0);
+        s.unread.insert(7);
+        s.new_since.insert(7, 2);
+        assert_eq!(n(&s), 2, "Mara's second and Theo's: not mine, nor one of somebody I've blocked");
+        s.unread.remove(&7);
+        assert_eq!(n(&s), 0);
+        assert_eq!(came_since(&s, &ChannelLog::default(), "me", &blocked), 0);
+    }
+
+    /// A page doesn't say for itself that there's no conversation on it to be read: the Library, the Studio, every game that's played in Pyr and all that fills the screen never did, and what came
+    /// to the one that had been open went as read, with no sound (Blue, Dec 26). It's what's drawn that counts, and it's only the conversation that says so.
+    #[test]
+    fn only_whats_drawn_is_read() {
+        let app = include_str!("app.rs");
+        let (before, pages, after) = (app.find("self.ui.reads = None;").unwrap(), app.find("self.pages(ctx, st, acts);").unwrap(), app.find("match self.ui.reads {").unwrap());
+        assert!(before < pages && pages < after && after - before < 1200, "asked anew around every page there is");
+        let says = |src: &str| src.matches(concat!("ui.reads = ", "Some(")).count();
+        assert_eq!((says(include_str!("chat.rs")), says(app), says(include_str!("home.rs")), says(include_str!("compact.rs")), says(include_str!("plugins/ui.rs"))), (1, 0, 0, 0, 0));
     }
 }
 

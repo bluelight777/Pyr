@@ -5,7 +5,7 @@ members = ["crates/poker", "crates/proto", "crates/server", "crates/engine", "cr
 exclude = ["apps"]
 
 [workspace.package]
-version = "0.17.0"
+version = "0.17.3"
 edition = "2024"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
@@ -62,6 +62,9 @@ eframe = { path = "vendor/eframe" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
 # (0.16.29) egui's words, kept from one pass to the next but one (vendor/epaint/PYR.md).
 epaint = { path = "vendor/epaint" }
+# (0.18.0) egui that doesn't draw the window over and over while the mouse only goes over it
+# (vendor/egui/PYR.md).
+egui = { path = "vendor/egui" }
 # (0.16.24) OpenH264's source, its memory taken only as it's used, and a build that says so when
 # its fast code can't be made (vendor/openh264-sys2/PYR.md).
 openh264-sys2 = { path = "vendor/openh264-sys2" }

@@ -8,10 +8,11 @@ use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Rect, RichText, S
 use pyr_engine::Engine;
 use pyr_engine::config::Settings;
 use pyr_engine::files::Kept;
-use pyr_engine::state::{AppState, ConnStatus, ServerView, VideoKey};
+use pyr_engine::state::{AppState, ConnStatus, ServerView, SharedFrame, VideoKey};
 use pyr_proto::control::{Attachment, ChannelId, ChannelKind, MessageId, Role, RoleId, SessionId, perm};
 use pyr_proto::media::track;
 
+use crate::trail::For;
 use crate::{icons, theme};
 
 pub enum Act {
@@ -124,6 +125,10 @@ pub enum Act {
     /// Compact mode on or off, and its window kept over the others (kept in the settings: compact.rs).
     Compact(bool),
     CompactOnTop(bool),
+    /// Someone's screen in a window of its own, or back in Pyr's (watched from now on, if it wasn't); and those windows kept over the others
+    /// (kept in the settings: popped.rs).
+    Popped { key: VideoKey, on: bool },
+    PoppedOnTop(bool),
     /// My status: Online (idle worked out from the keyboard and mouse), Idle by my own say-so,
     /// Do Not Disturb, or Invisible.
     SetStatus(pyr_engine::idle::Status),
@@ -192,9 +197,15 @@ pub enum Act {
     StreamMuted(bool),
     /// Drawing on a screen share (0.16.22; see `draw` and `pyr_engine::ink`): the pen down on
     /// `on`'s, where it goes, and up. Points are 0 to 1 across the picture and down it.
-    DrawStart { on: pyr_proto::control::SessionId, color: u8, width: u8, at: (f32, f32) },
+    DrawStart { on: pyr_proto::control::SessionId, nib: pyr_engine::ink::Nib, at: (f32, f32) },
     DrawTo(Vec<(f32, f32)>),
     DrawEnd,
+    /// A shape or words there, as they are now (0.17.3); let go of; and taken back, the last of mine or all.
+    DrawWhole { on: pyr_proto::control::SessionId, nib: pyr_engine::ink::Nib, points: Vec<(f32, f32)>, text: Option<String>, done: bool },
+    DrawDrop,
+    DrawUndo { on: pyr_proto::control::SessionId, all: bool },
+    /// Things done to someone's whiteboard (0.17.3; see `whiteboard`).
+    Board(pyr_proto::control::SessionId, Vec<pyr_engine::whiteboard::Do>),
     /// Ask someone to let me draw on their screen share.
     AskDraw(pyr_proto::control::SessionId),
     /// Let someone draw on mine, or not (or no longer).
@@ -588,12 +599,12 @@ pub struct UiState {
     /// A stream filling the whole screen, and whether the window is in full screen for it.
     pub fullscreen: Option<VideoKey>,
     pub fullscreen_on: bool,
-    /// The pen's in hand on this screen share (0.16.22; see `draw`), and drawing on it now.
-    pub pen: Option<VideoKey>,
-    pub pen_down: Option<VideoKey>,
-    /// Whose share I asked to draw on, and when, until they answer.
-    pub asked_draw: Option<(VideoKey, Instant)>,
-    pub ink_paths: crate::draw::PathCache,
+    /// What Escape gets out of (0.17.3).
+    pub esc: crate::esc::Out,
+    /// Drawing on the screen shares in this window (0.16.22; see `draw`).
+    pub pens: crate::draw::Pens,
+    /// The whiteboard that's open, and what I'm doing on it (0.17.3).
+    pub(crate) board: crate::whiteboard::BoardUi,
     /// How far in I've gone on each screen share I'm watching (0.16.24; see `zoom`).
     pub(crate) zooms: HashMap<VideoKey, crate::zoom::Zoom>,
     /// Streamer mode, as the settings have it (read each frame), and a change asked for, to
@@ -690,6 +701,9 @@ pub struct UiState {
 
     /// The (server, channel) last reported to the engine as being looked at.
     pub active_view: Option<(String, ChannelId)>,
+    /// A conversation's been drawn on this pass, to be read (0.17.1), and whether it's scrolled up to what's older. None: nothing of the kind's on
+    /// the page, so what comes in is unread, wherever it is.
+    pub reads: Option<bool>,
     /// Highlighted row in the @mention list.
     pub mention_sel: usize,
     /// A new profile picture being framed (zoom and drag) before it's saved.
@@ -785,13 +799,20 @@ pub struct UiState {
     /// Prop bets: the bet being picked on a card, and the New prop bet window.
     pub prop_betting: Option<crate::props::Betting>,
     pub new_prop: Option<crate::props::NewProp>,
-    /// What's drawn over everything this frame that a program open inside Pyr must keep
-    /// clear of (toasts, a call ringing).
-    pub overlay_rects: Vec<Rect>,
+    /// The bar over that program, but for what's in it already: what's said in passing goes there. (With no program on show there's none.)
+    pub program_bar: Option<Rect>,
+    /// Where the next card under that bar goes: under the last one.
+    pub under_bar: f32,
+    /// What's drawn over everything this frame, a program that's open inside Pyr too (notices, a call ringing): it's seen through the program's window.
+    pub over_program: Vec<crate::plugins::programs::Card>,
     /// How much of the window's foot to leave clear under the notices (0.16.29: a poker table's bets are there).
     pub notices_over: f32,
     /// Where the voice panel is, and the pass it was drawn in: the noise card stands on it.
     pub voice_panel: Option<(Rect, u64)>,
+    /// The channels with something new in them, where the list has them.
+    pub news_rows: crate::trail::Rows,
+    /// The window's wide enough for a call and its chat beside each other (with the servers and the channels).
+    pub wide: bool,
     /// Text selected in a conversation, and the messages' right-click menu.
     pub sel: crate::select::Selection,
     /// Settings opens this tab next frame (one tab sending you to another).
@@ -803,9 +824,9 @@ pub struct UiState {
     pub output_test: Option<Instant>,
     /// (0.16.18) Files are being dragged over the window on Wayland (see `images::wayland_drops`).
     pub wayland_drag: bool,
-    /// (0.16.18) A V pressed was seen since the last let go of (see `chat::paste_swallowed`), and
-    /// the keys pasted the clipboard's files or picture already (on X11 and Windows).
-    pub v_seen: bool,
+    /// (0.16.18) What's been seen of V and Ctrl (see `chat::paste_swallowed`), and whether the keys
+    /// pasted the clipboard's files or picture already (on X11 and Windows).
+    pub v_key: crate::chat::VKey,
     pub pasted_by_keys: bool,
     /// Test output's tune couldn't be played (its speakers didn't open): said under it.
     pub output_test_failed: bool,
@@ -817,13 +838,46 @@ pub struct UiState {
 
 /// A video that's shown.
 pub struct OnScreen {
-    texture: eframe::video::Texture,
-    generation: u64,
-    size: (u32, u32),
+    pub(crate) texture: eframe::video::Texture,
+    pub(crate) generation: u64,
+    pub(crate) size: (u32, u32),
+    /// How big it's drawn in the frame that's being laid out (pixels), where it's to be made just that small (`None`: it's drawn as it comes).
+    pub(crate) small: Option<[u32; 2]>,
+}
+
+impl OnScreen {
+    /// One that's shown in a window of its own, beside Pyr's (0.17.3).
+    pub(crate) fn aside() -> OnScreen {
+        OnScreen { texture: eframe::video::Texture::aside(), generation: 0, size: (0, 0), small: None }
+    }
+
+    /// It's laid out: as big as it's drawn is as big as it's made.
+    pub(crate) fn drawn(&mut self) {
+        self.texture.shown(self.small.take());
+    }
+
+    /// The video's newest frame on it, if that isn't there yet. Whether it's a new one.
+    pub(crate) fn put(&mut self, frame: &SharedFrame) -> bool {
+        if self.generation == frame.generation {
+            return false;
+        }
+        self.texture.put(Arc::new(ForCard(frame.clone())));
+        (self.generation, self.size) = (frame.generation, (frame.width, frame.height));
+        true
+    }
+}
+
+/// Another frame of a video's shown: `fps` has when it was last counted, how many since, and how many a second there were.
+pub(crate) fn count(fps: &mut (Instant, u32, f32)) {
+    fps.1 += 1;
+    let dt = fps.0.elapsed().as_secs_f32();
+    if dt >= 1.0 {
+        *fps = (Instant::now(), 0, fps.1 as f32 / dt);
+    }
 }
 
 /// A video's frame, for the graphics card to make its picture of (see `eframe::video`).
-struct ForCard(pyr_engine::state::SharedFrame);
+struct ForCard(SharedFrame);
 
 impl eframe::video::Frame for ForCard {
     fn picture(&self) -> eframe::video::Picture<'_> {
@@ -858,6 +912,8 @@ pub struct PyrApp {
     pub(crate) tube: Option<crate::tube::Tube>,
     /// The videos shown: each one's texture, and which of its frames is on it.
     pub textures: HashMap<VideoKey, OnScreen>,
+    /// Those of tiles that are gone, for one more frame.
+    textures_gone: Vec<OnScreen>,
     /// Per video tile: (window start, frames in window, last measured fps)
     pub fps: HashMap<VideoKey, (Instant, u32, f32)>,
     started: Instant,
@@ -900,6 +956,7 @@ pub struct PyrApp {
     /// The window's title, and what it shows now (with what's unread, see `unread::Unread`).
     title: String,
     title_shown: String,
+    news: crate::trail::Watch,
     /// The skin on now (or one being tried), its picture and fonts.
     pub looks: crate::looks::Looks,
     /// Everyone's voice meters in my call, eased for drawing, and how they look (Settings, as it was
@@ -912,6 +969,9 @@ pub struct PyrApp {
     meter_style: crate::meter::Style,
     /// The videos in the window, as it was last laid out (see `paint_again`).
     videos_shown: Vec<VideoKey>,
+    /// Whether anything in it was moving when it was last painted, and how many frames its videos had had by then.
+    was_moving: bool,
+    puts_painted: u64,
     /// What short invite links (pyr.gg/<code>) open.
     pub invite_lookups: crate::invites::Lookups,
     /// The poker room and table (when one's open).
@@ -920,6 +980,8 @@ pub struct PyrApp {
     pub(crate) split: crate::casino::split::Split,
     /// Compact mode: the slim window, and what's open in it.
     pub(crate) compact: crate::compact::Compact,
+    /// The shares that are out in windows of their own.
+    pub(crate) popped: crate::popped::Popped,
     /// Where the window was left (see `place.rs`).
     pub(crate) place: crate::place::Keeper,
 }
@@ -950,6 +1012,7 @@ impl PyrApp {
             engine,
             ui,
             textures: HashMap::new(),
+            textures_gone: Vec::new(),
             fps: HashMap::new(),
             started: Instant::now(),
             handoff,
@@ -972,12 +1035,15 @@ impl PyrApp {
             resume,
             voice_sounds: Default::default(),
             title_shown: title.clone(),
+            news: Default::default(),
             title,
             meters: Default::default(),
             noise: None,
             noise_shows: false,
             meter_style: crate::meter::Style::Off,
             videos_shown: Vec::new(),
+            was_moving: false,
+            puts_painted: 0,
             casino_recent: Vec::new(),
             casino_size: 100,
             films: Default::default(),
@@ -987,11 +1053,12 @@ impl PyrApp {
             poker: Default::default(),
             split: Default::default(),
             compact: Default::default(),
+            popped: Default::default(),
             place,
         }
     }
 
-    fn apply(&mut self, a: Act, ctx: &egui::Context) {
+    pub(crate) fn apply(&mut self, a: Act, ctx: &egui::Context) {
         let e = &self.engine;
         match a {
             // A short link (pyr.gg/<code>): the dialog looks it up, then offers to join.
@@ -1025,7 +1092,10 @@ impl PyrApp {
                     self.ui.server = Some(key);
                     self.ui.dialog = None;
                 }
-                Err(err) => self.ui.dialog = Some(Dialog::AddServer { link, error: Some(err.to_string()) }),
+                Err(err) => {
+                    let error = Some(crate::invites::not_an_invite(&link, err.to_string()));
+                    self.ui.dialog = Some(Dialog::AddServer { link, error });
+                }
             },
             Act::JoinOwned(link) => match e.add_server(&link) {
                 Ok(key) => {
@@ -1108,10 +1178,10 @@ impl PyrApp {
             }
             Act::SetAfk { key, channel, minutes, does } => e.set_afk(&key, channel, minutes, does),
             Act::StreamMuted(m) => e.set_stream_muted(m),
-            Act::DrawStart { on, color, width, at } => e.draw_start(on, color, width, at),
-            Act::DrawTo(points) => points.into_iter().for_each(|at| e.draw_to(at)),
-            Act::DrawEnd => e.draw_end(),
-            Act::AskDraw(on) => e.ask_draw(on),
+            a @ (Act::DrawStart { .. } | Act::DrawTo(_) | Act::DrawEnd | Act::DrawWhole { .. } | Act::DrawDrop | Act::DrawUndo { .. } | Act::AskDraw(_) | Act::PersonVolume { .. }) => {
+                to_engine(e, a);
+            }
+            Act::Board(on, all) => e.board_do(on, all),
             Act::AnswerDraw { to, allow } => e.answer_draw(to, allow),
             Act::ForgetDrawAsk { key, from } => e.forget_draw_ask(&key, from),
             Act::SuggestIdea { title, body } => e.suggest_idea(&title, &body),
@@ -1177,6 +1247,7 @@ impl PyrApp {
                 e.leave_voice();
                 self.ui.call_view = false;
                 self.ui.focus = None;
+                self.ui.board = Default::default();
             }
             Act::Mute(m) => e.set_mute(m),
             Act::Deafen(d) => e.set_deafen(d),
@@ -1201,7 +1272,6 @@ impl PyrApp {
             }
             Act::Volume { uid, volume } => e.set_user_volume(&uid, volume),
             Act::StreamVolume { uid, volume } => e.set_stream_volume(&uid, volume),
-            Act::PersonVolume { uid, volume, stream, save } => e.person_volume(&uid, volume, stream, save),
             Act::OutputVolume { volume, save } => e.set_output_volume(volume, save),
             Act::InputGain { gain, save } => e.set_input_gain(gain, save),
             Act::BoardVolume { volume, save } => e.set_soundboard_volume(volume, save),
@@ -1254,9 +1324,15 @@ impl PyrApp {
             Act::CheckUpdates => self.updater.check_now(crate::update::Asker::Window, || {}),
             Act::PluginOpen(id) => {
                 let me = e.state().my_name.clone();
+                let was_open = self.plugins.programs.get(&id).is_some();
                 match self.open_program(&id, None, &me) {
                     // Inside Pyr (Windows): its page.
-                    Ok(()) if cfg!(windows) => self.show_program(&id),
+                    Ok(()) if cfg!(windows) => {
+                        self.show_program(&id);
+                        if !was_open {
+                            self.scene_begins(&id);
+                        }
+                    }
                     Ok(()) => {}
                     // (What it says is for whoever's there to put right, and no bug of Pyr's: 0.16.29.)
                     Err(err) => self.engine.shared.state.write().refused(err),
@@ -1264,8 +1340,14 @@ impl PyrApp {
             }
             Act::OpenProgram { id, room } => {
                 let me = e.state().my_name.clone();
+                let was_open = self.plugins.programs.get(&id).is_some();
                 match self.open_program(&id, room, &me) {
-                    Ok(()) if cfg!(windows) => self.show_program(&id),
+                    Ok(()) if cfg!(windows) => {
+                        self.show_program(&id);
+                        if !was_open {
+                            self.scene_begins(&id);
+                        }
+                    }
                     Ok(()) => {}
                     // (What it says is for whoever's there to put right, and no bug of Pyr's: 0.16.29.)
                     Err(err) => self.engine.shared.state.write().refused(err),
@@ -1381,6 +1463,31 @@ impl PyrApp {
             Act::CompactOnTop(compact_on_top) => {
                 let settings = e.state().settings.clone();
                 e.update_settings(pyr_engine::config::Settings { compact_on_top, ..settings });
+            }
+            Act::Popped { key, on } => {
+                let there = e.state().call.as_ref().is_some_and(|c| c.watching.contains(&key));
+                if on && !there {
+                    e.watch(key.session, key.track, true);
+                    self.ui.focus = Some(key);
+                }
+                self.popped.wishes(key, on);
+                if !on {
+                    // (Back into a window that's minimized, or by the clock: nobody would know where it went.)
+                    #[cfg(windows)]
+                    crate::tray::unhide();
+                    #[cfg(not(windows))]
+                    if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    }
+                }
+                let settings = e.state().settings.clone();
+                if settings.compact_popped != on {
+                    e.update_settings(pyr_engine::config::Settings { compact_popped: on, ..settings });
+                }
+            }
+            Act::PoppedOnTop(popped_on_top) => {
+                let settings = e.state().settings.clone();
+                e.update_settings(pyr_engine::config::Settings { popped_on_top, ..settings });
             }
             Act::CursorSize(cursor_size) => {
                 let settings = e.state().settings.clone();
@@ -1680,80 +1787,111 @@ impl PyrApp {
     }
 
     /// Puts a video's new frame on its texture, if it isn't on it yet.
-    fn new_picture(&mut self, key: VideoKey, frame: &pyr_engine::state::SharedFrame) {
-        let new = || OnScreen { texture: Default::default(), generation: 0, size: (0, 0) };
-        let on = self.textures.entry(key).or_insert_with(new);
-        if on.generation == frame.generation {
-            return;
-        }
-        on.texture.put(Arc::new(ForCard(frame.clone())));
-        (on.generation, on.size) = (frame.generation, (frame.width, frame.height));
-        let e = self.fps.entry(key).or_insert((Instant::now(), 0, 0.0));
-        e.1 += 1;
-        let dt = e.0.elapsed().as_secs_f32();
-        if dt >= 1.0 {
-            e.2 = e.1 as f32 / dt;
-            *e = (Instant::now(), 0, e.2);
+    fn new_picture(&mut self, key: VideoKey, frame: &SharedFrame) {
+        let new = || OnScreen { texture: Default::default(), generation: 0, size: (0, 0), small: None };
+        if self.textures.entry(key).or_insert_with(new).put(frame) {
+            #[cfg(debug_assertions)]
+            crate::dev_times::picture(&format!("{:?} in Pyr's own window", key.track));
+            count(self.fps.entry(key).or_insert((Instant::now(), 0, 0.0)));
         }
     }
 
     /// Voice meters: how everyone in my call sounds, eased for drawing; and the window painted again
     /// while any of them moves. (Not while the state's held: it takes the call's lock, see
-    /// Engine::state.)
-    fn move_meters(&mut self) {
+    /// Engine::state.) Whether they do.
+    fn move_meters(&mut self) -> bool {
         let readings = if self.meter_style == crate::meter::Style::Off { Vec::new() } else { self.engine.voice_meters() };
-        if self.meters.update(readings, crate::images::clock()) {
+        let moving = self.meters.update(readings, crate::images::clock());
+        if moving {
             eframe::again::at(crate::images::next_beat(Duration::from_millis(12)));
         }
+        moving
     }
 
     /// And the noise card's fire.
-    fn move_noise(&self) {
-        if self.noise_moves() {
+    fn move_noise(&self) -> bool {
+        let moving = self.noise_moves();
+        if moving {
             eframe::again::at(crate::images::next_beat(Duration::from_millis(12)));
         }
+        moving
     }
 
     /// Moves the pictures that play in the window on (`pass`: when it was last laid out), and has it
-    /// painted again when the next of them has another frame.
-    fn play_pictures(&mut self, pass: u64) {
-        if let Some(left) = self.images.play_on(pass) {
+    /// painted again when the next of them has another frame. Whether any has another now.
+    fn play_pictures(&mut self, pass: u64) -> bool {
+        let (left, mut gone_on) = self.images.play_on(pass);
+        if let Some(left) = left {
             eframe::again::at(crate::images::next_beat(left));
         }
-        // (The casino's emotes have another on every beat. With another window in front they go by the page's own thirty a second: a game that's played has better use for the rest.)
-        if self.ui.anim_on && crate::casino::emotes::shown(pass) {
-            eframe::again::at(crate::images::next_beat(Duration::from_millis(1)));
+        if crate::casino::emotes::shown(pass) {
+            gone_on = true;
+            // (The casino's emotes have another on every beat. With another window in front they go by the page's own thirty a second: a game that's played has better use for the rest.)
+            if self.ui.anim_on {
+                eframe::again::at(crate::images::next_beat(Duration::from_millis(1)));
+            }
         }
+        gone_on
     }
+}
+
+/// What the engine does by itself, whichever window it was asked in: done. The rest is given back.
+pub(crate) fn to_engine(e: &Engine, a: Act) -> Option<Act> {
+    match a {
+        Act::DrawStart { on, nib, at } => e.draw_start(on, nib, at),
+        Act::DrawTo(points) => points.into_iter().for_each(|at| e.draw_to(at)),
+        Act::DrawEnd => e.draw_end(),
+        Act::DrawWhole { on, nib, points, text, done } => e.draw_whole(on, nib, points, text, done),
+        Act::DrawDrop => e.draw_drop(),
+        Act::DrawUndo { on, all } => e.draw_undo(on, all),
+        Act::AskDraw(on) => e.ask_draw(on),
+        Act::PersonVolume { uid, volume, stream, save } => e.person_volume(&uid, volume, stream, save),
+        a => return Some(a),
+    }
+    None
 }
 
 impl eframe::App for PyrApp {
     /// (0.16.24) The window's painted again with what's new in the pictures it shows (videos' frames,
     /// moving pictures') and in its voice meters, and nothing's laid out: see `eframe::again`. Before,
     /// each of those had the whole window laid out twice.
-    fn paint_again(&mut self, ctx: &egui::Context) -> bool {
-        #[cfg(debug_assertions)]
-        crate::dev_times::count("painted again");
-        #[cfg(debug_assertions)]
-        crate::dev_times::beat("painted again");
+    ///
+    /// (0.17.3) And every share that's out in a window of its own is (popped.rs), by itself: with nothing new in Pyr's own, that
+    /// one's left as it is.
+    fn paint_again(&mut self, ctx: &egui::Context, window: egui::ViewportId) -> eframe::Again {
+        use eframe::Again;
+        if window != egui::ViewportId::ROOT {
+            return self.popped_again(ctx, window);
+        }
         if self.updating.is_some() {
-            return false;
+            return Again::LayOut;
         }
         for i in 0..self.videos_shown.len() {
             let key = self.videos_shown[i];
             // (Gone, or another size than its place was made for: laid out.)
-            let Some(frame) = self.engine.video_frame(key) else { return false };
+            let Some(frame) = self.engine.video_frame(key) else { return Again::LayOut };
             if self.textures.get(&key).is_none_or(|on| on.size != (frame.width, frame.height)) {
-                return false;
+                return Again::LayOut;
             }
             self.new_picture(key, &frame);
         }
-        self.move_meters();
-        self.move_noise();
+        let moving = self.move_meters() | self.move_noise();
         let laid_out = ctx.cumulative_pass_nr().wrapping_sub(1);
         crate::casino::emotes::play_on(laid_out);
-        self.play_pictures(laid_out);
-        true
+        let playing = self.play_pictures(laid_out);
+        // (What moved the last time as well: it's to be seen come to rest. And any video's new frame, YouTube's and the apps' too.)
+        let puts = eframe::video::puts();
+        // (And the light along its edges, as something catches it: popped.rs.)
+        let new = self.popped.lit() | moving | playing | self.was_moving | (puts != self.puts_painted);
+        (self.was_moving, self.puts_painted) = (moving, puts);
+        if !new {
+            return Again::Rest;
+        }
+        #[cfg(debug_assertions)]
+        crate::dev_times::count("painted again");
+        #[cfg(debug_assertions)]
+        crate::dev_times::beat("painted again");
+        Again::Paint
     }
 
     /// (0.16.24) The graphics card went away under the window: its driver was restarted, Windows took it
@@ -1776,6 +1914,8 @@ impl eframe::App for PyrApp {
         self.looks.wear_again();
         self.images.forget_all();
         self.textures.clear();
+        self.textures_gone.clear();
+        self.popped.card_back();
         if let Some(t) = &self.tube {
             t.again();
         }
@@ -1784,6 +1924,7 @@ impl eframe::App for PyrApp {
             a.again();
         }
         self.ui.preview_tex = None;
+        self.ui.board.forget_pictures();
         self.poker.cloth = None;
         self.split.forget_pictures();
         crate::emoji::forget(ctx);
@@ -1807,20 +1948,24 @@ impl eframe::App for PyrApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        #[cfg(all(feature = "shots", not(target_os = "linux")))]
-        self.ui.shots.click(raw_input);
-        // (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
-        // them there on X11 and Windows (see `images::wayland_drops`).
-        #[cfg(target_os = "linux")]
-        crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
         // Development builds only (`PYR_DEV_KEEP_MOUSE`): the mouse is never said to have left the window. On a desktop nobody
         // sees it's posted to the window, and Windows, which knows better, says so after every move: nothing could be dragged.
         #[cfg(all(windows, debug_assertions, not(feature = "shots")))]
         if pyr_proto::env_set("DEV_KEEP_MOUSE") {
             raw_input.events.retain(|e| !matches!(e, egui::Event::PointerGone));
         }
+        // (0.17.3) The rest is about Pyr's own window: a share that's out in one of its own comes by here as well.
+        if raw_input.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
         #[cfg(debug_assertions)]
         crate::dev_film::ticks(raw_input);
+        #[cfg(all(feature = "shots", not(target_os = "linux")))]
+        self.ui.shots.click(raw_input);
+        // (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
+        // them there on X11 and Windows (see `images::wayland_drops`).
+        #[cfg(target_os = "linux")]
+        crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
         // (0.16.29) What ends a middle-click scroll ends that, and does nothing else.
         self.ui.glide.hear(ctx.cumulative_pass_nr(), raw_input);
     }
@@ -1999,10 +2144,15 @@ impl eframe::App for PyrApp {
         // (An update just started installing: from the next frame on, "Updating Pyr" is all
         // that's drawn.)
         if self.updating.is_some() {
+            self.popped_close();
             ctx.request_repaint();
             return;
         }
         self.plugins.looked_at(self.ui.plugins_open);
+        if self.ui.plugins_open {
+            // (It looks for new versions every minute while it's up, also with nobody moving anything.)
+            ctx.request_repaint_after(crate::plugins::LOOK_WHILE);
+        }
         self.studio_step(ctx, &mut acts);
         self.apps_step(ctx, &mut acts);
         // What plugins handed back: add-ons' messages to send, notices.
@@ -2131,6 +2281,7 @@ impl eframe::App for PyrApp {
                         acts.push(Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&name), bytes });
                     }
                 }
+                PickFor::Whiteboard(on) => files.into_iter().for_each(|(_, bytes)| crate::whiteboard::bring(ctx, on, None, bytes)),
                 PickFor::StudioPicture => {
                     if let (Some(s), Some((name, bytes))) = (&self.studio.stage, files.into_iter().next()) {
                         crate::studio::skins::add_picture(s, crate::studio::desk::its_name(&name), move || Ok(bytes), false);
@@ -2215,6 +2366,10 @@ impl eframe::App for PyrApp {
             }
             self.show_dm(key, id);
         }
+        // (0.17.1) The desktop's notice of a message was clicked: that's where they'd like to be.
+        if let Some((key, channel)) = crate::tray::clicked_note() {
+            self.note_clicked(&key, channel);
+        }
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         // The skin: what Pyr looks like (its picture goes under everything, so first).
         {
@@ -2267,7 +2422,7 @@ impl eframe::App for PyrApp {
             }
         }
         self.meter_style = crate::meter::Style::now(&engine.state().settings);
-        self.move_meters();
+        self.was_moving = self.move_meters();
         self.videos_shown.clear();
         self.scenes_keep();
         crate::watchdog::step("waiting to read the shared state");
@@ -2275,8 +2430,8 @@ impl eframe::App for PyrApp {
             let st = engine.state();
             crate::watchdog::step("drawing the window");
             let chimes = self.voice_sounds.step(&st);
-            self.ui.program_area = None;
-            self.ui.overlay_rects.clear();
+            (self.ui.program_area, self.ui.program_bar) = (None, None);
+            self.ui.over_program.clear();
             self.ui.notices_over = 0.0;
             // (Left, the casino's pictures go from the graphics card after a while: it's asked every few seconds, whatever's on the screen.)
             if self.poker.open.is_none() && self.poker.rested.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
@@ -2289,7 +2444,11 @@ impl eframe::App for PyrApp {
             crate::casino::keys::sync(&st.settings.casino_keys);
             self.frame_ui(ctx, &st, &mut acts);
             // The title (on the taskbar button and in Alt+Tab) says when something's unread.
-            let title = crate::unread::Unread::of(&st).title(&self.title);
+            let unread = crate::unread::Unread::of(&st);
+            if self.news.step(&unread.places, ctx.input(|i| i.focused)) {
+                crate::trail::light(ctx);
+            }
+            let title = unread.title(&self.title, self.ui.streamer_mode);
             if title != self.title_shown {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
                 self.title_shown = title;
@@ -2301,6 +2460,9 @@ impl eframe::App for PyrApp {
         // window stopped responding seconds after Pyropoly opened, a call going on, Nov 17).
         crate::watchdog::step("placing programs");
         self.place_programs(ctx);
+        crate::watchdog::step("seeing to the shares that are out");
+        self.textures.values_mut().for_each(OnScreen::drawn);
+        self.popped_step(ctx);
         crate::watchdog::step("playing sounds");
         // Only now that the state is let go (see Engine::state).
         for c in chimes {
@@ -2316,7 +2478,7 @@ impl eframe::App for PyrApp {
                 let st = engine.state();
                 (st.settings.input_mode == pyr_engine::config::InputMode::PushToTalk).then(|| st.settings.ptt_key.clone())
             };
-            let held = focused && key.is_some_and(|k| ctx.input(|i| ptt_held_here(i, &k)));
+            let held = focused && key.is_some_and(|k| ctx.input(|i| ptt_held_here(i, &k))) || self.popped.talks();
             engine.set_window_ptt(held);
         }
         // (A shortcut that's a key on its own just types in Pyr's own boxes, 0.13.22.)
@@ -2369,11 +2531,12 @@ impl eframe::App for PyrApp {
         }
         crate::watchdog::step("in a file dialog");
         crate::images::run_wanted_dialog();
-        // Drop textures for tiles that are gone.
+        // Drop textures for tiles that are gone: in the next frame, for this one may have been drawn with them.
+        self.textures_gone.clear();
         let live: Vec<VideoKey> = self.textures.keys().copied().collect();
         for k in live {
             if self.engine.video_frame(k).is_none() {
-                self.textures.remove(&k);
+                self.textures_gone.extend(self.textures.remove(&k));
             }
         }
         self.ui.zooms.retain(|k, _| self.textures.contains_key(k));
@@ -2427,7 +2590,21 @@ impl PyrApp {
             || self.ui.profile_card.is_some()
             || self.soundboard_open()
             || self.plugins.panels.iter().any(|p| p.open);
-        let over = crate::plugins::programs::Overlays { covering, keep_clear: self.ui.overlay_rects.clone() };
+        // (And a tip that's up, or the card by a server's icon: beside the rail, they were under the game.)
+        let mut cards = self.ui.over_program.clone();
+        if let Some(area) = self.ui.program_area.filter(|_| self.ui.plugins_open) {
+            let round = ctx.style().visuals.menu_corner_radius.nw as f32;
+            let mut tips: Vec<Rect> = ctx.memory(|m| m.areas().visible_layer_ids().iter().filter(|l| l.order == egui::Order::Tooltip).filter_map(|l| m.area_rect(l.id)).filter(|r| r.intersects(area)).collect());
+            // (In an order of their own, or the same two would be other holes each time.)
+            tips.sort_by(|a, b| a.min.x.total_cmp(&b.min.x).then(a.min.y.total_cmp(&b.min.y)));
+            if !tips.is_empty() && ctx.input(|i| !i.events.is_empty()) {
+                // (One that's gone was there the frame before, as far as egui tells: it's looked at again, or a hole would stay. It goes by something that's done, though, so while
+                // nothing is there's nothing to look at.)
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            cards.extend(tips.into_iter().map(|rect| crate::plugins::programs::Card { rect, round }));
+        }
+        let over = crate::plugins::programs::Overlays { covering, cards };
         let shown = if self.ui.plugins_open { self.plugins.program_page.clone() } else { None };
         let closed = self.plugins.programs.step(ctx, shown.as_deref(), self.ui.program_area, &over);
         let engine = self.engine.clone();
@@ -2441,7 +2618,7 @@ impl PyrApp {
         // (Their windows are moved between frames too; keep frames coming while one's opening,
         // and a few a second while one's on show, so it's kept in place even while nothing else
         // in Pyr moves.)
-        if self.plugins.programs.open.iter().any(|p| !p.ready()) {
+        if self.plugins.programs.open.iter().any(|p| !p.ready()) || self.plugins.any_beginning() {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else if shown.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -2460,6 +2637,29 @@ impl PyrApp {
         self.ui.dm = Some((key, channel));
         self.ui.call_view = false;
         self.compact.show_dm();
+    }
+
+    /// To the conversation a notice on the desktop was about, if it's still there.
+    fn note_clicked(&mut self, key: &str, channel: ChannelId) {
+        let engine = self.engine.clone();
+        let st = engine.state();
+        self.note_goes(&st, key, channel);
+    }
+
+    /// The same, from a notice in Pyr's own window.
+    fn note_goes(&mut self, st: &AppState, key: &str, channel: ChannelId) {
+        if st.server(key).is_none_or(|s| !s.is_private(channel) && s.channel(channel).is_none()) {
+            return;
+        }
+        // (Not behind the settings, nor under a film that fills the screen.)
+        if matches!(self.ui.dialog, Some(Dialog::Settings { .. })) {
+            self.ui.dialog = None;
+        }
+        self.films.leave();
+        if let Some(t) = &mut self.tube {
+            t.leave();
+        }
+        self.go_to_news(st, key, channel);
     }
 
     /// Whether something of Pyr's has the whole window (and screen): a share, a film, a video, the casino.
@@ -2817,18 +3017,41 @@ pub(crate) fn draw_passed_on(st: &AppState, call: &pyr_engine::state::CallView) 
     st.server(&call.server_key).is_some_and(|s| s.has(pyr_proto::control::SCREEN_DRAW_FEATURE))
 }
 
-/// The share button's menu while I'm sharing (right-click it): my stream's sound, and who may
-/// draw on my screen (0.16.22).
+/// The share button's menu while I'm sharing (right-click it): my stream's sound, who may draw on
+/// my screen (0.16.22), and the end of it (0.17.3).
 pub(crate) fn share_menu(share: &egui::Response, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
-    if !call.screen_on || !(call.stream_audio_on || draw_passed_on(st, call)) {
-        return;
+    if call.screen_on {
+        share.context_menu(|ui| share_menu_items(ui, st, call, acts));
     }
-    share.context_menu(|ui| share_menu_items(ui, st, call, acts));
 }
 
-/// What's in it (my own share's picture has it too).
+/// "Stop sharing": in every menu that's about me, while I share my screen (0.17.3; Blue, of gorpnostic: "when he right clicks on himself, he cannot unshare his screen"). True when it was
+/// chosen.
+pub(crate) fn stop_sharing(ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) -> bool {
+    let chosen = sharing(st) && crate::menu::item(ui, crate::icons::stop, "Stop sharing").clicked();
+    if chosen {
+        acts.push(Act::StopScreen);
+        ui.close();
+    }
+    chosen
+}
+
+/// Whether my screen's shared from here.
+pub(crate) fn sharing(st: &AppState) -> bool {
+    st.call.as_ref().is_some_and(|c| c.screen_on)
+}
+
+/// What's in the share button's menu (my own share's picture has it too): what goes for the share, and last its end.
 pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
     crate::menu::style(ui);
+    share_options(ui, st, call, acts);
+    if call.stream_audio_on || draw_passed_on(st, call) {
+        ui.separator();
+    }
+    stop_sharing(ui, st, acts);
+}
+
+fn share_options(ui: &mut egui::Ui, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
     if call.stream_audio_on && crate::menu::check_item(ui, crate::icons::speaker_off, call.stream_muted, "Mute my stream's sound", false).clicked() {
         acts.push(Act::StreamMuted(!call.stream_muted));
         ui.close();
@@ -2858,6 +3081,32 @@ pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engi
     }
 }
 
+/// The program in front that keeps push to talk's key from Pyr, and since how long. (Development builds: `PYR_DEV_KEPT=Task Manager`, to see how that's said.)
+pub(crate) fn key_kept(engine: &Engine) -> Option<(String, Duration)> {
+    #[cfg(debug_assertions)]
+    if let Some(name) = pyr_proto::env_var("DEV_KEPT").filter(|n| !n.is_empty()) {
+        return Some((name, Duration::from_secs(9)));
+    }
+    engine.ptt_kept()
+}
+
+/// What's said where it said "Voice Connected", while a program keeps push to talk's key.
+pub(crate) const TALK_KEPT: &str = "Talk key not heard";
+
+/// And of the program: in a few words (its name first: that's what has to be seen, however narrow it is), and in full (0.17.2; see the engine's `win_keys::Keeper`).
+pub(crate) fn talk_key_kept(name: &str) -> (String, String) {
+    (
+        format!("{name} is in front"),
+        format!("{name} is in front, and it runs as administrator: Windows keeps your keys to it alone. In any other window push to talk works. (Started as administrator, Pyr hears it there too.)"),
+    )
+}
+
+/// Where a click on a server's mark goes: the first channel that mentions me, else the first with something new in it.
+fn first_news(s: &ServerView) -> Option<ChannelId> {
+    let mentioned = s.channels.iter().find(|c| s.mentions.get(&c.id).is_some_and(|n| *n > 0));
+    mentioned.or_else(|| s.channels.iter().find(|c| s.unread.contains(&c.id))).map(|c| c.id)
+}
+
 /// A square icon button that paints its icon with `draw`. Returns the response.
 pub fn icon_button(
     ui: &mut egui::Ui,
@@ -2877,7 +3126,7 @@ pub fn icon_button(
     ui.painter().rect_filled(rect, crate::theme::r(6), bg);
     let color = if active { theme::EMBER2() } else if resp.hovered() { theme::TEXT() } else { theme::MUTED() };
     draw(ui.painter(), rect.shrink(size * 0.2), color);
-    resp.on_hover_text(tooltip)
+    crate::tips::on(resp, tooltip)
 }
 
 pub fn rgb(c: u32) -> Color32 {
@@ -2909,6 +3158,7 @@ pub fn short_status(s: &ConnStatus) -> Option<(String, bool)> {
 impl PyrApp {
     fn frame_ui(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         self.watch_when_joined(st, acts);
+        self.ui.board.rest(ctx.cumulative_pass_nr());
         // Streamer mode: the saved choice, or a change to save.
         if let Some(on) = self.ui.streamer_set.take() {
             acts.push(Act::StreamerMode(on));
@@ -2939,9 +3189,26 @@ impl PyrApp {
         }
         let began = std::time::Instant::now();
         self.noise_shows = false;
+        self.ui.reads = None;
         self.pages(ctx, st, acts);
+        // (Everything that's open has had the key by now.)
+        if let Some(key) = self.ui.esc.of(ctx, &mut self.ui.focus) {
+            if key.track == crate::whiteboard::TRACK {
+                self.close_board();
+            } else {
+                acts.push(Act::Watch { session: key.session, track: key.track, on: false });
+            }
+        }
+        // (Whichever page it was. Each was to say for itself that there's no conversation on it, and the Library, the Studio, every game that's played in Pyr and all that
+        // fills the screen never did: what came to the one that had been open before went as read, without a sound or a mark. Blue, Dec 26: "when someone gets a message it
+        // doesn't always give a notification in Pyr".)
+        match self.ui.reads {
+            Some(older) => self.engine.set_reading_older(older),
+            None if self.ui.active_view.is_some() => acts.push(Act::ClearActive),
+            None => {}
+        }
         self.compact_light(ctx);
-        self.move_noise();
+        self.was_moving |= self.move_noise();
         // (Whichever page it was: a film that isn't on it waits. Till 0.16.26 went out, one played on unseen
         // with Friends, another conversation of Home's or Apps open.)
         self.films_after(ctx);
@@ -2950,6 +3217,7 @@ impl PyrApp {
 
     /// The page that's open, and what goes over it.
     fn pages(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        self.ui.wide = ctx.content_rect().width() >= 1220.0;
         if self.casino_fullscreen_ui(ctx, st, acts) {
             self.tube_corner(ctx, st, acts, true);
             self.dialogs(ctx, st, acts);
@@ -2994,6 +3262,12 @@ impl PyrApp {
             match self.plugins.program_page.clone() {
                 Some(id) => match id.strip_prefix(crate::plugins::MADE) {
                     Some(id) => self.made_page(ctx, st, id),
+                    // (Opened from its card: the page that's on goes under it, and nothing's clicked there any more.)
+                    None if self.scene_leaves(&id) => {
+                        let whole = ctx.available_rect();
+                        self.plugins_page(ctx, st, &mut Vec::new());
+                        self.scene_over(ctx, &id, whole);
+                    }
                     None => self.program_page(ctx, &id),
                 },
                 None => self.plugins_page(ctx, st, acts),
@@ -3291,7 +3565,7 @@ impl PyrApp {
         // can press and release within one frame).
         let pressed_at = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
         let clicked_outside = pressed_at.is_some_and(|p| !area.response.rect.contains(p) && !row.contains(p));
-        if chose || clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if chose || clicked_outside || crate::esc::pressed(ctx) {
             self.ui.profile_card = None;
         }
     }
@@ -3315,6 +3589,10 @@ impl PyrApp {
         let me = uid == st.my_uid;
         let name = s.member_name(uid);
         let mut chose = false;
+        if me && sharing(st) {
+            chose |= stop_sharing(ui, st, acts);
+            ui.separator();
+        }
         let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(uid);
         if can_dm && crate::menu::item(ui, crate::icons::chat, "Message").clicked() {
             acts.push(Act::OpenDm { key: s.key.clone(), uid: uid.to_string() });
@@ -3430,6 +3708,10 @@ impl PyrApp {
 
     /// Images dragged onto the window go to the open channel's composer.
     pub(crate) fn drop_files(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        // (A whiteboard that's open takes them.)
+        if self.ui.board.takes_drops(ctx) {
+            return;
+        }
         let key = if self.ui.home { self.ui.dm.as_ref().map(|d| d.0.clone()) } else { self.ui.server.clone() };
         let Some(server) = key.and_then(|k| st.server(&k).cloned()) else { return };
         if !server.has(pyr_proto::control::FILES_FEATURE) {
@@ -3527,10 +3809,7 @@ impl PyrApp {
             // (Direct messages and groups count here, not on their server's icon.)
             let dm_count = crate::compact::waiting_count(st);
             if dm_count > 0 {
-                let c = r.right_bottom() - vec2(6.0, 6.0);
-                ui.painter().circle_filled(c, 9.0, theme::RAIL());
-                ui.painter().circle_filled(c, 7.5, theme::LIVE());
-                ui.painter().text(c, egui::Align2::CENTER_CENTER, dm_count.min(99).to_string(), theme::bold_font(10.0), Color32::WHITE);
+                crate::trail::corner(ui.painter(), r, For::Me, dm_count, theme::RAIL());
             }
             if resp.on_hover_text("Direct messages").clicked() {
                 self.ui.home = true;
@@ -3540,7 +3819,7 @@ impl PyrApp {
             // picture with how many, wherever you are. Click to read.
             for (s, id, with, n) in crate::compact::waiting(st).into_iter().take(5) {
                 ui.add_space(8.0);
-                let (r, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+                let (r, resp) = crate::menu::own(ui, ("waiting", &s.key, id), |ui| ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click()));
                 let name = match (&with, s.group(id)) {
                     (Some(w), _) => {
                         let name = s.member_name(w);
@@ -3555,12 +3834,9 @@ impl PyrApp {
                     }
                     (None, None) => continue,
                 };
-                let pill = Rect::from_center_size(pos2(ui.max_rect().left() + 2.0, r.center().y), vec2(4.0, if resp.hovered() { 20.0 } else { 8.0 }));
-                ui.painter().rect_filled(pill, crate::theme::r(2), theme::TEXT());
-                let c = r.right_bottom() - vec2(6.0, 6.0);
-                ui.painter().circle_filled(c, 9.0, theme::RAIL());
-                ui.painter().circle_filled(c, 7.5, theme::LIVE());
-                ui.painter().text(c, egui::Align2::CENTER_CENTER, n.min(99).to_string(), theme::bold_font(10.0), Color32::WHITE);
+                let pill = Rect::from_center_size(pos2(ui.max_rect().left() + 2.0, r.center().y), vec2(4.0, if resp.hovered() { 20.0 } else { 10.0 }));
+                ui.painter().rect_filled(pill, crate::theme::r(2), if resp.hovered() { theme::TEXT() } else { For::Me.color() });
+                crate::trail::corner(ui.painter(), r, For::Me, n, theme::RAIL());
                 let tip = format!("{name}: {n} unread message{}", if n == 1 { "" } else { "s" });
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                     self.ui.home = true;
@@ -3575,7 +3851,7 @@ impl PyrApp {
             ui.add_space(6.0);
             for s in &st.servers {
                 let selected = !self.ui.home && !self.ui.plugins_open && self.ui.server.as_deref() == Some(s.key.as_str());
-                let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+                let (rect, resp) = crate::menu::own(ui, ("server", &s.key), |ui| ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click()));
                 let hovered = resp.hovered();
                 let radius = if selected || hovered { 16 } else { 24 };
                 let fill = if selected {
@@ -3610,19 +3886,13 @@ impl PyrApp {
                 }
                 // pill indicator
                 // Direct messages and groups count on the home button, not the server's.
-                let unread = s.unread.iter().any(|c| !s.is_private(*c));
-                let pill_h = if selected { 40.0 } else if hovered { 20.0 } else if unread { 8.0 } else { 0.0 };
+                let news = crate::trail::whole(s);
+                let pill_h = if selected { 40.0 } else if hovered { 20.0 } else if news.is_some() { 10.0 } else { 0.0 };
                 if pill_h > 0.0 {
                     let pill = Rect::from_center_size(pos2(ui.max_rect().left() + 2.0, rect.center().y), vec2(4.0, pill_h));
-                    ui.painter().rect_filled(pill, crate::theme::r(2), theme::TEXT());
+                    ui.painter().rect_filled(pill, crate::theme::r(2), news.filter(|_| !selected && !hovered).map_or(theme::TEXT(), |(whose, _)| whose.color()));
                 }
-                let mentions: u32 = s.mentions.iter().filter(|(c, _)| !s.is_private(**c)).map(|(_, n)| n).sum();
-                if mentions > 0 {
-                    let c = rect.right_bottom() - vec2(6.0, 6.0);
-                    ui.painter().circle_filled(c, 9.0, theme::RAIL());
-                    ui.painter().circle_filled(c, 7.5, theme::LIVE());
-                    ui.painter().text(c, egui::Align2::CENTER_CENTER, mentions.min(99).to_string(), theme::bold_font(10.0), Color32::WHITE);
-                }
+                let sign = news.map(|(whose, n)| crate::trail::corner(ui.painter(), rect, whose, n, theme::RAIL()));
                 if !s.status.is_connected() {
                     let c = rect.right_top() + vec2(-6.0, 6.0);
                     let col = if matches!(s.status, ConnStatus::Failed(_)) { theme::LIVE() } else { theme::DIM() };
@@ -3633,7 +3903,11 @@ impl PyrApp {
                     // (who else is talking shows on the card when it's pointed at).
                     crate::server_card::voice_badge(ui.painter(), rect, true);
                 }
-                if resp.clicked() {
+                // (Right on the sign: to what it's of.)
+                let to = resp.interact_pointer_pos().filter(|at| resp.clicked() && sign.is_some_and(|r| r.expand(3.0).contains(*at))).and_then(|_| first_news(s));
+                if let Some(c) = to {
+                    self.go_to_news(st, &s.key, c);
+                } else if resp.clicked() {
                     self.ui.home = false;
 
                     self.ui.plugins_open = false;
@@ -3745,12 +4019,23 @@ impl PyrApp {
             });
         }
 
-        crate::glide::list().show(ui, |ui| {
+        let list = crate::glide::list().show(ui, |ui| {
             ui.add_space(8.0);
             self.plugin_cards(ui, st);
             self.channel_list(ui, st, s, false, acts);
             self.ui.glide.here(ui, "channels");
         });
+        self.ui.news_rows.says(ui, list.inner_rect);
+    }
+
+    /// To what's new in a channel: its chat, beside the call if that's the one I'm in.
+    pub(crate) fn go_to_news(&mut self, st: &AppState, key: &str, channel: ChannelId) {
+        let private = st.server(key).is_some_and(|s| s.is_private(channel));
+        self.go_to_message(key, channel, None, private);
+        let mine = st.call.as_ref().is_some_and(|c| c.server_key == key && c.channel_id == channel);
+        if mine && !private && !self.compact.on() && self.ui.wide {
+            (self.ui.call_view, self.ui.call_chat_open) = (true, true);
+        }
     }
 
     /// A server's channels, and who's in its voice channels. `slim`: in compact mode's window, where voice is first
@@ -3762,6 +4047,7 @@ impl PyrApp {
             self.server_rows(ui, st, s, false, acts);
         }
         let shown = st.shown(&s.key);
+        self.ui.news_rows.begins();
         for kind in if slim { [ChannelKind::Voice, ChannelKind::Text] } else { [ChannelKind::Text, ChannelKind::Voice] } {
             let folded = shown.folded(kind);
             // (The one I'm in was the only one: there's nothing to head.)
@@ -3800,8 +4086,8 @@ impl PyrApp {
                 let selected = (kind == ChannelKind::Text && is_current && !self.ui.call_view)
                     || (kind == ChannelKind::Voice && ((in_this_call && self.ui.call_view) || (is_current && !self.ui.call_view)));
                 let unread = s.unread.contains(&c.id);
-                let mentions = s.mentions.get(&c.id).copied().unwrap_or(0);
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 32.0), if can_drag { Sense::click_and_drag() } else { Sense::click() });
+                let sense = if can_drag { Sense::click_and_drag() } else { Sense::click() };
+                let (rect, resp) = crate::menu::own(ui, ("channel", c.id), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 32.0), sense));
                 let rect = rect.translate(vec2(8.0, 0.0)).with_max_x(rect.right());
                 rows.push((c.id, rect));
                 if can_drag && resp.drag_started() {
@@ -3855,38 +4141,42 @@ impl PyrApp {
                     crate::emoji::paint_faded(ui.painter(), slot, e, &mut |id| self.custom_emoji_tex(&ctx, &s.key, id), faded);
                     x += w + gap;
                 }
-                let room = (rect.right() - 44.0 - x).max(40.0);
-                crate::emoji::paint_text(ui.painter(), pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, title, font, fg, Some(room));
-                if mentions > 0 {
-                    let b = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(22.0, 16.0));
-                    ui.painter().rect_filled(b, crate::theme::r(8), theme::LIVE());
-                    ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, mentions.to_string(), theme::bold_font(11.0), Color32::WHITE);
+                // Something new in it: the sign, at the end of its row, and how many. (Red, what's to me.)
+                let news = crate::trail::of(s, c.id);
+                let pill = news.map(|(whose, n)| crate::trail::pill(ui.painter(), rect.right_center() - vec2(6.0, 0.0), whose, n, hot));
+                if news.is_some_and(|(whose, _)| self.ui.news_rows.row(c, whose, rect)) {
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
                 }
-                // Unread (text channels, and voice channels' chats): the dot on the left.
-                if unread || mentions > 0 {
+                let room = (pill.map_or(rect.right() - 44.0, |r| (r.left() - 8.0).min(rect.right() - 44.0)) - x).max(40.0);
+                crate::emoji::paint_text(ui.painter(), pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, title, font, fg, Some(room));
+                // (And a bar on the left, for text channels and voice channels' chats.)
+                if let Some((whose, _)) = news {
                     let p = pos2(rect.left() - 6.0, rect.center().y);
-                    ui.painter().rect_filled(Rect::from_center_size(p, vec2(4.0, 8.0)), crate::theme::r(2), theme::TEXT());
+                    ui.painter().rect_filled(Rect::from_center_size(p, vec2(4.0, 12.0)), crate::theme::r(2), whose.color());
                 }
                 // Voice channels: a chat bubble opens the channel's text chat without joining.
-                // Always there to click; shown while the pointer is on the row (or unread).
+                // Always there to click; shown while the pointer is on the row. (With something new in it the mark's there, and that's what opens it.)
                 let mut chat_clicked = false;
                 if kind == ChannelKind::Voice {
-                    // (Left of the mentions badge when there is one.)
-                    let x = if mentions > 0 { 46.0 } else { 16.0 };
-                    let cr = Rect::from_center_size(rect.right_center() - vec2(x, 0.0), vec2(26.0, 26.0));
+                    let cr = pill.map_or_else(|| Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(26.0, 26.0)), |r| r.expand(3.0));
                     let cresp = ui.interact(cr, ui.id().with(("chat", c.id)), Sense::click());
-                    if hot || unread {
+                    if pill.is_none() && (hot || unread) {
                         if cresp.hovered() {
                             ui.painter().rect_filled(cr, crate::theme::r(5), theme::ELEV2());
                         }
                         icons::chat(ui.painter(), cr.shrink(5.0), if cresp.hovered() || unread { theme::TEXT() } else { theme::MUTED() });
                     }
-                    if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open chat").clicked() {
+                    let tip = news.map_or("Open chat".to_string(), |(whose, n)| format!("{}: read {}", crate::trail::words(whose, n), if n == 1 { "it" } else { "them" }));
+                    if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                         chat_clicked = true;
                     }
                 }
                 if slim && (chat_clicked || resp.clicked() && kind == ChannelKind::Text) {
                     self.compact_read(&s.key, c.id);
+                } else if chat_clicked && in_this_call && self.ui.call_view && self.ui.wide {
+                    // (On the call's own page, it opens beside the call, where there's room for the two.)
+                    self.close_poker();
+                    self.ui.call_chat_open = true;
                 } else if chat_clicked {
                     self.ui.channel.insert(s.key.clone(), c.id);
                     self.ui.call_view = false;
@@ -4151,10 +4441,7 @@ impl PyrApp {
             ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, "Bug reports", theme::font(15.0), theme::MUTED());
             let n = s.info.new_bug_reports;
             if n > 0 {
-                let t = if n > 99 { "99+".to_string() } else { n.to_string() };
-                let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(14.0 + 7.0 * t.len() as f32, 18.0));
-                ui.painter().rect_filled(b, crate::theme::r(9), theme::LIVE());
-                ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, t, theme::bold_font(11.5), Color32::WHITE);
+                crate::trail::pill(ui.painter(), row.right_center() - vec2(6.0, 0.0), For::Me, n.min(999) as u32, resp.hovered());
             }
             if resp.on_hover_text("Pyr bug reports people sent here. Only you see this.").clicked() {
                 acts.push(Act::ListBugs(s.key.clone()));
@@ -4207,10 +4494,7 @@ impl PyrApp {
                 ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::font(15.0), theme::MUTED());
                 let n = if skins { s.info.new_skin_submissions } else { s.info.new_plugin_submissions };
                 if n > 0 {
-                    let t = if n > 99 { "99+".to_string() } else { n.to_string() };
-                    let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(14.0 + 7.0 * t.len() as f32, 18.0));
-                    ui.painter().rect_filled(b, crate::theme::r(9), theme::LIVE());
-                    ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, t, theme::bold_font(11.5), Color32::WHITE);
+                    crate::trail::pill(ui.painter(), row.right_center() - vec2(6.0, 0.0), For::Me, n.min(999) as u32, resp.hovered());
                 }
                 let tip = if skins { "Skins people sent in for the Pyr Library. Only you see this." } else { "Apps people sent in for the Pyr Library. Only you see this." };
                 if resp.on_hover_text(tip).clicked() {
@@ -4280,17 +4564,21 @@ impl PyrApp {
         let dm_call = st.is_dm_call(&call.server_key, call.channel_id);
         // My voice meter, across the panel under "Voice Connected": it moves with what I send.
         let style = crate::meter::Style::now(&st.settings);
+        let kept = key_kept(&self.engine).filter(|_| !call.muted && !call.deafened).map(|k| talk_key_kept(&k.0));
+        let ink = if kept.is_some() { IDLE } else { theme::ONLINE() };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-            icons::signal(ui.painter(), r, theme::ONLINE());
+            icons::signal(ui.painter(), r, ink);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let label = ui.add(egui::Label::new(RichText::new("Voice Connected").font(theme::bold_font(13.5)).color(theme::ONLINE())).sense(Sense::click()));
+                let label = ui.add(egui::Label::new(RichText::new(if kept.is_some() { TALK_KEPT } else { "Voice Connected" }).font(theme::bold_font(13.5)).color(ink)).sense(Sense::click()));
                 let srv = server.map(|s| s.name.clone()).unwrap_or_default();
                 // (Leaving room for the Disconnect button.)
                 let w = (ui.available_width() - 40.0).max(40.0);
-                crate::emoji::label_line(ui, &format!("{channel_name} · {} ms", call.stats.rtt_ms), theme::font(12.0), theme::MUTED(), w, &mut |_| None)
-                    .on_hover_text(format!("{channel_name} / {srv}"));
+                match kept {
+                    Some((short, long)) => crate::emoji::label_line(ui, &short, theme::font(12.0), theme::TEXT(), w, &mut |_| None).on_hover_text(long),
+                    None => crate::emoji::label_line(ui, &format!("{channel_name} · {} ms", call.stats.rtt_ms), theme::font(12.0), theme::MUTED(), w, &mut |_| None).on_hover_text(format!("{channel_name} / {srv}")),
+                };
                 if label.clicked() {
                     if dm_call {
                         self.show_dm(call.server_key.clone(), call.channel_id);
@@ -4344,7 +4632,7 @@ impl PyrApp {
                 let bg = if active { theme::lit() } else if resp.hovered() { theme::ELEV2() } else { theme::ELEV() };
                 ui.painter().rect_filled(rect, crate::theme::r(6), bg);
                 draw(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), if active { theme::EMBER2() } else { theme::TEXT() });
-                resp.on_hover_text(tip)
+                crate::tips::on(resp, tip)
             };
             // (0.16.23: no cameras, screens or sounds in the AFK channel. Their buttons are faint
             // there, and say so.)
@@ -4570,7 +4858,7 @@ impl PyrApp {
                     crate::emoji::label_line(ui, &words, theme::bold_font(11.5), theme::DIM(), room, &mut |_| None);
                 });
                 for m in people {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 42.0), Sense::click());
+                    let (r, resp) = crate::menu::own(ui, ("member", &m.user_id), |ui| ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 42.0), Sense::click()));
                     let r = r.translate(vec2(8.0, 0.0)).with_max_x(r.right());
                     if resp.hovered() {
                         ui.painter().rect_filled(r, crate::theme::r(6), theme::HOVER());
@@ -4639,6 +4927,10 @@ impl PyrApp {
                     // (Open till it's clicked outside of, as the voice channels' is: there's a volume in it to drag.)
                     egui::Popup::context_menu(&resp.on_hover_text(hover)).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         crate::menu::style(ui);
+                        if me && sharing(st) {
+                            stop_sharing(ui, st, acts);
+                            ui.separator();
+                        }
                         if can_dm && crate::menu::item(ui, crate::icons::chat, "Message").clicked() {
                             acts.push(Act::OpenDm { key: key.clone(), uid: uid.clone() });
                             ui.close();
@@ -4759,7 +5051,7 @@ impl PyrApp {
                 ui.add_space(4.0);
                 if ui
                     .add(egui::Button::new(RichText::new("Join a server").font(theme::bold_font(14.0)).color(theme::TEXT())).fill(theme::ELEV2()).min_size(vec2(220.0, 42.0)))
-                    .on_hover_text("Paste an invite link a friend sent you")
+                    .on_hover_text("With an invite link a friend sent you, or just the end of it")
                     .clicked()
                 {
                     if name_changed {
@@ -4831,13 +5123,15 @@ impl PyrApp {
         // Notices fade after 6 seconds; errors stay until dismissed, so they can be read and
         // copied (to send to whoever runs the server, say). A friend request stays until it's
         // answered or closed (and goes if it's answered elsewhere, or taken back).
+        // (And one of a message that's right there on the page now has nothing more to say.)
         let visible: Vec<_> = st
             .toasts
             .iter()
+            .filter(|t| t.to.is_none() || t.to != self.ui.active_view)
             .filter(|t| match &t.friend {
                 Some(uid) => !self.ui.toasts_dismissed.contains(&t.id) && st.relation(uid) == Some(pyr_proto::control::RelationKind::Incoming),
                 None if t.error => !self.ui.toasts_dismissed.contains(&t.id),
-                None => now.duration_since(t.at) < Duration::from_secs(6),
+                None => !self.ui.toasts_dismissed.contains(&t.id) && now.duration_since(t.at) < Duration::from_secs_f32(crate::game_notice::LASTS),
             })
             .collect();
         if visible.is_empty() {
@@ -4846,16 +5140,33 @@ impl PyrApp {
         if visible.iter().any(|t| !t.error && t.friend.is_none()) {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        // (0.17.2) A game's open: what's only said in passing goes in the bar over it.
+        let bar = self.ui.program_bar;
+        let (passing, visible): (Vec<_>, Vec<_>) = visible.into_iter().partition(|t| bar.is_some() && !t.error && t.friend.is_none());
+        let tells = crate::game_notice::Tells::now(st, self.streamer_mode());
+        if let Some(t) = bar.and_then(|bar| self.notice_in_bar(ctx, bar, &passing, tells)) {
+            self.ui.toasts_dismissed.insert(t.id);
+            if let Some((key, channel)) = &t.to {
+                self.note_goes(st, key, *channel);
+            }
+        }
+        if visible.is_empty() {
+            return;
+        }
         let mut dismiss = None;
+        let mut goes: Option<(String, ChannelId)> = None;
+        let mut cards = Vec::new();
         let mut copy = None;
         let mut report: Option<String> = None;
         let mut reopen_report = false;
-        let shown = egui::Area::new(egui::Id::new("toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -(self.ui.notices_over + 10.0).max(90.0)))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
+        let area = egui::Area::new(egui::Id::new("toasts")).order(egui::Order::Foreground);
+        let area = match bar {
+            Some(_) => area.pivot(egui::Align2::RIGHT_TOP).fixed_pos(pos2(ctx.content_rect().right() - 20.0, self.ui.under_bar)),
+            None => area.anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -(self.ui.notices_over + 10.0).max(90.0))),
+        };
+        area.show(ctx, |ui| {
                 for t in visible.iter().rev().take(3) {
-                    egui::Frame::new()
+                    let frame = egui::Frame::new()
                         .fill(if t.error { Color32::from_rgb(0x4a, 0x1f, 0x1f) } else { theme::ELEV2() })
                         .stroke(Stroke::new(1.0f32, if t.error { theme::LIVE() } else { theme::LINE() }))
                         .corner_radius(8)
@@ -4885,6 +5196,10 @@ impl PyrApp {
                                         dismiss = Some(t.id);
                                     }
                                 });
+                                return;
+                            }
+                            if t.to.is_some() {
+                                crate::game_notice::card(ui, t, tells);
                                 return;
                             }
                             if !t.error {
@@ -4917,10 +5232,26 @@ impl PyrApp {
                                 }
                             });
                         });
+                    let r = frame.response.rect;
+                    // (The first time it's only measured, wherever that is, and not seen.)
+                    if !ui.is_sizing_pass() {
+                        cards.push(r);
+                    }
+                    // (One of a message is a button, all of it: there.)
+                    if let Some(to) = &t.to {
+                        let resp = ui.interact(r, ui.id().with(("to a message", t.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0f32, For::Me.color().gamma_multiply(if resp.hovered() { 1.0 } else { 0.55 })), egui::StrokeKind::Inside);
+                        if resp.clicked() {
+                            (dismiss, goes) = (Some(t.id), Some(to.clone()));
+                        }
+                    }
                     ui.add_space(6.0);
                 }
             });
-        self.ui.overlay_rects.push(shown.response.rect);
+        self.ui.over_program.extend(cards.into_iter().map(|rect| crate::plugins::programs::Card { rect, round: 8.0 }));
+        if let Some((key, channel)) = goes {
+            self.note_goes(st, &key, channel);
+        }
         if let Some(id) = copy {
             if let Some(t) = st.toasts.iter().find(|t| t.id == id) {
                 let when = chrono::Local::now().format("%Y-%m-%d %H:%M");
@@ -5111,6 +5442,78 @@ mod tests {
         }
     }
 
+    /// (Dec 27) Blue, of gorpnostic, who was sharing: "when he right clicks on himself, he cannot unshare his screen. when he right clicks on his name in the Tavern, same thing". It's there
+    /// while I share, a click on it ends the share and nothing else, and it isn't there otherwise.
+    #[test]
+    fn stop_sharing_is_there_while_i_share() {
+        use super::{Act, AppState, stop_sharing, theme};
+        use eframe::egui::{self, Event, PointerButton, Rect, pos2, vec2};
+        let call = |screen_on| pyr_engine::state::CallView {
+            server_key: "k".into(),
+            channel_id: 1,
+            session: 1,
+            muted: false,
+            deafened: false,
+            camera_on: true,
+            screen_on,
+            stream_audio_on: false,
+            stream_muted: false,
+            transmitting: false,
+            speaking: Default::default(),
+            watching: Default::default(),
+            call_code: String::new(),
+            e2ee_ready: true,
+            stats: Default::default(),
+            audio_error: None,
+            video_error: None,
+            joined_at: std::time::Instant::now(),
+            sounds: Vec::new(),
+        };
+        for (call, there) in [(None, false), (Some(call(false)), false), (Some(call(true)), true)] {
+            let st = AppState { call, ..Default::default() };
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut acts = Vec::new();
+            let mut frame = |events: Vec<Event>| {
+                let mut row = Rect::NOTHING;
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))), events, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        crate::menu::style(ui);
+                        row = ui.scope(|ui| stop_sharing(ui, &st, &mut acts)).response.rect;
+                    });
+                });
+                row
+            };
+            let row = frame(vec![]);
+            assert_eq!(row.height() > 20.0, there, "{row:?}");
+            let button = |pressed| Event::PointerButton { pos: row.center(), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+            for e in [Event::PointerMoved(row.center()), button(true), button(false)] {
+                frame(vec![e]);
+            }
+            assert_eq!(acts.len(), there as usize);
+            assert!(acts.iter().all(|a| matches!(a, Act::StopScreen)));
+        }
+    }
+
+    /// And every menu that's about me has it: my name in a voice channel and over what I wrote (`person_options` is both), my name in the member list, my tile and my share's in the call, and the
+    /// share button's.
+    #[test]
+    fn every_menu_of_mine_can_end_my_share() {
+        let (app, stage) = (include_str!("app.rs"), include_str!("stage.rs"));
+        for (file, from, to) in [
+            (app, "pub(crate) fn person_options(", "if !me {"),
+            (app, "pub(crate) fn share_menu_items(", "\n}\n"),
+            (app, "(Open till it's clicked outside of, as the voice channels' is", "make_sure_menu"),
+            (stage, "(Ticking your own Mute or Deafen leaves the menu open, like Discord.)", "Act::StreamVolume"),
+        ] {
+            let menu = &file[file.find(from).unwrap_or_else(|| panic!("no more {from}"))..];
+            let menu = &menu[..menu.find(to).unwrap_or_else(|| panic!("no more {to}"))];
+            assert!(menu.contains("stop_sharing(ui, st, acts)"), "{from}");
+        }
+        let mine = &app[app.find("pub(crate) fn voice_person_menu(").unwrap()..];
+        assert!(mine[..mine.find("\n    }\n").unwrap()].contains("self.person_options("), "my name in a voice channel");
+    }
+
     #[test]
     fn reports_the_list_has_no_room_for_are_said() {
         let one = crate::dialogs::unlisted_words(1);
@@ -5247,7 +5650,7 @@ mod combos_pressed_tests {
 /// Push to talk's key (`hotkey::KEY_CHOICES`' names) held, as Pyr's own window has it. egui knows
 /// Ctrl, Alt and Shift but not which side, and not Caps Lock.
 #[cfg(target_os = "linux")]
-fn ptt_held_here(i: &egui::InputState, key: &str) -> bool {
+pub(crate) fn ptt_held_here(i: &egui::InputState, key: &str) -> bool {
     use egui::{Key, PointerButton};
     let k = |k: Key| i.key_down(k);
     match key {

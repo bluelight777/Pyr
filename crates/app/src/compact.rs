@@ -22,6 +22,8 @@ use pyr_proto::media::track;
 
 use crate::app::{Act, Dialog, PyrApp, VoiceMark, avatar, icon_button, status_dot, voice_marks};
 use crate::meter::Style;
+use crate::popped::There;
+use crate::trail::For;
 use crate::{icons, menu, theme};
 
 /// The full window as it opens, and the least it can be.
@@ -34,6 +36,8 @@ pub const SLIM_LEAST: Vec2 = vec2(300.0, 380.0);
 /// How tall the bar at the top is, and the call's buttons along the bottom.
 const HEAD: f32 = 50.0;
 const DOCK: f32 = 68.0;
+/// Both that and the window's own strip over it: what's at the top of any of its pages.
+pub(crate) const TOP: f32 = crate::titlebar::HEIGHT + HEAD;
 /// And as much more while my visualizer shows over the call's buttons.
 const VOICE: f32 = 22.0;
 /// And the strip over those on any page but the call's own: who's in it.
@@ -175,6 +179,11 @@ impl Due {
     }
 }
 
+/// How high the line is that stands for a share that's out in a window of its own.
+const OUT: f32 = 46.0;
+/// How long the button in the middle of a share stays once the pointer's come to rest on that (seconds).
+const POINTED: f32 = 1.6;
+
 /// What Hyprland's asked for: the slim window this big (in its own points), or that; when next, and how often it was.
 #[derive(Clone, Copy, Debug)]
 struct Asked {
@@ -250,6 +259,11 @@ impl Compact {
     /// The window's opened out only for as long as something needs the room: what's behind that isn't being read.
     pub(crate) fn aside(&self) -> bool {
         self.aside
+    }
+
+    /// It's the slim one's turn, and the window's where it goes and as big as it's to be: not on its way from one to the other.
+    pub(crate) fn settled(&self) -> bool {
+        (self.on || self.aside) && self.due.is_none() && self.leaving.is_none() && self.asked.is_none()
     }
 
     /// Folded out of the full window, it's the channels first: who's in voice is what it's for.
@@ -517,17 +531,14 @@ pub(crate) fn waiting(st: &AppState) -> Vec<(&ServerView, ChannelId, Option<Stri
     all
 }
 
-/// How many direct messages, groups' and friend requests are waiting, all told.
+/// How many direct messages, groups' and friend requests are waiting, all told. (0.17.2: those of [`waiting`], or a muted conversation was a number with nobody's picture under it.)
 pub(crate) fn waiting_count(st: &AppState) -> u32 {
-    st.servers.iter().map(|s| s.mentions.iter().filter(|(c, _)| s.is_private(**c)).map(|(_, n)| n).sum::<u32>()).sum::<u32>()
-        + st.relations().iter().filter(|r| r.1 == RelationKind::Incoming).count() as u32
+    waiting(st).iter().map(|w| w.3).sum::<u32>() + st.relations().iter().filter(|r| r.1 == RelationKind::Incoming).count() as u32
 }
 
-/// A red badge with how many, `at` its middle, in a ring of what's behind it.
-fn badge(p: &egui::Painter, at: Pos2, n: u32, bg: Color32) {
-    p.circle_filled(at, 9.0, bg);
-    p.circle_filled(at, 7.5, theme::LIVE());
-    p.text(at, Align2::CENTER_CENTER, n.min(99).to_string(), theme::bold_font(if n > 9 { 9.0 } else { 10.0 }), Color32::WHITE);
+/// What's new on another server than the one I'm at, to be told of: whose, and how many. (Of a muted one, only what's to me.)
+fn news_there(st: &AppState, s: &ServerView) -> Option<(For, u32)> {
+    crate::trail::whole(s).filter(|(whose, _)| *whose == For::Me || !st.muted_servers.contains(&s.key))
 }
 
 /// How the call's buttons are spread along `width`: the round ones' size, the red one's width, and the gap.
@@ -580,7 +591,7 @@ fn round_button(ui: &mut egui::Ui, at: Pos2, size: f32, id: &str, look: Look, ti
     p.rect_filled(r.expand(hot), theme::r((size / 2.0 + hot) as u8), fill);
     icon(p, Rect::from_center_size(at, Vec2::splat((size * 0.46).round())), ink);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip.lines().next().unwrap_or_default()));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+    crate::tips::over(resp.on_hover_cursor(egui::CursorIcon::PointingHand), tip)
 }
 
 /// Pyr's window drawn small, on a `desk`: all of it, or the slim one beside a game.
@@ -639,6 +650,12 @@ impl PyrApp {
     /// Folds Pyr's window, or opens it out, as the settings and what's open have it; and keeps where the slim one's
     /// put. First thing each frame, before anything's drawn.
     pub(crate) fn compact_step(&mut self, ctx: &egui::Context) {
+        // (A tip's no wider than the window it's in: in the slim one they ran off its edge.)
+        let as_ever = egui::style::Spacing::default().tooltip_width;
+        let wide = if self.compact.on { as_ever.min((ctx.content_rect().width() - 28.0).max(120.0)) } else { as_ever };
+        if (ctx.style().spacing.tooltip_width - wide).abs() > 0.5 {
+            ctx.style_mut(|s| s.spacing.tooltip_width = wide);
+        }
         // Development builds only: `PYR_DEV_COMPACT_AFTER=<seconds>` goes from one to the other then, whatever's open, as the
         // tray's menu does.
         #[cfg(debug_assertions)]
@@ -1063,7 +1080,7 @@ impl PyrApp {
     /// the pointer nor the keyboard (a message being written stays in its box, sent by nobody), and nobody's reading it.
     fn compact_leaving(&mut self, ui: &mut egui::Ui, area: Rect, dx: f32, page: Page, st: &AppState, acts: &mut Vec<Act>) {
         let now = self.compact_put(self.compact.left.clone());
-        let active = self.ui.active_view.clone();
+        let (active, reads) = (self.ui.active_view.clone(), self.ui.reads);
         let heard = ui.input_mut(|i| std::mem::take(&mut i.events));
         let typing = ui.memory(|m| m.focused());
         let mut asks = Vec::new();
@@ -1073,7 +1090,7 @@ impl PyrApp {
         if typing.is_none() {
             ui.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
         }
-        self.ui.active_view = active;
+        (self.ui.active_view, self.ui.reads) = (active, reads);
         self.compact_put(now);
         // (What it's noted as asked for is asked: what was said before, say.)
         acts.extend(asks.into_iter().filter(|a| !matches!(a, Act::SetActive { .. } | Act::ClearActive)));
@@ -1278,7 +1295,7 @@ impl PyrApp {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(theme::inner(theme::SIDE(), false)).inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 0 }))
             .show_inside(ui, |ui| self.compact_head(ui, st, s.as_ref(), acts));
-        self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("compact-list").auto_shrink([false, false])).show(ui, |ui| {
+        let list = self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("compact-list").auto_shrink([false, false])).show(ui, |ui| {
             ui.add_space(8.0);
             self.waiting_rows(ui, st);
             match &st.call {
@@ -1305,6 +1322,7 @@ impl PyrApp {
             self.channel_list(ui, st, s, true, acts);
             self.ui.glide.here(ui, "compact-list");
         });
+        self.ui.news_rows.says(ui, list.inner_rect);
     }
 
     /// The server I'm at (click it for the others), its menu, my messages and my settings.
@@ -1319,11 +1337,11 @@ impl PyrApp {
                     self.ui.dialog = Some(Dialog::Settings { tab: 1 });
                     acts.push(Act::RefreshDevices);
                 }
-                let n = waiting_count(st);
-                let b = icon_button(ui, 32.0, "Direct messages", false, |p, r, c| icons::chat(p, r, c));
-                if n > 0 {
-                    badge(ui.painter(), b.rect.right_top() + vec2(-6.0, 7.0), n, theme::SIDE());
-                }
+                // (With something in them, the sign's the button.)
+                let b = match waiting_count(st) {
+                    0 => icon_button(ui, 32.0, "Direct messages", false, |p, r, c| icons::chat(p, r, c)),
+                    n => crate::trail::button(ui, 26.0, For::Me, n, false, "Direct messages"),
+                };
                 if b.clicked() {
                     self.ui.home = true;
                     self.ui.dm = None;
@@ -1358,11 +1376,10 @@ impl PyrApp {
         let named = crate::emoji::paint_text(ui.painter(), pos2(left, r.center().y), Align2::LEFT_CENTER, name, theme::bold_font(15.0), theme::TEXT(), Some((r.right() - left - 22.0).max(30.0)));
         let turn = ui.ctx().animate_bool_with_time(resp.id.with("turn"), open, 0.14);
         icons::chevron(ui.painter(), Rect::from_center_size(pos2(named.right() + 12.0, r.center().y), vec2(10.0, 10.0)), if resp.hovered() || open { theme::TEXT() } else { theme::MUTED() }, std::f32::consts::PI * turn);
-        // (Something new on another one: a dot by the arrow.)
-        let other = st.servers.iter().any(|o| s.is_none_or(|s| s.key != o.key) && !st.muted_servers.contains(&o.key) && o.unread.iter().any(|c| !o.is_private(*c)));
-        if other && !open {
-            ui.painter().circle_filled(icon.right_top() + vec2(-1.0, 2.0), 5.5, theme::SIDE());
-            ui.painter().circle_filled(icon.right_top() + vec2(-1.0, 2.0), 3.5, theme::TEXT());
+        // (Something new on another one: a little sign on its picture, red if any of it's to me.)
+        let others: Vec<For> = st.servers.iter().filter(|o| s.is_none_or(|s| s.key != o.key)).filter_map(|o| news_there(st, o)).map(|x| x.0).collect();
+        if !others.is_empty() && !open {
+            crate::trail::dot(ui.painter(), icon.right_top() + vec2(-1.0, 2.0), if others.contains(&For::Me) { For::Me } else { For::All }, theme::SIDE());
         }
         let w = popup_width(ui.ctx(), 290.0, 6.0);
         egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM_START).gap(6.0).width(w).show(|ui| {
@@ -1415,7 +1432,7 @@ impl PyrApp {
     }
 
     fn server_row(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, mine: bool) -> egui::Response {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+        let (r, resp) = menu::own(ui, ("server", &s.key), |ui| ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click()));
         let bg = ui.visuals().window_fill;
         if resp.hovered() {
             ui.painter().rect_filled(r, theme::r(8), theme::HOVER());
@@ -1424,8 +1441,8 @@ impl PyrApp {
         }
         self.server_picture(ui, s, Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(30.0, 30.0)), resp.hovered(), bg);
         let x = r.left() + 48.0;
-        let mentions: u32 = s.mentions.iter().filter(|(c, _)| !s.is_private(**c)).map(|(_, n)| n).sum();
-        let room = r.right() - x - if mentions > 0 { 34.0 } else { 14.0 };
+        let sign = news_there(st, s).map(|(whose, n)| crate::trail::pill(ui.painter(), r.right_center() - vec2(8.0, 0.0), whose, n, resp.hovered()));
+        let room = sign.map_or(r.right() - 14.0, |r| r.left() - 8.0) - x;
         crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 8.0), Align2::LEFT_CENTER, &s.name, theme::bold_font(14.0), theme::TEXT(), Some(room));
         // Who's in voice there is the first thing to know of one (not who's AFK in it); else who's about.
         let talking = crate::sections::in_calls(s, |c| s.info.afk_channel != Some(c.id));
@@ -1437,11 +1454,6 @@ impl PyrApp {
             (_, n, _) => (format!("{n} in voice"), theme::ONLINE()),
         };
         ui.painter().text(pos2(x, r.center().y + 9.0), Align2::LEFT_CENTER, says, theme::font(12.0), ink);
-        if mentions > 0 {
-            badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), mentions, if resp.hovered() { theme::HOVER_SOLID() } else { bg });
-        } else if s.unread.iter().any(|c| !s.is_private(*c)) && !st.muted_servers.contains(&s.key) {
-            ui.painter().circle_filled(pos2(r.right() - 14.0, r.center().y), 3.5, theme::TEXT());
-        }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
@@ -1450,7 +1462,7 @@ impl PyrApp {
         let all = waiting(st);
         let n = all.len();
         for (s, id, with, unread) in all.into_iter().take(3) {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+            let (r, resp) = menu::own(ui, ("waiting", &s.key, id), |ui| ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click()));
             let r = r.shrink2(vec2(8.0, 2.0));
             let bg = if resp.hovered() { theme::ELEV2() } else { theme::ELEV() };
             ui.painter().rect_filled(r, theme::r(12), theme::row(bg));
@@ -1471,12 +1483,13 @@ impl PyrApp {
                 (None, None) => continue,
             };
             let x = r.left() + 46.0;
-            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 7.5), Align2::LEFT_CENTER, &name, theme::bold_font(13.5), theme::TEXT(), Some(r.right() - x - 36.0));
+            let sign = crate::trail::pill(ui.painter(), r.right_center() - vec2(8.0, 0.0), For::Me, unread, resp.hovered());
+            let room = sign.left() - 8.0 - x;
+            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 7.5), Align2::LEFT_CENTER, &name, theme::bold_font(13.5), theme::TEXT(), Some(room));
             // What they said, when it's here to show.
             let last = s.logs.get(&id).filter(|_| !self.streamer_mode()).and_then(|l| l.messages.last()).filter(|m| m.author != st.my_uid && !m.content.is_empty()).map(|m| m.content.replace('\n', " "));
             let says = last.unwrap_or_else(|| if unread == 1 { "A new message".into() } else { format!("{unread} new messages") });
-            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y + 8.5), Align2::LEFT_CENTER, &says, theme::font(12.0), theme::MUTED(), Some(r.right() - x - 36.0));
-            badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), unread, bg);
+            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y + 8.5), Align2::LEFT_CENTER, &says, theme::font(12.0), theme::MUTED(), Some(room));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.ui.home = true;
                 self.ui.dm = Some((s.key.clone(), id));
@@ -1520,9 +1533,32 @@ impl PyrApp {
                 let key = VideoKey { session: p.session, track: track::SCREEN };
                 if p.session != call.session && call.watching.contains(&key) && p.tracks.iter().any(|t| t.id == track::SCREEN) {
                     let w = ui.available_width();
-                    let (r, _) = ui.allocate_exact_size(vec2(w, (w * 9.0 / 16.0).round() + 6.0), Sense::hover());
-                    let tile = self.call_tile(&ctx, st, s, call, p, true);
-                    self.tile(ui, &ctx, st, &tile, r.shrink2(vec2(0.0, 3.0)), false, Style::Off, acts);
+                    let h = (w * 9.0 / 16.0).round() + 6.0;
+                    // Or in a window of its own: there's a line for it here then, and its room folds up into that, and unfolds again for it to
+                    // come back to.
+                    let there = self.popped.there(key, st.settings.compact_popped);
+                    let room = match there {
+                        There::Picture => 1.0,
+                        There::Line { left, .. } => left,
+                        There::Place(a) => a,
+                    };
+                    let (r, _) = ui.allocate_exact_size(vec2(w, OUT + (h - OUT) * room), Sense::hover());
+                    let r = r.shrink2(vec2(0.0, 3.0));
+                    // (Where it's lifted off, and where it comes back to, if there's most of that to be seen here.)
+                    let whole = Rect::from_min_size(r.min, vec2(w, h - 6.0));
+                    if !matches!(there, There::Line { .. }) && ui.clip_rect().intersect(whole).area() > whole.area() * 0.6 {
+                        self.popped.note(&ctx, key, whole);
+                    }
+                    match there {
+                        There::Picture => {
+                            let tile = self.call_tile(&ctx, st, s, call, p, true);
+                            self.tile(ui, &ctx, st, &tile, r, false, Style::Off, acts);
+                            self.pop_out_button(ui, key, r, acts);
+                        }
+                        There::Line { left, open } => self.call_out(ui, key, r, 1.0 - left, open, acts),
+                        // (What the line said goes first.)
+                        There::Place(a) => self.call_out(ui, key, r, 1.0 - (a * 2.5).min(1.0), true, acts),
+                    }
                 }
             }
             // The cameras that are on, together under everyone.
@@ -1545,6 +1581,78 @@ impl PyrApp {
         });
     }
 
+    /// In the middle of someone's screen, while the pointer goes about on it: out into a window of its own.
+    fn pop_out_button(&mut self, ui: &mut egui::Ui, key: VideoKey, on: Rect, acts: &mut Vec<Act>) {
+        // (Not over what a drag's for, the pen or the part it's gone in on; and out of the way again once the pointer rests.)
+        let free = self.textures.contains_key(&key) && self.ui.pens.pen != Some(key) && !self.ui.zooms.get(&key).is_some_and(|z| z.on());
+        // (Nor where it's only just been put back in here, till the pointer's gone somewhere since.)
+        let came = self.popped.came(key);
+        let id = ui.id().with(("pop-out", key.session));
+        let words = ui.painter().layout_no_wrap("Pop out".into(), theme::bold_font(13.5), Color32::WHITE);
+        let r = Rect::from_center_size(on.center(), vec2(words.size().x + 52.0, 34.0));
+        let (rested, down) = ui.input(|i| (i.pointer.time_since_last_movement(), i.pointer.any_down()));
+        let at_it = ui.rect_contains_pointer(r);
+        let shows = free && came.is_none_or(|t| rested < t) && ui.rect_contains_pointer(on) && (at_it || rested < POINTED && !down);
+        if shows && !at_it {
+            ui.ctx().request_repaint_after(Duration::from_secs_f32((POINTED - rested).max(0.0) + 0.02));
+        }
+        let a = ui.ctx().animate_bool_with_time(id.with("shows"), shows, 0.13);
+        // (The moment it's back it's as it was when it went out, pressed: none of that's to be seen.)
+        if a <= 0.0 || !free || !shows && came.is_some_and(|t| t < 0.25) {
+            return;
+        }
+        let resp = ui.interact(r, id, if a > 0.5 { Sense::click() } else { Sense::hover() }).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let lit = ui.ctx().animate_bool_with_time(id.with("lit"), resp.hovered(), 0.1);
+        let p = ui.painter();
+        let ink = theme::mix(Color32::WHITE, theme::on_ember(), lit);
+        let shade = egui::Shadow { offset: [0, 3], blur: 14, spread: 0, color: Color32::from_black_alpha((110.0 * a) as u8) };
+        p.add(shade.as_shape(r, theme::r(17)));
+        p.rect_filled(r, theme::r(17), theme::mix(Color32::from_rgb(0x12, 0x10, 0x10), theme::EMBER(), lit).gamma_multiply((0.84 + 0.16 * lit) * a));
+        p.rect_stroke(r, theme::r(17), Stroke::new(1.0f32, theme::mix(Color32::from_white_alpha(46), theme::EMBER2(), lit).gamma_multiply(a)), egui::StrokeKind::Inside);
+        icons::pop_out(p, Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(15.0, 15.0)), ink.gamma_multiply(a));
+        p.galley_with_override_text_color(pos2(r.left() + 36.0, r.center().y - words.size().y / 2.0), words, ink.gamma_multiply(a));
+        if resp.on_hover_text("In a window of its own: put it anywhere, as big as you like").clicked() {
+            acts.push(Act::Popped { key, on: true });
+        }
+    }
+
+    /// Someone's screen is in a window of its own (`open`: that's there): a line that says so, `a` of the way there (its room folds up into
+    /// it). A click shows where it is, and its button brings it back in here.
+    fn call_out(&mut self, ui: &mut egui::Ui, key: VideoKey, r: Rect, a: f32, open: bool, acts: &mut Vec<Act>) {
+        let id = ui.id().with(("call-out", key.session));
+        let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
+        let ground = theme::mix(theme::ELEV(), Color32::BLACK, if resp.hovered() { 0.18 } else { 0.30 });
+        p.rect_filled(r, theme::r(10), ground);
+        p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, theme::mix(ground, theme::EMBER2(), 0.30)), egui::StrokeKind::Inside);
+        if a <= 0.0 {
+            // (An empty place, for it to come back to.)
+            return;
+        }
+        let line = Rect::from_center_size(r.center(), vec2(r.width(), OUT - 6.0));
+        // Back in here: in words where there's room, and by its picture.
+        let back = p.layout_no_wrap("Bring back".into(), theme::bold_font(12.5), theme::TEXT());
+        let words = line.width() >= 262.0;
+        let w = if words { back.size().x + 40.0 } else { 32.0 };
+        let b = Rect::from_min_max(pos2(line.right() - 6.0 - w, line.center().y - 14.0), pos2(line.right() - 6.0, line.center().y + 14.0));
+        let bresp = ui.interact(b, id.with("back"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        p.rect_filled(b, theme::r(8), if bresp.hovered() { theme::HOVER() } else { theme::ELEV2() }.gamma_multiply(a));
+        icons::pop_in(&p, Rect::from_center_size(pos2(b.left() + if words { 17.0 } else { 16.0 }, b.center().y), vec2(14.0, 14.0)), theme::EMBER2().gamma_multiply(a));
+        if words {
+            p.galley_with_override_text_color(pos2(b.left() + 30.0, b.center().y - back.size().y / 2.0), back, theme::TEXT().gamma_multiply(a));
+        }
+        icons::pop_out(&p, Rect::from_center_size(pos2(line.left() + 20.0, line.center().y), vec2(15.0, 15.0)), theme::EMBER2().gamma_multiply(a));
+        let room = b.left() - line.left() - 44.0;
+        let says = if open { "In its own window" } else { "Opening its window…" };
+        crate::emoji::paint_text(&p, pos2(line.left() + 37.0, line.center().y), Align2::LEFT_CENTER, says, theme::font(13.0), theme::BODY().gamma_multiply(a), Some(room.max(20.0)));
+        let backed = bresp.on_hover_text("Bring it back in here").clicked();
+        if backed {
+            acts.push(Act::Popped { key, on: false });
+        } else if open && resp.on_hover_text("Click to see where it is").clicked() {
+            self.popped.shows_where(key);
+        }
+    }
+
     /// The top of the call's card: its fire, where it is, and how it's going.
     fn call_head(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, call: &CallView, there: &[VoiceParticipant], acts: &mut Vec<Act>) {
         let dm = s.is_private(call.channel_id);
@@ -1556,22 +1664,21 @@ impl PyrApp {
         icons::flame(ui.painter(), Rect::from_center_size(fire, vec2(24.0, 24.0)));
 
         let mut right = r.right() - 4.0;
+        // Its chat (a direct message's is the conversation it's in): with something new in it, the sign's the button.
+        let news = crate::trail::of(s, call.channel_id).map(|(whose, n)| {
+            let (h, w) = (26.0, crate::trail::button_width(ui.painter(), 26.0, whose, n, false));
+            let at = Rect::from_min_max(pos2(right - w, r.center().y - h / 2.0), pos2(right, r.center().y + h / 2.0));
+            right -= w + 3.0;
+            let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt("call-chat-news"));
+            crate::trail::button(&mut over, h, whose, n, false, "Open its chat")
+        });
         let mut button = |ui: &mut egui::Ui, tip: &str, icon: &dyn Fn(&egui::Painter, Rect, Color32)| {
             let at = Rect::from_center_size(pos2(right - 15.0, r.center().y), vec2(30.0, 30.0));
             right -= 32.0;
             let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("call-head", tip.len())));
             icon_button(&mut over, 30.0, tip, false, |p, r, c| icon(p, r, c))
         };
-        // Its chat (a direct message's is the conversation it's in).
-        let unread = s.unread.contains(&call.channel_id);
-        let mentions = s.mentions.get(&call.channel_id).copied().unwrap_or(0);
-        let chat = button(ui, if unread { "Open its chat (new messages)" } else { "Open its chat" }, &|p, r, c| icons::chat(p, r, c));
-        if mentions > 0 {
-            badge(ui.painter(), chat.rect.right_top() + vec2(-6.0, 7.0), mentions, theme::ELEV());
-        } else if unread {
-            ui.painter().circle_filled(chat.rect.right_top() + vec2(-6.0, 7.0), 5.0, theme::ELEV());
-            ui.painter().circle_filled(chat.rect.right_top() + vec2(-6.0, 7.0), 3.5, theme::TEXT());
-        }
+        let chat = news.unwrap_or_else(|| button(ui, "Open its chat", &|p, r, c| icons::chat(p, r, c)));
         if chat.clicked() {
             self.compact_open_chat(s, call.channel_id);
         }
@@ -1591,18 +1698,27 @@ impl PyrApp {
             at += w + gap;
         }
         crate::emoji::paint_text(ui.painter(), pos2(at, r.center().y - 8.5), Align2::LEFT_CENTER, title, theme::bold_font(15.0), theme::TEXT(), Some(room - (at - x)));
+        let keys = !call.e2ee_ready && there.len() > 1;
+        let kept = crate::app::key_kept(&self.engine).filter(|_| !call.muted && !call.deafened && call.audio_error.is_none() && !keys).map(|k| (crate::app::talk_key_kept(&k.0).1, k.0));
         let (says, ink) = if let Some(e) = &call.audio_error {
             (format!("Sound problem: {e}"), theme::LIVE())
-        } else if !call.e2ee_ready && there.len() > 1 {
+        } else if keys {
             ("Exchanging keys…".into(), theme::EMBER2())
+        } else if kept.is_some() {
+            (crate::app::TALK_KEPT.into(), crate::app::IDLE)
         } else {
             ("Voice Connected".into(), theme::ONLINE())
         };
-        let ping = if call.audio_error.is_some() { String::new() } else { format!(" · {} ms", call.stats.rtt_ms) };
+        let ping = match &kept {
+            _ if call.audio_error.is_some() => String::new(),
+            Some((_, name)) => format!(" · {name}"),
+            None => format!(" · {} ms", call.stats.rtt_ms),
+        };
         let other = self.ui.server.as_deref() != Some(s.key.as_str()) && !dm;
         let ping = if other { format!("{ping} · {}", s.name) } else { ping };
         let p = ui.painter();
         let g = p.layout_no_wrap(ping.clone(), theme::font(12.0), theme::MUTED());
+        let says = if kept.is_some() { kept_title(p, room - g.size().x).into() } else { says };
         let main = crate::emoji::paint_text(p, pos2(x, r.center().y + 9.5), Align2::LEFT_CENTER, &says, theme::bold_font(12.0), ink, Some(room));
         if !ping.is_empty() && main.right() + g.size().x <= x + room {
             p.galley(pos2(main.right(), r.center().y + 9.5 - g.size().y / 2.0), g, theme::MUTED());
@@ -1612,6 +1728,8 @@ impl PyrApp {
         let words = Rect::from_min_max(pos2(x, r.top()), pos2(x + room, r.bottom()));
         let tip = if let Some(e) = &call.audio_error {
             e.clone()
+        } else if let Some((long, _)) = kept {
+            long
         } else {
             let safe = if call.e2ee_ready { format!("End-to-end encrypted, call code {}.", call.call_code) } else { "Exchanging encryption keys…".into() };
             format!("{place} / {}\n{} ms ping, {} ms buffer\n{safe}", s.name, call.stats.rtt_ms, call.stats.buffer_ms)
@@ -1725,9 +1843,24 @@ impl PyrApp {
                     ui.painter().rect_filled(b, theme::r(6), theme::ELEV2());
                 }
                 ui.painter().galley(b.center() - g.size() / 2.0, g, theme::EMBER2());
-                if bresp.on_hover_text(if watching { "Stop watching their screen" } else { "Watch their screen, right here" }).clicked() {
+                // (Once I've had one in a window of its own, that's where the next one is too: `Settings::compact_popped`.)
+                let out = st.settings.compact_popped;
+                let tip = if watching { "Stop watching their screen" } else if out { "Watch their screen, in a window of its own" } else { "Watch their screen, right here" };
+                if bresp.on_hover_text(tip).clicked() {
                     acts.push(Act::Watch { session: p.session, track: track::SCREEN, on: !watching });
                     wrote = true;
+                }
+                let o = Rect::from_center_size(pos2(b.right() + 14.0, y), vec2(24.0, b.height().max(20.0)));
+                if !watching && !out && o.right() <= x - 2.0 {
+                    let oresp = ui.interact(o, ui.id().with(("call-pop", p.session)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if oresp.hovered() {
+                        ui.painter().rect_filled(o, theme::r(6), theme::ELEV2());
+                    }
+                    icons::pop_out(ui.painter(), Rect::from_center_size(o.center(), vec2(13.0, 13.0)), if oresp.hovered() { theme::EMBER2() } else { theme::MUTED() });
+                    if oresp.on_hover_text("Watch it in a window of its own").clicked() {
+                        acts.push(Act::Popped { key: screen, on: true });
+                        wrote = true;
+                    }
                 }
             }
         } else if let Some(t) = says {
@@ -2015,7 +2148,7 @@ impl PyrApp {
         ui.painter().rect_filled(r.expand(hot), theme::r((size / 2.0 + hot) as u8), theme::mix(theme::LIVE(), Color32::WHITE, 0.14 * hot));
         icons::hangup(ui.painter(), Rect::from_center_size(at, Vec2::splat((size * 0.52).round())), Color32::WHITE);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Disconnect"));
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Disconnect").clicked() {
+        if crate::tips::over(resp.on_hover_cursor(egui::CursorIcon::PointingHand), "Disconnect").clicked() {
             acts.push(Act::Leave);
         }
     }
@@ -2047,7 +2180,7 @@ impl PyrApp {
                 let on = app.compact.friends == friends;
                 let b = ui.add(egui::Button::new(RichText::new(name).font(theme::bold_font(14.5)).color(if on { theme::TEXT() } else { theme::MUTED() })).fill(if on { theme::row(theme::ELEV2()) } else { Color32::TRANSPARENT }).corner_radius(theme::r(8)).min_size(vec2(0.0, 32.0)));
                 if friends && asking > 0 {
-                    badge(ui.painter(), b.rect.right_top() + vec2(-1.0, 5.0), asking, theme::SIDE());
+                    crate::trail::beside(ui, For::Me, asking);
                 }
                 if b.clicked() {
                     app.compact.friends = friends;
@@ -2153,6 +2286,12 @@ impl PyrApp {
             None => self.member_list(ui, st, &s, Some(id), acts),
         }
     }
+}
+
+/// What's said of a talk key a program keeps, with so much room: in fewer words where it's the only way to have the program's name after it whole. (0.17.2: it was "Task Mana…".)
+fn kept_title(p: &egui::Painter, room: f32) -> &'static str {
+    let fits = |t: &&str| p.layout_no_wrap((*t).into(), theme::bold_font(12.0), theme::TEXT()).size().x <= room;
+    [crate::app::TALK_KEPT, "Key not heard"].into_iter().find(fits).unwrap_or(crate::app::TALK_KEPT)
 }
 
 #[cfg(test)]
@@ -2506,6 +2645,25 @@ mod tests {
         let mut deep = [Page::People, Page::Chat, Page::Channels, Page::Messages];
         deep.sort_by_key(|p| p.depth());
         assert_eq!(deep, [Page::Channels, Page::Messages, Page::Chat, Page::People]);
+    }
+
+    /// A program that keeps the talk key is named whole in the slim window (189 points are left for it there), and in all the words there are where there's room.
+    #[test]
+    fn who_keeps_the_talk_key_is_named_whole() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let p = ctx.debug_painter();
+            let wide = |t: &str, bold: bool| p.layout_no_wrap(t.into(), if bold { theme::bold_font(12.0) } else { theme::font(12.0) }, theme::TEXT()).size().x;
+            for name in ["Task Manager", "Registry Editor", "Game"] {
+                let after = wide(&format!(" · {name}"), false);
+                let said = kept_title(&p, 189.0 - after);
+                assert!(wide(said, true) + after <= 189.0, "{said} · {name}");
+                assert_eq!(kept_title(&p, 400.0 - after), crate::app::TALK_KEPT);
+            }
+            // (One that's too long either way is cut, after all the words.)
+            assert_eq!(kept_title(&p, 20.0), crate::app::TALK_KEPT);
+        });
     }
 
     #[test]

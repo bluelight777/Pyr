@@ -234,9 +234,17 @@ pub struct Settings {
     /// People watching my screen share may ask to draw on it (0.16.22; see `ink`): each waits for
     /// me to let them, in each call.
     pub share_draw: bool,
-    /// The pen I last drew with: which of the colours and thicknesses (`ink::COLORS`, `WIDTHS`).
+    /// The pen I last drew with: which of the colours (`ink::COLORS`; past them, my own), my own
+    /// colour, the size (`ink::thick`), and what it draws (the app's `draw::Tool`).
     pub pen_color: u8,
-    pub pen_width: u8,
+    pub pen_rgb: [u8; 3],
+    pub pen_size: u8,
+    pub pen_tool: u8,
+    /// The same for whiteboards (0.17.3; the app's `whiteboard`).
+    pub board_color: u8,
+    pub board_rgb: [u8; 3],
+    pub board_size: u8,
+    pub board_tool: u8,
     /// Open Pyr when Windows starts (like Discord), and then only in the tray.
     pub start_with_windows: bool,
     pub start_hidden: bool,
@@ -244,6 +252,9 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// The one-time notice that Pyr is still running by the clock has been shown.
     pub tray_note_seen: bool,
+    /// A message that pings me shows on my desktop too while Pyr's window isn't in front (0.17.1; see `notes`), and whether what it says does.
+    pub notices: bool,
+    pub notices_say: bool,
     /// Notification sounds (messages, people joining voice, streams).
     pub sounds: bool,
     pub sound_volume: f32,
@@ -388,6 +399,13 @@ pub struct Settings {
     pub compact_at: Option<[i32; 2]>,
     /// My own visualizer over the call's buttons in the slim window, as the full one has it (0.16.29).
     pub compact_visualizer: bool,
+    /// Shares I watch in compact mode open in a window of their own (0.17.3): as I last had one. Where that was and how big, in the screens' own
+    /// pixels (left, top, width, height); which side of Pyr's own window it was up against (0 to 3: its left, top, right, bottom), how far along
+    /// that, and whether that's from its far end; and whether those windows stay over other programs'.
+    pub compact_popped: bool,
+    pub popped_at: Option<[i32; 4]>,
+    pub popped_on: Option<[i32; 3]>,
+    pub popped_on_top: bool,
     /// The mini player, as I left it (none: as it comes): how wide its video is, and how far it is from the window's
     /// left and top; below zero, from its right and bottom (-1 is right at the edge).
     pub mini_player: Option<[i32; 3]>,
@@ -510,11 +528,19 @@ impl Default for Settings {
             share_audio: true,
             share_draw: true,
             pen_color: 0,
-            pen_width: 1,
+            pen_rgb: [0xff, 0x7a, 0x1a],
+            pen_size: 128,
+            pen_tool: 0,
+            board_color: 0,
+            board_rgb: [0x34, 0x62, 0xff],
+            board_size: 85,
+            board_tool: 0,
             start_with_windows: true,
             start_hidden: true,
             close_to_tray: true,
             tray_note_seen: false,
+            notices: true,
+            notices_say: true,
             sounds: true,
             sound_volume: 0.7,
             games_volume: 1.0,
@@ -569,6 +595,10 @@ impl Default for Settings {
             compact_size: None,
             compact_at: None,
             compact_visualizer: true,
+            compact_popped: false,
+            popped_at: None,
+            popped_on: None,
+            popped_on_top: true,
             mini_player: None,
             video_width: None,
             extra: Default::default(),
@@ -1176,6 +1206,8 @@ mod from_0_13_28 {
         assert!(cfg.settings.youtube_previews && Settings::default().youtube_previews);
         // My visualizer in the compact window (0.16.29): the same.
         assert!(cfg.settings.compact_visualizer && Settings::default().compact_visualizer);
+        // A share in a window of its own (0.17.3): over the others, and only once I've asked for one.
+        assert!(cfg.settings.popped_on_top && !cfg.settings.compact_popped && cfg.settings.popped_at.is_none());
         // (As written to the file: an f32 as it was typed, 0.7 not 0.699999988.)
         let back: serde_json::Value = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
         let old: serde_json::Value = serde_json::from_str(old).unwrap();

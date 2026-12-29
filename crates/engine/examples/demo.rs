@@ -15,11 +15,14 @@
 //!       [--decline Rae] [--after 4] [--seconds 120]
 //!   cargo run -p pyr-engine --example demo -- say --invite "<invite link>" --to Friend \
 //!       [--from Mara] [--with Theo,Rae] --text "<message>"
+//!   cargo run -p pyr-engine --example demo -- ears --invite "<invite link>" --of Friend --out <file> \
+//!       [--seconds 600]
 //!
 //! `call`: one of the friends calls someone in a direct message (with `--with`, the group of
 //! them all, made if there isn't one), and stays in the call for a while. `pickup`: some of the friends come online and
 //! answer calls ringing for them (or, the ones in `--decline`, say no), a few seconds after
-//! they start ringing (`--after`, and two more for each one after the first).
+//! they start ringing (`--after`, and two more for each one after the first). `ears`: one more sits in the
+//! Lounge and writes down how loud they hear one of the others, ten times a second (for trials of push to talk).
 //!
 //! `setup` also has Sam join once (so someone's offline).
 //!
@@ -29,6 +32,7 @@
 //! pictures), icon.png (the server's icon), campfire.png (an emoji) and lake.jpg (a photo).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -61,6 +65,17 @@ fn wait<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> Result<T>
 
 /// Someone, in `dir`; `voice`: their "microphone" talks with a tone now and then.
 fn person(dir: &Path, name: &str, voice: Option<f32>) -> Result<Engine> {
+    person_with_ears(dir, name, voice, None)
+}
+
+/// The time of day (UTC, as Pyr's own log has it).
+fn clock() -> String {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() % 86_400_000);
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+/// The same; `hears`: how loud what they hear is goes into that file, ten times a second.
+fn person_with_ears(dir: &Path, name: &str, voice: Option<f32>, hears: Option<PathBuf>) -> Result<Engine> {
     std::fs::create_dir_all(dir)?;
     let mut cfg = pyr_engine::config::load_config(dir);
     cfg.display_name = name.to_string();
@@ -90,7 +105,22 @@ fn person(dir: &Path, name: &str, voice: Option<f32>) -> Result<Engine> {
                     n += 1;
                 }
             }));
-            (input, AudioOutput::None)
+            let Some(to) = hears.clone() else { return (input, AudioOutput::None) };
+            let (mut sum, mut n) = (0.0f64, 0usize);
+            let ears = AudioOutput::Synthetic(Box::new(move |x| {
+                sum += x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>();
+                n += x.len();
+                // (Two channels, 48,000 a second.)
+                if n >= 9_600 {
+                    use std::io::Write;
+                    let db = 10.0 * (sum / n as f64).max(1e-9).log10();
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&to) {
+                        let _ = writeln!(f, "{} {db:.1}", clock());
+                    }
+                    (sum, n) = (0.0, 0);
+                }
+            }));
+            (input, ears)
         })),
         ..Default::default()
     })
@@ -284,9 +314,74 @@ fn live() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+    if std::env::args().any(|a| a == "--boards") {
+        let of = |n: &str| people.iter().find(|p| p.0 == n).map(|p| &p.1).unwrap();
+        plan_on_a_board(of("Mara"), of("Rae"), arg("--picture").and_then(|p| std::fs::read(p).ok()))?;
+    }
     println!("demo: live for {secs} s");
-    std::thread::sleep(Duration::from_secs(secs));
+    // (Whoever asks to draw on their screen may.)
+    let until = std::time::Instant::now() + Duration::from_secs(secs);
+    while std::time::Instant::now() < until {
+        for (_, e, _) in &people {
+            let asks: Vec<_> = e.state().servers.iter().flat_map(|s| s.draw_asks.iter().map(|a| a.0)).collect();
+            asks.into_iter().for_each(|who| e.answer_draw(who, true));
+        }
+        if std::env::args().any(|a| a == "--boards") {
+            scribble(&people[2].1, until);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
     Ok(())
+}
+
+/// Something on Mara's whiteboard: a plan for the weekend, `picture` on it.
+fn plan_on_a_board(mara: &Engine, rae: &Engine, picture: Option<Vec<u8>>) -> Result<()> {
+    use pyr_engine::ink::Shape;
+    use pyr_engine::whiteboard::Do;
+    use pyr_proto::whiteboard::{ASPECT, Body};
+    let me = |e: &Engine| e.state().call.as_ref().map(|c| c.session).unwrap();
+    let on = me(mara);
+    let put = |e: &Engine, at, body| e.board_do(on, vec![Do::Step, Do::Put { id: e.board_id(me(e)), at, k: 1.0, body }]);
+    let (ink, red, green, blue) = ([0x1c, 0x19, 0x21], [0xf0, 0x2d, 0x4b], [0x17, 0xb3, 0x5a], [0x2f, 0x7b, 0xff]);
+    let shape = |e: &Engine, s: Shape, a, b, rgb| put(e, (0.0, 0.0), Body::Line { rgb, size: 70, points: s.points(a, b, ASPECT, pyr_engine::ink::thick(70), false) });
+    let words = |e: &Engine, at, rgb, size, text: &str| put(e, at, Body::Words { rgb, size, text: text.into() });
+    std::thread::sleep(Duration::from_secs(1));
+    words(mara, (0.05, 0.06), ink, 125, "Boat day!");
+    for (x, c, t) in [(0.05, blue, "Garage\n9:00"), (0.31, green, "Lake\n10:30"), (0.57, red, "Soup\n13:00")] {
+        shape(mara, Shape::Box, (x, 0.3), (x + 0.17, 0.52), c);
+        words(mara, (x + 0.022, 0.335), c, 75, t);
+    }
+    shape(mara, Shape::Arrow, (0.23, 0.41), (0.3, 0.41), ink);
+    shape(mara, Shape::Arrow, (0.49, 0.41), (0.56, 0.41), ink);
+    shape(rae, Shape::Ring, (0.29, 0.25), (0.5, 0.57), red);
+    words(rae, (0.33, 0.64), red, 75, "who brings\nthe paddles??");
+    if let Some(bytes) = picture {
+        mara.board_do(on, vec![Do::Step, Do::Picture { id: mara.board_id(on), bytes: Arc::new(bytes), at: (0.66, 0.62), wide: 0.28, aspect: 16.0 / 9.0 }]);
+    }
+    Ok(())
+}
+
+/// `e` draws a wave on the board of whoever came last, over and over.
+fn scribble(e: &Engine, until: std::time::Instant) {
+    use pyr_engine::whiteboard::Do;
+    use pyr_proto::whiteboard::Body;
+    let (me, to) = {
+        let st = e.state();
+        let Some(me) = st.call.as_ref().map(|c| c.session) else { return };
+        let Some(to) = st.servers.iter().flat_map(|s| s.voice.iter().map(|v| *v.0)).max().filter(|s| *s > me) else { return };
+        (me, to)
+    };
+    let left = until.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
+    let id = e.board_id(me);
+    let y = 0.78 + (left * 0.37).fract() * 0.12;
+    let point = |i: u32| (0.55 + i as f32 * 0.004, y + (i as f32 * 0.35).sin() * 0.03);
+    e.board_do(to, vec![Do::Step, Do::Put { id, at: (0.0, 0.0), k: 1.0, body: Body::Line { rgb: [0xa2, 0x4b, 0xff], size: 90, points: vec![point(0)] } }]);
+    for i in 1..90 {
+        e.board_do(to, vec![Do::More { id, points: vec![point(i)] }]);
+        std::thread::sleep(Duration::from_millis(33));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    e.board_do(to, vec![Do::Undo]);
 }
 
 /// One of the friends calls someone (a direct message, or a group with `--with`).
@@ -401,6 +496,27 @@ fn pickup() -> Result<()> {
     Ok(())
 }
 
+/// One more in the Lounge, who hears one of the others and nobody else, and writes down how loud.
+fn ears() -> Result<()> {
+    let invite = arg("--invite").ok_or_else(|| anyhow!("--invite <invite link>"))?;
+    let of = arg("--of").ok_or_else(|| anyhow!("--of <name>"))?;
+    let out = arg("--out").ok_or_else(|| anyhow!("--out <file>"))?;
+    let secs: u64 = arg("--seconds").and_then(|s| s.parse().ok()).unwrap_or(600);
+    let e = person_with_ears(&dir_of("Ears"), "Ears", None, Some(out.into()))?;
+    let key = join(&e, &invite)?;
+    let lounge = channel(&e, &key, "Lounge").ok_or_else(|| anyhow!("no Lounge"))?;
+    e.join_voice(&key, lounge);
+    wait("voice", 15, || e.state().call.as_ref().map(|_| ()))?;
+    println!("demo: listening to {of} for {secs} s");
+    let until = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < until {
+        let others: Vec<String> = e.state().server(&key).map(|s| s.members.values().filter(|m| m.name != of).map(|m| m.user_id.clone()).collect()).unwrap_or_default();
+        others.iter().for_each(|who| e.set_user_volume(who, 0.0));
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("setup") => setup(),
@@ -408,6 +524,7 @@ fn main() -> Result<()> {
         Some("call") => call(),
         Some("pickup") => pickup(),
         Some("say") => say_dm(),
-        _ => bail!("usage: demo setup|live|call|pickup|say …"),
+        Some("ears") => ears(),
+        _ => bail!("usage: demo setup|live|call|pickup|say|ears …"),
     }
 }

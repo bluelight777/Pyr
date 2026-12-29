@@ -10,7 +10,7 @@
 pub mod door;
 mod ways;
 
-pub use ways::{Given, Saved};
+pub use ways::{Given, Saved, Stepped};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -224,14 +224,14 @@ pub fn elsewhere(e: &std::io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
-/// A file's bytes (none: it isn't there). An error is one that's there and can't be read just now, for half a second on end: that isn't nothing, and taken for it, it's written over.
+/// A file's bytes (none: it isn't there). An error is one that's there and can't be read just now, for two seconds on end: that isn't nothing, and taken for it, it's written over.
 pub fn there(at: &Path) -> std::io::Result<Option<Vec<u8>>> {
     let began = std::time::Instant::now();
     loop {
         match std::fs::read(at) {
             Ok(b) => return Ok(Some(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) if began.elapsed() > std::time::Duration::from_millis(500) => return Err(e),
+            Err(e) if began.elapsed() > std::time::Duration::from_secs(2) => return Err(e),
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
         }
     }
@@ -242,7 +242,11 @@ const HERE: &str = "_on.json";
 
 /// The plugins that are on in this very Pyr as they're being made, by their projects.
 pub fn on_here(config: &Path) -> Vec<String> {
-    let v: Vec<String> = std::fs::read(dir(config).join(HERE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let b = there(&dir(config).join(HERE)).unwrap_or_else(|e| {
+        tracing::warn!("which of those being made are on here can't be read: {e}");
+        None
+    });
+    let v: Vec<String> = b.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     v.into_iter().filter(|id| valid_id(id)).take(50).collect()
 }
 
@@ -471,6 +475,12 @@ impl Project {
         }
         let at = self.there(path)?;
         std::fs::remove_file(&at).with_context(|| format!("couldn't take {path} out"))?;
+        self.tidies(&at);
+        Ok(())
+    }
+
+    /// The folders it was in go too, where there's nothing else in them.
+    fn tidies(&self, at: &Path) {
         let mut under = at.parent();
         while let Some(d) = under.filter(|d| *d != self.dir.as_path()) {
             if std::fs::remove_dir(d).is_err() {
@@ -478,7 +488,26 @@ impl Project {
             }
             under = d.parent();
         }
-        Ok(())
+    }
+
+    /// As [`remove`](Project::remove), and it isn't gone: there's so much in this project that nothing of it can be kept to come back to, so it's put beside it. Where it is then.
+    pub fn takes_out(&self, path: &str) -> Result<PathBuf> {
+        if path == self.sort.manifest() {
+            bail!("{path} says what it is: it has to stay.");
+        }
+        let (at, out) = (self.there(path)?, self.dir.with_extension("out"));
+        std::fs::create_dir_all(&out).with_context(|| format!("couldn't make {}", out.display()))?;
+        let name = path.replace('/', " ");
+        let (stem, end) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+        let to = (1..).map(|n| out.join(if n == 1 { name.clone() } else { format!("{stem} {n}{end}") })).find(|to| !to.exists()).unwrap_or_else(|| out.join(&name));
+        held(|| std::fs::rename(&at, &to)).with_context(|| format!("couldn't take {path} out"))?;
+        self.tidies(&at);
+        Ok(to)
+    }
+
+    /// Whether there's a file by that name in it, however big.
+    pub fn has(&self, path: &str) -> bool {
+        self.there(path).is_ok()
     }
 
     /// Gives a file of it another name.
@@ -502,6 +531,11 @@ impl Project {
     /// How much there may be in the folder for it to be read at all: more than a project may have, for what somebody's put in by hand and will take out again.
     fn readable(&self) -> u64 {
         self.sort.most().0 as u64 * 4
+    }
+
+    /// There's so much in it that it can't be kept as it is.
+    pub fn is_far_too_big(&self) -> bool {
+        self.walk().is_ok_and(|w| w.iter().map(|f| f.1).sum::<u64>() > self.readable())
     }
 
     /// Everything in it, whatever it's called and whatever it is.
@@ -649,11 +683,11 @@ impl Project {
     /// Takes it off the PC, everything that was kept of it too.
     pub fn delete(self) -> Result<()> {
         std::fs::remove_dir_all(&self.dir).with_context(|| format!("couldn't take {} away", self.dir.display()))?;
-        for more in ["back", "ahead", "aside", "drawn", "send", "in"] {
+        for more in ["back", "ahead", "aside", "drawn", "send", "in", "out"] {
             let _ = std::fs::remove_dir_all(self.dir.with_extension(more));
         }
         let (saves, timers) = self.own();
-        for more in ["run.on", "own.on"] {
+        for more in ["run.on", "own.on", "then"] {
             let _ = std::fs::remove_file(self.dir.with_extension(more));
         }
         for more in [self.saves(), self.dir.with_extension("undo.new"), self.saves().with_extension("try"), self.saves().with_extension("unreadable"), saves.with_extension("unreadable"), saves, timers, self.own_version(), self.about_at()] {
@@ -754,10 +788,10 @@ mod tests {
         p.keep().unwrap();
         p.write("index.html", b"<p>else</p>").unwrap();
         for _ in 0..3 {
-            assert!(p.back(|| ()).unwrap() && p.all().unwrap() == now);
-            assert!(p.on(|| ()).unwrap() && p.read("index.html").unwrap() == b"<p>else</p>");
+            assert!(p.back(|| ()).unwrap().went && p.all().unwrap() == now);
+            assert!(p.on(|| ()).unwrap().went && p.read("index.html").unwrap() == b"<p>else</p>");
         }
-        assert!(p.back(|| ()).unwrap() && p.all().unwrap() == now);
+        assert!(p.back(|| ()).unwrap().went && p.all().unwrap() == now);
         // A film that was put in: the rest of it runs, and it can be taken out though there's no keeping it.
         std::fs::File::create(p.dir.join("a film.mkv")).unwrap().set_len(3_000_000_000).unwrap();
         assert!(p.all().unwrap_err().to_string().contains("far too much") && p.keep().is_err());
@@ -904,7 +938,7 @@ mod tests {
             p.keep().unwrap();
         }
         assert_eq!(p.drawing(&p.read("background.webp").unwrap()).as_deref(), Some("<svg>two</svg>"));
-        assert!(p.back(|| ()).unwrap());
+        assert!(p.back(|| ()).unwrap().went);
         assert_eq!(p.drawing(&p.read("background.webp").unwrap()).as_deref(), Some("<svg>one</svg>"));
         assert!(p.drawing(b"somebody's photo").is_none() && !p.files().unwrap().iter().any(|(f, _)| f.ends_with("svg")));
         for n in 0..DRAWN.0 + 5 {

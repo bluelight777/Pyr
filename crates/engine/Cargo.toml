@@ -88,6 +88,9 @@ windows = { version = "0.62", features = [
     "Win32_System_Ole",
     # How long since the last key or mouse move, for idle (idle.rs).
     "Win32_UI_Input_KeyboardAndMouse",
+    # Whether the program in front runs as administrator, and what it's called (hotkey/win_keys.rs).
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_SystemInformation",
     # Sound devices opened from COM's multithreaded apartment (audio/device.rs).
     "Win32_System_Com",

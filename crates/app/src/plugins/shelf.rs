@@ -15,7 +15,7 @@ use crate::{icons, theme};
 
 /// Firelit Games' own: whether each is a game, and its cover. (The list says neither of a program.)
 /// (And what's said of the one across the top: its list's line goes on for longer than there's room for.)
-const LINE: &str = "An idle MMORPG with painted art and a Hearthwarden of your own.";
+const LINE: &str = "Go to bed. Your hero won't. An idle MMO that fights, mines and brews till you're back for the loot.";
 const OURS: &[(&str, bool, &[u8])] = &[
     ("hearthbound", true, include_bytes!("../../assets/covers/hearthbound.webp")),
     ("pyropoly", true, include_bytes!("../../assets/covers/pyropoly.webp")),
@@ -37,9 +37,22 @@ const CARD_H: f32 = 372.0;
 const COVER_H: f32 = 124.0;
 const GAP: f32 = 18.0;
 
+/// How the line across the top may go: how big its letters are, and in how many lines.
+fn lines_of(small: bool) -> &'static [(f32, usize)] {
+    if small { &[(16.0, 1), (14.5, 1), (13.5, 2)] } else { &[(16.0, 1), (14.5, 1)] }
+}
+
+/// What's said of ours that were made in the Studio, till they've a new version of their own to say it in. (Two versions of one don't play together, so it isn't given one for its words alone.)
+const SAID: &[(&str, &str)] = &[("trivia-night", "Ten questions, the whole call, one winner. Be right, be quick, and gloat. Or warm up on your own.")];
+
+/// A cover of ours, by whose it is.
+pub(super) fn cover_of(id: &str) -> Option<&'static [u8]> {
+    OURS.iter().find(|o| o.0 == id).map(|o| o.2 as &[u8])
+}
+
 /// An app on the shelf.
 #[derive(Clone)]
-enum App {
+pub(super) enum App {
     Casino,
     Program(Entry),
     Made(MadeEntry),
@@ -74,7 +87,7 @@ impl App {
         match self {
             App::Casino => CASINO_SUMMARY,
             App::Program(e) => &e.summary,
-            App::Made(m) => &m.manifest.summary,
+            App::Made(m) => SAID.iter().find(|s| s.0 == m.id && m.manifest.version == "1.0").map_or(&m.manifest.summary, |s| s.1),
         }
     }
 
@@ -250,6 +263,24 @@ pub(crate) fn few_lines(ui: &egui::Ui, text: &str, font: egui::FontId, c: Color3
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
+/// How wide a button's words are. (The main one's letters are a size smaller.)
+fn words_wide(ctx: &egui::Context, words: &str, main: bool) -> f32 {
+    ctx.fonts_mut(|f| f.layout_no_wrap(words.to_string(), theme::bold_font(if main { 14.0 } else { 15.0 }), Color32::WHITE).size().x).ceil()
+}
+
+/// (Dec 26: "Update to 0…" on the one across the top.) How wide a button is: as wide as its words need, from `r` on, and up to `most`.
+fn grown(ctx: &egui::Context, r: Rect, words: &str, main: bool, most: f32) -> Rect {
+    Rect::from_min_size(r.min, vec2(r.width().max((words_wide(ctx, words, main) + 44.0).min(most)), r.height()))
+}
+
+/// What it says, whole: where there isn't the room for which version it is or how big (a skin's letters can be wide ones), without that, and never half of it.
+fn whole<'a>(ctx: &egui::Context, words: &'a str, main: bool, room: f32) -> &'a str {
+    if words_wide(ctx, words, main) <= room {
+        return words;
+    }
+    words.split_once(" to ").or_else(|| words.split_once(" · ")).map_or(words, |(first, _)| first)
+}
+
 /// A list of what something can do, or can't.
 fn said(ui: &mut egui::Ui, head: &str, all: &[String], can: bool) {
     ui.label(RichText::new(head).font(theme::bold_font(14.5)).color(theme::MUTED()));
@@ -270,25 +301,40 @@ fn said(ui: &mut egui::Ui, head: &str, all: &[String], can: bool) {
 
 impl PyrApp {
     fn cover(&mut self, p: &egui::Painter, ctx: &egui::Context, r: Rect, round: CornerRadius, a: &App, whole: bool) {
+        if matches!(a, App::Program(_)) {
+            self.plugins.covers.insert(a.id().to_string(), (std::time::Instant::now(), r));
+        }
+        self.cover_as(p, ctx, r, r.size(), round, a, whole, 1.0);
+    }
+
+    /// It's unpacked as big as it's going to be (`big`): one that grows isn't unpacked over and over.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cover_as(&mut self, p: &egui::Painter, ctx: &egui::Context, r: Rect, big: Vec2, round: CornerRadius, a: &App, whole: bool, seen: f32) {
         let ours = OURS.iter().find(|o| o.0 == a.id() && !matches!(a, App::Made(_)));
-        let side = super::ui::picture_side(ctx, r.size());
+        let side = super::ui::picture_side(ctx, big);
         let its = if let App::Made(m) = a { self.plugins.icons.get(&format!("cover:{}", m.id)).map(|h| (h.sha256.clone(), h.for_side(side))) } else { None };
         // (By what it is: a new version's was seen once Pyr had been started again.)
         let (sha, its) = its.unzip();
-        let key = format!("app-cover:{}:{}:{side}", a.key(), sha.unwrap_or_default());
+        let of = format!("app-cover:{}:{}", a.key(), sha.unwrap_or_default());
         let bytes = ours.map(|o| pyr_engine::files::Kept::from(std::sync::Arc::new(o.2.to_vec()))).or(its);
-        if let Some((tex, size)) = bytes.and_then(|b| self.images.get(ctx, &key, Some(b), side).frame(0.0)) {
+        let some = bytes.is_some();
+        let mut there = bytes.and_then(|b| self.images.get(ctx, &format!("{of}:{side}"), Some(b), side).frame(0.0));
+        if there.is_none() && some {
+            // (Not unpacked as big as this yet: as it is on the page till then, whichever size that is.)
+            there = super::ui::SIDES.iter().rev().filter(|s| **s != side).find_map(|s| self.images.there(&format!("{of}:{s}")));
+        }
+        if let Some((tex, size)) = there {
             let mut uv = cover_uv(size, r.size());
             // (Hearthbound's is a wide one: on a card, the house.)
             if !whole && a.id() == FEATURED {
                 let w = uv.width();
                 uv = Rect::from_min_max(pos2(0.92 - w, uv.top()), pos2(0.92, uv.bottom()));
             }
-            p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex, uv));
+            p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE.gamma_multiply(seen)).with_texture(tex, uv));
             return;
         }
         // (On its way: nothing yet, not something that'll be gone the moment it's here.)
-        if self.plugins.coming(&format!("cover:{}", a.id())) {
+        if some || self.plugins.coming(&format!("cover:{}", a.id())) {
             p.rect_filled(r, round, theme::ELEV2());
             return;
         }
@@ -320,8 +366,8 @@ impl PyrApp {
         }
     }
 
-    /// Its button: "Open", "Get · 30 MB", "Update to 1.2", or how far along it is.
-    fn shelf_button(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, a: &App, r: Rect) {
+    /// Its button: "Open", "Get · 30 MB", "Update to 1.2", or how far along it is. It's `r`, or wider for its words (up to `most`): where it went is what's returned.
+    fn shelf_button(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, a: &App, r: Rect, most: f32) -> Rect {
         let key = a.key();
         if let Some((done, total)) = self.plugins.progress(&key) {
             let k = (done as f32 / total.max(1) as f32).min(1.0);
@@ -329,17 +375,24 @@ impl PyrApp {
             ui.painter().rect_filled(Rect::from_min_size(r.min, vec2((r.width() * k).max(10.0), r.height())), theme::r(9), theme::mix(theme::ELEV2(), theme::EMBER(), 0.55));
             ui.painter().text(r.center(), Align2::CENTER_CENTER, format!("{:.0}%", k * 100.0), theme::bold_font(15.0), theme::TEXT());
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            return;
+            return r;
         }
         // (Its words, whether it's the thing to do here, whether it does anything, and more on it.)
         let put_in = |ui: &mut egui::Ui, r: Rect, words: &str, main: bool, on: bool, tip: &str| {
+            let all = words;
+            let words = whole(ui.ctx(), all, main, r.width() - 2.0 * ui.spacing().button_padding.x);
+            let tip = if words == all { tip.to_string() } else if tip.is_empty() { all.to_string() } else { format!("{all}. {tip}") };
             let plain = || egui::Button::new(RichText::new(words).font(theme::bold_font(15.0)).color(if on { theme::TEXT() } else { theme::DIM() })).fill(theme::ELEV2());
             let b = if main { theme::primary_button(words) } else { plain() };
             let resp = ui.add_enabled_ui(on, |ui| ui.put(r, b.corner_radius(theme::r(9)).truncate())).inner;
-            let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip).on_disabled_hover_text(tip) };
+            let resp = if tip.is_empty() { resp } else { resp.on_hover_text(&tip).on_disabled_hover_text(&tip) };
             resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
         };
-        let put = |ui: &mut egui::Ui, words: &str, main: bool, on: bool, tip: &str| put_in(ui, r, words, main, on, tip);
+        let went = std::cell::Cell::new(r);
+        let put = |ui: &mut egui::Ui, words: &str, main: bool, on: bool, tip: &str| {
+            went.set(grown(ui.ctx(), r, words, main, most));
+            put_in(ui, went.get(), words, main, on, tip)
+        };
         match a {
             App::Casino if st.settings.poker_installed => {
                 put(ui, "In your channel lists", false, false, "Pyr Casino is under the channels of each of your servers that has it");
@@ -375,6 +428,10 @@ impl PyrApp {
                 let available = !e.files_for(super::install::os()).is_empty();
                 let wine = !available && super::install::through_wine(e);
                 match self.plugins.installed.get(&e.id).cloned() {
+                    // (Its files are being looked at. With Hearthbound's that's a moment, and with nothing said it was clicked again.)
+                    Some(_) if self.plugins.is_beginning(&e.id) => {
+                        put(ui, "Opening…", false, false, "");
+                    }
                     None if wine && super::wine::find().is_none() => {
                         put(ui, "Needs Wine here", false, false, &format!("It's made for Windows. To play it here, {}.", super::wine::how_to_install()));
                     }
@@ -409,6 +466,7 @@ impl PyrApp {
                 }
             }
         }
+        went.get()
     }
 
     /// The rest of what can be done with it.
@@ -493,11 +551,12 @@ impl PyrApp {
         p.galley(pos2(x, y + 48.0 - name.size().y / 2.0), name, theme::TEXT());
         let kind = if a.game() { "Game" } else { "Tool" };
         byline(ui, pos2(x, y + 74.0), &if a.author().is_empty() { kind.to_string() } else { format!("{kind} · {}", a.author()) }, 13.5, theme::MUTED(), is_ours(a.author()), room);
-        let about = few_lines(ui, a.summary(), theme::font(14.5), theme::BODY(), room, 3);
+        // (Three lines in Pyr's own letters, and there's room for a fourth: a skin's may be wider.)
+        let about = few_lines(ui, a.summary(), theme::font(14.5), theme::BODY(), room, 4);
         p.galley(pos2(x, y + 94.0), about, theme::BODY());
         let b = Rect::from_min_max(pos2(x, r.bottom() - 54.0), pos2(r.right() - 58.0, r.bottom() - 14.0));
         let mut over = on(ui, r, ("shelf-card", a.key()));
-        self.shelf_button(&mut over, st, acts, a, b);
+        self.shelf_button(&mut over, st, acts, a, b, b.width());
         self.shelf_menu(&mut over, st, acts, a, Rect::from_center_size(pos2(r.right() - 34.0, b.center().y), Vec2::splat(34.0)));
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !matches!(a, App::Casino) {
             self.plugins.detail = Some(a.key());
@@ -536,7 +595,8 @@ impl PyrApp {
         }
         p.add(m);
         p.rect_stroke(r, theme::r(16), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
-        let small = h < 224.0;
+        // (Smaller, and its line in two if it has to be, till there's the room for all of it one under the other.)
+        let small = h < 240.0;
         let x = r.left() + 28.0;
         let g = p.layout_no_wrap("Featured".into(), theme::bold_font(13.0), theme::on_ember());
         let b = Rect::from_min_size(pos2(x, r.top() + if small { 18.0 } else { 26.0 }), g.size() + vec2(18.0, 8.0));
@@ -548,19 +608,20 @@ impl PyrApp {
         p.text(pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.34), Align2::LEFT_CENTER, a.name(), theme::bold_font(if small { 25.0 } else { 31.0 }), Color32::WHITE);
         byline(ui, pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.82), &format!("{} · {}", if a.game() { "Game" } else { "Tool" }, a.author()), 14.5, Color32::from_gray(205), is_ours(a.author()), w * 0.56 - 80.0);
         // (Whole, where a letter's wide or the window's narrow: smaller, rather than cut short.)
-        let line = |size: f32| few_lines(ui, LINE, theme::font(size), light, (w * 0.56).min(660.0), 1);
-        let about = [16.0, 14.5].into_iter().map(line).find(|g| !g.elided).unwrap_or_else(|| line(13.0));
+        let line = |(size, rows): (f32, usize)| few_lines(ui, LINE, theme::font(size), light, (w * 0.56).min(760.0), rows);
+        let about = lines_of(small).iter().copied().map(line).find(|g| !g.elided).unwrap_or_else(|| line((12.5, 2)));
         p.galley(pos2(x, icon.bottom() + if small { 10.0 } else { 16.0 }), about, light);
         let (here, newer) = self.plugins.installed.get(a.id()).map_or((false, false), |p| (true, self.plugins.update_for(p).is_some()));
         let ui = &mut on(ui, r, "featured");
-        let b = Rect::from_min_size(pos2(x, r.bottom() - if small { 52.0 } else { 70.0 }), vec2(if here { 126.0 } else { 156.0 }, if small { 38.0 } else { 46.0 }));
+        let mut b = Rect::from_min_size(pos2(x, r.bottom() - if small { 52.0 } else { 70.0 }), vec2(if here && !newer { 126.0 } else { 156.0 }, if small { 38.0 } else { 46.0 }));
         // (Here it's the thing to do, whichever it is.)
         if here && self.plugins.progress(a.id()).is_none() && !newer {
             if ui.put(b, theme::primary_button("Open").corner_radius(theme::r(9))).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 acts.push(Act::PluginOpen(a.id().to_string()));
             }
         } else {
-            self.shelf_button(ui, st, acts, a, b);
+            // ("What's new" goes after it, and both stay on the picture.)
+            b = self.shelf_button(ui, st, acts, a, b, r.right() - 28.0 - 150.0 - b.left());
         }
         let n = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(138.0, b.height()));
         if ui.put(n, egui::Button::new(RichText::new("What's new").font(theme::bold_font(15.0)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(9))).on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -944,7 +1005,7 @@ impl PyrApp {
         p.galley(pos2(r.left() + 76.0, r.top() + 18.0 - name.size().y / 2.0), name, theme::TEXT());
         let who = if a.author().is_empty() { "someone" } else { a.author() };
         byline(ui, pos2(r.left() + 76.0, r.top() + 46.0), &format!("{} · version {} · {who}", if a.game() { "Game" } else { "Tool" }, m.version()), 14.0, theme::MUTED(), is_ours(who), room);
-        self.shelf_button(&mut on(ui, r, "made-button"), st, acts, &a, Rect::from_min_size(pos2(r.right() - 170.0, r.center().y - 21.0), vec2(170.0, 42.0)));
+        self.shelf_button(&mut on(ui, r, "made-button"), st, acts, &a, Rect::from_min_size(pos2(r.right() - 170.0, r.center().y - 21.0), vec2(170.0, 42.0)), 170.0);
         ui.add_space(16.0);
         ui.add(egui::Label::new(RichText::new(&m.manifest.summary).font(theme::bold_font(16.0)).color(theme::TEXT())).wrap());
         if !m.description.is_empty() {
@@ -1052,6 +1113,7 @@ impl PyrApp {
             let (name, icon) = self.plugins.scripts.get(&id).map_or((project.clone(), String::new()), |o| (o.name().to_string(), o.manifest.icon.clone()));
             let broken = self.plugins.broken.get(&id).cloned();
             let (words, c) = match &broken {
+                Some(e) if e.starts_with(super::NOT_STARTED) => (e.clone(), theme::LIVE()),
                 Some(e) => (format!("As it is now it doesn't start: {e}"), theme::LIVE()),
                 None => ("You're making it in the Studio. It's on in this Pyr alone.".to_string(), theme::MUTED()),
             };
@@ -1186,6 +1248,58 @@ mod tests {
             assert!(new.width() > 55.0 && open.width() > 50.0, "{w}: {new:?} {open:?}");
         }
     }
+
+    /// (Dec 26, his picture: the button across the top said "Update to 0…".) Whatever a button here has to say, all of it's there: it's as wide as its words,
+    /// and where there isn't the room, it says less, and what it says is whole.
+    #[test]
+    fn a_button_says_all_of_it() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut seen = 0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let pad = 2.0 * ui.spacing().button_padding.x;
+                for words in ["Update to 0.24.1", "Update to 0.24.10", "Update to 10.124.110", "Get · 1007 MB", "Closing it to update", "Windows only for now", "Needs Wine here", "Open"] {
+                    // (The narrowest the picture across the top gets is about 420 wide: 214 for this one, with What's new beside it.)
+                    let b = grown(ctx, Rect::from_min_size(pos2(28.0, 100.0), vec2(156.0, 46.0)), words, true, 214.0);
+                    assert!(b.width() <= 214.0 && b.width() >= 156.0, "{words}: {b:?}");
+                    assert_eq!(whole(ctx, words, true, b.width() - pad), words, "across the top: {b:?}");
+                    for room in [70.0, 96.0, 130.0, 154.0, 200.0] {
+                        let says = whole(ctx, words, true, room);
+                        let cut = words_wide(ctx, says, true) > room;
+                        assert!(says == words || words.starts_with(says) && !says.contains("0."), "{words} in {room}: {says}");
+                        assert!(!cut || !words.starts_with("Update"), "{words} in {room}: {says}");
+                        seen += 1;
+                    }
+                }
+            });
+        });
+        assert!(seen >= 40, "{seen}");
+    }
+
+    /// The line across the top is whole from a window of 900 on, in letters no smaller than the cards', and what's under it is under it: its buttons were over it in some windows, and in others it was cut.
+    #[test]
+    fn the_line_across_the_top_is_whole() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for w in (760..2_600).step_by(20).map(|w| w as f32) {
+                    let h = (w * 0.19).clamp(206.0, 270.0);
+                    let small = h < 240.0;
+                    let g = lines_of(small).iter().map(|(size, rows)| few_lines(ui, LINE, theme::font(*size), Color32::WHITE, (w * 0.56).min(760.0), *rows)).find(|g| !g.elided).unwrap_or_else(|| panic!("{w}: it's cut"));
+                    // (Where it begins, as it's drawn: under the picture, that's under what's said over it.)
+                    let badge = 8.0 + 16.0;
+                    let from = if small { 18.0 + badge + 10.0 + 52.0 + 10.0 } else { 26.0 + badge + 16.0 + 66.0 + 16.0 };
+                    let buttons = h - if small { 52.0 } else { 70.0 };
+                    assert!(from + g.size().y <= buttons + 1.0, "{w}: it ends at {}, and the buttons begin at {buttons}", from + g.size().y);
+                }
+            });
+        });
+        assert!(SAID.iter().all(|(id, words)| OURS_MADE.contains(id) && words.chars().count() <= 110));
+    }
+
+    const OURS_MADE: &[&str] = &["trivia-night"];
 
     /// The one across the top is drawn as big as its picture is, so it's as big as it's said to be; and the cards' are bigger than a card shows them.
     #[test]

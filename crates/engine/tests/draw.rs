@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use pyr_engine::audio::{AudioInput, AudioOutput};
 use pyr_engine::config::Settings;
-use pyr_engine::ink::{GOES, Line, STAYS};
+use pyr_engine::ink::{COLORS, GOES, Line, Nib, STAYS, thick};
 use pyr_engine::state::{ConnStatus, VideoKey};
 use pyr_engine::{Engine, EngineOptions};
 use pyr_proto::control::{SCREEN_DRAW_FEATURE, SessionId};
@@ -98,7 +98,7 @@ async fn people_watching_draw_on_a_share() {
     let allowed = |e: &Engine, who: SessionId| {
         e.state().servers[0].voice.get(&on).is_some_and(|p| p.tracks.iter().any(|t| t.id == track::SCREEN && t.draw_by.contains(&who)))
     };
-    artist.draw_start(on, 0, 0, (0.1, 0.1));
+    artist.draw_start(on, Nib::of(0, 0), (0.1, 0.1));
     artist.draw_to((0.9, 0.9));
     artist.draw_end();
     assert!(lines(&artist, on).is_empty(), "my own Pyr doesn't even start one");
@@ -133,7 +133,7 @@ async fn people_watching_draw_on_a_share() {
 
     // ---- a wave across the picture, in the third colour, the thickest pen
     let wave = |i: i32| (0.2 + i as f32 * 0.006, 0.5 + (i as f32 * 0.12).sin() * 0.2);
-    artist.draw_start(on, 2, 2, wave(0));
+    artist.draw_start(on, Nib::of(2, 2), wave(0));
     for i in 1..=100 {
         artist.draw_to(wave(i));
         tokio::time::sleep(Duration::from_millis(4)).await;
@@ -144,18 +144,45 @@ async fn people_watching_draw_on_a_share() {
     for (who, e) in [("host", &host), ("viewer", &viewer)] {
         wait_for(&format!("the {who} has the whole line"), 5, || lines(e, on).iter().any(|l| l.done && l.points.len() == mine[0].points.len())).await;
         let l = &lines(e, on)[0];
-        assert_eq!((l.from, l.color, l.width), (by, 2, 2), "whose it is, and its pen");
+        assert_eq!((l.from, l.color, l.thick), (by, COLORS[2].0, thick(Nib::of(2, 2).size)), "whose it is, and its pen");
         for (a, b) in l.points.iter().zip(&mine[0].points) {
             assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3, "{who}: {a:?} was drawn at {b:?}");
         }
     }
     assert!(lines(&bystander, on).is_empty(), "someone not watching gets none of it");
 
+    // ---- a shape pulled into place, words typed, both in a colour and size of my own (0.17.3): seen as
+    // they change, then as they were left; and taken back one by one
+    let nib = Nib { rgb: [12, 140, 90], size: 222 };
+    let has = |e: &Engine, f: &dyn Fn(&Line) -> bool| lines(e, on).iter().any(|l| l.from == by && l.color == nib.rgb && l.thick == thick(nib.size) && f(l));
+    let to = |x: f32, done| artist.draw_whole(on, nib, vec![(0.1, 0.1), (x, 0.5)], None, done);
+    to(0.3, false);
+    wait_for("the shape's seen while it's pulled", 5, || has(&host, &|l| !l.done && l.points.len() == 2)).await;
+    to(0.5, false);
+    to(0.75, true);
+    for e in [&host, &viewer] {
+        wait_for("the shape as it was left", 5, || has(e, &|l| l.done && l.points.len() == 2 && (l.points[1].0 - 0.75).abs() < 1e-3)).await;
+    }
+    for (said, done) in [("Loo", false), ("Look here", true)] {
+        artist.draw_whole(on, nib, vec![(0.4, 0.2)], Some(said.into()), done);
+        for e in [&host, &viewer] {
+            wait_for(said, 5, || has(e, &|l| l.text.as_deref() == Some(said) && l.done == done)).await;
+        }
+    }
+    artist.draw_whole(on, nib, vec![(0.4, 0.2)], Some("never mind".into()), false);
+    wait_for("typed", 5, || has(&host, &|l| l.text.as_deref() == Some("never mind"))).await;
+    artist.draw_drop();
+    wait_for("let go of", 5, || lines(&host, on).len() == 3 && lines(&artist, on).len() == 3).await;
+    artist.draw_undo(on, false);
+    wait_for("the words taken back", 5, || lines(&host, on).len() == 2 && !has(&host, &|l| l.text.is_some())).await;
+    artist.draw_undo(on, false);
+    wait_for("and the shape", 5, || [&host, &viewer, &artist].iter().all(|e| lines(e, on).len() == 1)).await;
+
     // ---- a line from someone the viewer blocked isn't shown to them, though the host has it
     let artist_uid = artist.state().my_uid.clone();
     viewer.block(&artist_uid);
     wait_for("blocked", 5, || viewer.state().blocked.contains(&artist_uid)).await;
-    artist.draw_start(on, 4, 0, (0.5, 0.9));
+    artist.draw_start(on, Nib::of(4, 0), (0.5, 0.9));
     artist.draw_to((0.6, 0.95));
     artist.draw_end();
     wait_for("the host has the second line", 5, || lines(&host, on).len() == 2).await;
@@ -170,7 +197,7 @@ async fn people_watching_draw_on_a_share() {
     // ---- a moderator's mute stops drawing too
     host.server_mute(&key, &artist_uid, true);
     wait_for("the artist muted", 5, || artist.state().servers[0].voice.get(&by).is_some_and(|p| p.server_mute)).await;
-    artist.draw_start(on, 0, 1, (0.3, 0.3));
+    artist.draw_start(on, Nib::of(0, 1), (0.3, 0.3));
     artist.draw_to((0.4, 0.4));
     artist.draw_end();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -180,7 +207,7 @@ async fn people_watching_draw_on_a_share() {
 
     // ---- taken back: what they drew goes at once, and no more comes
     let draw = |c: u8| {
-        artist.draw_start(on, c, 1, (0.3, 0.3));
+        artist.draw_start(on, Nib::of(c, 1), (0.3, 0.3));
         artist.draw_to((0.4, 0.4));
         artist.draw_end();
     };
@@ -192,7 +219,7 @@ async fn people_watching_draw_on_a_share() {
     draw(0);
     wait_for("the viewer has it", 5, || lines(&viewer, on).len() == 1).await;
     // (...and the artist's pen is down, mid-line.)
-    artist.draw_start(on, 0, 1, (0.6, 0.6));
+    artist.draw_start(on, Nib::of(0, 1), (0.6, 0.6));
     host.answer_draw(by, false);
     assert!(lines(&host, on).is_empty(), "gone here at once");
     wait_for("the artist told", 5, || toasts(&artist).contains("turned off your drawing") && !allowed(&artist, by)).await;
@@ -205,7 +232,7 @@ async fn people_watching_draw_on_a_share() {
     draw(1);
     raw(&artist);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(lines(&host, on).is_empty() && lines(&artist, on).iter().all(|l| l.color != 1), "nothing comes once it's taken back");
+    assert!(lines(&host, on).is_empty() && lines(&artist, on).iter().all(|l| l.color != COLORS[1].0), "nothing comes once it's taken back");
 
     // ---- a yes lasts for that call: the artist out of it and back in asks again
     host.answer_draw(by, true);
@@ -225,7 +252,7 @@ async fn people_watching_draw_on_a_share() {
     host.answer_draw(by, true);
     wait_for("let draw", 5, || allowed(&artist, by)).await;
     draw(3);
-    wait_for("drawn", 5, || lines(&host, on).iter().any(|l| l.from == by && l.color == 3)).await;
+    wait_for("drawn", 5, || lines(&host, on).iter().any(|l| l.from == by && l.color == COLORS[3].0)).await;
 
     // ---- switched off: nobody can ask, those let no longer may, and what's drawn goes
     let mut s = host.state().settings.clone();

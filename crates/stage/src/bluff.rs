@@ -1328,6 +1328,8 @@ impl Bluff {
         let r = win.height() / 2.0 / ROUND.sin();
         let cell = r * STEP;
         let (bits, lit) = self.lit.map_or((0, 0.0), |(b, since)| (b, smooth((clock - since) as f32, 0.0, 0.14)));
+        // (White paper right behind a celebration's rays is a bright square in the middle of them.)
+        let quiet = 1.0 - 0.66 * k.dark;
         for i in 0..REELS {
             let own = Rect::from_min_size(pos2(win.left() + (wide + gap) * i as f32, win.top()), vec2(wide, win.height()));
             let at = own.center();
@@ -1340,7 +1342,7 @@ impl Bluff {
             for j in 0..=ROWS {
                 let turn = ROUND * (j as f32 / ROWS as f32 * 2.0 - 1.0);
                 let bright = if pays { 1.0 - smooth(turn.abs(), STEP * 0.46, STEP * 0.54) } else { 0.0 };
-                let (y, b) = (at.y + r * turn.sin(), shade(turn) * (1.0 - 0.56 * lit * (1.0 - bright)));
+                let (y, b) = (at.y + r * turn.sin(), shade(turn) * (1.0 - 0.56 * lit * (1.0 - bright)) * quiet);
                 for (x, k) in [(own.left(), 0.74), (own.left() + wide * 0.07, 1.0), (own.right() - wide * 0.07, 1.0), (own.right(), 0.74)] {
                     m.colored_vertex(pos2(x, y), mix(Color32::BLACK, PAPER, b * k));
                 }
@@ -1374,7 +1376,7 @@ impl Bluff {
                 let turn = (n as f64 - stands) as f32 * STEP;
                 let line = turn.abs() < STEP / 2.0;
                 // (What pays is as bright as it is, and a little bigger; the rest steps back.)
-                let keeps = if on && line { 1.0 } else { 1.0 - 0.56 * lit };
+                let keeps = if on && line { 1.0 } else { 1.0 - 0.56 * lit } * quiet;
                 let pulse = if on && line { 1.0 + lit * (0.045 + 0.030 * (now as f32 * 7.0).sin()) } else { 1.0 };
                 let what = if self.faced { self.faces[n.rem_euclid(FACES as i64) as usize] } else { picture(i, n.rem_euclid(STOPS as i64) as u8, 0) };
                 let face = (self.faced && what < CAUGHT).then(|| (what as usize, whose(what as usize, self.seats[what as usize].who)));

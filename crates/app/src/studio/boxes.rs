@@ -9,6 +9,9 @@ use pyr_engine::state::{AppState, BugSend};
 use pyr_engine::studio::Sort;
 use pyr_proto::made::{What, can_of};
 
+use pyr_engine::studio::door::Guest;
+
+use super::ais::{Ai, Brought, WORDS};
 use super::desk::{AMBER, card, small, use_icon};
 use super::stage::{Stage, Went};
 use crate::app::{Act, PyrApp};
@@ -35,6 +38,66 @@ pub(super) fn title(ui: &mut egui::Ui, words: &str, under: &str) {
 
 pub(super) fn plain(words: &str, w: f32) -> egui::Button<'_> {
     egui::Button::new(words).corner_radius(theme::r(6)).min_size(vec2(w, 36.0))
+}
+
+/// How an AI in the list stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Stands {
+    ToClick,
+    Coming,
+    Here,
+}
+
+/// One of the AIs there are: all of it's the button. True: it's been clicked. (It looked like one before, and did nothing.)
+fn ai_row(ui: &mut egui::Ui, ai: &Ai, stands: Stands) -> bool {
+    let to_click = stands == Stands::ToClick;
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), if to_click { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, to_click, format!("Connect {}", ai.name)));
+    let resp = if to_click { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let on = to_click && (resp.hovered() || resp.has_focus());
+    let p = ui.painter();
+    card(p, r);
+    if on {
+        p.rect(r, theme::r(10), theme::mix(theme::ELEV(), theme::EMBER(), 0.06), Stroke::new(1.5f32, theme::EMBER()), egui::StrokeKind::Inside);
+    }
+    let b = Rect::from_min_size(pos2(r.right() - 116.0, r.center().y - 17.0), vec2(100.0, 34.0));
+    p.text(pos2(r.left() + 16.0, r.top() + 22.0), Align2::LEFT_CENTER, ai.name, theme::bold_font(15.5), theme::TEXT());
+    let does = crate::plugins::shelf::few_lines(ui, ai.does, theme::font(13.0), theme::MUTED(), b.left() - r.left() - 24.0, 1);
+    let p = ui.painter();
+    p.galley(pos2(r.left() + 16.0, r.top() + 43.0 - does.size().y / 2.0), does, theme::MUTED());
+    match stands {
+        Stands::ToClick => {
+            p.rect_filled(b, theme::r(6), if on { theme::mix(theme::EMBER(), Color32::WHITE, 0.12) } else { theme::EMBER() });
+            p.text(b.center(), Align2::CENTER_CENTER, "Connect", theme::bold_font(14.0), theme::on_ember());
+        }
+        Stands::Coming => crate::films::spinner(ui, b.center(), 10.0),
+        Stands::Here => {
+            p.circle_filled(pos2(b.left() + 6.0, b.center().y), 5.0, theme::ONLINE());
+            p.text(pos2(b.left() + 18.0, b.center().y), Align2::LEFT_CENTER, "Connected", theme::bold_font(14.0), theme::TEXT());
+        }
+    }
+    resp.clicked()
+}
+
+/// The one that's at work here and has asked for nothing for a minute or more, though it doesn't listen, and for how many: all of them, that is.
+fn quiet(guests: &[Guest]) -> Option<(String, u64)> {
+    let g = guests.iter().filter(|g| g.works).min_by_key(|g| g.last.elapsed())?;
+    let mins = g.last.elapsed().as_secs() / 60;
+    (!g.busy && !g.listens && mins > 0).then(|| (g.who.clone(), mins))
+}
+
+/// What to say to one that Pyr can't open.
+fn say_this(ui: &mut egui::Ui) {
+    ui.label(RichText::new("Say this to it, once:").color(theme::MUTED()));
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        egui::Frame::new().fill(theme::mix(theme::SIDE(), Color32::BLACK, 0.2)).corner_radius(theme::r(8)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            ui.label(RichText::new(WORDS).font(theme::bold_font(15.0)).color(theme::TEXT()));
+        });
+        if ui.add(plain("Copy", 64.0)).clicked() {
+            ui.ctx().copy_text(WORDS.to_string());
+        }
+    });
 }
 
 /// Something to say yes to, with a box to tick before it.
@@ -194,20 +257,20 @@ impl PyrApp {
         if !self.studio.connect_open {
             return;
         }
-        let (mut close, mut copy) = (false, false);
         let guests = self.studio.guests();
         if self.studio.has_begun(&guests) {
-            (self.studio.connect_open, self.studio.just_connected) = (false, None);
+            self.studio.connect_open = false;
             return;
         }
+        let (mut close, mut copy, mut clicked) = (false, false, None);
+        let (ais, coming, no_connector) = (self.studio.ais.clone(), self.studio.coming, connector::connector().is_none());
         let resp = egui::Modal::new(egui::Id::new("studio-connect")).frame(frame()).show(ctx, |ui| {
             ui.set_width(500.0);
-            title(ui, "Connect your AI", "Use the one you have. It can touch the project that's open here, and nothing else.");
+            title(ui, "Connect your AI", "Click the one you have. It works on the project that's open here.");
             ui.add_space(14.0);
-            let ais = self.studio.ais.clone();
             match &ais {
                 None => _ = ui.spinner(),
-                Some(_) if connector::connector().is_none() => {
+                Some(_) if no_connector => {
                     ui.label(RichText::new("pyr-mcp, the part of Pyr that AIs come in by, isn't on this PC: it's beside Pyr when Pyr is installed as usual.").color(theme::BODY()));
                     ui.add_space(8.0);
                 }
@@ -216,52 +279,49 @@ impl PyrApp {
                     ui.add_space(8.0);
                     copy = ui.add(theme::primary_button("Copy the settings").min_size(vec2(0.0, 36.0))).clicked();
                     ui.add_space(12.0);
+                    say_this(ui);
                 }
                 Some(v) => {
                     for ai in v {
-                        let here = guests.iter().any(|g| g.who.eq_ignore_ascii_case(ai.name));
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-                        card(ui.painter(), r);
-                        ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, ai.name, theme::bold_font(15.5), theme::TEXT());
-                        let b = Rect::from_min_size(pos2(r.right() - 124.0, r.center().y - 17.0), vec2(110.0, 34.0));
-                        if here || ai.set_up {
-                            let (c, word) = if here { (theme::ONLINE(), "Connected") } else { (theme::MUTED(), "Ready") };
-                            ui.painter().circle_filled(pos2(b.left() + 14.0, b.center().y), 5.0, c);
-                            ui.painter().text(pos2(b.left() + 28.0, b.center().y), Align2::LEFT_CENTER, word, theme::bold_font(14.0), theme::TEXT());
-                        } else if self.studio.connecting == Some(ai.name) {
-                            crate::films::spinner(ui, b.center(), 10.0);
-                        } else if ui.new_child(egui::UiBuilder::new().id_salt(ai.name).max_rect(r)).put(b, theme::primary_button("Connect")).clicked() {
-                            self.studio.connect(ctx, ai);
+                        let is = |g: &&Guest| g.who == ai.name;
+                        let stands = if guests.iter().filter(is).any(|g| g.works) {
+                            Stands::Here
+                        } else if coming.is_some_and(|c| c.name == ai.name && c.on_its_way()) {
+                            Stands::Coming
+                        } else {
+                            Stands::ToClick
+                        };
+                        if ai_row(ui, ai, stands) {
+                            clicked = Some(ai.clone());
                         }
                         ui.add_space(8.0);
                     }
-                }
-            }
-            if let Some(ai) = self.studio.just_connected.and_then(|n| ais.as_ref()?.iter().find(|a| a.name == n)) {
-                ui.label(RichText::new(format!("{} is set up. {}", ai.name, ai.then)).color(theme::BODY()));
-                ui.add_space(6.0);
-            }
-            let any = !guests.is_empty() || ais.as_ref().is_some_and(|v| v.is_empty() && connector::connector().is_some() || v.iter().any(|a| a.set_up));
-            if any && !guests.iter().any(|g| g.listens) {
-                ui.add_space(4.0);
-                ui.label(RichText::new("Then say this to it, once:").color(theme::MUTED()));
-                ui.add_space(4.0);
-                let say = "Work with me in Pyr's Studio.";
-                ui.horizontal(|ui| {
-                    egui::Frame::new().fill(theme::mix(theme::SIDE(), Color32::BLACK, 0.2)).corner_radius(theme::r(8)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-                        ui.label(RichText::new(say).font(theme::bold_font(15.0)).color(theme::TEXT()));
-                    });
-                    if ui.add(plain("Copy", 64.0)).clicked() {
-                        ui.ctx().copy_text(say.to_string());
+                    if let Some((c, ai)) = coming.and_then(|c| Some((c, v.iter().find(|a| a.name == c.name)?))) {
+                        let words = c.words(guests.iter().any(|g| c.is(g)));
+                        if !words.is_empty() {
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(RichText::new(words).color(theme::BODY())).wrap());
+                            ui.ctx().request_repaint_after(Duration::from_millis(500));
+                        } else if c.brought == Some(Brought::SetUp) {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(format!("{} is set up. {}", ai.name, ai.then)).color(theme::BODY()));
+                            ui.add_space(6.0);
+                            say_this(ui);
+                        }
+                    } else if let Some((who, mins)) = quiet(&guests) {
+                        // (One that was stopped in its own window says nothing of that: it was "connected" for ten minutes, with nothing to click.)
+                        ui.add_space(4.0);
+                        let long = if mins == 1 { "a minute".to_string() } else { format!("{mins} minutes") };
+                        ui.add(egui::Label::new(RichText::new(format!("{who} has been quiet for {long}. It may be thinking. If it's stopped, it goes on once it's told, in its own window:")).color(theme::BODY())).wrap());
+                        ui.add_space(6.0);
+                        say_this(ui);
                     }
-                });
-                ui.add_space(4.0);
-                ui.label(RichText::new("After that you talk to it here.").color(theme::MUTED()));
+                }
             }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 close = ui.add(plain("Done", 84.0)).clicked();
-                if connector::connector().is_none() || ais.as_ref().is_none_or(|v| v.is_empty()) {
+                if no_connector || ais.as_ref().is_none_or(|v| v.is_empty()) {
                     return;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -269,12 +329,15 @@ impl PyrApp {
                 });
             });
         });
+        if let Some(ai) = clicked {
+            self.studio.bring(ctx, &ai);
+        }
         if copy && let Some(exe) = connector::connector() {
             ctx.copy_text(connector::snippet(&exe, &connector::args(&self.studio.config)));
-            self.studio.toasts.push(("Copied. Paste it in that AI's settings, where its MCP servers are.".into(), false));
+            self.studio.toasts.push((format!("Copied. Paste it in that AI's settings, where its MCP servers are, and say to it: {WORDS}"), false));
         }
         if close || resp.should_close() {
-            (self.studio.connect_open, self.studio.just_connected) = (false, None);
+            self.studio.connect_open = false;
         }
     }
 

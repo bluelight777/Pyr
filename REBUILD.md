@@ -695,8 +695,258 @@ super fun and addictive", "Keep the rtp to about 99%"):
   (1 MB/s in a call). They're kept in `slots` beside the Library's folder; the uninstaller takes them away.
 - **What Blue said of the look, held by tests or by rule in every machine:** what lies in a cell is whole inside it and centred; words on a plate stand on the plate; a logo is polished, whole and easily
   read; no rainbow in Asgard; no rune or sign that hate groups use, anywhere; no "Don't" on Zeus's; hosts move without a skip (`they_go_no_faster_than_can_be_seen`).
+- **Every word says what does happen** (Blue, Dec 28: "take out the word Nothing, use a different word", "don't use words like this"): no "no", "not", "nothing", "never" or "n't" on a plate, a sign, a card, an
+  Info page or in what a host says. `no_machine_says_no` (the stage) and `no_slot_says_no` (the app) read them all.
+- **Every bonus has a painted scene of its own**, and a slot goes home by itself once its last card's gone (`Scene::homes`): its own place, its board lit and whole.
 
-0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28):
+0.17.3 (begun Dec 27, 2026):
+- **A menu stays with whoever it was opened on** (`menu::own`, `stage::on_the_page`; Blue, Dec 27, with a picture of a tile's menu in a call: "when Prog tries to adjust Chimbita's volume it's
+  not working", "on Windows"). What a menu opens on went by the order it's drawn in, which is how egui names whatever isn't given a name. On the call's page the big spot goes to whoever talks
+  and is drawn first, so a menu that was open on somebody was somebody else's a moment after another began to talk: the slider that was pulled moved their volume, and Mute, Server Mute and
+  Server Deafen were theirs too.
+  - Seen in Pyr itself with three in a call before anything was changed: Mara's menu became Theo's, and he was the one turned down to 13%. Since: hers stays hers with Theo talking in the big
+    spot, she's 13% and 16 dB quieter in what's heard, and he's as he was. The same with her share watched big and the menu opened on her small tile (the picture's own arrangement), where 100%,
+    13% and 200% are heard at what they say.
+  - The volume was right all along, from the slider to the ear: `a_persons_volume_is_heard_at_once_and_stays_theirs` (three engines and a real server: moved while they talk, after they've been
+    away, after my own sound began anew). Nothing of the call was touched.
+  - It was so wherever a list turns under an open menu: the servers and unread conversations down the side, channels, the member list, friends and their buttons, private chats, who's in a group,
+    the Library's own rows, compact mode's, the soundboard's, the casino's chat.
+  - In the chat it could have been: a message far off the page is only the room it takes, so in a long conversation one more coming in may leave out another further up, and everything below was
+    named anew. It wasn't seen going wrong there (twice tried with the chat as it was: 30 messages, and 75 of which a start loads the last page). Every message has an identity of its own now, and
+    with it the menu on a name, a film's slider that's in hand and the box a message is being changed in. It looks as it did, to the pixel.
+  - `what_opens_a_menu_has_a_name` goes through the source: what a menu opens on is named by what it is, or it's one of a kind and on the test's list, with why.
+- **There's one sign for something waiting to be read** (`trail.rs`, `unread.rs`; Blue, Dec 27, with a picture of the channel list: "why do we have two different symbols? shouldn't these be
+  consolidated if they both indicate a message is waiting?", and "I like the orange one better as far as it's design, if you could make that one orange or red it would be cool"). The pill with
+  the speech bubble and the number, orange for what's new and red for what's to me (a mention, a direct message, a missed call, a friend request): channels, servers, private chats, groups, the
+  home button, tabs, compact mode, the call's buttons. The red pill and the red discs are gone, and `no_second_sign` reads the source for one coming back. (Updates to installed apps keep their
+  green disc: that's no message.)
+  - On the taskbar's button and the icon by the clock there's no room for a number beside the bubble, so there it's the bubble itself, in that color, with the number in it in white (three dots
+    by the clock). First it was the disc with a white bubble and in that the number; Blue: "these look like pool balls like an 8 ball". Its tail points at the campfire ("the red speech bubble
+    should point toward Pyr logo"): Windows lays 24 dots of sign over the icon's upper right corner, 21 from its left and 9 above it, measured on his own picture.
+- **Everyone in a call has a whiteboard** (gorpnostic's pull request #14, with #13, which it stands on: any color and size, shapes, arrows, words and undo when drawing on a share).
+  `whiteboard.rs`, `draw.rs`; its own page in ARCHITECTURE.md. What was changed here before it went in, all of it Blue's to pick from pictures:
+  - How thick it draws was a slider with the number of dots on it ("this doesn't look good. fix this particular button"). Three flat drawings of others: "I don't like any of these". Then
+    three finished ones: "I like the drops of ink the best, but it looks very similar to the color choices, maybe you could put the color choices in a box?" So it's five drops of the ink that's
+    in hand, a dot of it on the board as one's pointed at, and the colors are squares in a box.
+  - They were painted tins first, and one of them a white dish: "I don't like that this is all dark, but white where I select the line size", and then "I like how simplified the original looks,
+    the boxes with different colors have so much going on, can you keep the second design but make it more simplified like the first". Everything on the bar's flat now, and the board's frame and
+    ledge are drawn, slim, in one tone each (`board_art.rs`); `the_toolbar_stays_plain` holds it there. "better."
+  - From him to anything like it: a toolbar's plain and flat, two controls beside each other don't share a shape, and nothing in a dark set is bright white.
+  - What two outside readers of it found, mended before it went out: pasted twice in a row, the second picture never came; a board was offered on whoever's Pyr is too old to have any, and
+    nobody knew (each says it has them now, and an open board names who can't see it); a full board began anew for a newcomer at every stroke, and never got there; writing pulled bigger had
+    every size of every letter kept on the graphics card (six sizes are, and the rest is made of those: `draw::words`); a changed Pyr could put any board out of reach with a number from far
+    ahead, or fill it. `nobody_can_spoil_a_board`, `a_full_board_gets_there`, `its_known_whose_pyr_has_them`, `whoevers_muted_cant_draw`, `words_of_any_size_take_little_room`.
+  - A touchpad's tap can be down and up again between two frames; the pen, the words and the rubber heard nothing of one that short, here or on a share (`draw::pressed_on`, `a_tap_is_a_press`).
+  - And what a third reader found, of the mends themselves: words that end in a V, ended with Enter while it's still down, and the picture copied last was on the board in front of everyone (a V let
+    go of is a paste only with Ctrl: `a_v_thats_typed_is_no_paste`; the chat's box asks the same); whoever came while a board's owner was muted by a moderator saw it empty
+    (`a_muted_ones_board_is_there_for_whoever_comes`); one changed Pyr could keep a picture from ever arriving (parts are put together by who sends them: `a_picture_comes_a_part_at_a_time`); two
+    pictures pasted in one place looked like one (`two_pictures_are_two_to_be_seen`).
+- **Escape gets me out of the share I'm watching** (`esc.rs`; Blue, Dec 27: "when I am in someone's screenshare I want to be able to hit escape to get out of the screen share"). From the full
+  screen it's in the window again, as before; in the window the next press stops watching, and the call goes on. One step a press, however long it's held; whatever's open over it goes first (a
+  menu, a card, a picker, a dialog, the pen), and so does a message that's being typed. Whatever closes on Escape takes the key (`esc::pressed`), which a test reads the source for.
+- **"Stop sharing" is in every menu that's about me** (`app::stop_sharing`; Blue, Dec 27, with two pictures from gorpnostic's Pyr: "when he right clicks on himself, he cannot unshare his
+  screen. when he right clicks on his name in the Tavern, same thing"): my tile in the call and my share's, my name in the voice channel (compact mode's too), in the member list and over what
+  I wrote, and the share button's own menu, at its end (what was first there still is). Only while I share; the call goes on. `every_menu_of_mine_can_end_my_share` holds it there.
+- **Pyr goes on under a menu of Windows' own, and push to talk's key stays out of it** (`goes_on.rs`, `eframe::again::look`; Blue, Dec 27: "when someone right clicks on Pyr in the taskbar they
+  cannot hit push to talk while in that menu"). Tried on a real Windows 11 with a real Pyr in a call and somebody there who writes down how loud they hear it (`demo ears`):
+  - The voice went out a tenth of a second after the key with every menu open, as ever (V under each of them; under the taskbar button's own also `, Caps Lock, both Ctrls and Shifts, Space, Tab,
+    B, T, F8, Left Alt and the mouse's two side buttons). But with the menu of Pyr's icon by the clock open, not one dot of Pyr's window changed: Windows runs that menu in a loop on the window's
+    own thread, and nothing woke the window when its next picture was due. No ring, no bars: nothing to say that the key was down. And the key went to the menu as well, which does with it what
+    menus do (Alt closes it, a letter picks what begins with it, any other rings Windows' bell).
+  - A timer of Windows' own has the window look at what's due meanwhile, and what a menu's told goes by a listener first that keeps the talk key from it. The same under the window's own menu
+    (Alt + Space, Shift + right-click on the taskbar). The taskbar button's own menu is the taskbar's: Pyr went on under that already.
+  - Nothing of the call was touched. `the_talk_key_is_nothing_to_a_menu`, `pyr_goes_on_under_each_of_them` (on Windows).
+- **In compact mode a share comes out into a window of its own** (`popped.rs`; Blue, Dec 27: "In compact mode when someone is screen sharing I want it to have a popout mode with magnetic
+  snapping and the ability to resize the screen being shared, make it look amazing"). "Pop out" in the middle of the picture (or by Watch, or in its menu) lifts it off, right where it is, and it
+  goes to where the last one was: beside Pyr's window, the first time. It's nothing but the picture, in the share's own shape, till it's pointed at (`popped/look.rs`): whose it is and how it's
+  going, its sound, on top or not, back into Pyr, the whole screen, stop; the pen and the zoom are there as they are in Pyr. A line in Pyr's own window stands for it meanwhile. The next share I
+  watch comes out too, till I put one back.
+  - **It's magnetic** (`popped/magnet.rs`: sums alone, in the screens' own pixels; `popped/hands.rs`: who moves the windows): 20 points from an edge of the screen (or of the taskbar), from
+    Pyr's own window or another share it's caught, 30 and it's let go, with a light along the side that has it, and one that comes up as it's drawn near. Up against Pyr's window it's stuck
+    there and goes where that goes, on its other side where there's no room for it. Pulled by its edges it's caught the same way, and stays in its shape.
+  - **And so is Pyr's own window in compact mode** ("Pyr compact mode should be magnetic too"): by the same hand, with what's stuck to it. The full window is Windows' to drag, as ever.
+  - Windows' own dragging has a window be half the screen at its edges, so a thread of Pyr's moves these, once for each time the screen's drawn. On Linux a program can't put its windows where it
+    likes: the desktop drags them there, and there's no magnet.
+  - A click on it leaves the game in front (it takes the keyboard only for the pen, and over the whole screen). It isn't on the taskbar.
+  - With the last one left out, the next goes straight out: Pyr's own window only has the line for it (`There`). Put back, its place in there is made first, it flies to it, and its window only
+    goes once Pyr has drawn the picture under it.
+  - Drawn small, letters stay letters: the card makes the picture just as small as it's shown first, out of all of it (`eframe::video::Texture::shown`, `vendor/egui-wgpu/PYR.md`). Drawn straight
+    from 1080p at a quarter of its size, half of every letter was left out. The same for a share in the slim window itself; in the full one, and for cameras, it's drawn as it was.
+  - Pyr's own window isn't painted for its pictures, nor it for Pyr's: `App::paint_again` is asked for each window by itself (`vendor/eframe/PYR.md`).
+  - What the readers found of this: with a program that's run as administrator in front it couldn't be dragged (Windows says no button's down; its own window hears of it: `hands::holds`); two
+    that came out together lay on each other (one goes after the other: `next_out`); words written on it set off shortcuts that are one key (`Engine::set_typing_aside`); a light at the slim
+    window's edge that nobody put out (`goes_out`, `nothing_stays_lit`); out of full screen to a screen that's been unplugged (`before`); not to be seen for a while after a small update that
+    didn't go in (`popped_close`); the strip held still for a while before it's dragged lost the magnet (`drags`); minimized with everything else (Win+M) it couldn't be had back, and "Back into
+    Pyr" with Pyr minimized put it where nobody looks (`hands::front`, `tray::unhide`).
+- **Only the Pyr that's installed opens with Windows** (`autostart::does`). A copy that was being tried on Blue's PC had put itself there when a setting was changed in it (its own settings live in a
+  folder of its own, but that value is one for all of Windows' user), and after the PC was started again on Dec 28 Windows opened that one as Blue's. One with a folder of its own (`PYR_HOME`) and any
+  development build leave it alone now; `only_the_installed_one_opens_with_windows`.
+- **The casino's pages keep up with its server** (`casino::to_open`, `ServerView::logins`; found while a jackpot was filmed over a server's restart). What a page asks for once (the casino's
+  state, the jackpot) it asks for again each time I've come in there anew: one that stood open while its server was started again went on showing the old jackpot, and heard of nobody's big wins,
+  till the lobby had been opened.
+  - And a line that's lost for a moment is nobody's no: it said "THE HOUSE SAYS NO: connection lost". Now it's "Lost touch with the casino: getting you back in. Your chips are where you left
+    them." (`casino::news::of_no`, `server::only_lost`; `a_lost_connection_is_nobodys_no`.)
+- Development builds: `PYR_DEV_HEARS=<file>` writes down how loud the call is (twice a second, nothing's played), and `PYR_DEV_SHARE=test:pattern` shares that picture as soon as the picker's
+  asked for, which never opens: a trial has no business with the PC's real screens. With `RUST_LOG=…,pyr_engine=debug` the log says when push to talk's key is held and let go.
+
+0.17.2 (begun Dec 26, 2026; the slots made anew, 0.18.0, are on a copy of their own till they're all there):
+- **The mouse going over the window doesn't have it drawn over and over** (gorpnostic's pull request #12: `Redraws::pointed` in `vendor/eframe`, `vendor/egui`, `eguis_rest.rs`): egui drew
+  twice more at once after each move, and by then the mouse had moved again. Sixty times a second at most now; a click, a drag, the wheel or what's animated is seen to at once.
+  - Measured here before it was merged, on Windows at 120 Hz with a mouse of 1,000 moves a second: over a chat 120 pictures a second came down to 70 and 30% of a processor to 17%, over the
+    channels 27% to 17%. (On the desktop nobody sees, Windows says after every move that the mouse has left, and each of those has the window drawn: both builds were measured with that left out.)
+  - Its egui is crates.io's 0.33.3, checked file by file against the crate's own archive, but for the two places its `PYR.md` names.
+- **What's unread is a speech bubble on embers on the taskbar's button** (`unread::news_pixels`; Blue, Dec 26, with a picture of it: "this white icon looks lousy, fix it please"): it was an
+  empty white circle with a black rim over the icon's corner. As big as the red number, and with no rim either. The icon by the clock keeps its light dot: there it lies on the fire, and
+  embers on fire can't be told from it.
+- **And from there on it leads to the message** (`trail.rs`; Blue, Dec 26, with a picture of his whole screen and an arrow at the mark: "what does this even mean? when I have Pyr fully open I
+  don't know where to go, this indicator doesn't indicate much"). What was new was in the chat of the voice channel he was in, and all that said so was a white dash and two white dots, four
+  points across. It's the taskbar's mark all the way now, whatever skin's on: on the server's icon (right on the mark, a click goes to what's new), at the end of the channel's row with how
+  many are new, on the button that opens the call's chat ("1 new message"), on the card by a server's icon, and in compact mode.
+  - They light up (two rings go out from each) as Pyr's brought to the front with something waiting, and as something comes; at rest nothing's drawn for them.
+  - What's new and out of sight, the list being longer than the window, is said at that end of it ("New in general"): a click goes there.
+  - The window's title says where, over its little picture on the taskbar and in Alt+Tab: "New in The Tavern · Pyr", "(2) Mara and 1 more · Pyr" (it was "• Pyr", "(2) Pyr"). With streamer
+    mode on it names nobody, as before.
+  - How many: the engine keeps which messages those are (`state::Fresh`), by what `judge` says of each, live or gone through after the line was down. Where some came that it never went
+    through, more than a hundred at once say, there's the mark and no number. One that's taken back isn't new any more, and with the last of them the mark goes.
+  - A click on the mark of the voice channel I'm in opens its chat beside the call (it left the call's page), where the window has room for both.
+- **A game's left alone by what Pyr has to say** (`game_notice.rs`, `plugins::programs::Hole`; Blue, Dec 26: "sometimes when hearthbound opens or someone messages me Hearthbound cuts off the
+  bottom to show me some message, this looks terrible, please fix it"). A game's window is over Pyr's, so for anything Pyr drew over it the game was made smaller, its page's whole width.
+  Measured on 0.17.1, a message over Hearthbound: 1,383 pixels high, 645 for 50 ms (egui measures a new card before it places it), 1,168 for six seconds, 1,383 again; and the game lays
+  itself out anew each time. It's 1,383 all along now.
+  - What's said in passing is in the bar over the game, which is Pyr's own: one line, with whose it is; a click goes to the message. Nothing of the game's covered.
+  - What waits for an answer (a friend request, a call, an invite, something that went wrong) is a card, and the game's window has a hole the shape of it (its region: Windows' own way, used
+    since 0.16 for frames that won't come off). They're under the bar, at the top: at the foot of a game's page is what it's played with. YouTube's little player is seen the same way.
+  - So are tips and the card by a server's icon, which were behind the game.
+  - A notice of a message is a button everywhere now, with the mark on it.
+- **Push to talk on Windows says who has its key** (`hotkey::win_keys`; Blue, Dec 26: "Prog's push to talk didn't work for a moment there, it seems to be working now. can you find any
+  complication that is preventing him from being able to successfully use push to talk every time?" and "this issue is on Windows").
+  - With a program in front that runs as administrator (Task Manager, an installer, some games, a terminal opened so) Windows says no key's held, to every program that isn't one itself
+    (GetAsyncKeyState's own page: "UIPI"; Discord's the same). There's no way round it that's fit for a chat app: `Keeper` looks at the program in front four times a second, and once it's
+    been there for a second, in a call, unmuted, Pyr says so on the desktop and in its window, once for each program; the call's panel says it for as long as it lasts, and so does pyr.log.
+    In compact mode there's less room for it, and it's the program's name that has to be read: "Key not heard" there, wherever the longer title would have cut that short.
+  - The thread that looked at the key took its turn with everything else: with two processors kept busy by threads a step above normal it waited up to 254 and 316 ms between two looks. It
+    goes first now: 9 ms (`a_busy_pc_doesnt_hold_the_key_up`, `--ignored`).
+  - The ` key's number goes by the language of the program in front (Alt + Shift pressed by mistake): it's asked about by its place too, left of 1 (`win_keys::talks`). It's the only one of
+    push to talk's keys that does. Its number's asked about as well, wherever a language has that: British and German keyboards have it on another key, and that's been push to talk's there.
+  - Which of these it was for him can't be told from here. Nothing of how a voice sounds was touched.
+- **And on Hyprland** it's got back whenever it's lost (`hotkey::wayland`, `anywhere`): its connection gone was the end of it till Pyr was opened again, and so was a bind that a script took
+  away. Asked for again every second, looked for every 15; an update's old Pyr lets go before the new one opens; X11 is asked beside the rest, so an X server that doesn't answer holds nothing
+  up. Tried on 0.57.2, headless (`pyr-lab/trail/hypr.sh`): two Pyrs at once, its config read again, the bind taken off by a script (heard again within 15 s; before, not at all).
+  (The commit that brought this in, 921cd1c, says Hyprland ends the connection of whoever asks for a shortcut that somebody has. 0.57.2 doesn't: both have it.)
+
+- **Two outside readers** of 71e03f4, and what they found (all of it followed through the code before it was changed, each with its test where there can be one):
+  - Setting the shape of a game's window waits for the game. With its tip over a game that had stopped, the mouse on Close stopped Pyr's window too: it's set only where the game answers now
+    (`veil::answers`), and at a later step if it doesn't.
+  - A card that was up as a game opened (YouTube's little player, an invite) had the game cut at once, before its picture was over it, and then the opening made it whole again, card and all:
+    till it's up that's the opening's to say (`veil::Coming`).
+  - Every key was asked about by its place, worked out in the language of the thread that asks, which has none of its own: with German as Windows' default and English being typed, ` wasn't
+    heard and ; opened the microphone. (In 921cd1c, never out.)
+  - A notice in Pyr's window had a private message's words in it on a stream and on a shared screen: it says what the desktop's say there (`game_notice::Tells`).
+  - What I'd answered on another PC of mine while this one's line was down stayed new here, and so did messages that had been taken back meanwhile ("3 new messages" that weren't there).
+  - Muted, a channel kept its mark on the server, the title and the taskbar; a conversation that's muted by itself still made a notice for every message, and a number on the home button.
+  - Who's in front was looked up before the key's release was passed on. A program that runs under another account's password was never named. The noise card stood on the foot of the game and
+    a ringing call lay across the bar: both are under it. A tip over a game had Pyr draw twenty times a second. Hyprland was asked for all its binds once for each shortcut.
+
+0.17.1 (begun Dec 26, 2026, while 0.17.0 was in its last tests; published the same day, 9:08 PM, built from 980a348, and all pyr.gg serves of it checked):
+- **Pretend friends in the Studio** (`studio::friends`, `door`'s `friends`, `pyr-mcp`'s `studio_friends`): a game for a call tried by one person. The first real AI in the Studio
+  put four of them into the game it was making, to see that everybody saw the same, and wrote down what it missed most: "no way to try `together` alone" (`ai-try-170.md`).
+  - Up to three have the app open too, each on a page of their own (`Running::quiet`: without a sound, and nothing it saves is kept) beside the person's, all with the same files.
+    What one says the others hear 80 ms later, in order; nothing of it leaves this PC, and nobody who's really in the call is in it meanwhile.
+  - Whoever's had it open longest is the host, as over a call. One that closes it and opens it again (the arrow over each) is away for a second, and last then: that's how a host is lost.
+  - An app that only looks at who's in the call has them in the call, and no pages.
+  - Those the person had join stay till they leave; an AI's are gone once it's done, as what it tried is. It looks, presses and types `as` one of them; `all` is a picture of each, of
+    the same moment. What goes wrong in one is told as theirs ("As Mara: ...").
+  - A page is laid out in 640 x 400 at the least, however small it's shown: that's what the guide asks an app to work in.
+  - A connector that knows of them at a Pyr that doesn't says so, and never that what it did in the person's own was somebody else's.
+- **A sixth real AI**, the first with pretend friends (Dec 26, 12:09 PM, `ai-real/brief6.txt`): "A drawing game for my call. One of us draws a word, the others guess it in the chat of the
+  game. Whoever guesses first gets points, then it is the next one who draws." It ran after 13:30, and was played by three of them half a minute later: one drew, one guessed "house" and was
+  told that's close, one got it.
+  - It had nothing to draw with: `studio_press` goes through a `path` now, held down, in steps as a hand's (`running::between`).
+  - For thirteen minutes the person saw file names and "Hello, Blue": an AI's told to have something small running within a minute or two, and to build on that.
+  - Most of its 42 pictures were looked at for a word or a score. A press says what was pressed ("button "Start""), and with each picture goes what the page reads and how
+    many sounds it's begun: it can't hear (`page.js`'s `called`, `reads`, `hears_sounds`, there only once they're asked for). `no_picture` leaves the picture out; `see` shows whose is
+    wanted after a press in somebody else's; and `on` presses what has those words on it, with no picture measured first.
+  - "house Enter" was typed as that, and "Typed." was all it was told of it: words go in `text`, keys in `keys`, and what was done is said. A wait may be 40 seconds, and not ten.
+  - Somebody goes by name (`leaves`). Several files that need each other are written with `more`, and begin it once (`Stage::more_comes`).
+  - It's told when the person has heard nothing from it for four minutes (`mcp::studio::waited`), what they'd typed before it came, and only the guide of what's open.
+- **Undo asks** which saves they want, where they'd used what's undone for a while: what's saved stays as it is, and what was saved back then can be had back with a press, as often as
+  they like (`Now::then`, `Project::saved_then`). Only they know which.
+- An app that's being made can have the Studio's whole page (`Studio::big`, the corners over it): played by three, side by side, there was little left of it.
+- **One click brings an AI in** (`studio::ais`, `terminal`). Blue, Dec 26, with a picture of two rows that said "Ready" and did nothing: "I want to be able to click on either claude code to
+  connect via mcp in one click".
+  - Claude Code is opened in a window of its own, told "Work with me in Pyr's Studio." as it starts (`claude "..."`), with Pyr's connector for that once (`--mcp-config`, in `<settings>/studio/_ai`,
+    a folder with nothing else in it: never the project's, which somebody else may have begun) and none of its own tools. The connector has the Studio's tools alone (`--studio`), so it
+    needn't ask about any. Nothing's put in Claude Code's own settings. The first time it asks whether its folder's to be trusted, and that's the person's to say; after that its window opens small.
+  - The Claude app gets Pyr in its settings, as before, and is opened with the words typed in (`claude://claude.ai/new?q=`): no app sends what a link says.
+  - A hidden `claude -p` was left out on purpose: Anthropic doesn't let an app send requests on a person's own plan for them. This is their own Claude Code, in its own window.
+  - A real one, Dec 26, 3:52 PM: one click, and a reaction game made of one sentence three minutes later (and at 4:56 PM with the Studio's tools alone: in by itself, and the button gold as it was asked). The first tries found that it asks about its Chrome extension too (`--no-chrome`), and that
+    the choice it offers first is "No, exit".
+- **A server's joined by the end of its link** (`proto::directory::typed`, `invites`): "brethren", "/brethren" and "pyr.gg/brethren" do what "https://pyr.gg/brethren" does. What isn't an invite says so, and
+  can be changed.
+- **The slim window**: the soundboard fits it (`soundboard::Sized`), and every button's tip is a small card over it (`tips`), never off the window's edge.
+- **A game opens in one move** (`plugins::veil`, `plugins::opening`). Blue: "it pops out of pyr then snaps in, the whole transition is terrible and not seamless, fix it." Looked at a thousand times a second
+  (Dec 26), Pyr Prop Bets' window was shown empty, then with its title bar for a tenth of a second, then without and twice another size; and Pyr's own window stood still for 0.8 s, for Torch & Conquer
+  1.4 s: whatever's asked of a window waits for its program, and that was loading.
+  - Its window's veiled as soon as there is one (`SetWindowRgn`, a region with nothing in it), on a thread that does all that waits for it. It's taken in, framed, unframed and put in its place unseen.
+    `Opens` says when it's drawn: it showed itself, or put its frame back (what's made with eframe does that as it shows itself), or Pyr showed it and it's been at its window since.
+  - Its cover comes off its card to the middle of the page. Then that page is photographed, the picture's put over the program's window in a window of its own (`Curtain`), the program's is made whole
+    under it, and the picture fades. The program's own window is never touched for that: a look laid over it (`WS_EX_LAYERED`) is gone the moment a program sets its styles anew.
+  - A window's cut down by its own program, as all that's asked of a window is, and one that's loading gets to that only once it's shown itself: Hearthbound's was there for 52 ms, in the
+    middle of the screen with its frame round it, and Chimbrowser's for 84. So Pyr stays in front of it till nothing's seen of it (`stays_in_front`): on top, but under whatever others keep on
+    top (the taskbar, a film in a corner), only while Pyr's what they're at, and after the window they go to if they go to one. Logged again with a window as wide as his: all four came up with
+    nothing seen of them before.
+  - Its files are looked at on a thread, four at a time (Hearthbound's half a gigabyte held the window for most of a second); while they are, `Plugins::is_beginning`.
+- **The Library looks by itself**: as it's opened, and every minute while it's up, asking only whether there's anything new (`If-None-Match`). It was ten minutes, and only as it was opened.
+- **A button in the Library says all it has to say** (`shelf::grown`, `whole`; his picture of Dec 26, 4:30 PM: "Update to 0…"): it's as wide as its words, and where there isn't the room it says less, never half.
+- **What each game is, in one breath** (Blue: "these descriptions stink. Create better descriptions with your marketing genius skills in game dev"): 110 letters at most, which is what a card has room for
+  (`examples/library.rs`, `CARD`). `scripts/make-words.sh` changes what's said of a game that's listed already, and the Keeper takes the words when the files are the same (`same_files`).
+- The twelfth reader's (`reader-170l.md`): what's saved is kept aside where a version begins that nobody can go back from; ten minutes are counted by what they do and by no clock; Undo leaves what's saved
+  alone where nothing of it's gone (`ways::fits`: no list shorter, no number lower), and the version that was on it is the one that goes on in one's own Pyr, there and
+  back (`the_version_that_was_on_it_goes_on`).
+- **A message that pings is always told of** (`engine::notes`, `Shared::rings`, `Shared::reads`; `tests/notes.rs`). Blue, Dec 26: "when someone gets a message it doesn't always give a
+  notification in Pyr". Every way one can come in was gone through:
+  - The conversation that had been open last counted as open for as long as nothing said otherwise, and the Library, the Studio, every game that's played in Pyr, a film, a video or a share that
+    fills the screen never did: what came to it then went as read, with no sound, no dot and no badge. It's the other way round now: a conversation's open while it's drawn (`UiState::reads`), and
+    with Settings over it it isn't.
+  - Nor is it read with nobody there (five minutes without a key or the mouse, or the AFK key: `AppState::at_the_pc`), or scrolled up to what's older (`Shared::reading_older`): there's a button for
+    what's come in below (`chat::new_below`).
+  - What it does here goes by what's in it, and that's seen in one place (`engine::judge`). The keys are in memory alone, so the first thing a friend writes after each start of Pyr comes sealed, with its key a
+    moment after: it had been taken for one with nothing in it by then. In a server that's muted, or that pings for mentions alone, one with my name in it did nothing at all; anywhere else it was "New
+    message.", with no red mark. It waits for its key now, two seconds at most, and what comes after it in that conversation waits behind it (`ServerView::unjudged`).
+  - What came while the connection was down (a server that starts again for its update, a line that drops, a laptop that sleeps), or with no Pyr open, is gone through once it's there, each as if it had just
+    come (`ServerView::caught_up`, `behind`, `judge::catches_up`): the newest hundred in each of sixteen conversations, those to me first, no faster than the server lets one ask. What came while the line was
+    down pings once, all of it: one that's by itself in its own words, more by whose they are and where. What came with Pyr closed shows its red marks and that's all. (Only what was newest in each was
+    known, and who wrote that: a mention in a muted server left nothing, nor did a friend's message with one after it by somebody blocked.)
+  - What I've answered on another PC of mine is read on this one too.
+  - With Pyr's window behind another, minimized or by the clock there was the sound and nothing to see. The desktop says who, where and what now: from the icon by the clock on Windows (a click goes
+    there; the taskbar button flashes for a direct message or a mention), by the desktop's own notices on Linux. Settings → Notifications has the switches. Not in Do Not Disturb or streamer mode,
+    and without the words while my screen's shared.
+  - On Linux a window on another workspace is drawn no more, so it never heard that it had lost the keyboard, and what came was read: it's asked of the system's own word (`eframe::focus`).
+- **The card that asks whether to join a server** is a welcome (`join_card`). Blue, of the one that said the server would see their IP address, and to join only people they trust: "this is a scary message,
+  Discord doesn't tell people this when they connect to a server"; "rework it". The server's picture by a campfire, its name, who invited them, who's online, one wide button (Enter joins too). Whose server it is, where, and
+  that it sees where they come from as any website does is behind the little i in its corner: true, and there to be asked for. A server nobody's told the name of is "a Pyr server", never a number.
+- **The window's dragged smoothly** (gorpnostic's pull request #11, `Redraws::moved` in vendor/eframe): a move alone draws nothing, and the app's run once it rests. A game that's open in it goes along by a hook of its own
+  (`programs::moved`), and is no reason to draw anything either (`WENT_ALONG`): each step had been one.
+  Tried on two screens: from one to the other and back, over a chat, in a call (five hundred steps a second, half a millisecond each) and with Hearthbound open in it (a picture behind while it goes, and in
+  its place as it rests). Both screens had the same scale.
+- **What two outside readers found** of 0.17.1 (Dec 26, `reader-171a.md`, `reader-171b.md`), each followed through the code first, with a test where it could have one. Of how things open: several at
+  once, closed, popped out, or Pyr quit while one opens (it's ended, whichever; `programs::own_again`), and one that takes longer than three minutes. Of the Studio:
+  - Undo threw away the one copy of what they'd saved where the new version had put something else of the same kind in its place ("Write here" over their notes). What isn't the very same is put aside, it's
+    said that it's there till it's wanted (`Project::then`), and of twenty copies those go first that say no more than what's saved now.
+  - Pressed the moment the new one had emptied their list, Undo looked before that was on the disk: what runs is held first now. Reminders it had called off come back too. 0.17.0's own notes are read.
+  - An older Claude Code, which can't be kept to Pyr's tools, was opened with all its own: it's told to be updated. "It comes in by itself" is said for as long as that's likely, and that its
+    window has closed when it has. Another Claude Code of theirs isn't taken for it. Two Claude apps on one PC both get the connector.
+  - An AI could take out a file that no way back could hold, for good: it's put beside the project, and that's said to both.
+- **A third outside reader** (`reader-171c.md`) read what came after those two. Its first, third, fourth and thirteenth are `engine::judge`, above: six of the eight tests in `tests/notes.rs` fail on what was there
+  before. Besides:
+  - An app's ping had its words on the desktop while the screen's shared (`Note::of_an_app`), and a server's own emoji and GIFs were codes there (`notes::words`). A direct message's notice could be lost to a
+    channel's that came right after it. A Linux desktop that reads no markup had it to see. Being let into an old group was news.
+  - Undo offered an older copy of what's saved right after it had brought that back. (And a copy's offered for two weeks, not for ever.)
+  - A game that was opened and closed twice over while its files were looked at opened after all, and one that was started in the very moment Pyr quit was left running (`programs::win::begun`).
+  - One of an AI's own commands that never answers is ended with all it had started, npm's `claude.cmd` too (`ais::Together`). On Linux a terminal that hands its window over took longer than a second for that on a
+    slow start, and the window was said to have closed (`terminal::HANDED_OVER`).
+
+0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28; published Dec 26, 2026, 3:13 PM, built from c00414e, and all pyr.gg serves of it checked):
 - **The Studio** (`app::studio`, `engine::studio`, `proto::made`): apps, plugins and skins made inside Pyr. Blue: "We want people to be able to make an app within
   Pyr, we also want plugins that change the way Pyr functions. please show me a comp of what it could look like"; "make it make sense"; of the pictures,
   "show me studio", "build it"; and "allow connect via mcp in the Studio". What people read is in `apps/STUDIO.md`.
@@ -874,8 +1124,8 @@ super fun and addictive", "Keep the rtp to about 99%"):
   - **What's saved goes with the ways back where another version begins on it** (`Project::begins_on`, asked right before each start: `Stage::start`, `Plugins::own_starts`), and no longer where an
     AI hands over what it's done. That had one more road past it each time somebody looked: where the last way led nowhere else, where a switch had been flipped by hand, where "On in your Pyr" went
     off and on with an AI at it, where a start was on its way. It goes with every way that has none of it yet, and where it can't be kept nothing begins on it.
-  - Its ten minutes are counted from when the person's first at the new version (`Project::used`), not from when that began. They'd gone for lunch while an AI was at work, and Undo had their files
-    back, and took the one copy of what they had saved away. What doesn't come back with a step is put aside (`<project>.aside`), and never thrown away with it.
+  - Its ten minutes are ten in which the person's used the new version (`Project::used`), and not the first ten since that began. They'd gone for lunch while an AI was at work, and Undo had their
+    files back, and took the one copy of what they had saved away. What doesn't come back with a step is put aside (`<project>.aside`), and never thrown away with it.
   - An AI's write is refused where what it changes can't be kept, or the project's been closed meanwhile (`Inside::before`); and its try of a plugin never lands in the person's own (`Trying::apart`).
   - A plugin that saves as it starts and falls over right after has saved nothing (`addon::Running::put`), and one whose saves can't be read just now isn't started (`running::saved_at`). What's known
     of a project isn't gone for a file that something else had open (`About::unread`).

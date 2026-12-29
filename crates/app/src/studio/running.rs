@@ -91,8 +91,12 @@ pub struct Running {
     /// another size.
     told: (usize, usize),
     by_hand: Option<Instant>,
-    /// They've done something in it since it began.
+    /// They've done something in it (since that was last asked: `been_used`).
     used: bool,
+    /// What its page has been asked for an AI (how many times by now), and what it's said to that: what's under a place, and what it reads with how many sounds it's begun.
+    questions: u64,
+    under: Option<(u64, String, Option<(f64, f64)>)>,
+    read: Option<(u64, String, u32)>,
     really: Option<Size>,
     /// What's to be said about how it began.
     words: Option<Asked>,
@@ -149,6 +153,9 @@ pub struct Running {
     watched: bool,
     looked_at: bool,
     kept: bool,
+    /// It's to make no sound (a pretend friend's: the person's own makes the same beside it); and its page is laid out in no less than this, however small it's shown.
+    quiet: bool,
+    least: Vec2,
 }
 
 /// The colors a page has, by the names it has for them.
@@ -184,7 +191,7 @@ pub fn png([w, h]: [u32; 2], pixels: &[u8]) -> Option<Picture> {
     let img = image::RgbaImage::from_raw(w, h, pixels.to_vec())?;
     let mut png = Vec::new();
     image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
-    Some(Picture { png, w, h, at: 0, scale: 1.0 })
+    Some(Picture { png, w, h, at: 0, of: String::new(), scale: 1.0 })
 }
 
 /// One more, and the oldest gone if there are too many: the last ones are those somebody wants to know. (`told`: how many of them somebody knows.) A game that writes a line for
@@ -330,27 +337,59 @@ fn made_of(files: &[(String, Vec<u8>)], m: &Manifest, around: &Around, with: &[P
     }
 }
 
-/// How big its page is in a picture `r` big, where a point is `scale` pixels.
-fn sized(r: Vec2, scale: f32) -> Size {
+/// The way from one place to the next, in steps a hand might take, the last one there.
+pub fn between(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+    let (dx, dy) = (f64::from(to.0) - f64::from(from.0), f64::from(to.1) - f64::from(from.1));
+    // (A step's 16 pixels or so; and however far it is, it's there in no more than forty.)
+    let n = (dx.hypot(dy) / 16.0).ceil().clamp(1.0, 40.0) as i32;
+    (1..=n).map(|i| {
+        let k = f64::from(i) / f64::from(n);
+        ((f64::from(from.0) + dx * k).round() as i32, (f64::from(from.1) + dy * k).round() as i32)
+    }).collect()
+}
+
+/// How big its page is in a picture `r` big, where a point is `scale` pixels. (`least`: with no room for that much it's as big as that, in the same shape, and its picture's shown
+/// smaller. Not by how fine it's drawn: a browser on Linux keeps to what that was as it began.)
+fn sized(r: Vec2, scale: f32, least: Vec2) -> Size {
+    let r = r.max(Vec2::splat(1.0));
+    let r = r * (least.x / r.x).max(least.y / r.y).max(1.0);
     let (w, h) = ((r.x * scale).round().max(2.0), (r.y * scale).round().max(2.0));
     let k = (MOST / (w * h)).sqrt().min(1.0);
     Size { w: (w * k).round() as u32, h: (h * k).round() as u32, scale: scale * k }
 }
 
+/// Without a sound, if that's how it's to be.
+fn hushed(app: App, quiet: bool) -> App {
+    App { sound: app.sound && !quiet, ..app }
+}
+
 impl Running {
     /// (`saves`: where they're kept, and what's there.)
     pub fn start(ctx: &egui::Context, files: &[(String, Vec<u8>)], manifest: Manifest, around: Around, saves: Saves, disk: Disk, r: Vec2) -> Running {
-        let size = sized(r, ctx.pixels_per_point());
+        Running::starts(ctx, files, manifest, around, saves, disk, (r, Vec2::ZERO), false)
+    }
+
+    /// As a pretend friend has it: without a sound, and nothing of it is kept. (`size`: how big it's shown, and what it's laid out in at the least.)
+    pub fn quiet(ctx: &egui::Context, files: &[(String, Vec<u8>)], manifest: Manifest, around: Around, disk: Disk, size: (Vec2, Vec2)) -> Running {
+        Running::starts(ctx, files, manifest, around, Saves::nowhere(json!({})), disk, size, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn starts(ctx: &egui::Context, files: &[(String, Vec<u8>)], manifest: Manifest, around: Around, saves: Saves, disk: Disk, (r, least): (Vec2, Vec2), quiet: bool) -> Running {
+        let size = sized(r, ctx.pixels_per_point(), least);
         let (Saves { at: saves, had: saved, left: why }, name) = (saves, manifest.name.trim().to_string());
         let alone = vec![Person { host: true, ..around.me.clone() }];
         let start = new_start();
-        let web = Web::app(ctx, made_of(files, &manifest, &around, &alone, &saved, &start), size);
+        let web = Web::app(ctx, hushed(made_of(files, &manifest, &around, &alone, &saved, &start), quiet), size);
         Running {
             start,
             readies: VecDeque::new(),
             told: (0, 0),
             by_hand: None,
             used: false,
+            questions: 0,
+            under: None,
+            read: None,
             really: None,
             words: why.map(|why| Asked::Pyrs(format!("What {name} had saved {why}. It isn't touched, and what's done now isn't kept: close it, and open it again in a moment."))),
             manifest,
@@ -391,7 +430,14 @@ impl Running {
             watched: true,
             looked_at: false,
             kept: false,
+            quiet,
+            least,
         }
+    }
+
+    /// It's laid out in no less than this from now on, however small it's shown.
+    pub fn at_least(&mut self, least: Vec2) {
+        self.least = least;
     }
 
     /// From the start, with these files. (Its browser stays, if it can: that's a moment rather than a second. `with`: what it's to begin with, and not what it had saved
@@ -401,11 +447,11 @@ impl Running {
             // (What its page has kept in its tab isn't this one's either.)
             (self.saved, self.unwritten, self.start) = (v, None, new_start());
         }
-        let app = made_of(files, &manifest, &self.around, &self.people, &self.saved, &self.start);
+        let app = hushed(made_of(files, &manifest, &self.around, &self.people, &self.saved, &self.start), self.quiet);
         self.begins();
         self.manifest = manifest;
         if self.over.take().is_some() || !self.web.anew(app) {
-            let app = made_of(files, &self.manifest, &self.around, &self.people, &self.saved, &self.start);
+            let app = hushed(made_of(files, &self.manifest, &self.around, &self.people, &self.saved, &self.start), self.quiet);
             (self.web, self.seen, self.asked_again) = (Web::app(ctx, app, self.size), false, false);
         }
     }
@@ -561,6 +607,15 @@ impl Running {
                             // (Where it went wrong, in the app's own files. In the first lines of it: a page may say this itself, and a million of them held the window up.)
                             let wher = first_place(&wher, self.web.rows_before()).unwrap_or_default();
                             self.keep_error(if wher.is_empty() { text } else { format!("{text} ({wher})") });
+                        }
+                        // (For whoever asked it that, and no other: a page may say anything here.)
+                        "at" if v.get("n").and_then(Value::as_u64) == Some(self.questions) => {
+                            let at = |k: &str| v.get(k).and_then(Value::as_f64).filter(|n| n.is_finite());
+                            self.under = Some((self.questions, word("text").chars().take(1000).collect(), at("x").zip(at("y"))));
+                        }
+                        "reads" if v.get("n").and_then(Value::as_u64) == Some(self.questions) => {
+                            let sounds = v.get("sounds").and_then(Value::as_u64).unwrap_or(0).min(9_999) as u32;
+                            self.read = Some((self.questions, word("text").chars().take(1500).collect(), sounds));
                         }
                         "log" => kept(&mut self.log, word("text").chars().take(A_LINE).collect(), &mut self.told.1),
                         "save" if self.manifest.uses("saves") => self.save(&word("data")),
@@ -745,9 +800,9 @@ impl Running {
         self.by_hand.is_some_and(|t| t.elapsed() < Duration::from_secs(8))
     }
 
-    /// They've done something in it since it began.
-    pub fn been_used(&self) -> bool {
-        self.used
+    /// They've done something in it since that was last asked.
+    pub fn been_used(&mut self) -> bool {
+        std::mem::take(&mut self.used)
     }
 
     /// Whether what it saves is kept.
@@ -769,7 +824,8 @@ impl Running {
     /// (What it has said and isn't there yet is to go there first, by whoever asked: "Put it back" had all but the last second and a half.)
     pub fn hold(&mut self) -> Option<Left> {
         self.let_go.store(true, Ordering::Release);
-        let (at, data) = (self.saves.take()?, self.unwritten.take());
+        // (What's on its way to the disk goes nowhere now, either: it's all of what's saved, then, and not what's new of it alone.)
+        let (at, data) = (self.saves.take()?, self.unwritten.take().or_else(|| self.wrote.map(|_| self.saved.to_string())));
         if data.is_none() {
             last::done(&at.to_string_lossy());
         }
@@ -806,11 +862,67 @@ impl Running {
         }
     }
 
-    pub fn type_keys(&mut self, what: &str) {
+    /// Held down there, moved on to there, or let go.
+    pub fn drags(&mut self, what: Mouse, (x, y): (i32, i32)) {
         self.did = Some(Instant::now());
-        for d in named(what) {
+        if what == Mouse::Down {
+            self.pays = self.did;
+            self.web.does(Do::Mouse(Mouse::Move, x, y, false));
+        }
+        self.web.does(Do::Mouse(what, x, y, what != Mouse::Up));
+    }
+
+    /// (True: that's no names of keys, so it's typed as the words it is.)
+    pub fn type_keys(&mut self, what: &str) -> bool {
+        self.did = Some(Instant::now());
+        let all = named(what);
+        let words = matches!(all[..], [Do::Type(_)]);
+        for d in all {
             self.web.does(d);
         }
+        words
+    }
+
+    pub fn types(&mut self, text: &str) {
+        self.did = Some(Instant::now());
+        self.web.does(Do::Type(text.to_string()));
+    }
+
+    /// Asks its page what's under a place of its picture: which question that is ([`under`](Running::under)).
+    pub fn asks_whats_at(&mut self, (x, y): (i32, i32)) -> u64 {
+        self.questions += 1;
+        let k = f64::from(self.size.scale.max(0.01));
+        self.tell("at", &json!({ "n": self.questions, "x": f64::from(x) / k, "y": f64::from(y) / k }));
+        self.questions
+    }
+
+    pub fn under(&self, question: u64) -> Option<String> {
+        self.under.as_ref().filter(|u| u.0 == question).map(|u| u.1.clone())
+    }
+
+    /// Asks it where something is by what's written on it.
+    pub fn asks_where(&mut self, words: &str) -> u64 {
+        self.questions += 1;
+        self.tell("find", &json!({ "n": self.questions, "words": words }));
+        self.questions
+    }
+
+    /// Where that is, in its picture's pixels, and what it is (`Err`: it isn't there, and that's what is).
+    pub fn found(&self, question: u64) -> Option<Result<((i32, i32), String), String>> {
+        let (_, text, at) = self.under.as_ref().filter(|u| u.0 == question)?;
+        let k = f64::from(self.size.scale);
+        Some(at.map(|(x, y)| (((x * k).round() as i32, (y * k).round() as i32), text.clone())).ok_or_else(|| text.clone()))
+    }
+
+    /// Asks it what it reads now, and how many sounds it's begun since it was asked that last.
+    pub fn asks_what_it_reads(&mut self) -> u64 {
+        self.questions += 1;
+        self.tell("reads", &json!({ "n": self.questions }));
+        self.questions
+    }
+
+    pub fn reads(&self, question: u64) -> Option<(String, u32)> {
+        self.read.as_ref().filter(|r| r.0 == question).map(|r| (r.1.clone(), r.2))
     }
 
     pub fn again(&self) {
@@ -851,7 +963,7 @@ impl Running {
             None if self.over.is_none() => crate::films::spinner(ui, r.center(), 20.0),
             None => {}
         }
-        let want = sized(r.size(), ctx.pixels_per_point());
+        let want = sized(r.size(), ctx.pixels_per_point(), self.least);
         if want == self.size || self.really.is_some() {
             self.next = None;
         } else {
@@ -876,10 +988,16 @@ impl Running {
         let over = !taken && (resp.contains_pointer() || resp.is_pointer_button_down_on());
         let k = vec2(self.size.w as f32 / r.width().max(1.0), self.size.h as f32 / r.height().max(1.0));
         let within = |q: Pos2| (((q.x - r.left()) * k.x).round() as i32, ((q.y - r.top()) * k.y).round() as i32);
-        let (at, down, up, right, wheel) = ctx.input(|i| {
-            let (down, up) = (i.pointer.primary_pressed(), i.pointer.primary_released());
-            let right = [i.pointer.button_pressed(PointerButton::Secondary), i.pointer.button_released(PointerButton::Secondary)];
-            let at = if down || up { i.pointer.interact_pos() } else { i.pointer.latest_pos() }.map(within);
+        // (Each move and each press by itself, in the order they came: a quick hand lets go and presses again within one picture of the window's, and what was drawn so was one line
+        // from end to end. A drawing game, Dec 26.)
+        let (hand, at, down, held, wheel) = ctx.input(|i| {
+            let hand: Vec<(Pos2, Option<(bool, bool)>)> = i.events.iter().filter_map(|e| match e {
+                egui::Event::PointerMoved(q) => Some((*q, None)),
+                egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } => Some((*pos, Some((true, *pressed)))),
+                egui::Event::PointerButton { pos, button: PointerButton::Secondary, pressed, .. } => Some((*pos, Some((false, *pressed)))),
+                _ => None,
+            }).collect();
+            let at = i.pointer.latest_pos().map(within);
             // (In notches, as a wheel turns: a touchpad's many small ones come to the same.)
             let wheel = i.events.iter().fold(Vec2::ZERO, |a, e| match e {
                 egui::Event::MouseWheel { unit, delta, .. } => a + match unit {
@@ -889,7 +1007,7 @@ impl Running {
                 },
                 _ => a,
             });
-            (at, down, up, right, wheel)
+            (hand, at, i.pointer.primary_pressed(), i.pointer.primary_down(), wheel)
         });
         // Pressed in it, it has the keyboard; pressed anywhere else, it hasn't. (While it's in another size for an AI's look, that's as it was.)
         if down && self.really.is_none() {
@@ -901,29 +1019,44 @@ impl Running {
             }
             self.typing = its;
         }
+        for (q, button) in hand {
+            // (What's before the mouse came to it, and after it's gone, isn't its.)
+            if !self.held && !(over && r.contains(q)) {
+                continue;
+            }
+            let (x, y) = within(q);
+            if self.at != Some((x, y)) {
+                self.web.does(Do::Mouse(Mouse::Move, x, y, self.held));
+                self.at = Some((x, y));
+            }
+            match button {
+                Some((true, true)) if !self.held => {
+                    let twice = self.last_down.is_some_and(|(t, (a, b), second)| !second && t.elapsed() < Duration::from_millis(500) && (a - x).abs() <= 5 && (b - y).abs() <= 5);
+                    self.web.does(Do::Mouse(if twice { Mouse::Twice } else { Mouse::Down }, x, y, true));
+                    (self.last_down, self.held, self.did, self.pays) = (Some((Instant::now(), (x, y), twice)), true, Some(Instant::now()), Some(Instant::now()));
+                    (self.by_hand, self.used) = (self.did, true);
+                }
+                Some((true, false)) if self.held => {
+                    self.web.does(Do::Mouse(Mouse::Up, x, y, false));
+                    self.held = false;
+                }
+                Some((false, pressed)) if over => self.web.does(Do::Right(pressed, x, y)),
+                _ => {}
+            }
+        }
+        // (Let go of where nobody heard it, it isn't held for good.)
+        if self.held && !held {
+            let (x, y) = at.or(self.at).unwrap_or_default();
+            self.web.does(Do::Mouse(Mouse::Up, x, y, false));
+            self.held = false;
+        }
         if let Some((x, y)) = at.filter(|_| over || self.held) {
             if self.at != at {
                 self.web.does(Do::Mouse(Mouse::Move, x, y, self.held));
             }
-            if down && over && !self.held {
-                let twice = self.last_down.is_some_and(|(t, (a, b), second)| !second && t.elapsed() < Duration::from_millis(500) && (a - x).abs() <= 5 && (b - y).abs() <= 5);
-                self.web.does(Do::Mouse(if twice { Mouse::Twice } else { Mouse::Down }, x, y, true));
-                (self.last_down, self.held, self.did, self.pays) = (Some((Instant::now(), (x, y), twice)), true, Some(Instant::now()), Some(Instant::now()));
-                (self.by_hand, self.used) = (self.did, true);
-            }
-            for (is, pressed) in right.into_iter().zip([true, false]) {
-                if is && over {
-                    self.web.does(Do::Right(pressed, x, y));
-                }
-            }
             if over && wheel != Vec2::ZERO {
                 self.web.does(Do::Wheel(wheel.x, wheel.y, x, y));
             }
-        }
-        if up && self.held {
-            let (x, y) = at.or(self.at).unwrap_or_default();
-            self.web.does(Do::Mouse(Mouse::Up, x, y, false));
-            self.held = false;
         }
         if !over && !self.held && self.at.is_some() {
             self.web.does(Do::Mouse(Mouse::Leave, 0, 0, false));
@@ -992,6 +1125,31 @@ mod tests {
         assert!(a.sites.is_empty() && !a.sound, "it names a site and doesn't say it uses the internet");
         let page = a.file("/", "", None).unwrap();
         assert!(page.0.starts_with("text/html") && page.1.starts_with(b"<script>") && page.1.ends_with(b"</script><p>"));
+    }
+
+    #[test]
+    fn a_hand_goes_step_by_step() {
+        assert_eq!(between((0, 0), (40, 0)), [(13, 0), (27, 0), (40, 0)]);
+        assert_eq!(between((5, 5), (5, 5)), [(5, 5)]);
+        let far = between((i32::MIN, 0), (i32::MAX, 9));
+        assert!(far.len() == 40 && far.last() == Some(&(i32::MAX, 9)));
+    }
+
+    /// Beside a pretend friend's there's less room: its page is as big as the least there may be then, in the shape of the place it's shown in, and its picture's shown smaller.
+    #[test]
+    fn in_a_small_place_its_shown_smaller() {
+        let least = vec2(640.0, 400.0);
+        let of = |w: f32, h: f32, scale: f32| {
+            let s = sized(vec2(w, h), scale, least);
+            (s.w, s.h, s.scale)
+        };
+        assert_eq!(sized(vec2(700.0, 800.0), 1.5, least), sized(vec2(700.0, 800.0), 1.5, Vec2::ZERO), "there's room");
+        assert_eq!(of(320.0, 300.0, 1.5), (960, 900, 1.5));
+        assert_eq!(of(900.0, 200.0, 2.0), (3600, 800, 2.0));
+        assert_eq!(sized(vec2(320.0, 300.0), 1.5, Vec2::ZERO).w, 480);
+        // (Never more than there may be, however thin the place.)
+        let (w, h, _) = of(1200.0, 20.0, 2.0);
+        assert!((w as f32 * h as f32) < MOST * 1.01, "{w} x {h}");
     }
 
     /// A link in it that leads elsewhere is asked about, with where it leads, whether it's for a window of its own or not (its page says so itself: on Linux the browser
@@ -1075,6 +1233,51 @@ mod tests {
             r.step();
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// A quick hand lifts its pen and puts it down elsewhere within one picture of the window's: two lines, and each where it was drawn.
+    #[test]
+    fn a_quick_hand_draws_two_lines() {
+        if !crate::webview::can() {
+            println!("no web view here: not tried");
+            return;
+        }
+        let page = r#"<!doctype html><body style="margin:0;background:#123"><script>
+            addEventListener('pointermove', () => console.log('hears'), { once: true })
+            for (const on of ['pointerdown', 'pointerup', 'contextmenu']) addEventListener(on, e => console.log(`${on} ${e.clientX} ${e.clientY}`))
+        </script>"#;
+        let ctx = egui::Context::default();
+        let m: Manifest = serde_json::from_str(r#"{"name":"Draws","version":"1"}"#).unwrap();
+        let mut r = Running::start(&ctx, &[("index.html".into(), page.into())], m, around(), Saves::nowhere(json!({})), Disk::new(), vec2(300.0, 200.0));
+        till(&mut r, "it's there", &|r| r.ready && r.settled() && r.pictures() > 0);
+        let place = Rect::from_min_size(pos2(40.0, 30.0), vec2(300.0, 200.0));
+        let mut frame = |r: &mut Running, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| r.show(ui, place, CornerRadius::ZERO, false));
+            });
+        };
+        let to = |x: f32, y: f32| egui::Event::PointerMoved(pos2(40.0 + x, 30.0 + y));
+        let button = |x: f32, y: f32, pressed: bool| egui::Event::PointerButton { pos: pos2(40.0 + x, 30.0 + y), button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        // (A press on a page that has only just been drawn may go nowhere, and beside seven others that are beginning too that goes on for a while: it stopped 0.17.3's release once.
+        // So the pointer goes over it till the page says that it hears.)
+        let t = Instant::now();
+        while r.log.is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(40), "it never heard the pointer: {:?}", r.ran());
+            for x in [10.0, 20.0] {
+                frame(&mut r, vec![to(x, 20.0)]);
+            }
+            r.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        frame(&mut r, vec![to(20.0, 20.0)]);
+        frame(&mut r, vec![to(50.0, 50.0), button(50.0, 50.0, true), to(80.0, 50.0), button(80.0, 50.0, false), to(120.0, 90.0), button(120.0, 90.0, true)]);
+        frame(&mut r, vec![to(150.0, 90.0), button(150.0, 90.0, false), to(500.0, 90.0), button(500.0, 90.0, true)]);
+        frame(&mut r, vec![button(500.0, 90.0, false)]);
+        till(&mut r, "both", &|r| r.log.len() >= 5);
+        std::thread::sleep(Duration::from_millis(200));
+        r.step();
+        assert_eq!(r.log, ["hears", "pointerdown 50 50", "pointerup 80 50", "pointerdown 120 90", "pointerup 150 90"]);
     }
 
     /// "Play again" is `location.reload()` in many a game, and one of several pages goes from one to the next: what's been saved is there, and who's in it, whichever page of it

@@ -237,7 +237,7 @@ fn away_from_home(p: &Parcel) -> (String, Vec<(String, Arc<Vec<u8>>)>) {
 }
 
 /// `<:campfire:id>` and `<a:campfire:id>` as `:campfire:`.
-fn emoji_by_name(text: &str) -> String {
+pub(crate) fn emoji_by_name(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find('<') {
