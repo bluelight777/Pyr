@@ -41,6 +41,22 @@ if [ -d "$ROOT/$OLD" ] && [ ! -L "$ROOT/$OLD" ] && [ ! -e "$ROOT/pyr" ]; then
 fi
 WEB=$ROOT/pyr
 [ -d "$ROOT/$OLD" ] && [ ! -L "$ROOT/$OLD" ] && WEB=$ROOT/$OLD
+# Room first (since 0.18.1). The release's files are copied beside the ones that are there, and the guild
+# server's database is kept once more before its new program opens it. If the disk ran full halfway, the
+# website and every server on this VPS couldn't write any more: so without the room, nothing is touched.
+# (What can't be read counts as room: this never holds up a release by itself.)
+free_mb() { df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print int($4 / 1024) }' || true; }
+size_mb() { du -cm "$@" 2>/dev/null | awk 'END { print int($1) }' || true; }
+gb() { awk -v m="$1" 'BEGIN { printf "%.1f GB", m / 1024 }'; }
+SPARE=500
+DATA_NOW=$(systemctl show -p ExecStart pyr-server 2>/dev/null | sed -n 's/.*--data \([^ ;]*\).*/\1/p' | head -n 1 || true)
+THIS=$(size_mb "$HERE/pyr")
+NEED=$(( ${THIS:-0} + 2 * $(size_mb "$HERE/library.tar" /dev/null) + $(size_mb "${DATA_NOW:-/dev/null}"/pyr.db* /dev/null) + SPARE ))
+FREE=$(free_mb "$ROOT")
+if [ -n "$FREE" ] && [ "$FREE" -lt "$NEED" ]; then
+  echo "This release needs $(gb "$NEED") on the VPS's disk, and $(gb "$FREE") is free. It wasn't published: the website and everything else here stay as they are." >&2
+  exit 1
+fi
 mkdir -p "$WEB"
 # Everything but the release file first, so the app never sees a version whose files aren't
 # there yet. (latest2.json since the rebuild, signed with the new release key; latest.json, which
@@ -407,4 +423,11 @@ if [ -f "$HERE/fixed-bugs.txt" ] && [ -n "$SVC" ] && [ -x "$BIN" ]; then
       "$BIN" --data "$DATA" mark-fixed $IDS || echo "Couldn't mark the fixed bug reports ($IDS)." >&2
     fi
   fi
+fi
+# How much room is left, for whoever reads this window (the upload itself goes right after this).
+FREE=$(free_mb "$WEB")
+if [ -n "$FREE" ] && [ "${THIS:-0}" -gt 0 ]; then
+  FREE=$(( FREE + $(size_mb "$HERE") ))
+  MORE=$(( (FREE - SPARE) / THIS ))
+  echo "Free on the VPS's disk: $(gb "$FREE")$([ "$MORE" -lt 10 ] && echo ", enough for about $MORE more releases like this one" || true)"
 fi

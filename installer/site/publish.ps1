@@ -42,7 +42,12 @@ foreach ($d in $downloads) {
     }
 }
 scp -r "$here\upload" "${server}:$folder"
-if ($LASTEXITCODE -ne 0) { throw "The upload didn't work." }
+if ($LASTEXITCODE -ne 0) {
+    # What arrived of it would stay on the VPS's disk for good.
+    Write-Host "The upload stopped halfway. Taking what arrived of it off the VPS again (your password once more):"
+    ssh $server "rm -rf ~/$folder"
+    throw "The upload didn't work. Nothing on pyr.gg changed: publish.cmd can be run again."
+}
 ssh $server "bash ~/$folder/install-site.sh"
 if ($LASTEXITCODE -ne 0) { throw "Putting the files on the website didn't work." }
 $f = Invoke-RestMethod -Uri "https://pyr.gg/latest2.json" -Headers @{ "Cache-Control" = "no-cache" }
