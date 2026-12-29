@@ -7,7 +7,7 @@ use super::*;
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::fx::{crackle, lightning, uv};
-use crate::kit::{leaf, line, on_card};
+use crate::kit::{leaf, on_card, says_on};
 use crate::num::told;
 use crate::slab::caps;
 
@@ -612,9 +612,7 @@ impl Zeus {
             (_, 0) => "The pile starts empty".to_string(),
             (_, n) => format!("The pile starts at {n}x"),
         };
-        for (y, text) in lines.into_iter().zip([how.as_str(), WAYS[i].1]) {
-            line(p, r, y, text, 19.0 * z, false, soft, house);
-        }
+        says_on(p, r, z, count, &lines, [how.as_str(), WAYS[i].1], soft, house);
         // How wild it is: as many bolts of three.
         for j in 0..3 {
             let at = pos2(r.center().x + (j as f32 - 1.0) * 38.0 * z, r.top() + r.height() * 0.925);

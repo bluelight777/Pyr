@@ -80,7 +80,7 @@ pub(crate) const PLACE: Place = Place {
 };
 
 /// The three ways to go in, as they're said; and what goes with each.
-const WAYS: [(&str, &str, usize); 3] = [("A barrel of mead", "It'll be a long one.", MEAD as usize), ("The old wolf", "He knows the way.", WOLF as usize), ("The golden ship", "Short, and mighty.", SHIP as usize)];
+const WAYS: [(&str, &str, usize); 3] = [("A mug of mead", "It'll be a long one.", MEAD as usize), ("The old wolf", "He knows the way.", WOLF as usize), ("The golden ship", "Short, and mighty.", SHIP as usize)];
 
 /// How long from one of them to the next as the light goes over the bridge (seconds), and till it's all lit.
 const STEP: f32 = 0.16;
@@ -841,9 +841,8 @@ impl Scene for Frost {
     }
 
     fn badge(&self, way: u8) -> usize {
-        // (A crystal, the ice, the bridge, and the ship.)
+        // (The crystal, the bridge, and the ship. The ice by itself, with nothing in it, is an empty frame.)
         match way {
-            1 => BLOCK,
             2 => BRIDGE,
             3 => SHIP as usize,
             _ => CRYSTAL as usize,

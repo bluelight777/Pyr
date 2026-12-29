@@ -96,17 +96,37 @@ struct Player {
     gone: Vec<Show>,
     /// The last round of theirs that was over on each of the new slots, for whoever asks what's become of it (`CasinoReq::Stands`).
     over: BTreeMap<u8, RoundView>,
+    /// The rounds that wait have been looked up.
+    known: bool,
 }
 
 /// What a round changes besides somebody's record, kept back till it's written along with that ([`crate::db::Db::set_poker_record_and`]): whenever the server stops, all of a round is in the
 /// books, or none of it.
 #[derive(Default)]
-struct Books(BTreeMap<String, String>);
+struct Books {
+    all: BTreeMap<String, String>,
+    /// How often something couldn't be read by the time it was begun ([`Self::anew`]).
+    misread: Option<u64>,
+}
 
 impl Books {
+    /// For a round that's looked up from here on: if anything of it can't be read, nothing's written that follows from it. (It'd be as if it had never been there: a round that waits, what's kept, a
+    /// jackpot.)
+    fn anew(hub: &Hub) -> Books {
+        Books { all: BTreeMap::new(), misread: Some(hub.db.misread()) }
+    }
+
+    /// Writes all of it, with somebody's record.
+    fn put(&self, hub: &Hub, uid: &str, rec: &Record, held: u64) -> Result<(), String> {
+        if self.misread.is_some_and(|n| n != hub.db.misread()) {
+            return Err("the house is having trouble with its books: try again in a moment".into());
+        }
+        hub.db.set_poker_record_and(uid, rec, held, &self.all).map_err(|e| e.to_string())
+    }
+
     /// What's kept there: as it's changed here, or else as it was.
     fn read<T: serde::de::DeserializeOwned>(&self, hub: &Hub, key: &str) -> Option<T> {
-        match self.0.get(key) {
+        match self.all.get(key) {
             Some(j) => serde_json::from_str(j).ok(),
             None => hub.db.meta_json(key),
         }
@@ -114,7 +134,7 @@ impl Books {
 
     fn write<T: serde::Serialize>(&mut self, key: &str, v: &T) {
         if let Ok(j) = serde_json::to_string(v) {
-            self.0.insert(key.to_string(), j);
+            self.all.insert(key.to_string(), j);
         }
     }
 
@@ -143,9 +163,11 @@ struct Show {
     /// What the jackpots stood at when they set out for them ([`show::Open::since`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     since: Option<show::Since>,
-    /// Which numbers the machine was played by when it was begun ([`show::numbers`]), and what was paid for it.
+    /// Which numbers the machine was played by when it was begun ([`show::numbers`]), what was paid for it, and what it's won so far, all that's in hand with it.
     numbers: u16,
     cost: u64,
+    #[serde(default)]
+    won: u64,
 }
 
 impl Show {
@@ -183,12 +205,26 @@ struct Hand {
 
 /// Somebody at the casino, as they were when they were last here.
 fn player<'a>(hub: &Hub, casino: &'a mut CasinoState, uid: &str) -> &'a mut Player {
-    casino.players.entry(uid.to_string()).or_insert_with(|| {
+    let p = casino.players.entry(uid.to_string()).or_insert_with(|| Player {
+        seed: SysRandom.seed(),
+        nonce: 1,
+        bj: None,
+        craps: craps::Table::default(),
+        shows: BTreeMap::new(),
+        gone: Vec::new(),
+        over: BTreeMap::new(),
+        known: false,
+    });
+    if !p.known {
+        let misread = hub.db.misread();
         let waiting: Vec<Show> = hub.db.meta_json(&format!("{SHOWS}{uid}")).unwrap_or_default();
+        // (If they can't be read just now, they're looked up again the next time. Nothing's written of theirs meanwhile: `Books::anew`.)
+        p.known = hub.db.misread() == misread;
         let (goes, gone): (Vec<Show>, Vec<Show>) = waiting.into_iter().partition(Show::goes_on);
-        let shows = goes.into_iter().map(|s| (s.bet.machine, s)).collect();
-        Player { seed: SysRandom.seed(), nonce: 1, bj: None, craps: craps::Table::default(), shows, gone, over: BTreeMap::new() }
-    })
+        p.shows = goes.into_iter().map(|s| (s.bet.machine, s)).collect();
+        p.gone = gone;
+    }
+    p
 }
 
 /// A share of every bet goes to the Friday Night pool: half the house's edge, 1% at most (so
@@ -597,20 +633,20 @@ impl Poker {
         Self::meta_json(hub, &format!("{KEPT}{uid}"))
     }
 
-    /// Rounds of theirs that can't be gone on with any more (the machine's played by other numbers since, or isn't there): what each cost goes back to them.
-    /// (First of all, whatever they've asked for: what's read of their record after this has it.)
+    /// Rounds of theirs that can't be gone on with any more (the machine's played by other numbers since, or isn't there): what each cost goes back to them, or what it had won so far, if that's
+    /// more. (First of all, whatever they've asked for: what's read of their record after this has it.)
     fn pay_back(hub: &Hub, st: &mut State, uid: &str) {
+        let mut books = Books::anew(hub);
         let p = player(hub, &mut st.casino, uid);
         if p.gone.is_empty() {
             return;
         }
-        let back: u64 = p.gone.iter().map(|s| s.cost).sum();
-        let mut books = Books::default();
+        let back: u64 = p.gone.iter().map(|s| s.cost.max(s.won)).sum();
         books.waits(uid, p.shows.values());
         let (mut rec, _) = hub.db.poker_record(uid);
         rec.chips += back;
         let held = st.held(uid);
-        match hub.db.set_poker_record_and(uid, &rec, held, &books.0) {
+        match books.put(hub, uid, &rec, held) {
             Ok(()) => {
                 info!(chips = back, "casino: rounds on a machine that's played by other numbers now were paid back");
                 player(hub, &mut st.casino, uid).gone.clear();
@@ -623,25 +659,27 @@ impl Poker {
     fn casino_show(&self, hub: &Hub, st: &mut State, uid: &str, commit: [u8; 32], seed: [u8; 32], bet: show::Bet) -> Result<CasinoRes, String> {
         bet.check()?;
         let total = bet.total();
+        let mut books = Books::anew(hub);
         let (mut rec, _) = hub.db.poker_record(uid);
         if Self::kept(hub, uid).iter().find(|k| (k.0, k.1, k.2) == bet.keeps_at()).map_or(0, |k| k.3) != bet.kept {
             return Err("out of step with the house: what the machine keeps for you has changed since; try again".into());
         }
         let p = player(hub, &mut st.casino, uid);
-        if p.shows.contains_key(&bet.machine) {
-            return Err("there's a bonus of yours waiting on this machine: play that first".into());
-        }
+        // (First of all: another Pyr of theirs may have begun a round there that this one knows nothing of. It's told how everything stands then, and that's in it.)
         if casino::commit(&p.seed) != commit {
             return Err("out of step with the house: the casino is catching up, try again".into());
+        }
+        if p.shows.contains_key(&bet.machine) {
+            return Err("there's a bonus of yours waiting on this machine: play that first".into());
         }
         if total > rec.chips {
             return Err(format!("that's {} chips, and you have {}", super::progress_chips(total), super::progress_chips(rec.chips)));
         }
         rec.chips -= total;
-        let round = Show { bet, nonce: p.nonce, seed: p.seed, client: seed, said: Vec::new(), since: None, numbers: show::numbers(bet.machine), cost: total };
+        let round = Show { bet, nonce: p.nonce, seed: p.seed, client: seed, said: Vec::new(), since: None, numbers: show::numbers(bet.machine), cost: total, won: 0 };
+        let mine = (p.seed, p.nonce);
         p.seed = SysRandom.seed();
         p.nonce += 1;
-        let mut books = Books::default();
         // (Its jackpots grow with every spin before that's made: this one's in them. What's bought has nothing to do with them.)
         if let Some(mut pots) = Self::pots_at(hub, &books, &bet).filter(|_| bet.bought() == 0) {
             pots.2.iter_mut().for_each(|n| *n += 1);
@@ -652,14 +690,21 @@ impl Poker {
             let fed = books.phoenix(hub) + show::bluff::feeds(bet.bet);
             books.write(JACKPOT, &fed);
         }
-        let res = self.shown(hub, st, uid, rec, round, books)?;
-        Self::add_rake(hub, friday_share(Game::Reels, total));
-        Ok(res)
+        let res = self.shown(hub, st, uid, rec, round, books);
+        if res.is_err() {
+            // (It hasn't happened, then: the house's word for it is as good as it was.)
+            let p = player(hub, &mut st.casino, uid);
+            (p.seed, p.nonce) = mine;
+        } else {
+            Self::add_rake(hub, friday_share(Game::Reels, total));
+        }
+        res
     }
 
     /// What I said a round goes on with. (A word for another round than the one that waits there, or one that's been heard already: it changes nothing, and I'm told how that round of mine stands.)
     #[allow(clippy::too_many_arguments)]
     fn casino_say(&self, hub: &Hub, st: &mut State, uid: &str, machine: u8, commit: [u8; 32], after: u32, way: u8, next: bool) -> Result<CasinoRes, String> {
+        let books = Books::anew(hub);
         let p = player(hub, &mut st.casino, uid);
         let Some(mut round) = p.shows.get(&machine).filter(|s| casino::commit(&s.seed) == commit && s.said.len() == after as usize).cloned() else {
             return Ok(Self::stands(hub, st, uid, machine, commit, next));
@@ -668,7 +713,7 @@ impl Poker {
         // (One that isn't a way to go on changes nothing.)
         show::round(&round.bet, &round.round_seed(), &round.said)?;
         let (rec, _) = hub.db.poker_record(uid);
-        self.shown(hub, st, uid, rec, round, Books::default())
+        self.shown(hub, st, uid, rec, round, books)
     }
 
     /// What's become of a round of mine there: as far as it's gone, if it waits for a word; the end of it once more, if it's the last one that was over there; or, if there's nothing known of it any
@@ -737,10 +782,11 @@ impl Poker {
                 if round.since.is_none() && show::asgard::on_the_bridge(&stand).is_some() {
                     round.since = pots.map(|p| p.2);
                 }
+                round.won = show::chips(round.bet.bet, stand.paid + stand.aboard);
                 let p = player(hub, &mut st.casino, uid);
                 books.waits(uid, p.shows.values().filter(|s| s.bet.machine != machine).chain([&round]).chain(&p.gone));
                 let held = st.held(uid);
-                hub.db.set_poker_record_and(uid, &rec, held, &books.0).map_err(|e| e.to_string())?;
+                books.put(hub, uid, &rec, held)?;
                 let p = player(hub, &mut st.casino, uid);
                 let (open, next_commit, next_nonce) = (Box::new(round.open()), casino::commit(&p.seed), p.nonce);
                 p.shows.insert(machine, round);
@@ -946,7 +992,7 @@ impl Poker {
         rec.chips += o.paid();
         let g = progress::apply_casino(&mut rec, &o, super::today());
         let held = st.held(uid);
-        hub.db.set_poker_record_and(uid, &rec, held, &books.0).map_err(|e| e.to_string())?;
+        books.put(hub, uid, &rec, held)?;
         // (Every round: experience, Ember Back and the missions move with each, as 0.13.28 told
         // them; what there is to celebrate comes with it.)
         let gains = g.any().then(|| g.view(o.paid() as i64 - o.wagered() as i64));
@@ -1058,6 +1104,10 @@ mod tests {
     fn a_word_is_heard_once() {
         let hub = hub();
         with_chips(&hub, "alice", 100_000_000);
+        // (So far along that nothing they do in all of it is a level's worth: those pay chips too.)
+        let mut rec = hub.db.poker_record("alice").0;
+        rec.xp = pyr_poker::levels::xp_for(100) + 10;
+        hub.db.set_poker_record("alice", &rec, 0).unwrap();
         let ask = |req: CasinoReq| ask_new(&hub, "alice", req);
         // (Everything that's kept of theirs, and of the house's.)
         let books = || (hub.db.poker_record("alice"), Poker::kept(&hub, "alice"), hub.db.get_meta(&format!("{SHOWS}alice")), Poker::jackpot(&hub), hub.db.get_meta(POTS), Poker::big_wins(&hub));
@@ -1127,18 +1177,87 @@ mod tests {
         hub.db.run("CREATE TRIGGER full BEFORE UPDATE ON poker_records BEGIN SELECT RAISE(ABORT, 'no room'); END;");
         let word = say(&hub, "alice", show::FIRST, 1);
         assert!(ask(word.clone()).is_err());
-        for machine in [show::BLUFF, show::ASGARD] {
-            assert!(ask(begins(&hub, "alice", machine, 0)).is_err());
+        let spins = [show::BLUFF, show::ASGARD].map(|machine| begins(&hub, "alice", machine, 0));
+        for spin in spins.iter().chain(&spins) {
+            // (And I'm in step with the house as I was: the second time it isn't that that's wrong.)
+            assert!(ask(spin.clone()).unwrap_err().contains("no room"));
         }
         assert_eq!(books(), was);
         assert_eq!(open(&hub, "alice").shows, [(*told).clone()], "it waits as it did");
         hub.db.run("DROP TRIGGER full;");
         let CasinoRes::Round { round } = ask(word).unwrap() else { panic!("it's over") };
         assert_eq!((round.commit, round.again, round.chips), (told.commit, false, was.0.0.chips + round.outcome.paid()));
+        // And what was asked for then is as good now.
+        assert!(ask(spins[0].clone()).is_ok());
+    }
+
+    /// (Dec 29) Something's there and can't be read just now: a player's record, their rounds that wait, what a machine keeps for them. It isn't as if it had never been: nothing's written that
+    /// follows from that, and it's all there again when it can be read.
+    #[test]
+    fn what_cant_be_read_is_never_written_over() {
+        let hub = hub();
+        with_chips(&hub, "alice", 1_000_000);
+        let ask = |req: CasinoReq| ask_new(&hub, "alice", req);
+        let CasinoRes::Show { open: told, .. } = ask(begins(&hub, "alice", show::FIRST, 2)).unwrap() else { panic!("it's bought: it asks") };
+        // (Something's kept, too.)
+        Poker::set_meta_json(&hub, &format!("{KEPT}alice"), &vec![(show::FIRST + 1, 100u64, 0u8, 7u64)]);
+        let (rec, waits) = (hub.db.poker_record("alice"), hub.db.get_meta(&format!("{SHOWS}alice")));
+        let turns = |table: &str, column: &str, key: &str, id: &str, kind: &str| hub.db.run(&format!("UPDATE {table} SET {column} = CAST({column} AS {kind}) WHERE {key} = '{id}'"));
+        for lost in [SHOWS, KEPT, POTS] {
+            let id = if lost == POTS { POTS.to_string() } else { format!("{lost}alice") };
+            if lost == POTS {
+                Poker::set_meta_json(&hub, POTS, &vec![(show::ASGARD, 100u64, [5u64, 6, 7])]);
+            }
+            let (was, v) = (hub.db.get_meta(&id), open(&hub, "alice"));
+            assert!(was.is_some());
+            // (The server's just been started: it has all of it to look up. My Pyr was in step with it.)
+            let seed = hub.poker.state.lock().casino.players["alice"].seed;
+            turns("meta", "value", "key", &id, "BLOB");
+            {
+                let mut st = hub.poker.state.lock();
+                st.casino.players.clear();
+                player(&hub, &mut st.casino, "alice").seed = seed;
+            }
+            // On a machine that has nothing of mine: Fortune of Asgard, with a bonus that's bought (which asks) and a spin.
+            for play in [0, 3] {
+                let e = ask(CasinoReq::Play { commit: v.commit, seed: [7; 32], bet: Bet::Show(show::Bet { machine: show::ASGARD, bet: 100, play, kept: 0 }) }).unwrap_err();
+                assert!(e.contains("trouble with its books"), "{lost}, {play}: {e}");
+            }
+            turns("meta", "value", "key", &id, "TEXT");
+            assert_eq!(hub.db.get_meta(&id), was, "{lost}");
+            assert_eq!((hub.db.poker_record("alice"), hub.db.get_meta(&format!("{SHOWS}alice"))), (rec.clone(), waits.clone()), "{lost}");
+            assert_eq!(open(&hub, "alice").shows, [(*told).clone()], "{lost}: it's there again");
+        }
+        // The record: whoever's looked up as somebody new isn't written down as that.
+        turns("poker_records", "record", "uid", "alice", "BLOB");
+        let (nobody, held) = hub.db.poker_record("alice");
+        assert_ne!(nobody.chips, rec.0.chips);
+        turns("poker_records", "record", "uid", "alice", "TEXT");
+        assert!(hub.db.set_poker_record("alice", &nobody, held).is_err());
+        assert_eq!(hub.db.poker_record("alice"), rec);
+        assert!(hub.db.set_poker_record("alice", &rec.0, rec.1).is_ok(), "it's been read since");
+    }
+
+    /// (Dec 29) The same slot's open on two Pyrs of mine: a bonus that waits on the one is on the other too, as soon as that asks for a spin. (It was told to play that first, each time, and knew of
+    /// nothing to play.)
+    #[test]
+    fn my_other_pyr_catches_up() {
+        let hub = hub();
+        with_chips(&hub, "alice", 1_000_000);
+        // (Both are in step with the house.)
+        let other = begins(&hub, "alice", show::FIRST, 0);
+        let CasinoRes::Show { open: told, .. } = ask_new(&hub, "alice", begins(&hub, "alice", show::FIRST, 2)).unwrap() else { panic!("it's bought: it asks") };
+        let chips = hub.db.poker_record("alice").0.chips;
+        let e = ask_new(&hub, "alice", other).unwrap_err();
+        assert!(e.contains("out of step with the house"), "that's what a Pyr asks anew on: {e}");
+        assert_eq!(open(&hub, "alice").shows, [(*told).clone()]);
+        let e = ask_new(&hub, "alice", begins(&hub, "alice", show::FIRST, 0)).unwrap_err();
+        assert!(e.contains("waiting on this machine"), "{e}");
+        assert_eq!(hub.db.poker_record("alice").0.chips, chips);
     }
 
     /// (Dec 29) A machine's numbers change with an update while rounds wait: the ones on it can't be gone on with (they'd come out otherwise than what's been seen of them), and what each cost goes back,
-    /// once; the others wait on.
+    /// once, or what it had won by then, if that's more; the others wait on.
     #[test]
     fn a_round_by_other_numbers_is_paid_back() {
         let hub = hub();
@@ -1161,6 +1280,31 @@ mod tests {
         }
         // And there's room for the next one there.
         assert!(matches!(ask_new(&hub, "alice", begins(&hub, "alice", show::FIRST, 2)), Ok(CasinoRes::Show { .. })));
+        // One that has more in hand than it cost, and could still be lost: a flight of To the Moon's that's got somewhere. That's what's theirs. (They had 46,332 in hand on Asgard's bridge, and got the
+        // 100 of the spin.)
+        let moon = show::FIRST + 9;
+        let hand = (0..2_000).find_map(|_| {
+            let mut res = ask_new(&hub, "alice", begins(&hub, "alice", moon, 2)).unwrap();
+            while let CasinoRes::Show { open, .. } = &res {
+                let (stand, cost) = (open.told().unwrap().1, open.bet.total());
+                let hand = show::chips(open.bet.bet, stand.paid + stand.aboard);
+                if hand > cost {
+                    return Some(hand);
+                }
+                // (The last way there is flies on; the first lands.)
+                res = ask_new(&hub, "alice", say(&hub, "alice", moon, stand.asks - 1)).unwrap();
+            }
+            None
+        });
+        let hand = hand.expect("one of them gets somewhere");
+        let mut all: Vec<Show> = hub.db.meta_json(&key).unwrap();
+        let at = all.iter().position(|s| s.bet.machine == moon).unwrap();
+        assert_eq!(all[at].won, hand);
+        all[at].numbers += 1;
+        Poker::set_meta_json(&hub, &key, &all);
+        hub.poker.state.lock().casino.players.clear();
+        let chips = hub.db.poker_record("alice").0.chips;
+        assert_eq!((open(&hub, "alice").chips, open(&hub, "alice").chips), (chips + hand, chips + hand), "all that was in hand, once");
     }
 
     /// A round on Zeus on Tilt from the bet to its end: the bonus waits for a word whatever happens meanwhile, the server stopping too; nothing of what's to come is told; it's

@@ -378,7 +378,7 @@ mod tests {
             // (It said "with friends and bots ·…" where there wasn't room for how many are open.)
             assert_eq!(lobby::clauses("Hold'em and Omaha, with bots · 3 open")[1..], ["Hold'em and Omaha, with bots", "Hold'em and Omaha"]);
             // (0.16.31: "Seize the cursed amulets. 243 way…".)
-            assert_eq!(lobby::clauses("Seize the amulets. 243 ways, and the Curse. By Chimbita.")[1..], ["Seize the amulets. 243 ways, and the Curse.", "Seize the amulets. 243 ways", "Seize the amulets."]);
+            assert_eq!(lobby::clauses("Seize the amulets. 243 ways, and the Curse. By Chimbita.")[1..], ["Seize the amulets. 243 ways, and the Curse.", "Seize the amulets. 243 ways.", "Seize the amulets."]);
         });
     }
 

@@ -16,7 +16,7 @@ use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, p
 use crate::crossing::Crossing;
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
+use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::Reels;
 use crate::{House, Sound};
@@ -336,6 +336,11 @@ impl Asgard {
         while let Some((_, what)) = self.due.pop_front() {
             self.happens(k, what, now, lay, house);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        pyr_poker::casino::show::asgard::pack(self.stones)
     }
 
     /// The stones as they're kept for me.
@@ -1639,9 +1644,7 @@ impl Scene for Asgard {
         }
         k.gives(p, &format!("{} spins", FEASTS[way].with(horns)), pos2(r.center().x, r.top() + r.height() * count), 47.0 * z, r.width() * 0.88, a);
         // (What stays there is what sets one god's feast apart: that's said, however small the page is.)
-        for (y, text) in lines.into_iter().zip([STAYS[way], if golden { "Golden: pairs all over the reels" } else { "Every horn there: one more spin" }]) {
-            line(p, r, y, text, 19.0 * z, false, ink(soft, a), house);
-        }
+        says_on(p, r, z, count, &lines, [STAYS[way], if golden { "Golden: pairs all over the reels" } else { "Every horn there: one more spin" }], ink(soft, a), house);
         // How wild it is: as many horns of three.
         if let Some(t) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {

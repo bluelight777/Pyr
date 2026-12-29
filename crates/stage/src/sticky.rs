@@ -414,6 +414,11 @@ impl Sticky {
         self.doors.iter_mut().for_each(|d| d.stuck = None);
     }
 
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        self.goal as u64
+    }
+
     /// The sack as it was kept for me.
     fn remembers(&mut self, k: &Kit) {
         self.kept = (k.kept, k.play);

@@ -258,6 +258,10 @@ fn plays(shared: &Shared, from: &Receiver<Say>, how: &How) {
             mix.hears(s);
         }
         let done = how.over.load(Ordering::Acquire);
+        if done && there <= 0.0 {
+            // (Its page has been gone for a while, and so is all that was heard of it: it's over without another word. The speakers were opened again for it, to fade out what nobody heard.)
+            return;
+        }
         let away = how.away() && !done;
         if away && there <= 0.0 {
             // (Nothing's lost: it goes on where it was. The speakers are let go meanwhile.)

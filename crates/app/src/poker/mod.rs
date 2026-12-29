@@ -294,6 +294,8 @@ impl PyrApp {
         }
         let whole = ui.max_rect();
         crate::casino::look::set_page(ui.ctx(), whole);
+        let table = self.poker.table.is_some() || self.poker.tourney.is_some();
+        self.poker.casino.plays_here(table, std::time::Instant::now());
         self.poker.casino.games_volume = st.settings.games_volume;
         self.poker.casino.no_music = st.settings.casino_no_music;
         // (Somebody else is talking, in the call I'm in: a slot's music goes under them.)

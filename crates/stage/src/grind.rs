@@ -346,6 +346,11 @@ impl Grind {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        pyr_poker::casino::show::grind::pack(&self.desk(), self.days)
+    }
+
     /// The day's desk again, as it was kept for me.
     fn remembers(&mut self, k: &Kit) {
         self.kept = (k.kept, k.play);

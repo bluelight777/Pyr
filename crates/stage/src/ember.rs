@@ -16,7 +16,7 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, on_card, sixteenth};
+use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, on_card, says_on, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -464,6 +464,11 @@ impl Ember {
         while let Some((_, what)) = self.due.pop_front() {
             self.happens(k, what, now, lay, house);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        self.counted as u64
     }
 
     /// How far he's counted, as it's kept for me.
@@ -1827,9 +1832,7 @@ impl Scene for Ember {
         }
         k.gives(p, &format!("{} spins", own.spins[usize::from(night)] + more), pos2(r.center().x, r.top() + r.height() * count), 47.0 * z, r.width() * 0.88, a);
         let feels = ["He begins with one", "He's counted to two", "He's counted to four"][way.min(2)];
-        for (y, text) in lines.into_iter().zip([if night { "Any chip will do: a spin more" } else { "Each number's a spin more" }, feels]) {
-            line(p, r, y, text, 19.0 * z, false, ink(CREAM, a), house);
-        }
+        says_on(p, r, z, count, &lines, [if night { "Any chip will do: a spin more" } else { "Each number's a spin more" }, feels], ink(CREAM, a), house);
         // How wild it is: as many embers of three.
         for j in 0..3 {
             let at = pos2(r.center().x + (j as f32 - 1.0) * 42.0 * z, r.top() + r.height() * 0.930);
@@ -1911,6 +1914,46 @@ mod tests {
 
     fn lay(size: Vec2) -> Lay {
         Lay::of(Rect::from_min_size(pos2(30.0, 20.0), size), &PLACE)
+    }
+
+    /// (Dec 29) The house hasn't heard which way I've picked: it's asked again, and what lies there stays as it lies. (The whole board came down anew under the cards.)
+    #[test]
+    fn a_word_that_isnt_heard_leaves_the_board_alone() {
+        use crate::Game;
+        use pyr_poker::casino::show::{Bet, Open, machine, part_seed, round, to_hex};
+        struct Nobody;
+        impl House for Nobody {
+            fn film(&mut self, _name: &'static str) -> Option<Box<dyn crate::Film>> {
+                None
+            }
+            fn sound(&mut self, _s: Sound) {}
+            fn music(&mut self, _name: Option<&'static str>) {}
+            fn font(&self, size: f32, _bold: bool) -> egui::FontId {
+                egui::FontId::proportional(size)
+            }
+        }
+        // (Feeding time is the last there is to buy, and it asks before anything else; the spin before it that's bought hardly ever asks.)
+        let (play, way) = machine(crate::EMBER).unwrap().plays.iter().enumerate().filter(|p| !p.1.spins).last().unwrap();
+        let seed = [7; 32];
+        let bet = Bet { machine: crate::EMBER, bet: 100, play: play as u8, kept: 0 };
+        assert!(round(&bet, &seed, &[]).unwrap().asks > 0);
+        let open = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds: vec![to_hex(&part_seed(&seed, 0))], said: Vec::new(), since: None };
+        let (mut g, lay, mut now) = (crate::kit::Show::<Ember>::new(), lay(PAGES[0]), 0.0);
+        g.sets(100, 0, 0, false);
+        g.buys(way.price, &mut Nobody);
+        open.told().unwrap().0.into_iter().for_each(|p| g.comes(p));
+        while g.is() != crate::Is::Asks || g.kit.asked_for() < 2.0 {
+            now += 1.0 / 60.0;
+            g.steps(now, &lay, &mut Nobody);
+            assert!(now < 400.0, "it never asks");
+        }
+        let lies = |g: &crate::kit::Show<Ember>| g.scene.cells.iter().map(|c| (c.sym, c.from, c.at)).collect::<Vec<_>>();
+        let was = lies(&g);
+        Game::picks(&mut g, 1, &mut Nobody);
+        assert_eq!((g.said(), g.is()), (Some(1), crate::Is::Going));
+        g.refused();
+        assert_eq!((g.said(), g.is()), (None, crate::Is::Asks));
+        assert_eq!(lies(&g), was);
     }
 
     /// What there is to be seen of a piece of one of its pictures: from where to where, in parts of it.

@@ -289,6 +289,8 @@ pub struct CasinoUi {
     pub split_set: Option<usize>,
     pub asked: Option<[u8; 32]>,
     pub soon: Option<split::Waiting>,
+    /// What was on this page when it was last drawn: the game, and which machine of the reels'; and when that was ([`Self::plays_here`]).
+    on_page: Option<(Option<(Game, u8)>, Instant)>,
     /// The tier picked on the VIP Club's road, to see what it gives.
     pub vip_pick: Option<usize>,
     /// The lobby's pictures that move (0.16.29).
@@ -368,6 +370,7 @@ impl Default for CasinoUi {
             split_set: None,
             asked: None,
             soon: None,
+            on_page: None,
             vip_pick: None,
             scenes: Default::default(),
             store: Default::default(),
@@ -399,7 +402,17 @@ impl CasinoUi {
         rise::AFTER_A_ROUND + if self.game == Some(Game::Plinko) { self.plinko.falling() } else { Duration::ZERO }
     }
 
-    /// I've gone back to the lobby: whatever played by itself has stopped, and stands still when I'm back. (It began again as soon as its page was open, with my chips.)
+    /// Said each time this page is drawn (`table`: there's a poker table on it, or a tournament). Only the game that's here plays by itself, and only while it's here: whichever way I've left it (for the
+    /// lobby, another game, a table I was asked to, a channel, Home), it has stopped, and stands still when I'm back. (It began again as soon as its page was there, with my chips; on another server too.) A
+    /// look elsewhere of less than a minute is no leaving.
+    pub(crate) fn plays_here(&mut self, table: bool, now: Instant) {
+        let here = self.game.filter(|_| !table).map(|g| (g, if g == Game::Reels { self.reels.machine } else { 0 }));
+        let was = self.on_page.replace((here, now));
+        if was.is_some_and(|(what, when)| what != here || now.saturating_duration_since(when) > show::LEFT) {
+            self.stops();
+        }
+    }
+
     fn stops(&mut self) {
         let autos = [&mut self.slots.auto, &mut self.dragon.auto, &mut self.row.auto, &mut self.show.auto, &mut self.reels.auto, &mut self.dice.auto, &mut self.keno.auto, &mut self.plinko.auto];
         autos.into_iter().for_each(|a| a.stop());

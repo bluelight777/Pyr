@@ -54,13 +54,15 @@ pub(crate) fn whole<S: AsRef<str>>(p: &Painter, ways: &[S], font: egui::FontId, 
     ways.iter().map(|s| p.layout(s.as_ref().to_string(), font.clone(), colour, w)).find(|g| g.rows.len() <= most && g.size().x <= w).unwrap_or_else(|| fitted(p, last, font, colour, w, most))
 }
 
-/// A line about something in fewer and fewer words: without what comes after its last comma or dot, or without its last sentence, and so on.
-pub(crate) fn clauses(line: &str) -> Vec<&str> {
+/// A line about something in fewer and fewer words: without what comes after its last comma or dot, or without its last sentence, and so on. What ends with a
+/// full stop does so wherever it's cut. (Under some slots' names there was one, and under others there wasn't.)
+pub(crate) fn clauses(line: &str) -> Vec<std::borrow::Cow<'_, str>> {
     let mut ways = vec![line];
     while let Some(cut) = ways.last().and_then(|l| l.rfind(", ").max(l.rfind(" · ")).max(l.rfind(". ").map(|i| i + 1))) {
         ways.push(&line[..cut]);
     }
-    ways
+    let stops = line.ends_with('.');
+    ways.into_iter().map(|w| if stops && !w.ends_with(['.', '!', '?']) { format!("{w}.").into() } else { w.into() }).collect()
 }
 
 /// How far the next level is, in fewer and fewer words: "almost there: 80 XP to level 2", "80 XP to level 2", "80 XP to go", "80 XP".

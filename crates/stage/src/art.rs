@@ -91,7 +91,11 @@ impl Art {
         let made: Made = Default::default();
         let (to, ctx2, file) = (made.clone(), ctx.clone(), (self.bytes)(name).or_else(|| shared(name)));
         std::thread::spawn(move || {
-            let read = file.ok_or("an unknown picture".to_string()).and_then(|b| read(b, how, wide));
+            let read = file.ok_or("an unknown picture".to_string()).and_then(|b| {
+                let _turn = Turn::takes();
+                // (Its machine's been left by the time it's its turn, or it's wanted in another size: nobody's waiting for it. The next machine's wait for their turn behind it.)
+                if Arc::strong_count(&to) == 1 { Err("its page was left before its turn came".to_string()) } else { read(b, how, wide) }
+            });
             *to.lock().unwrap() = Some(read);
             ctx2.request_repaint();
         });
@@ -157,7 +161,6 @@ impl Drop for Turn {
 /// (Dec 29) A machine has up to nineteen pictures, and all of them are wanted at once. Read all at the same time, each of them whole and in full numbers, they were the better part of a gigabyte for a moment.
 /// Now it's a few at a time, and each of those a row at a time.
 fn read(b: &[u8], how: How, wide: u32) -> Result<ColorImage, String> {
-    let _turn = Turn::takes();
     let im = image::load_from_memory_with_format(b, image::ImageFormat::WebP).map_err(|e| e.to_string())?.into_rgba8();
     let (w, h) = (im.width() as usize, im.height() as usize);
     let (dots, _) = im.as_raw().as_chunks::<4>();

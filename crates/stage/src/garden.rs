@@ -16,7 +16,7 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
+use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::{Reels, Seen};
 use crate::{House, Sound};
@@ -424,6 +424,11 @@ impl Garden {
         while let Some((_, what)) = self.due.pop_front() {
             self.happens(k, what, now, lay, house);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        self.wall as u64
     }
 
     /// The wall as it's kept for me.
@@ -1663,9 +1668,7 @@ impl Scene for Garden {
         let own = &RULES.ways[way.min(2)];
         k.gives(p, &format!("{} spins", own.spins[usize::from(rich)]), pos2(r.center().x, r.top() + r.height() * count), 47.0 * z, r.width() * 0.88, a);
         let feels = ["One stone, up and down the beds", "Two side by side", "Three side by side"][way.min(2)];
-        for (y, text) in lines.into_iter().zip([if rich { "Every daisy's a double one" } else { "Daisies grow wherever they've been" }, feels]) {
-            line(p, r, y, text, 19.0 * z, false, ink(CREAM, a), house);
-        }
+        says_on(p, r, z, count, &lines, [if rich { "Every daisy's a double one" } else { "Daisies grow wherever they've been" }, feels], ink(CREAM, a), house);
         // How wild it is: as many flowers of three.
         for j in 0..3 {
             let at = pos2(r.center().x + (j as f32 - 1.0) * 42.0 * z, r.top() + r.height() * 0.930);

@@ -617,32 +617,119 @@ mod tests {
         crate::fair::seed_from(n)
     }
 
-    /// (Dec 29) What a machine's rounds came out as when it got the numbers it has. If this one fails, something's changed about how they come out: one more in [`NUMBERS`] for that machine, and what
-    /// it says here. (A Pyr with the old numbers would show, and check, something else than what the house pays.)
+    /// Every number that's written down in a machine's rules: its constants as they stand in its file, without what's only said about them (remarks, names, and what's told on its page).
+    fn written(code: &str) -> String {
+        let code = &code[..code.find("\nmod tests {").unwrap_or(code.len())];
+        let (mut bare, mut rest) = (String::new(), code);
+        while let Some(at) = rest.find(['/', '"']) {
+            bare.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if rest.starts_with("//") {
+                rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+            } else if rest.starts_with('"') {
+                bare.push_str("\"\"");
+                let mut told = false;
+                let end = rest[1..].find(|c| {
+                    let over = c == '"' && !told;
+                    told = c == '\\' && !told;
+                    over
+                });
+                rest = &rest[end.expect("the words end") + 2..];
+            } else {
+                bare.push('/');
+                rest = &rest[1..];
+            }
+        }
+        bare.push_str(rest);
+        let (mut all, mut rest) = (String::new(), bare.as_str());
+        while let Some(at) = rest.find("const ") {
+            rest = &rest[at + 6..];
+            let name = rest.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).unwrap_or(0);
+            if name == 0 || !rest[name..].starts_with(':') {
+                continue;
+            }
+            let mut deep = 0;
+            let end = rest.find(|c| {
+                deep += match c {
+                    '(' | '[' | '{' => 1,
+                    ')' | ']' | '}' => -1,
+                    _ => 0,
+                };
+                c == ';' && deep == 0
+            });
+            let end = end.expect("it ends") + 1;
+            all.extend(rest[..end].chars().filter(|c| !c.is_whitespace()));
+            rest = &rest[end..];
+        }
+        all
+    }
+
+    #[test]
+    fn a_number_thats_written_is_seen() {
+        let is = |code: &str| written(&format!("{code}\nmod tests {{ const B: u8 = 9; }}"));
+        assert_eq!(is("/// A: 7\npub const A: [[u32; 2]; 2] = [\n    [1, 2], // one\n    [3, 4 / 2],\n];\nconst fn a(b: u8) {}\n"), "A:[[u32;2];2]=[[1,2],[3,4/2],];");
+        assert_eq!(is("const SAYS: Play = Play { says: \"a \\\"b\\\"; // c\", price: 100 };"), "SAYS:Play=Play{says:\"\",price:100};");
+    }
+
+    /// (Dec 29) What a machine's rounds came out as when it got the numbers it has, and all that's written down in its rules. If this one fails, something's changed about how they come out: one more in
+    /// [`NUMBERS`] for that machine, and what it says here. (A Pyr with the old numbers would show, and check, something else than what the house pays. Most of what's rare never comes up in so few rounds:
+    /// that's why what's written counts as well.)
     #[test]
     fn changed_numbers_say_so() {
+        let rules = [
+            include_str!("zeus.rs"),
+            include_str!("candy.rs"),
+            include_str!("mole.rs"),
+            include_str!("fish.rs"),
+            include_str!("ronin.rs"),
+            include_str!("lives.rs"),
+            include_str!("frost.rs"),
+            include_str!("light.rs"),
+            include_str!("double.rs"),
+            include_str!("moon.rs"),
+            include_str!("high.rs"),
+            include_str!("grind.rs"),
+            include_str!("sticky.rs"),
+            include_str!("asgard.rs"),
+            include_str!("garden.rs"),
+            include_str!("ember.rs"),
+            include_str!("bluff.rs"),
+        ];
         const CAME_OUT: [(u16, &str); MACHINES.len()] = [
-            (1, "9c66d1eb013f"),
-            (1, "f608cc7bcc2b"),
-            (1, "7a887a241d15"),
-            (1, "0f4ec67093be"),
-            (1, "5fcc3a2fe675"),
-            (1, "43b19871fa06"),
-            (1, "76017ecc2397"),
-            (1, "92f914e67b44"),
-            (1, "2cd6b0c62913"),
-            (1, "e1b88ffa343d"),
-            (1, "8da6427c1d58"),
-            (1, "3862005fbe94"),
-            (1, "1a970ccd4071"),
-            (1, "007c7ac04e8a"),
-            (1, "07d995cfafa9"),
-            (1, "8c6100c296a6"),
-            (1, "51d26dc4a3ae"),
+            (1, "7d7d6e95ae70"),
+            (1, "81318b799452"),
+            (1, "d9cd5cfd3816"),
+            (1, "c5d8942498ca"),
+            (1, "e3557c9c357f"),
+            (1, "aa8c0a49ffbd"),
+            (1, "47dbce0a0bea"),
+            (1, "ad29a525510f"),
+            (1, "e80dedf701b7"),
+            (1, "b4f370c81d2c"),
+            (1, "409348d97383"),
+            (1, "84e7291082ee"),
+            (1, "6595abc04a9d"),
+            (1, "08648d851e70"),
+            (1, "2fb5ef2caa97"),
+            (1, "a2de57b5e962"),
+            (1, "d205b5849b9b"),
         ];
         let mut found = Vec::new();
         for (i, m) in MACHINES.iter().enumerate() {
             let mut all = Sha256::new();
+            let is = written(rules[i]);
+            assert!(is.contains("RULES:") && is.contains("PLAYS:"), "{}: {is}", m.name);
+            all.update(is);
+            // (And what makes chips of it, with the two pots.)
+            for bet in super::super::reels::BETS {
+                all.update(format!("{:?}", [1, 37, 250, 99_999, m.most * 100].map(|x| chips(bet, x))));
+                if FIRST + i as u8 == ASGARD {
+                    all.update(format!("{:?}", asgard::grown([bet, bet * 3, bet * 7])));
+                }
+                if FIRST + i as u8 == BLUFF {
+                    all.update(format!("{} {}", bluff::feeds(bet), bluff::phoenix_wins(bet * 12_345)));
+                }
+            }
             for (play, n) in (0..m.plays.len()).flat_map(|p| (0..400u64).map(move |n| (p, n))) {
                 let mut kept = if m.ground { 0 } else { n % 290 };
                 // (Three rounds in a row, each with what the one before it left.)
@@ -657,6 +744,7 @@ mod tests {
                         }
                         said.push(((n + said.len() as u64) % s.asks as u64) as u8);
                     };
+                    all.update(format!("{:?} {}", Outcome::of(&b, &all_of_it, &said), b.total()));
                     kept = s.kept;
                 }
             }

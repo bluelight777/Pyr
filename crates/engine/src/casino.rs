@@ -65,6 +65,9 @@ pub struct CasinoLive {
     /// by whose it is.
     pub shows: BTreeMap<u8, show::Open>,
     pub show_seq: u64,
+    /// The last round of mine that waited on each: its number and its fingerprint. (It's checked by that whenever I hear how it came out, though it waits there no more, and though the house has promised
+    /// another for a round of that number since its server was started again.)
+    pub waited: BTreeMap<u8, (u64, [u8; 32])>,
     pub kept: BTreeMap<show::KeptAt, u64>,
     /// And those of its jackpots that grow with everybody's spins (Fortune of Asgard's), by machine and bet: how many have been made since each was last taken.
     pub pots: BTreeMap<(u8, u64), show::Since>,
@@ -76,6 +79,11 @@ pub struct CasinoLive {
 
 impl CasinoLive {
     fn remember(&mut self, nonce: u64, commit: [u8; 32]) {
+        // (It counts from the first anew: its server's been started again since. What I'd been shown till then was for rounds that are over, or that wait; and once there were two hundred of those, each new
+        // one was the lowest, and the first to be let go of: nothing was checked any more.)
+        if nonce < self.nonce {
+            self.shown.clear();
+        }
         self.commit = Some(commit);
         self.nonce = nonce;
         self.shown.insert(nonce, commit);
@@ -93,8 +101,8 @@ impl CasinoLive {
     /// The fingerprint a round's to be checked by: the one I was shown for its number, or, on one of the new slots, that of the round of mine that waited there. (That one may be from before the
     /// server was started again, and it counts its rounds from the first anew then.) It's the round's own if either is; if neither is, the house has some explaining to do.
     fn promised(&self, round: &RoundView) -> Option<[u8; 32]> {
-        let waited = if let casino::Outcome::Show(o) = &round.outcome { self.shows.get(&o.bet.machine).filter(|open| open.nonce == round.nonce) } else { None };
-        let all = [waited.map(|open| open.commit), self.shown.get(&round.nonce).copied()];
+        let waited = if let casino::Outcome::Show(o) = &round.outcome { self.waited.get(&o.bet.machine).filter(|w| w.0 == round.nonce) } else { None };
+        let all = [waited.map(|w| w.1), self.shown.get(&round.nonce).copied()];
         all.iter().flatten().find(|c| **c == round.commit).or(all.iter().flatten().next()).copied()
     }
 
@@ -123,6 +131,7 @@ impl CasinoLive {
                 self.playing = view.playing.into_iter().collect();
                 self.here = view.here.into_iter().collect();
                 self.shows = view.shows.into_iter().map(|o| (o.bet.machine, o)).collect();
+                self.waited.extend(self.shows.iter().map(|(n, o)| (*n, (o.nonce, o.commit))));
                 self.kept = view.kept.into_iter().map(|(m, b, w, n)| ((m, b, w), n)).collect();
                 self.pots = view.pots.into_iter().map(|(m, b, s)| ((m, b), s)).collect();
                 self.numbers = view.numbers.into_iter().collect();
@@ -220,6 +229,7 @@ impl CasinoLive {
                 if !waited && self.shown.get(&open.nonce).is_some_and(|c| *c != open.commit) {
                     self.problems.push(format!("Round {}: the house's seed isn't the one it promised before the round", open.nonce));
                 }
+                self.waited.insert(open.bet.machine, (open.nonce, open.commit));
                 self.shows.insert(open.bet.machine, *open);
                 self.show_seq += 1;
                 self.chips = chips;
@@ -314,6 +324,14 @@ mod tests {
         told(&mut c, &open, (casino::commit(&[4; 32]), 6));
         c.apply(CasinoRes::Round { round: Box::new(over.clone()) });
         assert_eq!((c.checked, &c.problems[..], c.shows.len(), c.rounds.len()), (1, &[][..], 0, 1));
+        // The same, and my last word was heard as my connection went: it waits no more once I'm back, and its end's told when I ask what's become of it.
+        let mut c = CasinoLive::default();
+        c.remember(5, open.commit);
+        told(&mut c, &open, (casino::commit(&[2; 32]), 6));
+        c.remember(5, casino::commit(&[3; 32]));
+        c.shows.clear();
+        c.apply(CasinoRes::Round { round: Box::new(RoundView { again: true, ..over.clone() }) });
+        assert_eq!((c.checked, &c.problems[..], c.rounds.len()), (1, &[][..], 1), "it's the one that waited");
         // Another round under that number: the one I was shown, or it's said.
         let mut c = CasinoLive::default();
         c.remember(5, open.commit);
@@ -325,6 +343,27 @@ mod tests {
         c.apply(CasinoRes::Round { round: Box::new(round([8; 32], 5, 1_000).1) });
         assert_eq!((c.checked, c.problems.len()), (0, 1), "it isn't the round that waited");
         assert_eq!(c.shows.len(), 1, "that one still does, as far as I know");
+    }
+
+    /// (Dec 29) I've played for hours, and the house starts again and counts from the first: what it promises from then on is what I check by, from the first round on. (I held two hundred from before, all of
+    /// higher numbers: of those of the new ones each was let go of at once, and nothing was checked till it had come as far.)
+    #[test]
+    fn its_promises_are_kept_however_often_it_starts_again() {
+        let mut c = CasinoLive::default();
+        for n in 1..=400u64 {
+            c.remember(n, casino::commit(&[n as u8; 32]));
+        }
+        assert_eq!(c.shown.len(), 200);
+        let (open, over) = round([1; 32], 3, 1_000);
+        for n in 1..3u64 {
+            c.remember(n, casino::commit(&[70; 32]));
+        }
+        c.remember(3, open.commit);
+        c.apply(CasinoRes::Round { round: Box::new(over) });
+        assert_eq!((c.checked, &c.problems[..]), (1, &[][..]));
+        // And one that isn't what was promised is found out.
+        c.apply(CasinoRes::Round { round: Box::new(round([9; 32], 4, 1_000).1) });
+        assert_eq!((c.checked, c.problems.len()), (1, 1));
     }
 
     /// (Dec 29) The end of a round, told once more because its answer went with my connection: it's checked and it's in my history, once; its chips are what I have; and nothing's counted twice.

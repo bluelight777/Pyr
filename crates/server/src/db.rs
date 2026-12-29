@@ -1,8 +1,8 @@
 //! SQLite persistence: members, channels, message history, reactions and invites.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use anyhow::{Context, Result, anyhow, bail};
 use pyr_proto::control::{CustomEmoji, Relation, RelationKind, ServerGif, ServerSound,
@@ -21,6 +21,9 @@ pub struct Db {
     unscrubbed: AtomicBool,
     /// A copy made row by row that came to nothing: when, and why ([`Db::copy`]).
     cant: Mutex<Option<(std::time::Instant, String)>>,
+    /// How many times something couldn't be read out of it ([`Db::misread`]), and whose casino record that was the last time it was looked up ([`Db::poker_record`]).
+    misread: AtomicU64,
+    unread: Mutex<HashSet<String>>,
 }
 
 /// So long isn't tried again what came to nothing: it writes to the disk for seconds, and who backs a server up asks again every
@@ -610,7 +613,7 @@ impl Db {
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('scrubbed', '1')", [])?;
             scrub(&conn);
         }
-        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None) })
+        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None), misread: AtomicU64::new(0), unread: Mutex::new(HashSet::new()) })
     }
 
     /// The log emptied of what was just deleted or edited away (`c`: this database's own connection, held). If a backup's
@@ -625,7 +628,7 @@ impl Db {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
-        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None) })
+        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None), misread: AtomicU64::new(0), unread: Mutex::new(HashSet::new()) })
     }
 
     /// (For the tests: whatever's to be tried on it.)
@@ -635,12 +638,22 @@ impl Db {
     }
 
     pub fn get_meta(&self, key: &str) -> Option<String> {
-        self.conn
-            .lock()
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .optional()
-            .ok()
-            .flatten()
+        let got = self.conn.lock().query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional();
+        got.unwrap_or_else(|e| {
+            self.cant_read(key, &e);
+            None
+        })
+    }
+
+    /// Something's there, or may be, and it couldn't be read (the disk's failing, say).
+    fn cant_read(&self, what: &str, e: &rusqlite::Error) {
+        tracing::error!("{what} couldn't be read out of the database: {e}");
+        self.misread.fetch_add(1, Relaxed);
+    }
+
+    /// How many times that's happened. (What couldn't be read looks as if it had never been there: whoever writes what follows from what they've read can tell by this whether all of it was.)
+    pub fn misread(&self) -> u64 {
+        self.misread.load(Relaxed)
     }
 
     /// Every note whose key starts with `prefix` (keys and values).
@@ -728,7 +741,19 @@ impl Db {
     /// A player's poker record (a new one the first time), and the chips they have at tables.
     /// (One from before levels comes with its experience moved onto today's curve.)
     pub fn poker_record(&self, uid: &str) -> (pyr_poker::progress::Record, u64) {
-        let row: Option<(String, i64)> = self.conn.lock().query_row("SELECT record, held FROM poker_records WHERE uid = ?1", [uid], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+        let got = self.conn.lock().query_row("SELECT record, held FROM poker_records WHERE uid = ?1", [uid], |r| Ok((r.get(0)?, r.get(1)?))).optional();
+        let row: Option<(String, i64)> = match got {
+            Ok(row) => {
+                self.unread.lock().remove(uid);
+                row
+            }
+            // (They're somebody new as far as this goes: that's never written over what's there.)
+            Err(e) => {
+                self.cant_read(&format!("{uid}'s casino record"), &e);
+                self.unread.lock().insert(uid.to_string());
+                None
+            }
+        };
         match row {
             Some((json, held)) => match serde_json::from_str::<pyr_poker::progress::Record>(&json) {
                 Ok(rec) => (rec.read(), held.max(0) as u64),
@@ -751,6 +776,9 @@ impl Db {
 
     /// The same, and what changes with it (`set_meta`, each of these): all of it at once, or none of it, whenever the server stops.
     pub fn set_poker_record_and(&self, uid: &str, rec: &pyr_poker::progress::Record, held: u64, also: &std::collections::BTreeMap<String, String>) -> Result<()> {
+        if self.unread.lock().contains(uid) {
+            bail!("the house is having trouble with its books: try again in a moment");
+        }
         let json = serde_json::to_string(rec)?;
         let mut conn = self.conn.lock();
         let c = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

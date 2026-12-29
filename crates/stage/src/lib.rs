@@ -356,7 +356,8 @@ mod tests {
     fn a_symbol_by_itself_leaves_the_reels_theirs() {
         let ctx = egui::Context::default();
         let mut all: Vec<_> = (0..pyr_poker::casino::show::MACHINES.len() as u8).map(|i| (i, open(pyr_poker::casino::show::FIRST + i).unwrap())).collect();
-        let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        // (For all seventeen of them, one after another behind what the other tests have read: a busy PC takes its time.)
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(240);
         let mut first = vec![None; all.len()];
         while first.iter().any(Option::is_none) {
             assert!(std::time::Instant::now() < by, "{first:?}");
@@ -722,12 +723,17 @@ mod tests {
             let open = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds: (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed(9), k))).collect(), said, since: None };
             g.buys(way.price, &mut ears);
             open.told().unwrap().0.into_iter().for_each(|p| g.comes(p));
-            let from = now;
-            while g.is() != Is::Still || now - from < 0.5 {
+            // (Some look at it a frame after they're home, as their bonus goes off the page. And Sticky Fingers' sack tears in its bonus, and hangs there torn for a moment more, till there's a new one.)
+            let (from, tears) = (now, n == STICKY);
+            let (mut still, mut home) = (0.0, 0);
+            while still < if tears { 1.0 } else { 0.05 } || now - from < 0.5 {
                 now += 1.0 / 60.0;
                 g.sets(100, is, 0, false);
                 g.steps(now, &lay, &mut ears);
-                assert!(!g.is_home() || seen(&g.scene) == is, "{}: {} s: what was there before the bonus is back", m.name, now - from);
+                still = if g.is() == Is::Still { still + 1.0 / 60.0 } else { 0.0 };
+                let there = seen(&g.scene);
+                home = if g.is_home() { home + 1 } else { 0 };
+                assert!(home < 3 || there == is || tears && there != was, "{}: {} s: what was there before the bonus is back ({there}, not {is})", m.name, now - from);
                 assert!(now - from < 1_500.0, "{}: it's never over", m.name);
             }
             assert!(g.is_home() && seen(&g.scene) == is, "{}", m.name);
@@ -742,6 +748,124 @@ mod tests {
         on(DOUBLE, double::Double::seen);
         on(MOON, moon::Moon::seen);
         on(HIGH, high::High::seen);
+        on(GRIND, grind::Grind::seen);
+        on(STICKY, sticky::Sticky::seen);
+        on(ASGARD, asgard::Asgard::seen);
+        on(GARDEN, garden::Garden::seen);
+        on(EMBER, ember::Ember::seen);
+        on(BLUFF, bluff::Bluff::seen);
+        // (Zeus counts his thrones by himself.)
+        let (mut g, mut ears) = (zeus::Zeus::new(), Ears::default());
+        for (i, k) in [40, 260, 40].into_iter().enumerate() {
+            g.sets(100, k, 0, false);
+            Goes::goes(&mut g, (i + 1) as f64 / 60.0, &mut ears);
+            assert_eq!(g.grudge as u64, k, "Zeus: at once");
+        }
+    }
+
+    /// A round of this machine's that's said all of, the first way each time: what it's told as, and how it ends.
+    fn told(bet: pyr_poker::casino::show::Bet, seed: [u8; 32]) -> (Vec<Beats>, pyr_poker::casino::show::Stand) {
+        use pyr_poker::casino::show::{Open, part_seed, round, to_hex};
+        let mut said = Vec::new();
+        while round(&bet, &seed, &said).unwrap().asks > 0 {
+            said.push(0);
+        }
+        let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed, k))).collect();
+        Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said, since: None }.told().unwrap()
+    }
+
+    /// (Dec 29) The same machine is open on two pages of mine, and I've just asked for a round here as one of the other's comes, at its own bet: what had set out for mine shows that one, whole and at its bet.
+    #[test]
+    fn a_round_of_another_page_takes_the_place_of_mine() {
+        use pyr_poker::casino::show::{Bet, FIRST, MACHINES};
+        for (m, n) in MACHINES.iter().zip(FIRST..) {
+            let (play, way) = m.plays.iter().enumerate().find(|p| !p.1.spins).unwrap();
+            let (parts, end) = told(Bet { machine: n, bet: 5_000, play: play as u8, kept: 0 }, [n ^ 0x77; 32]);
+            for (bought, long) in [(false, 1), (false, 90), (true, 1), (true, 90)] {
+                let (mut g, mut ears, mut now) = (unseen(n), Ears::default(), 0.0);
+                g.sets(100, 0, 0, false);
+                if bought { g.buys(way.price, &mut ears) } else { g.spins(&mut ears) }
+                for _ in 0..long {
+                    now += 1.0 / 60.0;
+                    g.goes(now, &mut ears);
+                }
+                g.refused();
+                g.sets(5_000, 0, 0, false);
+                g.buys(way.price, &mut ears);
+                parts.iter().for_each(|p| g.comes(p.clone()));
+                assert_eq!(g.sum(250), 12_500, "{}", m.name);
+                while g.is() != Is::Still {
+                    now += 1.0 / 30.0;
+                    g.goes(now, &mut ears);
+                    assert!(now < 1_500.0, "{}: it's never over", m.name);
+                }
+                assert_eq!((g.paid(), g.shown()), (end.paid, end.paid), "{}, {long} steps after mine", m.name);
+            }
+        }
+    }
+
+    /// (Dec 29) The house hasn't heard what I've said: it's asked again, on every machine, and what's picked then is what's said.
+    #[test]
+    fn a_word_that_isnt_heard_is_asked_again() {
+        use pyr_poker::casino::show::{Bet, FIRST, MACHINES};
+        for (m, n) in MACHINES.iter().zip(FIRST..) {
+            let (play, way) = m.plays.iter().enumerate().rfind(|p| !p.1.spins).unwrap();
+            let seed = (0u8..).map(|i| [i ^ n; 32]).find(|s| told(Bet { machine: n, bet: 100, play: play as u8, kept: 0 }, *s).0.len() > 1).unwrap();
+            let (parts, end) = told(Bet { machine: n, bet: 100, play: play as u8, kept: 0 }, seed);
+            let (mut g, mut ears, mut now, mut parts) = (unseen(n), Ears::default(), 0.0, parts.into_iter());
+            g.sets(100, 0, 0, false);
+            g.buys(way.price, &mut ears);
+            g.comes(parts.next().unwrap());
+            let mut refused = false;
+            while g.is() != Is::Still {
+                if g.is() == Is::Asks {
+                    if !refused {
+                        g.picks(1, &mut ears);
+                        assert_eq!((g.said(), g.is()), (Some(1), Is::Going), "{}", m.name);
+                        g.refused();
+                        assert_eq!((g.said(), g.is()), (None, Is::Asks), "{}", m.name);
+                        refused = true;
+                    }
+                    g.picks(0, &mut ears);
+                    assert_eq!((g.said(), g.is()), (Some(0), Is::Going), "{}", m.name);
+                    g.comes(parts.next().unwrap());
+                }
+                now += 1.0 / 30.0;
+                g.goes(now, &mut ears);
+                assert!(now < 1_500.0, "{}: it's never over", m.name);
+            }
+            assert_eq!((g.paid(), refused), (end.paid, true), "{}", m.name);
+        }
+    }
+
+    /// (Dec 29) While the spins go by themselves, a flight of To the Moon's is landed by itself after a while. If how it goes on is here by then (it was said on my other page), there's nothing left to say.
+    #[test]
+    fn whats_said_elsewhere_isnt_said_again() {
+        use pyr_poker::casino::show::{Bet, machine};
+        let bet = Bet { machine: MOON, bet: 100, play: 2, kept: 0 };
+        let parts = (0u8..).map(|i| told(bet, [i; 32]).0).find(|p| p.len() > 1).unwrap();
+        for here in [false, true] {
+            let (mut g, mut ears, mut now, mut parts) = (unseen(MOON), Ears::default(), 0.0, parts.clone().into_iter());
+            let mut goes = |g: &mut Box<dyn Goes>| {
+                now += 1.0 / 30.0;
+                g.goes(now, &mut ears);
+                assert!(now < 400.0, "it never asks");
+            };
+            g.sets(100, 0, 0, false);
+            g.buys(machine(MOON).unwrap().plays[2].price, &mut Ears::default());
+            g.comes(parts.next().unwrap());
+            while g.is() != Is::Asks {
+                goes(&mut g);
+            }
+            (0..900).for_each(|_| goes(&mut g));
+            assert_eq!((g.said(), g.is()), (None, Is::Asks), "nobody's said anything");
+            g.alone(true);
+            if here {
+                parts.for_each(|p| g.comes(p));
+            }
+            goes(&mut g);
+            assert_eq!(g.said(), if here { None } else { Some(0) });
+        }
     }
 
     /// (Dec 28) What's to be read on a machine's page can be read, on any page and all through a round: its name and its plates are whole on it, out from under the app's round button, and none lies on another;
@@ -750,7 +874,7 @@ mod tests {
     #[test]
     fn whats_read_can_be_read() {
         use pyr_poker::casino::show::{Bet, FIRST, MACHINES, part, part_seed};
-        const PAGES: [(f32, f32); 9] = [(1288.0, 813.0), (1269.0, 768.0), (866.0, 506.0), (1100.0, 620.0), (1900.0, 900.0), (2560.0, 1300.0), (1200.0, 900.0), (640.0, 700.0), (500.0, 400.0)];
+        const PAGES: [(f32, f32); 10] = [(640.0, 870.0), (1288.0, 813.0), (1269.0, 768.0), (866.0, 506.0), (1100.0, 620.0), (1900.0, 900.0), (2560.0, 1300.0), (1200.0, 900.0), (640.0, 700.0), (500.0, 400.0)];
         let only = std::env::var("ONLY").ok();
         let look = |i: usize| -> Vec<String> {
             let (n, m) = (FIRST + i as u8, &MACHINES[i]);
@@ -783,6 +907,13 @@ mod tests {
                     for (j, p) in all.iter().enumerate().filter(|(_, p)| p.what != "shakes") {
                         if p.what == "lacks" {
                             no(format!("there's no letter for all of {:?}", p.says), p);
+                        }
+                        // (Dec 29: what's said on the cards that ask for a way, on half of Pyr's own page too: two games side by side.)
+                        if p.what == "says" {
+                            if w >= 600.0 && h >= 700.0 && p.says.parse::<f32>().unwrap() < kit::READ {
+                                no(format!("what's said on a card is written {} high", p.says), p);
+                            }
+                            continue;
                         }
                         // (What's on its way in comes from somewhere else, and the cards that ask for a way wait under the page for theirs: only where a thing stands counts.)
                         if cards.is_some() && p.at.top() >= area.bottom() || !before.iter().any(|q| q.what == p.what && q.says == p.says && (q.at.center() - p.at.center()).length() < shakes) {
@@ -854,7 +985,7 @@ mod tests {
                 }
                 let (least, what) = high.iter().map(|(t, h)| (*h, t)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_else(|| panic!("{} at {w}x{h}: nothing's written", m.name));
                 println!("{} at {w}x{h}: the smallest that's written is {least:.1} high ({what:?})", m.name);
-                if page == 0 && least < 8.0 {
+                if w == 1288.0 && least < 8.0 {
                     wrong.insert((page, "small".into()), format!("{} at {w}x{h}: {what:?} is written {least:.1} high", m.name));
                 }
             }

@@ -35,7 +35,7 @@ const REFUSED: Duration = Duration::from_millis(300);
 /// And this long to say what's become of a round of mine, before it's asked again.
 const ASKED: Duration = Duration::from_secs(5);
 /// Nobody's looked at a machine for this long: it's let go of, like the casino's other pictures (`sharp`). And one that's in the middle of a round, which is how long my chips wait for that too.
-const LEFT: Duration = Duration::from_secs(60);
+pub(super) const LEFT: Duration = Duration::from_secs(60);
 const WAITS: Duration = Duration::from_secs(1_200);
 /// The button's held down for this long (seconds), and it spins by itself till it's let go.
 const HELD: f64 = 0.42;
@@ -179,6 +179,8 @@ pub struct ShowUi {
     next_at: Option<Instant>,
     /// The house was asked, then.
     waiting: Option<Instant>,
+    /// The last round I've asked for here: the house's word for it, its bet, and how it's played. (What comes may be another: one that was begun on another page of mine, or whose answer I'd given up on.)
+    asked: Option<([u8; 32], u64, u8)>,
     /// Which round's on the stage; and what it's played for, chips a spin (what's been won is counted by that, whatever I set for the next one meanwhile).
     told: Option<Told>,
     at: u64,
@@ -224,6 +226,7 @@ impl Default for ShowUi {
             auto: Auto::default(),
             next_at: None,
             waiting: None,
+            asked: None,
             told: None,
             at: 100,
             lost: None,
@@ -322,8 +325,13 @@ impl ShowUi {
         if had == 0 {
             (self.at, self.lost) = (open.bet.bet, None);
         }
-        if had == 0 && self.waiting.is_none() {
-            // (One from before: it's taken up where it was left.)
+        let mine = self.waiting.is_some() && self.asked == Some((open.commit, open.bet.bet, open.bet.play));
+        let taken_up = had == 0 && !mine;
+        if taken_up {
+            // (One from before, or that's been begun on another page of mine: it's taken up where it was left. If I'd just asked for one of my own, that isn't it.)
+            if self.waiting.is_some() {
+                on.refused();
+            }
             self.bet = open.bet.bet;
             if open.bet.bought() == 0 {
                 self.play = open.bet.play;
@@ -337,6 +345,12 @@ impl ShowUi {
         }
         parts.into_iter().skip(had).for_each(|p| on.comes(p));
         self.waiting = None;
+        if taken_up {
+            // (And nothing goes on by itself after it: that'd be at its bet, which isn't what was set here. Nor does it say by itself how that goes on: somebody may be thinking about it on the other page.)
+            self.auto.stop();
+            (self.next_at, self.buys, self.sure) = (None, None, None);
+            self.lets_go();
+        }
         true
     }
 }
@@ -440,7 +454,8 @@ impl PyrApp {
         let Some(m) = rules::machine(n) else { return };
         let Some(way) = m.plays.get(play as usize) else { return };
         let u = &self.poker.casino.show;
-        if !as_here(s, n) {
+        // (A round of mine that waits on it goes first: in this very frame it's on the stage, `show_heard`. The house would say no.)
+        if !as_here(s, n) || s.poker.casino.shows.contains_key(&n) {
             return;
         }
         let bet = rules::Bet { machine: n, bet: u.bet, play, kept: kept(s, n, u.bet, play) };
@@ -456,9 +471,7 @@ impl PyrApp {
         if self.poker.casino.busy() || u.is() != Is::Still {
             return;
         }
-        if self.next_round(s).is_none() {
-            return self.play_soon(Soon::Show(play));
-        }
+        let Some(word) = self.next_round(s) else { return self.play_soon(Soon::Show(play)) };
         let c = &mut self.poker.casino;
         let u = &mut c.show;
         let Some(on) = u.on.as_mut() else { return };
@@ -466,6 +479,7 @@ impl PyrApp {
         if way.spins { on.spins(&mut u.here) } else { on.buys(way.price, &mut u.here) }
         (u.waiting, u.ends, u.paid, u.next_at, u.buys, u.sure) = (Some(Instant::now()), false, 0, None, None, None);
         (u.since, u.pool, u.told, u.at) = (None, None, None, u.bet);
+        u.asked = Some((word, bet.bet, play));
         u.turn.1 = 13.0;
         c.end_celebration();
         c.pending = Some(Instant::now());
@@ -482,6 +496,8 @@ impl PyrApp {
         if !as_here(s, n) {
             // (Where its bar will be there's nothing yet.)
             ui.painter().rect_filled(bar, 0.0, Color32::from_rgb(10, 9, 22));
+            // (A round that was just being shown isn't any more: what it paid is on my chips at once.)
+            self.poker.casino.settle_balance();
             return elsewhere(ui, page, m, s.poker.casino.plays_as_mine(n) == Ordering::Greater);
         }
         if let Some(pack) = stage::files::pack(n)
@@ -989,23 +1005,22 @@ impl PyrApp {
         let over = |from: f32, to: f32| ((t - from) / (to - from)).clamp(0.0, 1.0);
         let dark = Color32::from_rgb(6, 5, 16);
         p.rect_filled(page, 0.0, dark.gamma_multiply(0.86 * over(0.0, 0.16)));
+        let all: Vec<(u8, &rules::Play)> = m.plays.iter().enumerate().filter(|(_, w)| !w.spins).map(|(i, w)| (i as u8, w)).collect();
+        let lies = wares(page, all.len());
         // (Behind the words over the cards nothing's to be seen of the machine: names on its reels showed through between them.)
-        let head = Rect::from_min_max(page.min, pos2(page.right(), page.top() + page.height() * 0.32));
+        let under = lies.cards.first().map_or(page.top(), |r| r.top());
+        let head = Rect::from_min_max(page.min, pos2(page.right(), page.top() + (under - page.top()) * 0.32 / 0.255));
         look::fill(&p, head, 0.0, 1, |_, y| dark.gamma_multiply(0.94 * over(0.0, 0.16) * (1.0 - ((y - 0.68) / 0.32).clamp(0.0, 1.0))));
         let aside = ui.interact(page, ui.id().with("show-buys-aside"), Sense::click());
-        let k = (page.width() / 1500.0).min(page.height() / 820.0).max(0.42);
-        let c = page.center();
-        look::metal(&p, pos2(c.x, page.top() + page.height() * 0.115), Align2::CENTER_CENTER, "WHY WAIT?", theme::bold_font(54.0 * k), &look::GOLD, 0.7, look::gleam(time, 4.0, 0.0));
-        words(&p, pos2(c.x, page.top() + page.height() * 0.19), "Each pays back what a spin does: about 99 of every 100, over time.", 20.0 * k, page.width() * 0.9, col::TEXT);
-        let all: Vec<(u8, &rules::Play)> = m.plays.iter().enumerate().filter(|(_, w)| !w.spins).map(|(i, w)| (i as u8, w)).collect();
-        let (card, gap) = (vec2(360.0, 480.0) * k, 44.0 * k);
-        let left = c.x - (card.x * all.len() as f32 + gap * (all.len() as f32 - 1.0)) / 2.0;
+        let (k, card) = (lies.k, CARD * lies.k);
+        look::metal(&p, lies.title, Align2::CENTER_CENTER, "WHY WAIT?", theme::bold_font(54.0 * k), &look::GOLD, 0.7, look::gleam(time, 4.0, 0.0));
+        words(&p, lies.line, "Each pays back what a spin does: about 99 of every 100, over time.", (20.0 * k).max(12.5), page.width() * 0.9, col::TEXT);
         let (bet, chips) = (self.poker.casino.show.bet, super::chips_now(s));
         let mut out = None;
         let mut on_card = false;
         for (i, (way, play)) in all.iter().enumerate() {
             let up = super::ease_back(over(0.05 + 0.08 * i as f32, 0.36 + 0.08 * i as f32));
-            let r = Rect::from_min_size(pos2(left + i as f32 * (card.x + gap), page.top() + page.height() * 0.255 + (1.0 - up) * 90.0 * k), card);
+            let r = lies.cards[i].translate(vec2(0.0, (1.0 - up) * 90.0 * k));
             let resp = ui.interact(r, ui.id().with(("show-buy", *way)), Sense::click());
             on_card |= resp.hovered();
             let hot = ctx.animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
@@ -1025,9 +1040,7 @@ impl PyrApp {
                 flag(&p, r.center_top(), play.mark, k, time);
             }
             words(&p, pos2(r.center().x, r.top() + card.y * 0.600), play.name, 27.0 * k, card.x - 28.0 * k, Color32::WHITE);
-            let mut job = egui::text::LayoutJob::simple(play.says.to_string(), theme::font(17.0 * k), col::TEXT, card.x - 44.0 * k);
-            job.halign = egui::Align::Center;
-            let g = ctx.fonts_mut(|f| f.layout_job(job));
+            let g = tells(&ctx, play.says, k);
             p.galley(pos2(r.center().x, r.top() + card.y * 0.655), g, col::TEXT);
             let cost = casino::feature::cost(bet, play.price);
             let can = cost <= chips;
@@ -1040,7 +1053,10 @@ impl PyrApp {
                 let text = if sure { format!("Sure? {}", chips_text(cost)) } else { chips_text(cost) };
                 words(&p, b.center() + vec2(0.0, f32::from(u8::from(pressed.is_pointer_button_down_on()))), &text, 26.0 * k, b.width() - 16.0 * k, Color32::from_rgb(0x3a, 0x1c, 0x04));
             } else {
-                look::quiet_button(&p, b, &format!("{} · you have {}", chips_text(cost), chips_text(chips)), 15.0 * k);
+                let text = format!("{} · you have {}", chips_text(cost), chips_text(chips));
+                let size = (15.0 * k).max(11.5);
+                let wide = p.layout_no_wrap(text.clone(), theme::bold_font(size), col::MUTED).size().x;
+                look::quiet_button(&p, b, &text, size * ((b.width() - 12.0 * k) / wide.max(1.0)).min(1.0));
             }
             let name = format!("{}: {} chips", play.name, chips_text(cost));
             pressed.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, can, &name));
@@ -1058,6 +1074,71 @@ impl PyrApp {
         }
         out
     }
+}
+
+/// A card of what's bought, at its full size, and what's between two.
+const CARD: Vec2 = vec2(360.0, 480.0);
+const APART: f32 = 44.0;
+
+/// Where what's bought goes on a page.
+struct Wares {
+    /// How big it all is, of its full size.
+    k: f32,
+    /// The middle of its title, and of the line under it.
+    title: Pos2,
+    line: Pos2,
+    cards: Vec<Rect>,
+}
+
+/// So many cards on that page. On a wide one they stand side by side. On a narrow one (two games beside each other, or four) that made them so small that what
+/// they say couldn't be read, or put them past its edges: there they go in rows, as big as the page lets them be.
+fn wares(page: Rect, n: usize) -> Wares {
+    let (w, h, c) = (page.width(), page.height(), page.center().x);
+    let (n, wide) = (n.max(1), |across: usize| CARD.x * across as f32 + APART * (across as f32 - 1.0));
+    let one = (w / 1500.0).min(h / 820.0).max(0.42);
+    // (What's over the cards and under them, of the full size.)
+    let (over, foot) = (209.0, 30.0);
+    let (mut across, mut k) = (n, 0.0);
+    for a in (1..=n).rev() {
+        let down = n.div_ceil(a) as f32;
+        let most = ((w - 40.0) / wide(a)).min(h / (over + CARD.y * down + APART * (down - 1.0) + foot)).min(one.max(0.86));
+        if most > k + 0.001 {
+            (across, k) = (a, most);
+        }
+    }
+    if k <= one * 1.05 && wide(n) * one <= w - 12.0 {
+        let left = c - wide(n) * one / 2.0;
+        let cards = (0..n).map(|i| Rect::from_min_size(pos2(left + i as f32 * (CARD.x + APART) * one, page.top() + h * 0.255), CARD * one)).collect();
+        return Wares { k: one, title: pos2(c, page.top() + h * 0.115), line: pos2(c, page.top() + h * 0.19), cards };
+    }
+    let down = n.div_ceil(across);
+    let top = page.top() + (h - (over + CARD.y * down as f32 + APART * (down as f32 - 1.0) + foot) * k).max(0.0) * 0.42;
+    let cards = (0..n)
+        .map(|i| {
+            // (A last row that isn't full is in the middle.)
+            let here = across.min(n - i / across * across);
+            let left = c - wide(here) * k / 2.0;
+            Rect::from_min_size(pos2(left + (i % across) as f32 * (CARD.x + APART) * k, top + (over + (i / across) as f32 * (CARD.y + APART)) * k), CARD * k)
+        })
+        .collect();
+    Wares { k, title: pos2(c, top + 94.0 * k), line: pos2(c, top + 156.0 * k), cards }
+}
+
+/// What one of them is, on its card under its name, as far as its button: to be read, so as big as it goes there where the card's a small one.
+fn tells(ctx: &egui::Context, says: &str, k: f32) -> Arc<egui::Galley> {
+    let lay = |size: f32| {
+        let mut job = egui::text::LayoutJob::simple(says.to_string(), theme::font(size), col::TEXT, (CARD.x - 44.0) * k);
+        job.halign = egui::Align::Center;
+        ctx.fonts_mut(|f| f.layout_job(job))
+    };
+    let (own, room) = (17.0 * k, (CARD.y * (1.0 - 0.655) - 80.0) * k);
+    let mut size = own.max(11.5);
+    let mut g = lay(size);
+    while size > own && g.size().y > room {
+        size = (size - 0.25).max(own);
+        g = lay(size);
+    }
+    g
 }
 
 /// How much more than a spin it is: "+25%".
@@ -1368,17 +1449,101 @@ mod tests {
         assert!(after(&mut u, WAITS * 2));
     }
 
-    /// (Dec 29) Back in the lobby nothing plays by itself any more, whichever game it was: it began again as its page was opened.
+    /// (Dec 29) A game that's been left has stopped, whichever way it was left and whichever game it was: it began again as its page was there again, with my chips. As long as its page is there it goes on,
+    /// and over a look elsewhere too.
     #[test]
     fn a_game_thats_left_has_stopped() {
-        let mut c = super::super::CasinoUi::default();
-        let games = [Soon::Slots(Default::default()), Soon::Dragon(Default::default()), Soon::Row(Default::default()), Soon::Show(0), Soon::Reels(false), Soon::Dice, Soon::Keno, Soon::Plinko];
-        for a in [&mut c.slots.auto, &mut c.dragon.auto, &mut c.row.auto, &mut c.show.auto, &mut c.reels.auto, &mut c.dice.auto, &mut c.keno.auto, &mut c.plinko.auto] {
-            a.left = super::super::auto::FOREVER;
+        use super::super::CasinoUi;
+        let (t, second) = (Instant::now(), Duration::from_secs(1));
+        let all = [Soon::Slots(Default::default()), Soon::Dragon(Default::default()), Soon::Row(Default::default()), Soon::Show(0), Soon::Reels(false), Soon::Dice, Soon::Keno, Soon::Plinko];
+        let sat = |game: Game, machine: u8| {
+            let mut c = CasinoUi { game: Some(game), ..Default::default() };
+            c.reels.machine = machine;
+            c.plays_here(false, t);
+            for a in [&mut c.slots.auto, &mut c.dragon.auto, &mut c.row.auto, &mut c.show.auto, &mut c.reels.auto, &mut c.dice.auto, &mut c.keno.auto, &mut c.plinko.auto] {
+                a.left = super::super::auto::FOREVER;
+            }
+            c
+        };
+        let on = |c: &CasinoUi| {
+            let many = all.iter().filter(|g| g.by_itself(c)).count();
+            assert!(many == 0 || many == all.len(), "some of them have stopped and others haven't");
+            many > 0
+        };
+        for (game, machine) in [(Game::Dice, 0), (Game::Keno, 0), (Game::Plinko, 0), (Game::Slots, 0), (Game::Dragon, 0), (Game::Reels, 3), (Game::Reels, rules::FIRST)] {
+            // An hour of it, looking elsewhere for most of a minute each time.
+            let mut c = sat(game, machine);
+            (1..=80u32).for_each(|i| c.plays_here(false, t + second * 45 * i));
+            assert!(on(&c), "{game:?}");
+            // A minute on Home, or with Pyr down in the taskbar.
+            c.plays_here(false, t + second * (45 * 80 + 61));
+            assert!(!on(&c), "{game:?}: it was left for more than a minute");
+            // The lobby (that's where I'm back to from a channel too), a poker table or a tournament, another game, and another machine.
+            for left in 0..4 {
+                let mut c = sat(game, machine);
+                match left {
+                    0 => c.game = None,
+                    1 => {}
+                    2 => c.game = Some(Game::Blackjack),
+                    _ if game == Game::Reels => c.reels.machine += 1,
+                    _ => c.game = Some(Game::Reels),
+                }
+                c.plays_here(left == 1, t + second);
+                assert!(!on(&c), "{game:?}, left as {left}");
+                // (And back at it at once.)
+                (c.game, c.reels.machine) = (Some(game), machine);
+                c.plays_here(false, t + second * 2);
+                assert!(!on(&c), "{game:?}, left as {left}: it began again");
+            }
         }
-        assert!(games.iter().all(|g| g.by_itself(&c)));
-        c.stops();
-        assert!(!games.iter().any(|g| g.by_itself(&c)));
+        // Every page there is says so as it's drawn, before anything on it can play.
+        let code = include_str!("../poker/mod.rs");
+        let page = &code[code.find("pub fn poker_page(").expect("the page they all go through")..];
+        assert!(page[..page.find("self.poker_page_inner(").unwrap()].contains("self.poker.casino.plays_here("));
+    }
+
+    /// (Dec 29) The same machine is open on two pages of mine. A round that's begun on the other, at its own bet, is on this one as well: nothing goes on by itself here after it (it went on at the other
+    /// page's bet, a million chips a spin where a hundred was set). And when I'd just asked for one of my own as it came, it isn't taken for that.
+    #[test]
+    fn a_round_of_another_page_stops_what_goes_by_itself() {
+        // (A bonus that's bought, of a house whose seed was `word`: it waits to hear how it goes on.)
+        let bought = |word: u8, bet: u64| {
+            let (bet, all) = (rules::Bet { machine: rules::FIRST, bet, play: 2, kept: 0 }, [word; 32]);
+            Open { bet, nonce: 0, commit: [word; 32], client_seed: [0; 32], seeds: vec![rules::to_hex(&rules::part_seed(&all, 0))], said: Vec::new(), since: None }
+        };
+        let now = Instant::now();
+        let sat = || {
+            let mut u = ShowUi { bet: 100, ..Default::default() };
+            u.sets_up(rules::FIRST);
+            (u.auto.left, u.next_at, u.held) = (super::super::auto::FOREVER, Some(now), Some(1.0));
+            u
+        };
+        let stopped = |u: &ShowUi, bet: u64| {
+            assert_eq!((u.auto.on(), u.next_at, u.held), (false, None, Some(f64::INFINITY)));
+            assert_eq!((u.bet, u.at, u.waiting, u.is()), (bet, bet, None, Is::Going));
+        };
+        // Between two spins of its own.
+        let mut u = sat();
+        assert!(u.hears_of([2; 32], Some(1)) && u.tells(&bought(2, 1_000_000), false));
+        stopped(&u, 1_000_000);
+        // With a spin of its own on its way: that one if it's that, whatever else comes if it isn't. (The same word and another bet: I'd given up on the first, and asked again.)
+        for (word, bet) in [(1, 100), (2, 1_000_000), (2, 100), (1, 500)] {
+            let mut u = sat();
+            (u.waiting, u.asked) = (Some(now), Some(([1; 32], 100, 2)));
+            u.on.as_mut().unwrap().buys(100, &mut u.here);
+            assert!(u.hears_of([word; 32], Some(1)) && u.tells(&bought(word, bet), false));
+            if (word, bet) == (1, 100) {
+                assert_eq!((u.auto.on(), u.next_at, u.bet, u.at, u.waiting), (true, Some(now), 100, 100, None), "it's what I've asked for");
+            } else {
+                stopped(&u, bet);
+            }
+        }
+        // And what's more of a round that's on both of them goes on on both.
+        let mut u = sat();
+        assert!(u.tells(&bought(2, 100), false));
+        u.auto.left = 10;
+        let more = Open { said: vec![1], seeds: (0..2).map(|n| rules::to_hex(&rules::part_seed(&[2; 32], n))).collect(), ..bought(2, 100) };
+        assert!(u.hears_of([2; 32], Some(2)) && u.tells(&more, false) && u.auto.on());
     }
 
     /// (Dec 29) A machine beside the one I'm at is unheard and goes on; and its time never goes back, whether it goes by the screen's or by the beat.
@@ -1519,13 +1684,69 @@ mod tests {
         });
     }
 
+    /// (Dec 29, a reader) With two games beside each other what's bought was told on its cards in letters 7 points high, and three cards went past the edges of the smallest
+    /// page. On a page as narrow as that they go in rows; all of it's on the page, nothing's over anything else, and it can be read. On a wide page it's all where it was.
+    #[test]
+    fn what_can_be_bought_can_be_read() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            for size in [vec2(1288.0, 940.0), vec2(1288.0, 980.0), vec2(2328.0, 1400.0), vec2(1860.0, 1300.0), vec2(960.0, 1000.0), vec2(800.0, 1000.0), vec2(640.0, 980.0), vec2(640.0, 870.0), vec2(640.0, 480.0), vec2(520.0, 470.0), vec2(430.0, 700.0)] {
+                let page = Rect::from_min_size(pos2(300.0, 90.0), size);
+                for n in 1..=3 {
+                    let lies = wares(page, n);
+                    let case = format!("{n} on {size:?}, at {:.3}", lies.k);
+                    let one = (size.x / 1500.0).min(size.y / 820.0).max(0.42);
+                    if size.x >= 1200.0 {
+                        assert!(lies.k == one && lies.cards.iter().all(|r| r.top() == lies.cards[0].top()), "{case}");
+                    }
+                    assert!(lies.k >= one * 0.999 || size.x < 500.0, "smaller than it was: {case}");
+                    assert_eq!(lies.cards.len(), n, "{case}");
+                    let title = Rect::from_center_size(lies.title, vec2(330.0, 62.0) * lies.k);
+                    let line = Rect::from_center_size(lies.line, vec2(size.x * 0.9, (20.0 * lies.k).max(12.5) * 1.25));
+                    // (Each with the flag that's half over its upper edge.)
+                    let cards: Vec<Rect> = lies.cards.iter().map(|r| Rect::from_min_max(r.min - vec2(0.0, 22.0 * lies.k), r.max)).collect();
+                    let whole: Vec<Rect> = [title, line].into_iter().chain(cards).collect();
+                    for (i, a) in whole.iter().enumerate() {
+                        assert!(page.contains_rect(*a), "{i} is past the edge: {case}");
+                        for b in &whole[i + 1..] {
+                            assert!(!a.intersects(*b), "{a:?} and {b:?}: {case}");
+                        }
+                    }
+                    // (What's on each side is as much as on the other.)
+                    let all = lies.cards.iter().fold(Rect::NOTHING, |a, r| a.union(*r));
+                    assert!((all.center().x - page.center().x).abs() < 0.6, "{case}");
+                }
+                for m in &rules::MACHINES {
+                    let all: Vec<_> = m.plays.iter().filter(|w| !w.spins).collect();
+                    let k = wares(page, all.len()).k;
+                    for play in all {
+                        let g = tells(ctx, play.says, k);
+                        let (high, letters) = (g.size().y, g.job.sections[0].format.font_id.size);
+                        let case = format!("{}: {}: {} at {letters:.1}, on {size:?} ({k:.3})", m.name, play.name, play.says);
+                        assert!(high <= (CARD.y * (1.0 - 0.655) - 78.0) * k + 0.5, "over its button: {case}");
+                        assert!(g.size().x <= CARD.x * k, "past its card: {case}");
+                        if size.x >= 600.0 {
+                            assert!(letters >= 11.0, "nobody can read it: {case}");
+                        }
+                        // (Its name's whole on one line, and big enough.)
+                        let wide = ctx.fonts_mut(|f| f.layout_no_wrap(play.name.to_string(), theme::bold_font(27.0 * k), Color32::WHITE)).size().x;
+                        let name = 27.0 * k * ((CARD.x - 28.0) * k / wide).min(1.0);
+                        assert!(name >= if size.x >= 600.0 { 12.0 } else { 9.5 }, "its name's {name:.1} high: {case}");
+                    }
+                }
+            }
+        });
+    }
+
     /// (Dec 27) The astronaut's line on her page was "…lifts off with as much again. Land it": where there's no room for all of a line it's cut at its last
     /// comma or dot, so what comes after any comma of a machine's has to be something that can be left out.
     #[test]
     fn a_machines_line_can_end_at_any_of_its_commas() {
         for m in &rules::MACHINES {
             for way in super::super::lobby::clauses(m.pitch) {
-                let rest = &m.pitch[way.len()..];
+                assert!(way.ends_with('.'), "{}: \"{way}\"", m.name);
+                let rest = &m.pitch[way.trim_end_matches('.').len()..];
                 assert!(!rest.starts_with(',') || rest.starts_with(", and ") || rest.starts_with(", even "), "{}: \"{way}\"", m.name);
             }
         }

@@ -18,7 +18,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, line, on_card, sixteenth};
+use crate::kit::{Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, on_card, says_on, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -906,6 +906,11 @@ impl Bluff {
     /// Where everything is, as he stands just now.
     fn room(&self, area: Rect) -> Room {
         Room::of(area, self.lean, self.nod)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u64 {
+        pyr_poker::casino::show::bluff::pack(self.seats.map(|s| if s.gone.is_none() { s.who } else { 0 }))
     }
 
     /// Who's at the table, as it's kept for me. (Those who aren't there yet come in, one after another.)
@@ -2538,9 +2543,7 @@ impl Scene for Bluff {
         }
         k.gives(p, &format!("{} chips each", commas(k.chips(mean(big, way)))), pos2(r.center().x, r.top() + r.height() * count), 45.0 * z, r.width() * 0.88, a);
         let ends = ["Lasts till one empty pull", "Lasts till two empty in a row", "Lasts till three empty in a row"][way];
-        for (y, text) in lines.into_iter().zip([ends, "is what they have, on average"]) {
-            line(p, r, y, text, 19.0 * z, false, ink(CREAM, a), house);
-        }
+        says_on(p, r, z, count, &lines, [ends, "is what they have, on average"], ink(CREAM, a), house);
         // How wild it is: as many sevens of three.
         if let Some(syms) = k.art.here("symbols", How::AsItIs) {
             for j in 0..3 {

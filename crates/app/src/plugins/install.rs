@@ -152,12 +152,13 @@ pub(crate) fn download(agent: &ureq::Agent, url: &str, size: u64, sha256: &str, 
     }
 }
 
-/// One go at a file (allowing 50 kB/s, and a minute); `progress`: how much of it has come. What went wrong, and how many more
-/// goes that's worth.
+/// One go at a file (allowing 50 kB/s, and a minute; and a minute till there's an answer at all: a line that takes the question and says nothing
+/// more was waited on for ever); `progress`: how much of it has come. What went wrong, and how many more goes that's worth.
 fn download_once(agent: &ureq::Agent, url: &str, size: u64, sha256: &str, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, (String, usize)> {
     let mut resp = agent
         .get(url)
         .config()
+        .timeout_recv_response(Some(Duration::from_secs(60)))
         .timeout_recv_body(Some(Duration::from_secs(60 + size / 50_000)))
         .build()
         .call()

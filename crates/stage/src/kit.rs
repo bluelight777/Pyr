@@ -1040,9 +1040,7 @@ impl Kit {
         // (What it gives has a number in it, mostly: words alone are smaller.)
         let high = if gives.contains(|c: char| c.is_ascii_digit()) { 47.0 } else { 33.0 };
         self.gives(p, gives, pos2(r.center().x, r.top() + r.height() * count), high * z, r.width() * 0.88, a);
-        for (y, text) in lines.into_iter().zip([says, feels]) {
-            line(p, r, y, text, 19.0 * z, false, ink(soft, a), house);
-        }
+        says_on(p, r, z, count, &lines, [says, feels], ink(soft, a), house);
     }
 
     /// And a last line at the foot of it, in the machine's letters, for what's special.
@@ -1414,7 +1412,8 @@ impl<S: Scene> Show<S> {
     /// Goes on to `now`: the beats, and all that's moving.
     pub(crate) fn steps(&mut self, now: f64, lay: &Lay, house: &mut dyn House) {
         let dt = self.kit.ticks(now);
-        if self.kit.alone && self.is() == Is::Asks {
+        // (Unless it's been said somewhere else: what's come of that is here by then.)
+        if self.kit.alone && self.is() == Is::Asks && self.beats.is_empty() {
             if let Some((way, _)) = self.scene.alone(&self.kit).filter(|(_, after)| self.kit.asked_for() >= *after) {
                 self.picks(way, house);
             }
@@ -1612,6 +1611,52 @@ pub fn line(p: &Painter, r: Rect, y: f32, text: &str, size: f32, bold: bool, c: 
     p.text(pos2(r.center().x, r.top() + r.height() * y), Align2::CENTER_CENTER, text, house.font(size, bold), c);
 }
 
+/// What's said on a card that asks for a way to go on, under what it gives (`count` down it) and over what's at its foot, `z` big: a row each, `lines` down it (`on_card`), the most telling first.
+/// Where a row would be too small to be read, it's as big as can be read, on two rows if it takes them. (On half a page the cards are narrow: their words were written seven points high, and most of
+/// the card stood empty.)
+#[allow(clippy::too_many_arguments)]
+pub fn says_on(p: &Painter, r: Rect, z: f32, count: f32, lines: &[f32], all: [&str; 2], c: Color32, house: &dyn House) {
+    let all = &all[..lines.len().min(2)];
+    let wide = r.width() * 0.88;
+    let size = 19.0 * z;
+    let one = all.iter().map(|text| size * (wide / p.layout_no_wrap(text.to_string(), house.font(size, false), c).size().x.max(1.0)).min(1.0)).fold(size, f32::min);
+    if one < READ {
+        let (top, foot) = (r.top() + r.height() * count + 26.0 * z, r.top() + r.height() * 0.925 - 24.0 * z);
+        let mut size = size.max(13.0);
+        while size > one + 0.4 {
+            let own: Vec<_> = all
+                .iter()
+                .rev()
+                .map(|text| {
+                    let mut job = egui::text::LayoutJob::simple(text.to_string(), house.font(size, false), c, wide);
+                    job.halign = egui::Align::Center;
+                    p.layout_job(job)
+                })
+                .collect();
+            let gap = size * 0.25;
+            let high = own.iter().map(|g| g.size().y).sum::<f32>() + gap * (own.len() as f32 - 1.0);
+            if high <= foot - top && own.iter().all(|g| g.rows.len() <= 2 && g.size().x <= wide + 0.5) {
+                let mut y = (top + foot - high) / 2.0;
+                for g in own {
+                    let at = pos2(r.center().x, y);
+                    y += g.size().y + gap;
+                    crate::put::note("says", g.rect.translate(at.to_vec2()), &size.to_string());
+                    p.galley(at, g, c);
+                }
+                return;
+            }
+            size -= 0.5;
+        }
+    }
+    for (y, text) in lines.iter().zip(all) {
+        crate::put::note("says", Rect::from_center_size(pos2(r.center().x, r.top() + r.height() * y), vec2(wide, 1.0)), &one.to_string());
+        line(p, r, *y, text, size, false, c, house);
+    }
+}
+
+/// How small the smallest is that's easily read, in points.
+pub const READ: f32 = 11.0;
+
 impl<S: Scene> Game for Show<S> {
     fn is(&self) -> Is {
         let k = &self.kit;
@@ -1633,11 +1678,12 @@ impl<S: Scene> Game for Show<S> {
     }
 
     fn refused(&mut self) {
-        // (What I said hasn't been heard: it's asked again.)
+        self.kit.asked = false;
+        // (What I said hasn't been heard: it's asked again, and all that's there stays as it is. Ember's whole board came down anew under the cards, and High Note's curtains went up once more.)
         if self.kit.picked.take().is_some() {
             self.kit.told = None;
+            return;
         }
-        self.kit.asked = false;
         self.scene.stays(&mut self.kit);
     }
 

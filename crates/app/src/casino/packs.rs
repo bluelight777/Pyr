@@ -234,6 +234,8 @@ impl Packs {
                     at.remove(p.machine);
                 }
                 _ if !counts => {}
+                // (There's no room for it, and nobody was waiting for it: that's nothing that went wrong with the line. Whoever opens it now has it fetched at once.)
+                Err(_) if self.full.load(Relaxed) && !c.wanted.load(Relaxed) => _ = at.remove(p.machine),
                 // (It's only taken up once it's wanted. If that's been since it was asked for, it is now.)
                 Ok(None) if !c.wanted.load(Relaxed) => _ = at.insert(p.machine, At::Kept),
                 Ok(None) => _ = at.remove(p.machine),
@@ -299,8 +301,12 @@ fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // (A name of its own: one that had stalled may come after all, beside the one that was asked for since.)
     static MANY: AtomicU64 = AtomicU64::new(0);
     let part = path.with_extension(format!("{}.part", MANY.fetch_add(1, Relaxed)));
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, path)
+    let kept = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
+    if kept.is_err() {
+        // (With no room for all of it, what there was room for only takes up more.)
+        let _ = std::fs::remove_file(&part);
+    }
+    kept
 }
 
 /// Takes the packs (and the pieces of them) out of the folder that aren't among `mine`.
@@ -487,17 +493,17 @@ mod tests {
         std::fs::create_dir_all(packs.dir.parent().unwrap()).unwrap();
         let _ = std::fs::remove_dir_all(&packs.dir);
         std::fs::write(&packs.dir, b"x").unwrap();
-        let from = Instant::now();
-        let mut frame = 0;
-        let mut goes_on = || {
-            frame += 1;
-            packs.ahead([ZEUS, ZEUS + 1, ZEUS + 2], false, from + Duration::from_millis(500 * frame));
+        let (from, mut at) = (Instant::now(), 0);
+        let mut goes_on = |ms: u64| {
+            at += ms;
+            packs.ahead([ZEUS, ZEUS + 1, ZEUS + 2], false, from + Duration::from_millis(at));
         };
+        // (No faster than frames go till it's come: what takes its time on a busy PC would be taken for a line that's dead, and asked for twice.)
         till("the first of them comes to nothing", || {
-            goes_on();
+            goes_on(16);
             packs.full.load(Relaxed) && matches!(packs.at.lock().unwrap().get("zeus"), Some(At::No(_)))
         });
-        (0..1_000).for_each(|_| goes_on());
+        (0..1_000).for_each(|_| goes_on(500));
         assert_eq!(*asked.lock().unwrap(), [names[0].clone()]);
         assert!(["zeus", "candy", "mole"].iter().enumerate().all(|(i, _)| !packs.of(ZEUS + i as u8).unwrap().is_here()));
         let p = packs.of(ZEUS + 1).unwrap();
