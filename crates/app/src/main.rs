@@ -304,13 +304,14 @@ fn main() -> eframe::Result<()> {
         })
     };
     let mut last_err = None;
-    let mut join = join;
     'renderers: for r in order {
         loop {
             let mut options = eframe::NativeOptions { viewport: viewport.clone(), renderer: r.renderer(), ..Default::default() };
             r.setup(&mut options.wgpu_options);
             options.wgpu_options.on_surface_error = std::sync::Arc::new(surface_error);
-            let (profile_now, join, handoff, app_title) = (profile.clone(), join.take(), handoff.clone(), title.clone());
+            // (Each way of drawing it is told the invite link Pyr was opened for: with no DirectX 12 card the first way
+            // had taken it along, and the window that did open had never heard of it.)
+            let (profile_now, join, handoff, app_title) = (profile.clone(), join.clone(), handoff.clone(), title.clone());
             let (kept_now, window_now, repaint_now) = (kept.clone(), window.clone(), repaint.clone());
             #[cfg(windows)]
             let (tray_dir, tray_tip) = (config_dir.clone(), title.clone());
@@ -820,6 +821,17 @@ fn fatal_message(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::gpu_lost;
+
+    /// The invite link Pyr was opened for goes to every way of drawing its window that's tried, not along with the first
+    /// (which fails on a PC with no DirectX 12 card).
+    #[test]
+    fn a_link_is_kept_till_a_window_opens() {
+        let (_, ways) = include_str!("main.rs").split_once("'renderers: for r in order {").unwrap();
+        let (ways, _) = ways.split_once("let err = last_err").unwrap();
+        let told = ways.split_once("let (profile_now, join, handoff, app_title) = (").unwrap().1.split_once(");").unwrap().0;
+        assert_eq!(told, "profile.clone(), join.clone(), handoff.clone(), title.clone()");
+        assert!(ways.contains("PyrApp::new(engine, handoff, join, tray, updater, plugins, app_title)") && !ways.contains(".take()"));
+    }
 
     /// (0.16.25) A low priority it was started at isn't Pyr's, nor passed on; one that's higher is left.
     #[cfg(windows)]
