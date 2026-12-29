@@ -100,6 +100,8 @@ struct Due {
 
 /// What's in no beat of what's shown, but beside it.
 pub(crate) const ASIDE: u64 = 0;
+/// And from here on, what isn't told by the beats that are shown but by their own numbers (the young dragon's bites).
+pub(crate) const OWN: u64 = 1 << 40;
 
 impl Due {
     /// They'd only be glad of it: nothing's to be hurried for that, and nothing left out.
@@ -146,6 +148,10 @@ pub struct Actor {
     pub brisk: f64,
     /// How much faster than that everything goes just now, because somebody's pressing for it: 1, it doesn't. (Who's winding up goes with it: else the hammer comes down a second after its thunder.)
     pub rush: f64,
+    /// They're to be seen: there's room for them beside it, and a film of them. (Nobody's waited for else.)
+    pub there: bool,
+    /// How often it's been somebody else all at once ([`becomes`](Actor::becomes)): they haven't heard of anything yet.
+    pub(crate) cuts: u32,
     on: On,
     /// Since when, and how fast.
     since: f64,
@@ -170,7 +176,7 @@ impl Actor {
         let ways = |h: &serde_json::Value| h.as_array().unwrap().iter().map(|h| Home { at: n(&h[0]), first: n(&h[1]), many: n(&h[2]) }).collect();
         let homes = v["homes"].as_object().map(|o| o.iter().map(|(k, h)| (k.clone(), ways(h))).collect()).unwrap_or_default();
         let keys = v["keys"].as_object().map(|o| o.iter().map(|(k, at)| (k.clone(), n(at))).collect()).unwrap_or_default();
-        Actor { cast, pieces, homes, keys, film: None, tex: None, mood: 0, wants: 0, brisk: 1.0, rush: 1.0, on: On::Stands, since: 0.0, speed: 1.0, due: None, at: None, came: false, came_at: f64::NEG_INFINITY, swayed: 0.0, seen: 0.0 }
+        Actor { cast, pieces, homes, keys, film: None, tex: None, mood: 0, wants: 0, brisk: 1.0, rush: 1.0, there: true, cuts: 0, on: On::Stands, since: 0.0, speed: 1.0, due: None, at: None, came: false, came_at: f64::NEG_INFINITY, swayed: 0.0, seen: 0.0 }
     }
 
     /// (For the tests.) Whether they're glad with whoever plays, when a big win's celebrated.
@@ -275,6 +281,7 @@ impl Actor {
     pub fn becomes(&mut self, mood: usize, now: f64) {
         self.mood = mood.min(self.cast.moods.len() - 1);
         (self.wants, self.due, self.came) = (self.mood, None, false);
+        self.cuts += 1;
         self.goes(On::Stands, now, 1.0);
     }
 
@@ -352,14 +359,31 @@ impl Actor {
         }
     }
 
-    /// How brisk they are from now on, and how much faster it all goes just now. (For somebody who isn't told of the beats, but of what's theirs by the clock: if it's pressed on that comes the sooner.)
-    pub fn paced(&mut self, brisk: f64, rush: f64, now: f64) {
-        if rush > self.rush {
-            for d in [&mut self.due, &mut self.at].into_iter().flatten().filter(|d| d.when > now) {
-                d.when = now + (d.when - now) * self.rush / rush;
-            }
+    /// What they've been told of under that number is wanted then, as it's reckoned now: it all goes faster just now, or takes its time again. (For somebody who goes by when it comes, and isn't told anew each time.)
+    pub(crate) fn wanted(&mut self, beat: u64, when: f64) {
+        for d in [&mut self.due, &mut self.at].into_iter().flatten().filter(|d| d.beat == beat) {
+            d.when = when;
         }
-        (self.brisk, self.rush) = (brisk, rush);
+    }
+
+    /// It all goes at another pace from now on, and what they've set out for and are late for already takes them another while: that's waited for from now on.
+    pub(crate) fn repaced(&mut self, now: f64) {
+        if let Some(d) = self.at.as_mut().filter(|d| matches!(self.on, On::Does { .. }) && !self.came && d.when < now) {
+            d.when = now;
+        }
+    }
+
+    /// Nobody's looked for so long (the page was shut, or the PC had something else to do): they go on from where they were, as all the rest of it does.
+    pub(crate) fn sleeps(&mut self, by: f64) {
+        for t in [&mut self.since, &mut self.came_at, &mut self.seen] {
+            *t += by;
+        }
+        for d in [&mut self.due, &mut self.at].into_iter().flatten() {
+            d.when += by;
+        }
+        if let On::Waits { till } = &mut self.on {
+            *till += by;
+        }
     }
 
     /// What they've been told of is off, if they haven't set out for it yet.
@@ -402,9 +426,19 @@ impl Actor {
     /// well `by` then.)
     pub(crate) fn first(&self, nth: u64, act: usize, by: Option<f64>) -> bool {
         self.due.filter(|d| (ASIDE + 1..=nth).contains(&d.beat)).is_some_and(|d| {
-            let rest = (self.piece(self.cast.acts[d.act].0[self.mood]).1 - self.key(d.act)) as f64 / RATE / self.brisk.max(SOONER);
-            by.is_none_or(|by| d.when + rest + self.till(self.key(act) as f64, HASTE) <= by)
+            by.is_none_or(|by| d.when + self.rest(d.act) + self.till(self.key(act) as f64, HASTE) <= by)
         })
+    }
+
+    /// They're about to be glad of something, and there's time for that and for the other thing as well, till `by`.
+    pub(crate) fn both(&self, act: usize, by: f64, now: f64) -> bool {
+        self.due.filter(|d| !d.sure).is_some_and(|d| d.when.max(now + self.home_in(now) + self.soon(&d)) + self.rest(d.act) + self.till(self.key(act) as f64, HASTE) <= by)
+    }
+
+    /// How long they need from what an act's about till they're in their place again, where there's something else to be done: by the first way home there is out of it, or to its end.
+    fn rest(&self, act: usize) -> f64 {
+        let (key, long, fast) = (self.key(act), self.piece(self.cast.acts[act].0[self.mood]).1, RATE * self.brisk.max(SOONER));
+        self.outs(act).iter().filter(|h| h.at >= key).map(|h| (h.at + 1 - key) as f64 / fast + h.many as f64 / RATE).fold((long - key) as f64 / fast, f64::min)
     }
 
     /// They've been told of something that's to be done, and haven't begun with it.
@@ -427,24 +461,28 @@ impl Actor {
         self.wants != self.mood
     }
 
-    /// What's theirs in that beat, if they haven't come to what it's about yet; and when they do, at the soonest from when it's wanted.
-    fn theirs(&self, beat: u64, now: f64) -> Option<(Due, f64)> {
+    /// What's theirs in that beat, if they haven't come to what it's about yet; and when they do, at the soonest from when it's wanted, if they're no quicker than that about the rest of it.
+    fn theirs(&self, beat: u64, haste: f64, now: f64) -> Option<(Due, f64)> {
         let at = self.at.filter(|d| matches!(self.on, On::Does { .. }) && !self.came && d.beat == beat);
-        let there = |d: Due| if d.sure { d.when.clamp(now + self.till(self.before(d.act, now), self.haste()), now + self.till(self.before(d.act, now), LINGERS)) } else { self.after(self.key(d.act)) };
+        let there = |d: Due| if d.sure { d.when.clamp(now + self.till(self.before(d.act, now), haste), now + self.till(self.before(d.act, now), LINGERS)) } else { self.after(self.key(d.act)) };
         at.map(|d| (d, there(d))).or_else(|| self.due.filter(|d| d.beat == beat).map(|d| (d, d.when.max(now + self.home_in(now) + self.soon(&d)))))
     }
 
     /// How long till what they do in that beat comes to what it's about (0: it has, or they don't do anything).
     pub fn left(&self, beat: u64, now: f64) -> f32 {
-        self.theirs(beat, now).map_or(0.0, |(_, there)| (there - now).max(0.0) as f32)
+        self.theirs(beat, self.haste(), now).map_or(0.0, |(_, there)| (there - now).max(0.0) as f32)
     }
 
     /// What's shown waits for them to come to what's theirs in that beat, but for so much of it (in seconds). Not for longer than they've been told, though: if they won't be there by then it goes on without
-    /// them, and not only then but at once; and they let it be. Nor if it's been long `enough`, and they haven't even begun: who has is there in a moment.
-    pub fn waited(&mut self, beat: u64, but: f32, enough: bool, now: f64) -> bool {
-        let Some((d, there)) = self.theirs(beat, now).filter(|(_, there)| there - now > but as f64) else { return false };
+    /// them, and not only then but at once; and they let it be. Nor if it's been long `enough`, and they haven't even begun: who has is there in a moment. And nobody waits for somebody who isn't to be seen.
+    /// (`own`: what comes then goes at its own pace, whatever's being pressed on just now. So it's for that how near they are to it; and they may be there sooner, if they're hurried.)
+    pub fn waited(&mut self, beat: u64, but: f32, enough: bool, own: bool, now: f64) -> bool {
+        let Some((d, there)) = self.theirs(beat, self.haste(), now) else { return false };
+        if self.theirs(beat, if own { HASTE } else { self.haste() }, now).is_none_or(|(_, there)| there - now <= but as f64) {
+            return false;
+        }
         let begun = self.due.is_none_or(|d| d.beat != beat);
-        let waits = (begun || !enough) && d.sure && there <= d.when + d.late + 0.02;
+        let waits = self.there && (begun || !enough) && d.sure && there <= d.when + d.late + 0.02;
         #[cfg(test)]
         let waits = waits && WAITS.get();
         if !waits && self.due.is_some_and(|d| d.beat == beat) {
@@ -622,7 +660,7 @@ impl Actor {
                         (self.came, self.came_at) = (true, self.after(key));
                         #[cfg(test)]
                         if let Some(d) = self.at {
-                            let stood = d.sure && HELD.with_borrow(|h| h.last().is_some_and(|t| now - t.0 < 0.05));
+                            let stood = d.sure && HELD.with_borrow(|h| h.last().is_some_and(|t| t.1 == d.beat && now - t.0 < 0.05));
                             HITS.with_borrow_mut(|h| h.push((d.beat, if stood { 0.0 } else { self.came_at - d.when }, self.named(d.act), d.sure)));
                         }
                     }
@@ -669,9 +707,9 @@ impl Actor {
         }
     }
 
-    /// Another pace, by and by. (Sooner where it's all being pressed on.)
+    /// Another pace, by and by. (Sooner where it's all being pressed on, and as that's over.)
     fn eases(&mut self, now: f64, to: f64, dt: f64) {
-        let by = if self.rush > 1.0 { 12.0 } else { 4.0 } * dt;
+        let by = if self.rush > 1.0 || self.speed > self.brisk * SOONER + 0.01 { 12.0 } else { 4.0 } * dt;
         self.paces(now, to.clamp(self.speed - by, self.speed + by));
     }
 

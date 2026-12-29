@@ -167,9 +167,13 @@ const EACH: f64 = 0.085;
 /// How long he's in the air: into the hearth and out of it, and from one number to the next; how long it takes him to grow; and when he's small again after he's filled it all.
 const CLIMB: f32 = 0.62;
 const HOP: f32 = 0.40;
-/// How much later than he gets there the young one may still bite, and is waited for; and that's from one hop to the next, whatever beat it's told in.
-const BITES: f64 = 0.60;
-const BITE: u64 = 1;
+/// And how long he's down there before he's off again.
+const DOWN: f32 = 0.62;
+/// How much later than he gets there the young one may still bite, and is waited for; how far off a hop may be for him to be told of it (he may be looking about him, or have his arms up for what's been won: he needs
+/// about two seconds to be through with that); and the number of his first bite.
+const BITES: f64 = 0.75;
+const SIGHT: f32 = 2.6;
+const BITE: u64 = crate::actor::OWN;
 const GROW: f32 = 0.28;
 const FILLS: f32 = 1.20;
 
@@ -309,7 +313,11 @@ pub struct Ember {
     baby: Actor,
     /// He's been heard drawing breath for the next number; and after this hop there's another.
     draws: bool,
-    hops: bool,
+    /// How long from when he's down till the next hop begins, if that's in sight; and how many he's bitten.
+    hops: Option<f32>,
+    bites: u64,
+    /// When he comes down on the next one, once he's been told of it: at which time by the game's clock the beat that's on is over, and how much longer it is from there.
+    lands: Option<(f64, f32)>,
     /// Since when nothing's gone on.
     idle: f64,
     sums: Vec<String>,
@@ -463,6 +471,285 @@ fn canvas(foot: Pos2, tall: f32, squash: f32) -> Rect {
 }
 
 impl Ember {
+    /// The young one hears how fast it all goes just now, and when he comes down by that. (What's pressed on is over the sooner, and that's the beat that's on: what comes after it takes its time again.)
+    fn hears(&mut self, k: &Kit, now: f64) {
+        (self.baby.brisk, self.baby.rush) = (k.actor.brisk, (k.pace() / k.strides()) as f64);
+        if let Some(when) = self.down_at(k, now) {
+            self.baby.wanted(BITE + self.bites, when);
+        }
+    }
+
+    /// When he comes down on the next number, if he's been told of it.
+    fn down_at(&self, k: &Kit, now: f64) -> Option<f64> {
+        self.lands.map(|(ends, more)| now + (ends - k.clock).max(0.0) / k.pace() as f64 + (more / k.strides()) as f64)
+    }
+
+    /// A beat begins: how long it is.
+    fn sets_about(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
+        let since = k.clock;
+        self.settles(k, now, lay, house);
+        let side = lay.side();
+        self.hears(k, now);
+        // (So long from now, by the clock on the wall.)
+        let pace = k.pace() as f64;
+        let real = |long: f32| now + long as f64 / pace;
+        match beat {
+            Beat::Laid { at } => {
+                // A bell's there before all the rest.
+                let i = *at as usize;
+                if !self.cells[i].gone {
+                    self.falling.push((i, self.cells[i]));
+                }
+                self.cells[i] = Cell { sym: BELL, from: ROWS as f32 + 0.3, at: since, landed: false, gone: false, ..NOTHING };
+                (self.cells[i].lands() - since) as f32 + 0.06
+            }
+            Beat::Reels { grid } => {
+                for s in self.sums.drain(..) {
+                    k.unsay(&s);
+                }
+                let again = self.fell > 0;
+                self.fell += 1;
+                // Whatever's to stay does (embers, and the bells that lie there); all the rest makes room.
+                let holds: Vec<bool> = (0..CELLS).map(|i| grid[i] == EMBER || grid[i] == BELL && self.cells[i].sym == BELL && !self.cells[i].gone && self.cells[i].out.is_none()).collect();
+                for i in (0..CELLS).filter(|i| !holds[*i]) {
+                    let c = &mut self.cells[i];
+                    if !c.gone {
+                        (c.out, c.lit) = (c.out.or(Some(since + (i / ROWS) as f64 * 0.020 + (ROWS - 1 - i % ROWS) as f64 * 0.010)), None);
+                        self.falling.push((i, *c));
+                    }
+                    c.gone = true;
+                }
+                for c in &mut self.cells {
+                    c.lit = None;
+                }
+                let first = if again || self.meal.is_some() { 0.14 } else { 0.02 };
+                let (mut lying, mut late) = ((0..CELLS).filter(|i| holds[*i] && grid[*i] == BELL).count(), 0.0);
+                for c in 0..REELS {
+                    let new: Vec<usize> = (c * ROWS..(c + 1) * ROWS).filter(|i| !holds[*i]).collect();
+                    // (With two bells there each reel that's still to come takes its time. The clock on the mantelpiece can be heard.)
+                    if lying == 2 && self.meal.is_none() && !new.is_empty() {
+                        self.later(since + first + late + c as f64 * APART + 0.10, Due::Plays("tick", 0.9, pan(c * ROWS), if c % 2 == 0 { 0 } else { -300 }));
+                        late += if again { WAITS.1 } else { WAITS.0 };
+                    }
+                    for i in new {
+                        let up = (ROWS - 1 - i % ROWS) as f32;
+                        self.cells[i] = Cell { sym: grid[i], from: ROWS as f32 + 0.3 + up * 0.32, at: since + first + late + c as f64 * APART + up as f64 * 0.010, landed: false, gone: false, ..NOTHING };
+                        lying += usize::from(grid[i] == BELL);
+                    }
+                }
+                let long = (self.cells.iter().filter(|c| !c.gone).map(|c| c.lands()).fold(since, f64::max) - since) as f32 + 0.09;
+                // His number's among them: he can smell it already, and draws breath.
+                self.draws = false;
+                if let Some(more) = breathes_next(next) {
+                    self.draws = true;
+                    self.later(since + (long + more - 0.50).max(0.0) as f64, Due::Draws);
+                }
+                long
+            }
+            Beat::Counts { .. } => {
+                for c in &mut self.cells {
+                    c.lit = None;
+                }
+                // (He hasn't drawn breath for this one yet. Two of them go in one, if the second's there as well.)
+                if k.left(now) > 0.10 && !std::mem::take(&mut self.draws) {
+                    house.sound(Sound { name: "draws", loud: 0.85, pan: 0.45, cents: 0 });
+                }
+                f32::INFINITY
+            }
+            Beat::Nine { .. } => {
+                self.has(0, since);
+                self.thrown = Some(RULES.burns[0]);
+                f32::INFINITY
+            }
+            Beat::Wins { wins, times, paid } => {
+                let won = paid.saturating_sub(k.paid + k.won);
+                if self.meal.is_some() {
+                    k.hush();
+                }
+                self.fuses.clear();
+                let mut reels = 0;
+                for w in wins {
+                    let (from, row, n) = (w.at as usize / ROWS, w.at as usize % ROWS, if w.kind == EMBER { REELS } else { w.n as usize });
+                    reels = reels.max(n);
+                    for i in (0..CELLS).filter(|i| w.places() >> i & 1 != 0) {
+                        self.cells[i].lit = Some(since + (i / ROWS - from) as f64 * 0.05);
+                    }
+                    for row in if w.kind == EMBER { 0..ROWS } else { row..row + 1 } {
+                        self.fuses.push(Fuse { row, from, to: from + n - 1, since });
+                    }
+                }
+                k.won += won;
+                k.chain += 1;
+                self.tells(k, wins, *times, lay);
+                k.counts(k.paid + k.won, 0.35);
+                house.sound(Sound { name: "fuse", loud: 0.6, pan: 0.0, cents: 0 });
+                for j in 0..reels {
+                    self.later(since + j as f64 * 0.055, Due::Plays("win", 0.50, j as f32 / 5.0 * 0.6 - 0.3, climb(j + (self.fell.max(1) - 1).min(5))));
+                }
+                let worth = won as f32 / 100.0;
+                if worth >= 5.0 || reels == REELS {
+                    k.fx.flash(now, GOLD, 0.12, 0.25);
+                    k.fx.shake(now, 2.5 + worth.sqrt().min(6.0) * 0.5, 0.26);
+                    house.sound(Sound { name: "slam", loud: 0.7, pan: 0.0, cents: 0 });
+                }
+                if worth >= 8.0 && breathes_next(next).is_none() && self.meal.is_none() && !matches!(next.front(), Some(Beat::Counts { .. })) {
+                    k.glad(CHEERS, 0.50, now);
+                }
+                if self.meal.is_some() && !matches!(next.front(), Some(Beat::Hops { .. })) {
+                    self.baby.glad(JOYS, real(0.40), now);
+                }
+                // (Nothing but embers in all of the hearth, with him beside it: there's nothing more a spin can do.)
+                if self.meal.is_none() && wins.iter().any(|w| w.kind == EMBER) {
+                    self.calls(k, 4, 1.15, lay);
+                    k.fx.flash(now, HOT, 0.36, 0.7);
+                    k.fx.shake(now, 12.0, 0.9);
+                    k.fx.add(Bit { at: lay.reels.center(), size: (side * 2.0, side * 12.0), born: now, life: 0.7, cell: bit::RING, c: FIRE, a: 0.95, layer: Layer::Over, ..Default::default() });
+                    house.sound(Sound { name: "fills", loud: 1.0, pan: 0.0, cents: 0 });
+                    return WINS + 0.90;
+                }
+                WINS + 0.10
+            }
+            Beat::Over { paid } => {
+                let counted = k.won > 0 && self.fell > 1;
+                banked(k);
+                if counted && *paid >= 5_00 && !matches!(next.front(), Some(Beat::Bells { .. })) {
+                    k.glad(CHEERS, 0.50, now);
+                    house.sound(Sound { name: "over", loud: 0.95, pan: 0.0, cents: 0 });
+                    return 0.55;
+                }
+                if counted { 0.35 } else { 0.05 }
+            }
+            Beat::Bells { night, more } => {
+                banked(k);
+                self.asked = Some((*night, *more));
+                for (i, c) in self.cells.iter_mut().enumerate() {
+                    c.lit = None;
+                    if c.sym == BELL && !c.gone {
+                        (c.lit, self.rang[i]) = (Some(since), since);
+                    }
+                }
+                k.hush();
+                k.say(SIGNS[usize::from(*night)], lay.reels.center(), 1.2, GOLD);
+                house.sound(if *night { Sound { name: "snack", loud: 1.0, pan: 0.0, cents: 0 } } else { Sound { name: "feeding", loud: 1.0, pan: 0.0, cents: 0 } });
+                k.fx.flash(now, if *night { MOON } else { GOLD }, 0.28, 0.6);
+                k.fx.shake(now, 6.0, 0.7);
+                f32::INFINITY
+            }
+            Beat::Begins { night, spins, counted, at, .. } => {
+                k.cards_down();
+                self.asked = None;
+                self.clears(since, |_| false);
+                self.fell = 0;
+                let seat = Seat { at: *at as usize, big: BIG[*counted as usize % BIG.len()] };
+                self.meal = Some(Meal { night: *night, since, left: *spins, last: false, times: 1, then: 1, on: seat, hop: Some((Spot::Beside, since + 0.22, CLIMB)), grows: None, down: -10.0, fills: None, eaten: 0 });
+                self.ticked = since;
+                // (What he's counted already lies there, one after the other.)
+                self.has(0, since);
+                for n in 1..=*counted {
+                    self.later(since + 0.30 + n as f64 * 0.10, Due::Lies(n));
+                }
+                house.music(Some(if *night { "night" } else { "feast" }));
+                house.sound(Sound { name: "hop", loud: 1.0, pan: 0.45, cents: -200 });
+                k.fx.flash(now, FIRE, 0.16, 0.5);
+                if let Some(r) = self.stands(lay) {
+                    puffs(k, now, r.center_bottom() - vec2(0.0, r.height() * 0.2), r.width() * 0.55, 10, 0.55, Layer::Over);
+                }
+                self.later(since + 0.22 + CLIMB as f64, Due::Thumps);
+                0.22 + CLIMB + 0.50
+            }
+            Beat::Turn { left } => {
+                banked(k);
+                k.fresh();
+                k.counts_from(k.paid);
+                (self.sums, self.fell) = (Vec::new(), 0);
+                self.fuses.clear();
+                self.ticked = since;
+                if let Some(m) = &mut self.meal {
+                    (m.left, m.last) = (*left, *left == 0);
+                    let seat = sits(m.on.at, m.on.big);
+                    let hotter = m.then > m.times;
+                    m.times = m.then;
+                    self.clears(since, |i| seat >> i & 1 != 0);
+                    if hotter {
+                        self.calls(k, 3, 1.0, lay);
+                        k.fx.flash(now, FIRE, 0.22, 0.4);
+                        house.sound(Sound { name: "double", loud: 1.0, pan: 0.0, cents: 0 });
+                    }
+                } else {
+                    self.thrown = Some(*left);
+                    self.clears(since, |_| true);
+                }
+                house.sound(Sound { name: "spin", loud: 0.66, pan: 0.0, cents: 0 });
+                if *left == 0 {
+                    house.sound(Sound { name: "last", loud: 1.0, pan: 0.0, cents: 0 });
+                    k.fx.flash(now, GOLD, 0.14, 0.35);
+                }
+                0.16
+            }
+            Beat::Hops { .. } => {
+                self.hops = self.hops_in(k, DOWN, next);
+                self.bites_in(k, HOP + 0.06, 0.0, now);
+                // (From here on he's waited for, till he's nearly there.)
+                self.lands = None;
+                f32::INFINITY
+            }
+            Beat::Fills { times, at, left } => {
+                let mid = lay.reels.center();
+                if let Some(m) = &mut self.meal {
+                    (m.fills, m.then, m.hop, m.grows) = (Some(since), *times, None, None);
+                }
+                self.baby.bows(JOYS, real(0.40), now);
+                self.later(since + 0.10, Due::Pours);
+                // From him the fire goes over all of it.
+                for i in 0..CELLS {
+                    let far = (lay.at(i) - mid).length() / lay.reels.width();
+                    if self.burns[i].is_none() {
+                        self.later(since + 0.36 + far as f64 * 0.75, Due::Burns(i, 9));
+                    }
+                }
+                self.calls(k, 4, 1.15, lay);
+                k.fx.flash(now, HOT, 0.36, 0.7);
+                k.fx.shake(now, 12.0, 0.9);
+                k.fx.add(Bit { at: mid, size: (side * 2.0, side * 12.0), born: now, life: 0.7, cell: bit::RING, c: FIRE, a: 0.95, layer: Layer::Over, ..Default::default() });
+                house.sound(Sound { name: "fills", loud: 1.0, pan: 0.0, cents: 0 });
+                self.later(since + FILLS as f64, Due::Shrinks(*at as usize));
+                let _ = left;
+                FILLS + 0.40
+            }
+            Beat::Most => {
+                banked(k);
+                k.paid = k.paid.min(RULES.most);
+                k.counts(k.paid, 0.1);
+                0.4
+            }
+        }
+    }
+
+    /// How long till he hops to the next number, if that's in sight and what comes next begins in so long.
+    fn hops_in(&self, k: &Kit, mut till: f32, next: &VecDeque<Beat>) -> Option<f32> {
+        // (So many seconds, however quick the spins are.)
+        let sight = SIGHT * k.strides();
+        for b in next {
+            if till > sight || matches!(b, Beat::Hops { .. }) {
+                return Some(till).filter(|t| *t <= sight);
+            }
+            till += self.takes(k, b);
+        }
+        None
+    }
+
+    /// The beat that's on is over in so long, and so much later he comes down on the next number: he's to shut his mouth on it just then. (If he's begun with that already, it's then that he does.)
+    fn bites_in(&mut self, k: &Kit, long: f32, more: f32, now: f64) {
+        self.lands = Some((k.clock + long as f64, more));
+        let (nth, when) = (BITE + self.bites, self.down_at(k, now).unwrap_or(now));
+        if self.baby.began(nth) {
+            self.baby.moves(nth, when, BITES);
+        } else if !self.baby.both(SNAPS, when + BITES, now) {
+            // (Not while he's just about to be glad of something and there's time for both: he hears of it again as he's at that.)
+            self.baby.does(nth, SNAPS, when, BITES, now);
+        }
+    }
+
     fn later(&mut self, at: f64, what: Due) {
         let i = self.due.partition_point(|d| d.0 <= at);
         self.due.insert(i, (at, what));
@@ -1235,7 +1522,9 @@ impl Scene for Ember {
             fire: 0.0,
             baby: Actor::new(const { &BABY }),
             draws: false,
-            hops: false,
+            hops: None,
+            bites: 0,
+            lands: None,
             idle: 0.0,
             sums: Vec::new(),
             due: VecDeque::new(),
@@ -1329,245 +1618,13 @@ impl Scene for Ember {
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
-        let since = k.clock;
-        self.settles(k, now, lay, house);
-        let side = lay.side();
-        // (So long from now, by the clock on the wall.)
-        let pace = k.pace() as f64;
-        let real = |long: f32| now + long as f64 / pace;
-        match beat {
-            Beat::Laid { at } => {
-                // A bell's there before all the rest.
-                let i = *at as usize;
-                if !self.cells[i].gone {
-                    self.falling.push((i, self.cells[i]));
-                }
-                self.cells[i] = Cell { sym: BELL, from: ROWS as f32 + 0.3, at: since, landed: false, gone: false, ..NOTHING };
-                (self.cells[i].lands() - since) as f32 + 0.06
-            }
-            Beat::Reels { grid } => {
-                for s in self.sums.drain(..) {
-                    k.unsay(&s);
-                }
-                let again = self.fell > 0;
-                self.fell += 1;
-                // Whatever's to stay does (embers, and the bells that lie there); all the rest makes room.
-                let holds: Vec<bool> = (0..CELLS).map(|i| grid[i] == EMBER || grid[i] == BELL && self.cells[i].sym == BELL && !self.cells[i].gone && self.cells[i].out.is_none()).collect();
-                for i in (0..CELLS).filter(|i| !holds[*i]) {
-                    let c = &mut self.cells[i];
-                    if !c.gone {
-                        (c.out, c.lit) = (c.out.or(Some(since + (i / ROWS) as f64 * 0.020 + (ROWS - 1 - i % ROWS) as f64 * 0.010)), None);
-                        self.falling.push((i, *c));
-                    }
-                    c.gone = true;
-                }
-                for c in &mut self.cells {
-                    c.lit = None;
-                }
-                let first = if again || self.meal.is_some() { 0.14 } else { 0.02 };
-                let (mut lying, mut late) = ((0..CELLS).filter(|i| holds[*i] && grid[*i] == BELL).count(), 0.0);
-                for c in 0..REELS {
-                    let new: Vec<usize> = (c * ROWS..(c + 1) * ROWS).filter(|i| !holds[*i]).collect();
-                    // (With two bells there each reel that's still to come takes its time. The clock on the mantelpiece can be heard.)
-                    if lying == 2 && self.meal.is_none() && !new.is_empty() {
-                        self.later(since + first + late + c as f64 * APART + 0.10, Due::Plays("tick", 0.9, pan(c * ROWS), if c % 2 == 0 { 0 } else { -300 }));
-                        late += if again { WAITS.1 } else { WAITS.0 };
-                    }
-                    for i in new {
-                        let up = (ROWS - 1 - i % ROWS) as f32;
-                        self.cells[i] = Cell { sym: grid[i], from: ROWS as f32 + 0.3 + up * 0.32, at: since + first + late + c as f64 * APART + up as f64 * 0.010, landed: false, gone: false, ..NOTHING };
-                        lying += usize::from(grid[i] == BELL);
-                    }
-                }
-                let long = (self.cells.iter().filter(|c| !c.gone).map(|c| c.lands()).fold(since, f64::max) - since) as f32 + 0.09;
-                // His number's among them: he can smell it already, and draws breath.
-                self.draws = false;
-                if let Some(more) = breathes_next(next) {
-                    self.draws = true;
-                    self.later(since + (long + more - 0.50).max(0.0) as f64, Due::Draws);
-                }
-                if matches!(next.front(), Some(Beat::Hops { .. })) {
-                    self.baby.does(BITE, SNAPS, real(long + HOP + 0.06), BITES, now);
-                }
-                long
-            }
-            Beat::Counts { .. } => {
-                for c in &mut self.cells {
-                    c.lit = None;
-                }
-                // (He hasn't drawn breath for this one yet. Two of them go in one, if the second's there as well.)
-                if k.left(now) > 0.10 && !std::mem::take(&mut self.draws) {
-                    house.sound(Sound { name: "draws", loud: 0.85, pan: 0.45, cents: 0 });
-                }
-                f32::INFINITY
-            }
-            Beat::Nine { .. } => {
-                self.has(0, since);
-                self.thrown = Some(RULES.burns[0]);
-                f32::INFINITY
-            }
-            Beat::Wins { wins, times, paid } => {
-                let won = paid.saturating_sub(k.paid + k.won);
-                if self.meal.is_some() {
-                    k.hush();
-                }
-                self.fuses.clear();
-                let mut reels = 0;
-                for w in wins {
-                    let (from, row, n) = (w.at as usize / ROWS, w.at as usize % ROWS, if w.kind == EMBER { REELS } else { w.n as usize });
-                    reels = reels.max(n);
-                    for i in (0..CELLS).filter(|i| w.places() >> i & 1 != 0) {
-                        self.cells[i].lit = Some(since + (i / ROWS - from) as f64 * 0.05);
-                    }
-                    for row in if w.kind == EMBER { 0..ROWS } else { row..row + 1 } {
-                        self.fuses.push(Fuse { row, from, to: from + n - 1, since });
-                    }
-                }
-                k.won += won;
-                k.chain += 1;
-                self.tells(k, wins, *times, lay);
-                k.counts(k.paid + k.won, 0.35);
-                house.sound(Sound { name: "fuse", loud: 0.6, pan: 0.0, cents: 0 });
-                for j in 0..reels {
-                    self.later(since + j as f64 * 0.055, Due::Plays("win", 0.50, j as f32 / 5.0 * 0.6 - 0.3, climb(j + (self.fell.max(1) - 1).min(5))));
-                }
-                let worth = won as f32 / 100.0;
-                if worth >= 5.0 || reels == REELS {
-                    k.fx.flash(now, GOLD, 0.12, 0.25);
-                    k.fx.shake(now, 2.5 + worth.sqrt().min(6.0) * 0.5, 0.26);
-                    house.sound(Sound { name: "slam", loud: 0.7, pan: 0.0, cents: 0 });
-                }
-                if worth >= 8.0 && breathes_next(next).is_none() && self.meal.is_none() && !matches!(next.front(), Some(Beat::Counts { .. })) {
-                    k.glad(CHEERS, 0.50, now);
-                }
-                if self.meal.is_some() && !matches!(next.front(), Some(Beat::Hops { .. })) {
-                    self.baby.glad(JOYS, real(0.40), now);
-                }
-                // (Nothing but embers in all of the hearth, with him beside it: there's nothing more a spin can do.)
-                if self.meal.is_none() && wins.iter().any(|w| w.kind == EMBER) {
-                    self.calls(k, 4, 1.15, lay);
-                    k.fx.flash(now, HOT, 0.36, 0.7);
-                    k.fx.shake(now, 12.0, 0.9);
-                    k.fx.add(Bit { at: lay.reels.center(), size: (side * 2.0, side * 12.0), born: now, life: 0.7, cell: bit::RING, c: FIRE, a: 0.95, layer: Layer::Over, ..Default::default() });
-                    house.sound(Sound { name: "fills", loud: 1.0, pan: 0.0, cents: 0 });
-                    return WINS + 0.90;
-                }
-                WINS + 0.10
-            }
-            Beat::Over { paid } => {
-                let counted = k.won > 0 && self.fell > 1;
-                banked(k);
-                if counted && *paid >= 5_00 && !matches!(next.front(), Some(Beat::Bells { .. })) {
-                    k.glad(CHEERS, 0.50, now);
-                    house.sound(Sound { name: "over", loud: 0.95, pan: 0.0, cents: 0 });
-                    return 0.55;
-                }
-                if counted { 0.35 } else { 0.05 }
-            }
-            Beat::Bells { night, more } => {
-                banked(k);
-                self.asked = Some((*night, *more));
-                for (i, c) in self.cells.iter_mut().enumerate() {
-                    c.lit = None;
-                    if c.sym == BELL && !c.gone {
-                        (c.lit, self.rang[i]) = (Some(since), since);
-                    }
-                }
-                k.hush();
-                k.say(SIGNS[usize::from(*night)], lay.reels.center(), 1.2, GOLD);
-                house.sound(if *night { Sound { name: "snack", loud: 1.0, pan: 0.0, cents: 0 } } else { Sound { name: "feeding", loud: 1.0, pan: 0.0, cents: 0 } });
-                k.fx.flash(now, if *night { MOON } else { GOLD }, 0.28, 0.6);
-                k.fx.shake(now, 6.0, 0.7);
-                f32::INFINITY
-            }
-            Beat::Begins { night, spins, counted, at, .. } => {
-                k.cards_down();
-                self.asked = None;
-                self.clears(since, |_| false);
-                self.fell = 0;
-                let seat = Seat { at: *at as usize, big: BIG[*counted as usize % BIG.len()] };
-                self.meal = Some(Meal { night: *night, since, left: *spins, last: false, times: 1, then: 1, on: seat, hop: Some((Spot::Beside, since + 0.22, CLIMB)), grows: None, down: -10.0, fills: None, eaten: 0 });
-                self.ticked = since;
-                // (What he's counted already lies there, one after the other.)
-                self.has(0, since);
-                for n in 1..=*counted {
-                    self.later(since + 0.30 + n as f64 * 0.10, Due::Lies(n));
-                }
-                house.music(Some(if *night { "night" } else { "feast" }));
-                house.sound(Sound { name: "hop", loud: 1.0, pan: 0.45, cents: -200 });
-                k.fx.flash(now, FIRE, 0.16, 0.5);
-                if let Some(r) = self.stands(lay) {
-                    puffs(k, now, r.center_bottom() - vec2(0.0, r.height() * 0.2), r.width() * 0.55, 10, 0.55, Layer::Over);
-                }
-                self.later(since + 0.22 + CLIMB as f64, Due::Thumps);
-                0.22 + CLIMB + 0.50
-            }
-            Beat::Turn { left } => {
-                banked(k);
-                k.fresh();
-                k.counts_from(k.paid);
-                (self.sums, self.fell) = (Vec::new(), 0);
-                self.fuses.clear();
-                self.ticked = since;
-                if let Some(m) = &mut self.meal {
-                    (m.left, m.last) = (*left, *left == 0);
-                    let seat = sits(m.on.at, m.on.big);
-                    let hotter = m.then > m.times;
-                    m.times = m.then;
-                    self.clears(since, |i| seat >> i & 1 != 0);
-                    if hotter {
-                        self.calls(k, 3, 1.0, lay);
-                        k.fx.flash(now, FIRE, 0.22, 0.4);
-                        house.sound(Sound { name: "double", loud: 1.0, pan: 0.0, cents: 0 });
-                    }
-                } else {
-                    self.thrown = Some(*left);
-                    self.clears(since, |_| true);
-                }
-                house.sound(Sound { name: "spin", loud: 0.66, pan: 0.0, cents: 0 });
-                if *left == 0 {
-                    house.sound(Sound { name: "last", loud: 1.0, pan: 0.0, cents: 0 });
-                    k.fx.flash(now, GOLD, 0.14, 0.35);
-                }
-                0.16
-            }
-            Beat::Hops { .. } => {
-                self.hops = matches!(next.front(), Some(Beat::Hops { .. }));
-                if !self.baby.busy() {
-                    self.baby.does(BITE, SNAPS, real(HOP + 0.06), BITES, now);
-                }
-                f32::INFINITY
-            }
-            Beat::Fills { times, at, left } => {
-                let mid = lay.reels.center();
-                if let Some(m) = &mut self.meal {
-                    (m.fills, m.then, m.hop, m.grows) = (Some(since), *times, None, None);
-                }
-                self.baby.bows(JOYS, real(0.40), now);
-                self.later(since + 0.10, Due::Pours);
-                // From him the fire goes over all of it.
-                for i in 0..CELLS {
-                    let far = (lay.at(i) - mid).length() / lay.reels.width();
-                    if self.burns[i].is_none() {
-                        self.later(since + 0.36 + far as f64 * 0.75, Due::Burns(i, 9));
-                    }
-                }
-                self.calls(k, 4, 1.15, lay);
-                k.fx.flash(now, HOT, 0.36, 0.7);
-                k.fx.shake(now, 12.0, 0.9);
-                k.fx.add(Bit { at: mid, size: (side * 2.0, side * 12.0), born: now, life: 0.7, cell: bit::RING, c: FIRE, a: 0.95, layer: Layer::Over, ..Default::default() });
-                house.sound(Sound { name: "fills", loud: 1.0, pan: 0.0, cents: 0 });
-                self.later(since + FILLS as f64, Due::Shrinks(*at as usize));
-                let _ = left;
-                FILLS + 0.40
-            }
-            Beat::Most => {
-                banked(k);
-                k.paid = k.paid.min(RULES.most);
-                k.counts(k.paid, 0.1);
-                0.4
+        let long = self.sets_about(k, beat, next, now, lay, house);
+        if self.meal.is_some() && !matches!(beat, Beat::Hops { .. }) {
+            if let Some(till) = self.hops_in(k, long, next) {
+                self.bites_in(k, long, till - long + HOP + 0.06, now);
             }
         }
+        long
     }
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
@@ -1644,10 +1701,11 @@ impl Scene for Ember {
                 let Some(m) = &mut self.meal else { return true };
                 let clock = k.clock;
                 // He's off, so that he comes down with his mouth open.
-                if d.step == 0 && self.baby.left(BITE, now) <= HOP / k.pace() {
+                if d.step == 0 && self.baby.left(BITE + self.bites, now) <= HOP / k.pace() {
                     d.step = 1;
                     let was = m.on;
                     let on = Seat { at: around(*chip as usize, was.big), big: was.big };
+                    self.lands = Some((clock + HOP as f64, 0.0));
                     (m.on, m.hop, m.grows) = (on, Some((Spot::In(was), clock, HOP)), None);
                     // (It's still warm where he sat.)
                     for i in (0..CELLS).filter(|i| sits(was.at, was.big) >> i & 1 != 0) {
@@ -1698,10 +1756,11 @@ impl Scene for Ember {
                     self.later(clock + 0.10 + TOSS as f64, Due::Lies(*n));
                     k.flights.push(Flight { from: mouth, to: self.written(lay), since: clock + 0.12, long: 0.46, arch: 0.9, what: Flies::Light(GOLD) });
                     self.later(clock + 0.58, Due::Left(*left));
-                    d.long = t + if *n == NINE { 0.70 } else { 0.62 };
+                    d.long = t + if *n == NINE { DOWN + 0.08 } else { DOWN };
                     // (And there's another one: he's his mouth open for that before he's off.)
-                    if self.hops {
-                        self.baby.does(BITE, SNAPS, now + ((0.62 + HOP + 0.06) / k.pace()) as f64, BITES, now);
+                    (self.bites, self.lands) = (self.bites + 1, None);
+                    if let Some(till) = self.hops {
+                        self.bites_in(k, DOWN, till - DOWN + HOP + 0.06, now);
                     }
                 }
                 d.step == 2 && t >= d.long
@@ -1778,8 +1837,10 @@ impl Scene for Ember {
         eases(&mut self.grown, self.counted as f32 / 8.0, 4.0);
         eases(&mut self.deep, f32::from(self.meal.is_some_and(|m| m.night) || self.asked.is_some_and(|q| q.0)), 2.4);
         eases(&mut self.fire, f32::from(self.meal.is_some()), 3.0);
-        // (Pressed on, the young one bites the sooner.)
-        self.baby.paced(k.actor.brisk, k.actor.rush, now);
+        if k.slept > 0.0 {
+            self.baby.sleeps(k.slept);
+        }
+        self.hears(k, now);
         if self.asked.is_some() || self.meal.is_some() || self.outs.is_some() {
             self.baby.steps(now);
         }
@@ -2007,6 +2068,80 @@ mod tests {
         g.refused();
         assert_eq!((g.said(), g.is()), (None, crate::Is::Asks));
         assert_eq!(lies(&g), was);
+    }
+
+    /// (Dec 29) The young one shuts his mouth as he comes down on it: whether every spin's quick or not, and wherever somebody presses on. (Who'd pressed while it all fell, and had done with that as it lay there,
+    /// saw him bite a quarter of a second before he was there.)
+    #[test]
+    fn he_bites_what_he_lands_on() {
+        use crate::{Game, Is, actor::{HITS, TOLD}};
+        use pyr_poker::casino::show::{Bet, Open, machine, part_seed, round, to_hex};
+        #[derive(Default)]
+        struct Ears(Vec<&'static str>);
+        impl House for Ears {
+            fn film(&mut self, _name: &'static str) -> Option<Box<dyn crate::Film>> {
+                None
+            }
+            fn sound(&mut self, s: Sound) {
+                self.0.push(s.name);
+            }
+            fn music(&mut self, _name: Option<&'static str>) {}
+            fn font(&self, size: f32, _bold: bool) -> egui::FontId {
+                egui::FontId::proportional(size)
+            }
+        }
+        let bought: Vec<(usize, u64)> = machine(crate::EMBER).unwrap().plays.iter().enumerate().filter(|p| !p.1.spins).map(|(i, p)| (i, p.price)).collect();
+        for (quick, every) in [(false, 0), (true, 0), (false, 25), (true, 25), (false, 70)] {
+            // (How much later than he came down he shut it, each time; and how often he never did.)
+            let (mut off, mut missing, mut dice) = (Vec::new(), 0, 0x2545_f491_4f6c_dd1du64);
+            for i in 0..16u8 {
+                let (play, price) = bought[i as usize % bought.len()];
+                let bet = Bet { machine: crate::EMBER, bet: 100, play: play as u8, kept: 0 };
+                let (seed, mut said) = ([i ^ 0x21; 32], Vec::new());
+                while round(&bet, &seed, &said).unwrap().asks > 0 {
+                    said.push(i % 2);
+                }
+                let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed, k))).collect();
+                let open = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said, since: None };
+                let (mut g, mut ears, lay, from) = (crate::kit::Show::<Ember>::new(), Ears::default(), lay(PAGES[0]), i as f64 * 1_000.0);
+                g.sets(100, 0, 0, quick);
+                g.buys(price, &mut ears);
+                open.told().unwrap().0.into_iter().for_each(|p| g.comes(p));
+                let (mut now, mut downs, mut bites) = (from, Vec::new(), std::collections::HashMap::new());
+                HITS.take();
+                TOLD.take();
+                while g.is() != Is::Still {
+                    dice ^= dice << 13;
+                    dice ^= dice >> 7;
+                    dice ^= dice << 17;
+                    if every > 0 && dice % every == 0 {
+                        g.hurries();
+                    }
+                    now += 1.0 / 60.0;
+                    g.steps(now, &lay, &mut ears);
+                    assert!(now < from + 900.0, "it's never over");
+                    if ears.0.drain(..).any(|s| s == "chomp") {
+                        downs.push(now);
+                    }
+                    bites.extend(HITS.take().iter().filter(|h| h.0 >= BITE).map(|h| (h.0, now)));
+                }
+                for (nth, ahead, needs, at) in TOLD.take().into_iter().filter(|t| t.0 >= BITE && !bites.contains_key(&t.0)) {
+                    println!("    quick {quick}, one in {every}, dinner {i}: bite {} is missing: told {ahead:.2} s before, needing {needs:.2}, {at}", nth - BITE + 1);
+                }
+                for (down, nth) in downs.iter().zip(BITE..) {
+                    match bites.get(&nth) {
+                        Some(bite) => off.push(bite - down),
+                        None => missing += 1,
+                    }
+                }
+            }
+            let (least, most) = off.iter().fold((9.0f64, -9.0f64), |(a, b), o| (a.min(*o), b.max(*o)));
+            let what = format!("quick {quick}, pressed on one frame in {every}: he bites {} times, from {least:+.2} to {most:+.2} s after he's come down on it, and {missing} times he doesn't", off.len());
+            println!("{what}");
+            assert!(off.len() > 30 && least > -0.10 && most < 0.20, "{what}");
+            // (Who presses on all the time is quicker than he can be, now and then.)
+            assert!(missing as f64 <= if every > 0 { 0.25 } else { 0.0 } * off.len() as f64, "{what}");
+        }
     }
 
     /// What there is to be seen of a piece of one of its pictures: from where to where, in parts of it.

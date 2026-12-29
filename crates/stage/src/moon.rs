@@ -2273,14 +2273,17 @@ mod tests {
         }
     }
 
-    /// A flight that's asked where it goes, with the spins going by themselves or not: it, the clock, and who's listening.
-    fn asked(alone: bool) -> (Show<Moon>, Lay, f64, Quiet) {
+    /// A flight that's asked where it goes, with the spins going by themselves or not, and tapped along to all the way or not: it, the clock, and who's listening.
+    fn asked(alone: bool, taps: bool) -> (Show<Moon>, Lay, f64, Quiet) {
         let (mut g, lay, mut house) = (Show::<Moon>::new(), Lay::of(Rect::from_min_size(Pos2::ZERO, vec2(1288.0, 813.0)), &PLACE), Quiet::default());
         g.alone(alone);
         g.told([Beat::Lifts { at: 1 << 4, aboard: 100 }, Beat::Where { stop: 0, cargo: 100, legs: 2 }]);
         let mut now = 0.0;
         while g.is() != Is::Asks {
             now += 1.0 / 60.0;
+            if taps {
+                g.hurries();
+            }
             g.steps(now, &lay, &mut house);
             assert!(now < 12.0, "nothing's asked");
         }
@@ -2290,24 +2293,32 @@ mod tests {
     /// (Dec 27) The big button lands a flight. Not in its first half second (a press that was to hurry the reels isn't an answer), and only once.
     #[test]
     fn the_big_button_lands() {
-        let (mut g, lay, from, mut house) = asked(false);
-        assert_eq!(g.button(), None);
-        let mut now = from;
-        while now < from + 0.7 {
-            now += 1.0 / 60.0;
-            g.steps(now, &lay, &mut house);
+        // (And who's been tapping along with the lift, to hurry it, has as long to see what's asked: half a second, whatever the clock's done meanwhile. Dec 29: it was a fifth of one.)
+        for (taps, quick) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut g, lay, from, mut house) = asked(false, taps);
+            g.sets(100, 0, 0, quick);
+            let mut now = from;
+            while now < from + 0.48 {
+                assert_eq!(g.button(), None, "{:.2} s after it's asked", now - from);
+                now += 1.0 / 60.0;
+                g.steps(now, &lay, &mut house);
+            }
+            while now < from + 0.7 {
+                now += 1.0 / 60.0;
+                g.steps(now, &lay, &mut house);
+            }
+            assert_eq!((g.button(), g.is()), (Some(("Land", 0)), Is::Asks));
+            Game::picks(&mut g, 0, &mut house);
+            assert_eq!((g.said(), g.said(), g.button()), (Some(0), None, None));
+            assert!(g.is() == Is::Going && house.0.contains(&"pick"));
         }
-        assert_eq!((g.button(), g.is()), (Some(("Land", 0)), Is::Asks));
-        Game::picks(&mut g, 0, &mut house);
-        assert_eq!((g.said(), g.said(), g.button()), (Some(0), None, None));
-        assert!(g.is() == Is::Going && house.0.contains(&"pick"));
     }
 
     /// (Dec 27) With the spins going by themselves a flight nobody says anything about lands after a while, or they'd all wait for it; and else it waits as long as it takes.
     #[test]
     fn a_flight_lands_by_itself_among_auto_spins() {
         for alone in [true, false] {
-            let (mut g, lay, from, mut house) = asked(alone);
+            let (mut g, lay, from, mut house) = asked(alone, false);
             let (mut now, mut said) = (from, None);
             while now < from + 60.0 && said.is_none() {
                 now += 1.0 / 60.0;

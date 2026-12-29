@@ -370,8 +370,8 @@ pub struct Zeus {
     /// Every spin's quick.
     pub quick: bool,
     hurry: bool,
-    /// He's heard of that.
-    hurried: bool,
+    /// What he's heard of that, and of whether every spin's quick.
+    heard: (bool, bool),
     /// Chips a spin.
     pub bet: u64,
     /// What the round on the stage is played for: its sums stay what they are, whatever I set for the next one while they stand there.
@@ -487,7 +487,7 @@ impl Zeus {
             last: None,
             quick: false,
             hurry: false,
-            hurried: false,
+            heard: (false, false),
             bet: 100,
             at: 100,
             level: 0,
@@ -774,7 +774,7 @@ impl Zeus {
 
     /// What's shown still waits for his hand.
     fn waits(&mut self, now: f64) -> bool {
-        self.actor.waited(self.cues.nth, 0.0, self.hurry, now)
+        self.actor.waited(self.cues.nth, 0.0, self.hurry, false, now)
     }
 
     /// The next beat begins.
@@ -1079,8 +1079,9 @@ impl Zeus {
                 if d.step == 1 && t >= 0.6 {
                     d.step = 2;
                     // (Unless it's known already: it was said on another page, or it was heard as my connection went.)
+                    // (And a press was for what came before it.)
                     if self.beats.is_empty() {
-                        self.choice = Some(self.clock);
+                        (self.choice, self.hurry) = (Some(self.clock), false);
                         house.sound(Sound { name: "goat", loud: 1.0, pan: 0.0, cents: 0 });
                     }
                 }
@@ -1155,14 +1156,22 @@ impl Zeus {
 
     /// Goes on to `now`: the beats, and all that's moving.
     fn steps(&mut self, now: f64, lay: &Lay, house: &mut dyn House) {
+        let gone = (now - self.last.unwrap_or(now)).max(0.0);
+        let dt = gone.min(crate::kit::LOOKS) as f32;
+        // (Nobody's looked for a while, and the clock stood still: so did he.)
+        if gone > dt as f64 {
+            self.actor.sleeps(gone - dt as f64);
+        }
         (self.actor.brisk, self.actor.rush) = (if self.quick { BRISK } else { 1.0 }, (self.pace() / self.strides()) as f64);
-        // (It's pressed on: he hears of it, and goes with it.)
-        if self.hurry && !std::mem::replace(&mut self.hurried, self.hurry) {
+        self.actor.there = lay.him.is_some() && !self.actor.filmless();
+        // (It's pressed on, or it's quick from here on, or neither any more: he hears of it, and goes with it.)
+        let paced = (self.hurry, self.quick);
+        if std::mem::replace(&mut self.heard, paced) != paced {
+            self.actor.repaced(now);
             self.again(now);
         }
         let next = self.actor.next();
         self.actor.steps(now);
-        let dt = (now - self.last.unwrap_or(now)).clamp(0.0, 0.1) as f32;
         self.last = Some(now);
         self.clock += (dt * self.pace()) as f64;
         self.fx.step(now);
@@ -1179,7 +1188,7 @@ impl Zeus {
                     self.doing = Some(d);
                     break;
                 }
-                (self.hurry, self.hurried) = (false, false);
+                (self.hurry, self.heard.0) = (false, false);
             }
             let Some(beat) = self.beats.pop_front() else { break };
             self.begins(beat, now, lay, house);

@@ -568,6 +568,11 @@ impl Told {
         self.nth += 1;
     }
 
+    /// It's somebody else who stands there now: they haven't heard of anything yet, nor of what's theirs in the beat that's on.
+    pub(crate) fn anew(&mut self) {
+        self.called = self.called.min(self.nth.saturating_sub(1));
+    }
+
     /// What was next for them, in that beat, isn't any more. (If they've let it be, and it comes after all, they've to hear of it again: but not of what's gone on without them, in the beat that's on.)
     pub(crate) fn is_off(&mut self, nth: u64, actor: &Actor) -> bool {
         if actor.next().is_none() && !actor.began(nth) && nth > self.nth {
@@ -579,6 +584,8 @@ impl Told {
 
 /// How much faster it all goes where every spin's quick; and while it's pressed on, till that beat's over.
 pub(crate) const QUICK: f32 = 1.8;
+/// The most a frame may take, in seconds. What's longer than that isn't a frame: nobody looked, and nothing's gone on meanwhile.
+pub(crate) const LOOKS: f64 = 0.1;
 pub(crate) const HURRIES: f32 = 2.8;
 /// A spin that's come to so many hundredths of the bet is something to be glad of, for whoever stands there ([`Kit::glad`]).
 pub(crate) const GLAD: u64 = 500;
@@ -596,6 +603,8 @@ pub struct Kit {
     /// The game's own clock (it goes faster when that's wanted), and the time it was last looked at.
     pub clock: f64,
     last: Option<f64>,
+    /// How long it stood still before this frame, because nobody looked.
+    pub(crate) slept: f64,
     /// Every spin's quick.
     pub quick: bool,
     hurry: bool,
@@ -623,6 +632,8 @@ pub struct Kit {
     /// Which beat's on, of all there've been.
     pub(crate) beat: u64,
     known: bool,
+    /// When it was asked, in seconds.
+    asked_at: f64,
     party: Option<Party>,
     /// What was paid for the bonus this time, in hundredths of the bet (0: it came by itself, or it's a spin).
     pub cost: u64,
@@ -671,6 +682,7 @@ impl Kit {
             actor: Actor::new(cast),
             clock: 0.0,
             last: None,
+            slept: 0.0,
             quick: false,
             hurry: false,
             bet: 100,
@@ -689,6 +701,7 @@ impl Kit {
             more: false,
             beat: 0,
             known: false,
+            asked_at: 0.0,
             party: None,
             cost: 0,
             partied: true,
@@ -759,23 +772,23 @@ impl Kit {
     /// out at once: who's just bought it sees that something's come of that.)
     pub(crate) fn called_out(&mut self, t: f32, long: f32, now: f64) -> bool {
         let waits = self.waits(now);
-        if waits {
-            let look = self.look;
-            for s in self.says.iter_mut().filter(|s| look.signed.contains(&s.text.as_str())) {
-                s.since = s.since.max(self.clock - 0.75);
-            }
+        let look = self.look;
+        // (Its own, the one that was said last: what's been sent away before it stays away.)
+        if let Some(s) = self.says.iter_mut().rev().find(|s| look.signed.contains(&s.text.as_str())).filter(|_| waits) {
+            s.since = s.since.max(self.clock - 0.75);
         }
         !waits && t >= long && !self.did(0.2, now)
     }
 
     /// The same, of something that takes so `long` itself till it's where they come to it (what's thrown is on its way for a moment).
     pub(crate) fn waits_for(&mut self, long: f32, now: f64) -> bool {
-        self.actor.waited(self.beat, long / self.pace(), self.hurry, now)
+        self.actor.waited(self.beat, long / self.pace(), self.hurry, false, now)
     }
 
-    /// The next beat waits for them, before it begins: till it's no more than so `long` to what's theirs in that.
+    /// The next beat waits for them, before it begins: till it's no more than so `long` to what's theirs in that. (As it'll go then. A press is for the wait: they're quicker about winding up as long as that
+    /// lasts, and no longer.)
     pub(crate) fn next_waits(&mut self, long: f32, now: f64) -> bool {
-        self.actor.waited(self.beat + 1, long / self.pace(), self.hurry, now)
+        self.actor.waited(self.beat + 1, long / self.strides(), self.hurry, true, now)
     }
 
     /// How long it is, in seconds, till they come to what's theirs in this beat (0: they have, or they don't do anything).
@@ -868,9 +881,20 @@ impl Kit {
         self.counts(self.paid, 0.1);
     }
 
-    /// The cards come up: how it goes on is asked. (Not if that's here already. It was said on another page, or it was heard as my connection went.)
+    /// The cards come up: how it goes on is asked. (Not if that's here already. It was said on another page, or it was heard as my connection went.) A press was for what came before it: it isn't rushed itself, so
+    /// that whoever's still tapping along has seen what's asked before they've answered it.
     pub fn asks(&mut self) {
-        (self.choice, self.known) = if self.more { (None, true) } else { (Some(self.clock), false) };
+        if self.more {
+            (self.choice, self.known) = (None, true);
+        } else {
+            (self.choice, self.known, self.hurry) = (Some(self.clock), false, false);
+            self.asked_at = self.last.unwrap_or(0.0);
+        }
+    }
+
+    /// It's been asked for so many seconds (not by the clock: who's tapping along taps as fast as ever, however fast that goes).
+    pub(crate) fn asked_long(&self) -> f64 {
+        self.last.unwrap_or(0.0) - self.asked_at
     }
 
     pub fn asking(&self) -> bool {
@@ -918,9 +942,16 @@ impl Kit {
 
     /// All that goes by itself, on to `now`.
     fn ticks(&mut self, now: f64) -> f32 {
-        let dt = (now - self.last.unwrap_or(now)).clamp(0.0, 0.1) as f32;
+        let gone = (now - self.last.unwrap_or(now)).max(0.0);
+        let dt = gone.min(LOOKS) as f32;
         self.last = Some(now);
         self.clock += (dt * self.pace()) as f64;
+        // (Nobody's looked for a while, and the clock stood still: so did whoever stands there.)
+        self.slept = gone - dt as f64;
+        if self.slept > 0.0 {
+            self.actor.sleeps(self.slept);
+            self.joins = self.joins.map(|on| on + self.slept);
+        }
         self.actor.brisk = if self.quick { BRISK } else { 1.0 };
         self.actor.rush = (self.pace() / self.strides()) as f64;
         // (Who had something in hand as it began is glad of what's celebrated yet, once they're through with that: it's counted for a while.)
@@ -1513,9 +1544,9 @@ pub struct Show<S: Scene> {
     /// It's been told to go home since the last beats came.
     homed: bool,
     told: Told,
-    /// What's theirs in the beat that's on, and when that is by the clock; and that it's being pressed on, and they've heard of it.
+    /// What's theirs in the beat that's on, and when that is by the clock; and the pace they've heard of: whether it's being pressed on, and whether every spin's quick.
     cue: Option<(Cue, f64)>,
-    hurried: bool,
+    heard: (bool, bool),
     /// The next beat's held till they're ready for it ([`Scene::held`]); and what was before it.
     holds: bool,
     last: Option<S::Beat>,
@@ -1534,7 +1565,7 @@ impl<S: Scene> Default for Show<S> {
 
 impl<S: Scene> Show<S> {
     pub fn new() -> Show<S> {
-        Show { kit: Kit::new(const { &S::LOOK }, const { &S::CAST }), scene: S::new(), beats: VecDeque::new(), doing: None, till: 0.0, homed: true, told: Told::default(), cue: None, hurried: false, holds: false, last: None }
+        Show { kit: Kit::new(const { &S::LOOK }, const { &S::CAST }), scene: S::new(), beats: VecDeque::new(), doing: None, till: 0.0, homed: true, told: Told::default(), cue: None, heard: (false, false), holds: false, last: None }
     }
 
     /// (For the lab, which has beats of its own.)
@@ -1620,17 +1651,21 @@ impl<S: Scene> Show<S> {
     /// Goes on to `now`: the beats, and all that's moving.
     pub(crate) fn steps(&mut self, now: f64, lay: &Lay, house: &mut dyn House) {
         let dt = self.kit.ticks(now);
+        // (Where there's no room for them beside it, or no film of them, there's nothing to wait for.)
+        self.kit.actor.there = lay.him.is_some() && !self.kit.actor.filmless();
         // (Unless it's been said somewhere else: what's come of that is here by then.)
         if self.kit.alone && self.is() == Is::Asks && self.beats.is_empty() {
             if let Some((way, _)) = self.scene.alone(&self.kit).filter(|(_, after)| self.kit.asked_for() >= *after) {
                 self.picks(way, house);
             }
         }
-        // (It's pressed on: they hear of it, and go with it.)
-        if self.kit.hurry && !std::mem::replace(&mut self.hurried, self.kit.hurry) {
+        // (It's pressed on, or it's quick from here on, or neither any more: they hear of it, and go with it. Whoever let go of the button in the middle of a spin saw the sword come down long before its win.)
+        let paced = (self.kit.hurry, self.kit.quick);
+        if std::mem::replace(&mut self.heard, paced) != paced {
+            self.kit.actor.repaced(now);
             self.again(now);
         }
-        let next = self.kit.actor.next().filter(|b| *b != ASIDE);
+        let (next, cuts) = (self.kit.actor.next().filter(|b| *b != ASIDE), self.kit.actor.cuts);
         self.kit.actor.steps(now);
         self.scene.steps(&mut self.kit, dt, now, lay, house);
         // (Several may be over between one frame and the next.)
@@ -1648,7 +1683,7 @@ impl<S: Scene> Show<S> {
                     self.doing = Some(d);
                     break;
                 }
-                (self.kit.hurry, self.hurried) = (false, false);
+                (self.kit.hurry, self.heard.0) = (false, false);
                 #[cfg(test)]
                 crate::actor::TOOK.with_borrow_mut(|t| t.push((self.scene.takes(&self.kit, &d.beat), (self.kit.clock - d.since) as f32)));
                 before = Some(d.beat);
@@ -1657,7 +1692,10 @@ impl<S: Scene> Show<S> {
                 self.last = before.take();
                 break;
             }
-            self.holds = false;
+            // (A press while it was held was for the wait, and that's over with it. What was waited for is seen as it's meant to be, or as fast as somebody wants it who presses again.)
+            if std::mem::take(&mut self.holds) {
+                (self.kit.hurry, self.heard.0) = (false, false);
+            }
             let Some(beat) = self.beats.pop_front() else { break };
             let since = self.kit.clock;
             let cue = self.scene.does(&self.kit, &beat).filter(|_| !before.as_ref().is_some_and(|b| self.scene.same(b, &beat)));
@@ -1675,8 +1713,12 @@ impl<S: Scene> Show<S> {
             self.calls(&beat, if long.is_finite() { long } else { self.scene.takes(&self.kit, &beat) }, now);
             self.doing = Some(Doing { beat, since, long, step: 0 });
         }
-        // (They've begun with what was next, or that's off: they've ears for what comes after it.)
-        if next.is_some_and(|b| self.told.is_off(b, &self.kit.actor)) {
+        // (They've begun with what was next, or that's off: they've ears for what comes after it. Or somebody else stands there all at once, who knows of nothing yet.)
+        let cut = self.kit.actor.cuts != cuts;
+        if cut {
+            self.told.anew();
+        }
+        if cut || next.is_some_and(|b| self.told.is_off(b, &self.kit.actor)) {
             self.again(now);
         }
         if self.doing.is_none() && self.beats.is_empty() && !self.kit.asked {
@@ -1808,6 +1850,46 @@ impl<S: Scene> Show<S> {
             self.picks(i, house);
         }
     }
+}
+
+/// (For the tests.) These beats come out of nowhere: how long the `nth` of them was held for whoever stands there, how long it took from when it began (in seconds), and whether they came to what's theirs in it.
+/// Once it's been held for so long somebody presses on, for as long as it is. (`who`: the way to play, for who's there; and for how long they've stood there.)
+#[cfg(test)]
+pub(crate) fn held<S: Scene>(beats: &[S::Beat], nth: usize, who: (u8, f64), quick: bool, presses: Option<f64>) -> (f64, f64, bool) {
+    struct Nobody;
+    impl House for Nobody {
+        fn film(&mut self, _name: &'static str) -> Option<Box<dyn crate::Film>> {
+            None
+        }
+        fn sound(&mut self, _s: Sound) {}
+        fn music(&mut self, _name: Option<&'static str>) {}
+        fn font(&self, size: f32, _bold: bool) -> egui::FontId {
+            egui::FontId::proportional(size)
+        }
+    }
+    crate::actor::HITS.take();
+    crate::actor::HELD.take();
+    let mut g = Show::<S>::new();
+    let lay = g.scene.lays(Rect::from_min_size(Pos2::ZERO, vec2(1288.0, 813.0)));
+    crate::Game::sets(&mut g, 100, 0, who.0, quick);
+    let (frame, mut now, mut waited, mut took) = (1.0 / 60.0, 0.0, 0.0, 0.0);
+    while now < who.1 {
+        now += frame;
+        g.steps(now, &lay, &mut Nobody);
+    }
+    g.told(beats.iter().cloned());
+    while g.told.nth as usize <= nth + 1 && (g.doing.is_some() || !g.beats.is_empty()) {
+        now += frame;
+        assert!(now < 300.0, "it's never over");
+        let next = g.told.nth as usize == nth && g.holds;
+        if next && presses.is_some_and(|p| waited >= p) {
+            g.kit.hurries();
+        }
+        waited += if next { frame } else { 0.0 };
+        g.steps(now, &lay, &mut Nobody);
+        took += if g.told.nth as usize == nth + 1 && g.doing.is_some() { frame } else { 0.0 };
+    }
+    (waited, took, crate::actor::HITS.with_borrow(|h| h.iter().any(|h| h.0 as usize == nth + 1)))
 }
 
 /// The card itself: dark, with a glow of its own at the top and a gold edge, and a finer one inside that.
@@ -1984,7 +2066,7 @@ impl<S: Scene> Game for Show<S> {
 
     fn button(&self) -> Option<(&'static str, usize)> {
         // (Somebody who's pressing to hurry the reels along doesn't answer with it: there's time to see what's asked first.)
-        self.scene.button(&self.kit).filter(|_| self.kit.picked.is_none() && self.kit.asked_for() > 0.5)
+        self.scene.button(&self.kit).filter(|_| self.kit.picked.is_none() && self.kit.asked_long() > 0.5)
     }
 
     fn sets(&mut self, bet: u64, kept: u64, play: u8, quick: bool) {

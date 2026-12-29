@@ -522,8 +522,11 @@ mod tests {
 
     /// A machine that's told of a round with nobody there to see it.
     trait Goes: Game {
-        /// A moment of it.
-        fn goes(&mut self, now: f64, ears: &mut Ears);
+        /// A moment of it, on a page that big.
+        fn goes_in(&mut self, page: egui::Rect, now: f64, ears: &mut Ears);
+        fn goes(&mut self, now: f64, ears: &mut Ears) {
+            self.goes_in(PAGE, now, ears);
+        }
         /// So many hundredths of its round's bet, in chips.
         fn sum(&self, x100: u64) -> u64;
         /// It's won so much already; and what it shows of that, as soon as that's stopped counting.
@@ -534,8 +537,8 @@ mod tests {
     }
 
     impl<S: kit::Scene> Goes for kit::Show<S> {
-        fn goes(&mut self, now: f64, ears: &mut Ears) {
-            let lay = self.scene.lays(PAGE);
+        fn goes_in(&mut self, page: egui::Rect, now: f64, ears: &mut Ears) {
+            let lay = self.scene.lays(page);
             self.steps(now, &lay, ears);
         }
         fn sum(&self, x100: u64) -> u64 {
@@ -553,8 +556,8 @@ mod tests {
     }
 
     impl Goes for zeus::Zeus {
-        fn goes(&mut self, now: f64, ears: &mut Ears) {
-            zeus::Zeus::goes(self, PAGE, now, ears);
+        fn goes_in(&mut self, page: egui::Rect, now: f64, ears: &mut Ears) {
+            zeus::Zeus::goes(self, page, now, ears);
         }
         fn sum(&self, x100: u64) -> u64 {
             self.chips(x100)
@@ -688,8 +691,27 @@ mod tests {
         took: Vec<(f32, f32)>,
     }
 
-    /// So many spins with a bonus among every forty: where they're waited for, or nobody is; and where somebody presses on every now and then.
-    fn played(n: u8, rounds: u64, quick: bool, waits: bool, presses: bool) -> Played {
+    /// How a machine's played.
+    #[derive(Clone, Copy)]
+    struct How {
+        /// Every spin's quick. Or it is, and then it isn't, in the middle of it all: the button's held, and let go.
+        quick: bool,
+        turns: bool,
+        /// Somebody presses on every now and then.
+        presses: bool,
+        /// Whoever stands there is waited for.
+        waits: bool,
+        page: egui::Rect,
+        /// How long a frame is, in seconds; and now and then one takes ages.
+        frame: f64,
+        stops: bool,
+    }
+
+    /// As it comes.
+    const PLAIN: How = How { quick: false, turns: false, presses: false, waits: true, page: PAGE, frame: 1.0 / 60.0, stops: false };
+
+    /// So many spins with a bonus among every forty, played like that.
+    fn played(n: u8, rounds: u64, how: How) -> Played {
         use pyr_poker::casino::show::{Bet, FIRST, MACHINES, Open, part_seed, round, to_hex};
         let m = &MACHINES[(n - FIRST) as usize];
         // (Every way there is to spin, and every bonus there is to buy.)
@@ -699,7 +721,7 @@ mod tests {
             s[..8].copy_from_slice(&i.to_le_bytes());
             s
         };
-        actor::WAITS.set(waits);
+        actor::WAITS.set(how.waits);
         actor::HELD.take();
         actor::ASKED.take();
         actor::BEATS.take();
@@ -707,7 +729,7 @@ mod tests {
         actor::TOOK.take();
         actor::HITS.take();
         let (mut g, mut ears, mut now, mut kept) = (unseen(n), Ears::default(), 0.0, 0);
-        let (mut heard, mut big, mut joined, mut dice) = (0, 0, 0, 0x9e37_79b9_7f4a_7c15 ^ n as u64);
+        let (mut heard, mut big, mut joined, mut dice, mut quick) = (0, 0, 0, 0x9e37_79b9_7f4a_7c15 ^ n as u64, how.quick);
         for i in 0..rounds {
             let nth = (i / 41) as usize;
             let play = if i % 41 == 40 { bought[nth % bought.len()] } else { spins[nth % spins.len()] };
@@ -735,11 +757,15 @@ mod tests {
                 dice ^= dice << 13;
                 dice ^= dice >> 7;
                 dice ^= dice << 17;
-                if presses && dice % 40 == 0 {
+                if how.presses && dice % 40 == 0 {
                     g.hurries();
                 }
-                now += 1.0 / 60.0;
-                g.goes(now, &mut ears);
+                if how.turns && dice % 50 == 1 {
+                    quick = !quick;
+                    g.sets(100, kept, spins[nth % spins.len()] as u8, quick);
+                }
+                now += if how.stops && dice % 600 == 7 { 2.5 } else { how.frame };
+                g.goes_in(how.page, now, &mut ears);
                 assert!(now - from < 1_500.0, "{}: {i}: it's never over", m.name);
                 if ears.0[heard..].iter().any(|s| s.starts_with("big")) {
                     party = Some((now, false));
@@ -761,8 +787,8 @@ mod tests {
             if t - last > 0.05 {
                 since = t;
             }
-            *stands.entry(beat).or_default() += 1.0 / 60.0;
-            (last, stood) = (t, stood + 1.0 / 60.0);
+            *stands.entry(beat).or_default() += how.frame;
+            (last, stood) = (t, stood + how.frame);
             held = held.max(t - since);
         }
         Played { all: now, stood, stands, held, asked: actor::ASKED.take(), hits: actor::HITS.take(), big, joined, beats: actor::BEATS.take(), told: actor::TOLD.take(), took: actor::TOOK.take() }
@@ -776,11 +802,11 @@ mod tests {
         use pyr_poker::casino::show::{FIRST, MACHINES};
         let mut wrong = Vec::new();
         for (m, n) in MACHINES.iter().zip(FIRST..) {
-            // (Ember's young dragon is told of his bites by himself, as if they were all in the first beat; and he's off as he likes: he comes down when he does.)
-            let off = |p: &Played| p.hits.iter().filter(|h| h.0 > 1 && h.3).fold((0.0f64, 0.0f64), |(a, b), h| (a.min(h.1), b.max(h.1)));
-            let sure = |p: &Played| (p.hits.iter().filter(|h| h.0 > 1 && h.3).count(), p.asked.iter().filter(|a| a.waits).count());
+            // (Ember's young dragon is told of his bites by numbers of their own, and he's off as he likes: he comes down when he does.)
+            let off = |p: &Played| p.hits.iter().filter(|h| (2..actor::OWN).contains(&h.0) && h.3).fold((0.0f64, 0.0f64), |(a, b), h| (a.min(h.1), b.max(h.1)));
+            let sure = |p: &Played| (p.hits.iter().filter(|h| (2..actor::OWN).contains(&h.0) && h.3).count(), p.asked.iter().filter(|a| a.waits).count());
             // (What came before those that were off, and after.)
-            let around = |p: &Played, by: f64| p.hits.iter().filter(|h| h.0 > 1 && h.3 && h.1.abs() > by).for_each(|h| println!("    OFF {:+.2} s, {} in the last of: {}", h.1, h.2, p.beats[(h.0 as usize).saturating_sub(6)..h.0 as usize].join(" ")));
+            let around = |p: &Played, by: f64| p.hits.iter().filter(|h| (2..actor::OWN).contains(&h.0) && h.3 && h.1.abs() > by).for_each(|h| println!("    OFF {:+.2} s, {} in the last of: {}", h.1, h.2, p.beats[(h.0 as usize).saturating_sub(6)..h.0 as usize].join(" ")));
             // (Each of their moves by itself: how often it was theirs to do, and how often they did it.)
             let moves = |p: &Played| {
                 let did: std::collections::HashSet<u64> = p.hits.iter().map(|h| h.0).collect();
@@ -793,7 +819,7 @@ mod tests {
             };
             let mut waited = (0, 0.0);
             for quick in [false, true] {
-                let (p, by_itself) = (played(n, 615, quick, true, false), played(n, 615, quick, false, false));
+                let (p, by_itself) = (played(n, 615, How { quick, ..PLAIN }), played(n, 615, How { quick, waits: false, ..PLAIN }));
                 let (more, (early, late), (there, asked)) = (p.all / by_itself.all, off(&p), sure(&p));
                 let what = format!("{:<18} {} {:6.0} s, {more:.3} times what it's with nobody waited for; it stood still for {:.1} s of that, {:.2} s at the most; they were there for {there} of {asked}, from {early:.2} to {late:.2} s after it was wanted; glad of {} of {} big wins", m.name, if quick { "quick" } else { "     " }, p.all, p.stood, p.held, p.joined, p.big);
                 println!("{what}");
@@ -842,14 +868,26 @@ mod tests {
                 }
                 waited = (waited.0 + asked, waited.1 + p.stood);
             }
-            for quick in [false, true] {
-                let p = played(n, 246, quick, true, true);
+            for (name, how) in [
+                ("pressed on", How { presses: true, ..PLAIN }),
+                ("quick and pressed on", How { quick: true, presses: true, ..PLAIN }),
+                ("quick now and then", How { turns: true, ..PLAIN }),
+                ("at a hundred and forty-four", How { frame: 1.0 / 144.0, ..PLAIN }),
+                ("at thirty-seven", How { frame: 1.0 / 37.0, ..PLAIN }),
+                ("with stops", How { stops: true, presses: true, ..PLAIN }),
+                ("on a narrow page", How { page: egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(700.0, 813.0)), ..PLAIN }),
+            ] {
+                let p = played(n, 246, how);
                 let ((early, late), (there, asked)) = (off(&p), sure(&p));
-                let what = format!("{:<18} {} pressed on: {:6.0} s; it stood still for {:.1} s of that, {:.2} s at the most; they were there for {there} of {asked}, from {early:.2} to {late:.2} s after it was wanted", m.name, if quick { "quick" } else { "     " }, p.all, p.stood, p.held);
+                let far = p.hits.iter().filter(|h| (2..actor::OWN).contains(&h.0) && h.3 && h.1.abs() > 0.2).count();
+                let what = format!("{:<18} {name}: {:6.0} s; it stood still for {:.1} s of that, {:.2} s at the most; they were there for {there} of {asked}, {far} of them more than .2 s off, from {early:.2} to {late:.2} s after it was wanted", m.name, p.all, p.stood, p.held);
                 println!("{what}");
                 around(&p, 0.2);
-                // (It goes nearly three times as fast then till the beat's over, and as fast as ever after it: nobody sees two tenths of a second in that.)
-                if p.held > kit::MOMENT as f64 + 0.05 || early < -0.2 || late > 0.2 {
+                // (It goes nearly three times as fast where it's pressed on, till the beat's over, and as fast as ever after it: nobody sees two tenths of a second in that. The blow itself goes as it goes: if
+                // the button's let go just before it, that much of it's early. And where there's no room for them, it's all one.)
+                let by = if how.turns { 0.32 } else { 0.2 };
+                let room = how.page == PAGE;
+                if p.held > kit::MOMENT as f64 + 0.05 || room && (early < -by || late > by) || !room && p.stood > 0.0 {
                     wrong.push(what);
                 }
                 waited = (waited.0 + asked, waited.1 + p.stood);
@@ -860,6 +898,93 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "the reels wait for them, or they aren't there:\n{}", wrong.join("\n"));
+    }
+
+    /// (Dec 29) Some moments are all about whoever stands there, and wait for them before they begin: Loki's trick, the phoenix, a sky that's full. A press while one's waited for is for the wait, and that's over
+    /// as it begins: what was waited for is seen for as long as it's meant to be. (Three seconds of a phoenix went by in one, for somebody who'd only wanted the reels to hurry.)
+    #[test]
+    fn a_press_in_the_wait_is_for_the_wait() {
+        use pyr_poker::casino::show::{Bet, asgard::Beat as asgard_beats, bluff as bluff_rules, bluff::Beat as bluff_beats, moon as moon_rules, moon::Beat as moon_beats};
+        fn see<S: kit::Scene>(name: &str, beats: &[S::Beat], nth: usize, who: (u8, f64), quick: bool) {
+            let (waited, took, came) = kit::held::<S>(beats, nth, who, quick, None);
+            println!("{name}{}: held for {waited:.2} s, and then it takes {took:.2} s; they {} there", if quick { ", quick" } else { "" }, if came { "were" } else { "weren't" });
+            assert!(waited > 0.15 && came, "{name}: it wasn't held for them, or they never came: this proves nothing");
+            for of_it in [0.0, 0.3, 0.6, 0.9] {
+                let (less, same, there) = kit::held::<S>(beats, nth, who, quick, Some(waited * of_it));
+                println!("    pressed on after {:.2} s: held for {less:.2} s, it takes {same:.2} s; they {} there", waited * of_it, if there { "were" } else { "weren't" });
+                assert!(less <= waited + 0.02 && (same - took).abs() < 0.06, "{name}: held for {less:.2} s where it's pressed on (else {waited:.2}), and then seen for {same:.2} s (else {took:.2})");
+                // (Who's winding up already isn't stopped by that: and they are, by the end of it. A press as it begins lets them off, if they haven't begun.)
+                assert!(there || of_it < 0.9, "{name}: they'd begun, and never came");
+            }
+        }
+        // The first round of a machine that has one of those where they aren't ready for it, with every spin quick and without.
+        fn find<S: kit::Scene>(name: &str, n: u8, play: u8, which: fn(&S::Beat) -> bool) {
+            'paces: for quick in [false, true] {
+                for i in 0u64..40_000 {
+                    let mut seed = [n ^ 0x3c; 32];
+                    seed[..8].copy_from_slice(&i.to_le_bytes());
+                    let beats: Vec<S::Beat> = told(Bet { machine: n, bet: 100, play, kept: 0 }, seed).0.into_iter().flat_map(S::beats).collect();
+                    let who = (play, 4.0 + (i % 32) as f64 * 0.25);
+                    for nth in (0..beats.len()).filter(|b| which(&beats[*b])) {
+                        if matches!(kit::held::<S>(&beats, nth, who, quick, None), (waited, _, true) if waited > 0.15) {
+                            see::<S>(name, &beats, nth, who, quick);
+                            continue 'paces;
+                        }
+                    }
+                }
+                panic!("{name}, quick {quick}: there's no such round");
+            }
+        }
+        find::<asgard::Asgard>("Loki's trick", ASGARD, 1, |b| matches!(b, asgard_beats::Steps { .. }));
+        let line = bluff_rules::Line { kind: bluff_rules::PHOENIX, on: 0b111, times: 1, pays: 100_000 };
+        let phoenix = [bluff_beats::Pays { line, paid: 100_000 }, bluff_beats::Over { paid: 100_000 }];
+        let sky = [moon_rules::Thing::default(); moon_rules::CELLS];
+        let full = || moon_beats::Full { sky };
+        let skies = [moon_beats::Floats { hot: false, at: 0 }, moon_beats::Sky { way: 0, hot: false, sky }, full(), full(), moon_beats::Over { won: 0 }];
+        for quick in [false, true] {
+            see::<bluff::Bluff>("the phoenix", &phoenix, 0, (0, 5.0), quick);
+            see::<moon::Moon>("a full sky", &skies, 3, (0, 5.0), quick);
+        }
+    }
+
+    /// (Dec 29) The god whose feast it is stands there all at once, a moment into it. They know what's theirs from then on: the first thing they've to do they do. (Now and then they'd let that pass: they were told
+    /// of it as somebody else.)
+    #[test]
+    fn a_god_whos_just_come_knows_what_to_do() {
+        use pyr_poker::casino::show::{Bet, FIRST, MACHINES, asgard::Beat};
+        let m = &MACHINES[(ASGARD - FIRST) as usize];
+        let (price, play) = m.plays.iter().zip(0u8..).filter(|p| !p.0.spins).map(|(p, i)| (p.price, i)).next().unwrap();
+        for quick in [false, true] {
+            let (mut asked, mut there) = ([0; 3], [0; 3]);
+            for i in 0u64..240 {
+                let god = (i % 3) as usize;
+                let mut seed = [0x5d; 32];
+                seed[..8].copy_from_slice(&i.to_le_bytes());
+                let parts = told_so(Bet { machine: ASGARD, bet: 100, play, kept: 0 }, seed, god as u8).0;
+                let beats: Vec<Beat> = parts.iter().cloned().flat_map(<asgard::Asgard as kit::Scene>::beats).collect();
+                // (As they come right after it: later on there's time enough for all of it.)
+                let Some(sits) = beats.iter().position(|b| matches!(b, Beat::Sits { .. })) else { continue };
+                actor::ASKED.take();
+                actor::HITS.take();
+                let (mut g, mut ears, mut now) = (unseen(ASGARD), Ears::default(), 0.0);
+                // (Somebody else stands there till then.)
+                g.sets(100, 0, ((i + 1) % 3) as u8, quick);
+                g.buys(price, &mut ears);
+                parts.into_iter().for_each(|p| g.comes(p));
+                while g.is() != Is::Still {
+                    now += 1.0 / 60.0;
+                    g.goes(now, &mut ears);
+                }
+                // (The beats are counted from one.)
+                let first = actor::ASKED.take().into_iter().find(|a| a.waits && a.beat as usize > sits + 1);
+                if let Some(a) = first.filter(|a| (a.beat as usize) < sits + 6) {
+                    asked[god] += 1;
+                    there[god] += actor::HITS.take().iter().any(|h| h.0 == a.beat) as usize;
+                }
+            }
+            println!("quick {quick}: the first thing they've to do, they do {there:?} of {asked:?} times");
+            assert!(asked.iter().zip(there).all(|(a, t)| *a >= 20 && t as f64 >= if quick { 0.8 } else { 0.95 } * *a as f64), "quick {quick}: {there:?} of {asked:?}");
+        }
     }
 
     /// (Dec 29) A round that's come to the most there is pays that, and that's what every machine shows: not what its last win would have made it.
@@ -991,10 +1116,15 @@ mod tests {
 
     /// A round of this machine's that's said all of, the first way each time: what it's told as, and how it ends.
     fn told(bet: pyr_poker::casino::show::Bet, seed: [u8; 32]) -> (Vec<Beats>, pyr_poker::casino::show::Stand) {
+        told_so(bet, seed, 0)
+    }
+
+    /// The same, and it's that way each time.
+    fn told_so(bet: pyr_poker::casino::show::Bet, seed: [u8; 32], way: u8) -> (Vec<Beats>, pyr_poker::casino::show::Stand) {
         use pyr_poker::casino::show::{Open, part_seed, round, to_hex};
         let mut said = Vec::new();
         while round(&bet, &seed, &said).unwrap().asks > 0 {
-            said.push(0);
+            said.push(way);
         }
         let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed, k))).collect();
         Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said, since: None }.told().unwrap()
