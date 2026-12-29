@@ -24,6 +24,8 @@ pub struct Db {
     /// How many times something couldn't be read out of it ([`Db::misread`]), and whose casino record that was the last time it was looked up ([`Db::poker_record`]).
     misread: AtomicU64,
     unread: Mutex<HashSet<String>>,
+    /// The notes in `meta` that couldn't be read the last time they were looked up ([`Db::amend_meta`]).
+    blind: Mutex<HashSet<String>>,
 }
 
 /// So long isn't tried again what came to nothing: it writes to the disk for seconds, and who backs a server up asks again every
@@ -613,7 +615,7 @@ impl Db {
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('scrubbed', '1')", [])?;
             scrub(&conn);
         }
-        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None), misread: AtomicU64::new(0), unread: Mutex::new(HashSet::new()) })
+        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None), misread: AtomicU64::new(0), unread: Mutex::new(HashSet::new()), blind: Mutex::new(HashSet::new()) })
     }
 
     /// The log emptied of what was just deleted or edited away (`c`: this database's own connection, held). If a backup's
@@ -628,7 +630,7 @@ impl Db {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
-        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None), misread: AtomicU64::new(0), unread: Mutex::new(HashSet::new()) })
+        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None), misread: AtomicU64::new(0), unread: Mutex::new(HashSet::new()), blind: Mutex::new(HashSet::new()) })
     }
 
     /// (For the tests: whatever's to be tried on it.)
@@ -639,10 +641,17 @@ impl Db {
 
     pub fn get_meta(&self, key: &str) -> Option<String> {
         let got = self.conn.lock().query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional();
-        got.unwrap_or_else(|e| {
-            self.cant_read(key, &e);
-            None
-        })
+        match got {
+            Ok(v) => {
+                self.blind.lock().remove(key);
+                v
+            }
+            Err(e) => {
+                self.cant_read(key, &e);
+                self.blind.lock().insert(key.to_string());
+                None
+            }
+        }
     }
 
     /// Something's there, or may be, and it couldn't be read (the disk's failing, say).
@@ -728,6 +737,17 @@ impl Db {
         (entries, more)
     }
 
+    /// Writes a note that follows from what was there: a pool with a spin's share in it, a list with one more on it. If that couldn't be read when it was looked up, it's left alone: it'd begin again
+    /// from nothing. (It's looked up once more then, so that it's as it was for whoever comes next.)
+    pub fn amend_meta(&self, key: &str, value: &str) -> Result<()> {
+        if self.blind.lock().contains(key) {
+            self.get_meta(key);
+            tracing::error!("{key} couldn't be read, so it isn't written over");
+            bail!("the server's having trouble with its books: try again in a moment");
+        }
+        self.set_meta(key, value)
+    }
+
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.conn.lock().execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -794,6 +814,11 @@ impl Db {
             params![uid, json, held as i64],
         )?;
         for (key, value) in also {
+            // (As in `amend_meta`.)
+            if self.blind.lock().contains(key) {
+                tracing::error!("{key} couldn't be read, so it isn't written over");
+                continue;
+            }
             c.execute("INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])?;
         }
         c.commit()?;

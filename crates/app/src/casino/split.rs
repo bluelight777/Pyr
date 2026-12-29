@@ -425,8 +425,7 @@ impl PyrApp {
     /// The house's word for my next round, if it's anybody's: a page beside this one may have just played on it.
     pub(crate) fn next_round(&self, s: &ServerView) -> Option<[u8; 32]> {
         let c = &s.poker.casino;
-        let gone = |word: &[u8; 32]| self.split.asked.is_some_and(|(x, turns, since)| x == *word && turns == c.turns && since.elapsed() < WAITS);
-        c.commit.filter(|x| !self.split.is_on() || !gone(x))
+        c.commit.filter(|x| !self.split.is_on() || !gone(self.split.asked, x, c.turns))
     }
 
     /// It's been played on.
@@ -788,6 +787,11 @@ pub fn panes(p: &egui::Painter, r: Rect, n: usize, over: bool, ink: Color32) {
     }
 }
 
+/// Whether a page of mine has just played on that word of the house's, and what's come of it isn't here yet. (`asked`: the last one that was played on, when so many `turns` had come back, and since when that is.)
+fn gone(asked: Option<([u8; 32], u64, Instant)>, word: &[u8; 32], turns: u64) -> bool {
+    asked.is_some_and(|(x, had, since)| x == *word && had == turns && since.elapsed() < WAITS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -896,6 +900,22 @@ mod tests {
             assert_eq!(w(what, true).now(game, false, true, soon), None, "stopped");
             assert_eq!(w(what, false).now(Game::Keno, false, true, soon), None, "at another game");
         }
+    }
+
+    /// (Dec 29) A word that's been played on is nobody else's till that round is back, whatever else the house answers meanwhile, with the same word in it: what I say in the middle of another page's bonus, a look at
+    /// how the casino is. (Both pages played on the one word, and the second was refused.)
+    #[test]
+    fn a_word_is_played_on_once() {
+        use pyr_engine::casino::CasinoLive;
+        let (now, word) = (Instant::now(), [7; 32]);
+        let mut c = CasinoLive { turns: 5, commit: Some(word), ..Default::default() };
+        let asked = Some((word, c.turns, now));
+        assert!(!gone(None, &word, c.turns) && gone(asked, &word, c.turns));
+        c.answers += 3;
+        assert!(gone(asked, &word, c.turns), "those answers are to something else");
+        assert!(!gone(asked, &[8; 32], c.turns), "the next word's anybody's");
+        assert!(!gone(asked, &word, c.turns + 1), "and so is this one when that round's been refused");
+        assert!(!gone(Some((word, c.turns, now.checked_sub(WAITS + Duration::from_millis(1)).unwrap())), &word, c.turns), "or when nobody answers");
     }
 
     /// At a tournament's when its table or its lobby is on it; not for having been at one.

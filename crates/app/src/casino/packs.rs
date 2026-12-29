@@ -104,6 +104,9 @@ pub enum Seen {
     No(u64),
 }
 
+/// What comes of one that nobody's waiting for, with no room for it in the folder.
+const NO_ROOM: &str = "the folder's full: it waits till it's opened";
+
 pub struct Packs {
     all: &'static [Pack],
     dir: PathBuf,
@@ -235,7 +238,7 @@ impl Packs {
                 }
                 _ if !counts => {}
                 // (There's no room for it, and nobody was waiting for it: that's nothing that went wrong with the line. Whoever opens it now has it fetched at once.)
-                Err(_) if self.full.load(Relaxed) && !c.wanted.load(Relaxed) => _ = at.remove(p.machine),
+                Err(e) if e == NO_ROOM => _ = at.remove(p.machine),
                 // (It's only taken up once it's wanted. If that's been since it was asked for, it is now.)
                 Ok(None) if !c.wanted.load(Relaxed) => _ = at.insert(p.machine, At::Kept),
                 Ok(None) => _ = at.remove(p.machine),
@@ -273,7 +276,7 @@ impl Packs {
             Err(e) => {
                 self.full.store(true, Relaxed);
                 tracing::warn!("{} can't be kept: {e}", path.display());
-                if c.wanted.load(Relaxed) { Ok(Some(Box::leak(bytes.into_boxed_slice()))) } else { Err("it waits till it's opened".into()) }
+                if c.wanted.load(Relaxed) { Ok(Some(Box::leak(bytes.into_boxed_slice()))) } else { Err(NO_ROOM.into()) }
             }
         }
     }
@@ -501,14 +504,21 @@ mod tests {
         // (No faster than frames go till it's come: what takes its time on a busy PC would be taken for a line that's dead, and asked for twice.)
         till("the first of them comes to nothing", || {
             goes_on(16);
-            packs.full.load(Relaxed) && matches!(packs.at.lock().unwrap().get("zeus"), Some(At::No(_)))
+            packs.full.load(Relaxed) && packs.at.lock().unwrap().is_empty()
         });
         (0..1_000).for_each(|_| goes_on(500));
         assert_eq!(*asked.lock().unwrap(), [names[0].clone()]);
         assert!(["zeus", "candy", "mole"].iter().enumerate().all(|(i, _)| !packs.of(ZEUS + i as u8).unwrap().is_here()));
-        let p = packs.of(ZEUS + 1).unwrap();
-        till("it's played", || packs.wants(p, Instant::now()).is_none());
-        assert_eq!(*asked.lock().unwrap(), [names[0].clone(), names[1].clone()]);
+        // (And that's no line that's dead: whoever opens one has it fetched at once, the first of them too, and never hears that it has stopped.)
+        for (i, all) in [(1, vec![0, 1]), (0, vec![0, 1, 0])] {
+            let p = packs.of(ZEUS + i).unwrap();
+            assert_eq!(packs.wants(p, Instant::now()), Some(Seen::Soon));
+            till("it's played", || match packs.wants(p, Instant::now()) {
+                Some(Seen::No(_)) => panic!("it's said that it can't be had"),
+                seen => seen.is_none(),
+            });
+            assert_eq!(*asked.lock().unwrap(), all.into_iter().map(|n: usize| names[n].clone()).collect::<Vec<_>>());
+        }
     }
 
     /// (0.18) With the casino open for a moment the machines come by themselves, one after another, the likeliest first; not those a server hasn't got. They aren't taken up till they're

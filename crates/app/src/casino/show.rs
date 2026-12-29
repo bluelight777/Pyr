@@ -181,6 +181,8 @@ pub struct ShowUi {
     waiting: Option<Instant>,
     /// The last round I've asked for here: the house's word for it, its bet, and how it's played. (What comes may be another: one that was begun on another page of mine, or whose answer I'd given up on.)
     asked: Option<([u8; 32], u64, u8)>,
+    /// The bet and the way to spin that were set here before a round that isn't of this page was taken up, till that's been seen.
+    set: Option<(u64, u8)>,
     /// Which round's on the stage; and what it's played for, chips a spin (what's been won is counted by that, whatever I set for the next one meanwhile).
     told: Option<Told>,
     at: u64,
@@ -227,6 +229,7 @@ impl Default for ShowUi {
             next_at: None,
             waiting: None,
             asked: None,
+            set: None,
             told: None,
             at: 100,
             lost: None,
@@ -254,8 +257,9 @@ impl ShowUi {
     fn sets_up(&mut self, n: u8) {
         // (Not without its pictures: those may have to be fetched first.)
         let on = if stage::files::pack(n).is_none_or(|p| p.is_here()) { stage::open(n) } else { None };
-        let (fetched, play) = if self.machine == n { (self.fetched, self.play) } else { (false, 0) };
-        *self = ShowUi { machine: n, on, here: Here { machine: n, ..Here::default() }, bet: self.bet, play, quick: self.quick, turn: self.turn, fetched, ..ShowUi::default() };
+        let (bet, play) = self.set.unwrap_or((self.bet, self.play));
+        let (fetched, play) = if self.machine == n { (self.fetched, play) } else { (false, 0) };
+        *self = ShowUi { machine: n, on, here: Here { machine: n, ..Here::default() }, bet, play, quick: self.quick, turn: self.turn, fetched, ..ShowUi::default() };
         self.here.music = self.on.as_ref().map(|g| g.music());
     }
 
@@ -271,7 +275,8 @@ impl ShowUi {
     fn rests(&mut self, now: Instant) {
         let left = self.seen.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
         if self.on.is_some() && left > if self.is() == Is::Still { LEFT } else { WAITS } {
-            *self = ShowUi { machine: self.machine, bet: self.bet, play: self.play, quick: self.quick, turn: self.turn, ..ShowUi::default() };
+            let (bet, play) = self.set.unwrap_or((self.bet, self.play));
+            *self = ShowUi { machine: self.machine, bet, play, quick: self.quick, turn: self.turn, ..ShowUi::default() };
         }
     }
 
@@ -318,6 +323,20 @@ impl ShowUi {
         }
     }
 
+    /// The round I've asked for here, if it's over and the stage hasn't been told of that.
+    fn mine_among<'a>(&self, rounds: impl DoubleEndedIterator<Item = &'a RoundView>) -> Option<&'a RoundView> {
+        let (word, bet, play) = self.asked.filter(|a| self.hears_of(a.0, None))?;
+        rounds.rev().find(|r| r.commit == word && matches!(&r.outcome, Outcome::Show(o) if (o.bet.machine, o.bet.bet, o.bet.play) == (self.machine, bet, play)))
+    }
+
+    /// It's all been seen. (A round of another page's, or one from before, was here at the bet it was played for: what I'd set here is set again, or the next press would spend that.)
+    fn seen_it_all(&mut self) {
+        (self.ends, self.since, self.pool) = (false, None, None);
+        if let Some((bet, play)) = self.set.take() {
+            (self.bet, self.play) = (bet, play);
+        }
+    }
+
     /// What's come of a round, as far as it's gone (`all`: that's to its end): whatever of it the stage hasn't been told, it's told now. Whether it could be.
     fn tells(&mut self, open: &Open, all: bool) -> bool {
         let (Some((parts, _)), Some(on)) = (open.told(), self.on.as_mut()) else { return false };
@@ -332,6 +351,7 @@ impl ShowUi {
             if self.waiting.is_some() {
                 on.refused();
             }
+            self.set.get_or_insert((self.bet, self.play));
             self.bet = open.bet.bet;
             if open.bet.bought() == 0 {
                 self.play = open.bet.play;
@@ -340,6 +360,9 @@ impl ShowUi {
             on.buys(open.bet.bought(), &mut self.here);
         }
         self.told = Some(Told { round: open.commit, parts: parts.len(), all });
+        if all && self.asked.is_some_and(|a| a.0 == open.commit) {
+            self.asked = None;
+        }
         if let Some(since) = open.since.filter(|_| self.since.is_none()) {
             (self.since, self.mine) = (Some(since), since);
         }
@@ -558,7 +581,7 @@ impl PyrApp {
         // It's been seen: it's on my chips, and the next one goes, if they go by themselves.
         let u = &mut self.poker.casino.show;
         if u.ends && u.is() == Is::Still {
-            (u.ends, u.since, u.pool) = (false, None, None);
+            u.seen_it_all();
             let (paid, big) = (u.paid, u.paid >= u.at * 15);
             if big {
                 u.lets_go();
@@ -609,6 +632,11 @@ impl PyrApp {
         if let Some(t) = self.poker.casino.show.told.filter(|t| !t.all)
             && let Some(r) = house.rounds.iter().rev().find(|r| r.commit == t.round)
         {
+            self.poker.casino.hold = Some((super::chips_now(s).saturating_sub(r.outcome.paid()), now + Duration::from_secs(40)));
+            self.show_round(r);
+        }
+        // (And one I've asked for here is mine whoever has its word by now: it goes to another page of mine when the answer takes its time, and then nobody hands me this. It was on my chips and to be seen nowhere.)
+        if let Some(r) = self.poker.casino.show.mine_among(house.rounds.iter()) {
             self.poker.casino.hold = Some((super::chips_now(s).saturating_sub(r.outcome.paid()), now + Duration::from_secs(40)));
             self.show_round(r);
         }
@@ -1454,6 +1482,7 @@ mod tests {
     #[test]
     fn a_game_thats_left_has_stopped() {
         use super::super::CasinoUi;
+        use pyr_poker::casino::Game;
         let (t, second) = (Instant::now(), Duration::from_secs(1));
         let all = [Soon::Slots(Default::default()), Soon::Dragon(Default::default()), Soon::Row(Default::default()), Soon::Show(0), Soon::Reels(false), Soon::Dice, Soon::Keno, Soon::Plinko];
         let sat = |game: Game, machine: u8| {
@@ -1503,7 +1532,7 @@ mod tests {
     }
 
     /// (Dec 29) The same machine is open on two pages of mine. A round that's begun on the other, at its own bet, is on this one as well: nothing goes on by itself here after it (it went on at the other
-    /// page's bet, a million chips a spin where a hundred was set). And when I'd just asked for one of my own as it came, it isn't taken for that.
+    /// page's bet, a hundred thousand chips a spin where a hundred was set). And when I'd just asked for one of my own as it came, it isn't taken for that.
     #[test]
     fn a_round_of_another_page_stops_what_goes_by_itself() {
         // (A bonus that's bought, of a house whose seed was `word`: it waits to hear how it goes on.)
@@ -1524,10 +1553,10 @@ mod tests {
         };
         // Between two spins of its own.
         let mut u = sat();
-        assert!(u.hears_of([2; 32], Some(1)) && u.tells(&bought(2, 1_000_000), false));
-        stopped(&u, 1_000_000);
+        assert!(u.hears_of([2; 32], Some(1)) && u.tells(&bought(2, 100_000), false));
+        stopped(&u, 100_000);
         // With a spin of its own on its way: that one if it's that, whatever else comes if it isn't. (The same word and another bet: I'd given up on the first, and asked again.)
-        for (word, bet) in [(1, 100), (2, 1_000_000), (2, 100), (1, 500)] {
+        for (word, bet) in [(1, 100), (2, 100_000), (2, 100), (1, 500)] {
             let mut u = sat();
             (u.waiting, u.asked) = (Some(now), Some(([1; 32], 100, 2)));
             u.on.as_mut().unwrap().buys(100, &mut u.here);
@@ -1538,6 +1567,15 @@ mod tests {
                 stopped(&u, bet);
             }
         }
+        // And once that's been seen, what I'd set here is what the next one goes for. (It stayed at the other page's hundred thousand.)
+        let mut u = sat();
+        u.play = 1;
+        assert!(u.tells(&bought(2, 100_000), false) && u.bet == 100_000);
+        u.seen_it_all();
+        assert_eq!((u.bet, u.play, u.set), (100, 1, None));
+        assert!(u.tells(&bought(3, 5_000), false));
+        u.sets_up(rules::FIRST);
+        assert_eq!((u.bet, u.play, u.set), (100, 1, None), "nor if it's lost in the middle of it");
         // And what's more of a round that's on both of them goes on on both.
         let mut u = sat();
         assert!(u.tells(&bought(2, 100), false));
@@ -1838,6 +1876,36 @@ mod tests {
             assert_eq!((u.bet, u.at), (100, 100));
         }
         assert!(asked >= 2 && plain > 800, "{asked} {plain}");
+    }
+
+    /// (Dec 29) With several games open a spin's word may be another page's by the time its round is there: the page that asked for it knows it by that, and shows it once. It was paid, and seen nowhere.
+    #[test]
+    fn a_round_is_shown_where_it_was_asked_for() {
+        let round = |word: u8, bet: rules::Bet| {
+            // (What's come of it is nothing to which page it's for.)
+            let outcome = Outcome::Show(rules::Outcome { bet, said: vec![], paid: 300, keeps: 0, tale: 0, pot: 0, feat: false });
+            RoundView { commit: [word; 32], outcome, ..some_round() }
+        };
+        let (mine, more) = (bet(), rules::Bet { bet: 200, ..bet() });
+        let other = rules::Bet { machine: rules::FIRST + 1, ..bet() };
+        let mut u = ShowUi::default();
+        u.sets_up(rules::FIRST);
+        // Others have come on that word and before it: another machine's, another bet's, and mine of a while ago.
+        let mut rounds = vec![round(6, mine), round(7, other), round(7, more)];
+        assert!(u.mine_among(rounds.iter()).is_none(), "nothing's been asked for");
+        (u.waiting, u.asked) = (Some(Instant::now()), Some(([7; 32], 100, 0)));
+        assert!(u.mine_among(rounds.iter()).is_none());
+        rounds.push(round(7, mine));
+        rounds.push(round(8, other));
+        assert!(matches!(u.mine_among(rounds.iter()), Some(r) if r.commit == [7; 32] && matches!(&r.outcome, Outcome::Show(o) if o.bet == mine)));
+        // The page had taken it for refused by then: it's shown for all that.
+        u.waiting = None;
+        assert!(u.mine_among(rounds.iter()).is_some());
+        // Told of it, it isn't again: not in the middle of it, not once it's over, and not after another one.
+        let all = Open { bet: mine, nonce: 0, commit: [7; 32], client_seed: [0; 32], seeds: vec![rules::to_hex(&rules::part_seed(&[3; 32], 0))], said: Vec::new(), since: None };
+        assert!(u.tells(&all, true) && u.mine_among(rounds.iter()).is_none());
+        u.told = Some(Told { round: [9; 32], parts: 1, all: true });
+        assert!(u.mine_among(rounds.iter()).is_none());
     }
 
     fn some_round() -> RoundView {

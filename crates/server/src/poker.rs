@@ -360,7 +360,7 @@ impl Poker {
         if chips > left {
             return Err(format!("that's more than you have left to give today ({})", progress_chips(left)));
         }
-        hub.db.set_meta(&format!("poker_spent:{}:{uid}", today()), &(spent + chips).to_string()).map_err(|e| e.to_string())
+        hub.db.amend_meta(&format!("poker_spent:{}:{uid}", today()), &(spent + chips).to_string()).map_err(|e| e.to_string())
     }
 
     fn log_staff(&self, hub: &Hub, by: &str, what: String) {
@@ -369,7 +369,7 @@ impl Poker {
         log.insert(0, StaffLog { at_ms: self.wall(), by: Self::name_of(hub, by), what, extra: Default::default() });
         log.truncate(STAFF_LOG_KEEP);
         if let Ok(j) = serde_json::to_string(&log) {
-            let _ = hub.db.set_meta(STAFF_LOG, &j);
+            let _ = hub.db.amend_meta(STAFF_LOG, &j);
         }
     }
 
@@ -408,10 +408,10 @@ impl Poker {
             return;
         }
         let pool = Self::friday_pool(hub) + chips;
-        let _ = hub.db.set_meta(FRIDAY_POOL, &pool.to_string());
+        let _ = hub.db.amend_meta(FRIDAY_POOL, &pool.to_string());
         let key = format!("poker_rake:{}", today());
         let day = hub.db.get_meta(&key).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) + chips;
-        let _ = hub.db.set_meta(&key, &day.to_string());
+        let _ = hub.db.amend_meta(&key, &day.to_string());
     }
 
     /// The chips raked at the cash tables since the last Friday Night started.
@@ -422,7 +422,12 @@ impl Poker {
     /// Pyr Friday Night: there's always the next one on the list (its prize money growing with
     /// the week's rake until it starts, when the pool starts over for the next week).
     fn friday_night(&self, hub: &Hub, st: &mut State, wall: u64) {
-        let pool = Self::friday_pool(hub);
+        let misread = hub.db.misread();
+        let (pool, last) = (Self::friday_pool(hub), hub.db.get_meta(FRIDAY_STARTED));
+        if hub.db.misread() != misread {
+            // (The week's pool isn't nought because it can't be read just now: in a moment, then.)
+            return;
+        }
         let mut have = false;
         for t in st.tourneys.values_mut().filter(|t| t.host == tourney::FRIDAY_HOST) {
             match t.phase {
@@ -433,7 +438,7 @@ impl Poker {
                 TourneyPhase::Running => {
                     have = true;
                     let started = t.rules.start_ms.to_string();
-                    if hub.db.get_meta(FRIDAY_STARTED).as_deref() != Some(&started) {
+                    if last.as_deref() != Some(&started) {
                         // Its prize money is fixed now: the pool starts over.
                         let _ = hub.db.set_meta(FRIDAY_STARTED, &started);
                         let _ = hub.db.set_meta(FRIDAY_POOL, &pool.saturating_sub(t.rules.added.saturating_sub(tourney::FRIDAY_FLOOR)).to_string());
@@ -1010,7 +1015,7 @@ impl Poker {
                     Some(r) => roles.insert(them.clone(), r),
                     None => roles.remove(&them),
                 };
-                hub.db.set_meta(ROLES, &serde_json::to_string(&roles).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                hub.db.amend_meta(ROLES, &serde_json::to_string(&roles).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
                 let what = match role {
                     Some(r) => format!("made {} a {}", Self::name_of(hub, &them), r.name()),
                     None => format!("took {}'s role away", Self::name_of(hub, &them)),

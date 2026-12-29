@@ -98,6 +98,8 @@ struct Player {
     over: BTreeMap<u8, RoundView>,
     /// The rounds that wait have been looked up.
     known: bool,
+    /// What they had riding when the server stopped, and couldn't be given back since: it stays written down for them ([`Poker::note_at_risk`]).
+    owed: u64,
 }
 
 /// What a round changes besides somebody's record, kept back till it's written along with that ([`crate::db::Db::set_poker_record_and`]): whenever the server stops, all of a round is in the
@@ -214,6 +216,7 @@ fn player<'a>(hub: &Hub, casino: &'a mut CasinoState, uid: &str) -> &'a mut Play
         gone: Vec::new(),
         over: BTreeMap::new(),
         known: false,
+        owed: 0,
     });
     if !p.known {
         let misread = hub.db.misread();
@@ -244,7 +247,7 @@ impl Poker {
     }
 
     fn set_jackpot(hub: &Hub, pool: u64) {
-        let _ = hub.db.set_meta(JACKPOT, &pool.to_string());
+        let _ = hub.db.amend_meta(JACKPOT, &pool.to_string());
     }
 
     /// A progressive Reel Row machine's jackpot pool (its seed until it's grown).
@@ -253,7 +256,7 @@ impl Poker {
     }
 
     fn set_row_pool(hub: &Hub, machine: u8, pool: u64) {
-        let _ = hub.db.set_meta(&format!("row_pool:{machine}"), &pool.to_string());
+        let _ = hub.db.amend_meta(&format!("row_pool:{machine}"), &pool.to_string());
     }
 
     fn row_pools(hub: &Hub) -> Vec<(u8, u64)> {
@@ -270,7 +273,7 @@ impl Poker {
 
     fn set_meta_json<T: serde::Serialize>(hub: &Hub, key: &str, v: &T) {
         if let Ok(j) = serde_json::to_string(v) {
-            let _ = hub.db.set_meta(key, &j);
+            let _ = hub.db.amend_meta(key, &j);
         }
     }
 
@@ -389,7 +392,7 @@ impl Poker {
 
     /// Writes down what someone has riding in the casino (a blackjack hand, the craps table).
     fn note_at_risk(hub: &Hub, uid: &str, p: &Player) {
-        let chips = p.bj.as_ref().map(|h| h.round.wagered()).unwrap_or(0) + p.craps.bets.total();
+        let chips = p.owed + p.bj.as_ref().map(|h| h.round.wagered()).unwrap_or(0) + p.craps.bets.total();
         let mut all = Self::at_risk(hub);
         if chips == 0 {
             if all.remove(uid).is_none() {
@@ -399,24 +402,37 @@ impl Poker {
             all.insert(uid.to_string(), chips);
         }
         if let Ok(j) = serde_json::to_string(&all) {
-            let _ = hub.db.set_meta(AT_RISK, &j);
+            let _ = hub.db.amend_meta(AT_RISK, &j);
         }
     }
 
-    /// Once, after the server starts: chips left riding when it stopped go back to their owners.
+    /// Once, after the server starts: chips left riding when it stopped go back to their owners. (If the list can't be read just now, that's done as soon as it can, and nobody plays before it is
+    /// ([`Self::casino`]): what's riding by then would be given back as well. And whoever can't be paid stays on it, for the next time.)
     pub(super) fn casino_after_restart(hub: &Hub, st: &mut State) {
         if st.casino.refunded {
             return;
         }
+        let misread = hub.db.misread();
+        let mut all = Self::at_risk(hub);
+        if hub.db.misread() != misread {
+            return;
+        }
         st.casino.refunded = true;
-        for (uid, chips) in Self::at_risk(hub) {
+        for (uid, chips) in all.clone() {
             let (mut rec, _) = hub.db.poker_record(&uid);
             rec.chips += chips;
-            let held = st.held(&uid);
-            let _ = hub.db.set_poker_record(&uid, &rec, held);
-            info!(chips, "casino: chips riding when the server stopped were given back");
+            all.remove(&uid);
+            // (Paid and off the list at once: whenever the server stops, they've been paid once.)
+            let also = BTreeMap::from([(AT_RISK.to_string(), serde_json::to_string(&all).expect("names and numbers"))]);
+            match hub.db.set_poker_record_and(&uid, &rec, st.held(&uid), &also) {
+                Ok(()) => info!(chips, "casino: chips riding when the server stopped were given back"),
+                Err(e) => {
+                    tracing::error!(chips, "casino: {uid}'s chips that were riding when the server stopped couldn't be given back ({e}): they stay written down");
+                    all.insert(uid.clone(), chips);
+                    player(hub, &mut st.casino, &uid).owed = chips;
+                }
+            }
         }
-        let _ = hub.db.set_meta(AT_RISK, "{}");
     }
 
     fn tell_casino(hub: &Hub, st: &State, res: CasinoRes) {
@@ -539,7 +555,7 @@ impl Poker {
             }
         }
         if let Ok(j) = serde_json::to_string(&pools) {
-            let _ = hub.db.set_meta(DRAGON_POOLS, &j);
+            let _ = hub.db.amend_meta(DRAGON_POOLS, &j);
         }
         grown.insert(bet, o.growth_after);
         Self::set_meta_json(hub, &format!("{DRAGON}{uid}"), &grown);
@@ -549,6 +565,10 @@ impl Poker {
 
     pub(super) fn casino(&self, hub: &Hub, st: &mut State, uid: &str, req: CasinoReq, casino: u8) -> Result<Option<ToApp>, String> {
         let next = casino >= pyr_poker::net::CASINO_012;
+        Self::casino_after_restart(hub, st);
+        if !st.casino.refunded {
+            return Err("the house is having trouble with its books: try again in a moment".into());
+        }
         Self::pay_back(hub, st, uid);
         let res = match req {
             CasinoReq::Open => {
@@ -979,7 +999,7 @@ impl Poker {
             wins.insert(0, win.clone());
             wins.truncate(WINS_KEEP);
             if let Ok(j) = serde_json::to_string(&wins) {
-                let _ = hub.db.set_meta(WINS, &j);
+                let _ = hub.db.amend_meta(WINS, &j);
             }
             Self::tell_casino(hub, st, CasinoRes::BigWin { win });
         }
@@ -1236,6 +1256,58 @@ mod tests {
         assert!(hub.db.set_poker_record("alice", &nobody, held).is_err());
         assert_eq!(hub.db.poker_record("alice"), rec);
         assert!(hub.db.set_poker_record("alice", &rec.0, rec.1).is_ok(), "it's been read since");
+    }
+
+    /// (Dec 29) And so it is with what stands beside a round: the jackpots' pools, the week's prize money, the statistics, whose chips were riding when the server stopped. One failed look at them, and
+    /// the next spin's share began them again from nothing.
+    #[test]
+    fn no_pool_begins_again_because_it_couldnt_be_read() {
+        let hub = hub();
+        with_chips(&hub, "alice", 1_000_000_000);
+        let plays = |bet: Bet| ask_new(&hub, "alice", CasinoReq::Play { commit: open(&hub, "alice").commit, seed: [9; 32], bet });
+        let turns = |id: &str, kind: &str| hub.db.run(&format!("UPDATE meta SET value = CAST(value AS {kind}) WHERE key = '{id}'"));
+        let row = (0..reelrow::TOPS.len() as u8).find(|m| reelrow::progressive(*m)).unwrap();
+        // (One of each that feeds them.)
+        let slots = Bet::Slots { line_bet: 100 };
+        let reel = Bet::Row { machine: row, bet: 100, feature: Default::default() };
+        let notes = [(JACKPOT.to_string(), "987654321".to_string(), slots.clone()), ("poker_friday_pool".to_string(), "555555".to_string(), slots.clone()), (format!("row_pool:{row}"), "77777777".to_string(), reel)];
+        for (key, was, bet) in notes {
+            hub.db.set_meta(&key, &was).unwrap();
+            turns(&key, "BLOB");
+            _ = plays(bet.clone());
+            turns(&key, "TEXT");
+            assert_eq!(hub.db.get_meta(&key).as_deref(), Some(was.as_str()), "{key}");
+            // And it grows from there again.
+            plays(bet).unwrap();
+            assert!(hub.db.get_meta(&key).unwrap().parse::<u64>().unwrap() > was.parse().unwrap(), "{key}");
+        }
+        for key in [HOURS, DAYS, ALL_TIME].map(|k| format!("{k}{}", slots.game().id())) {
+            let was = hub.db.get_meta(&key).expect("it's counted");
+            turns(&key, "BLOB");
+            _ = plays(slots.clone());
+            turns(&key, "TEXT");
+            assert_eq!(hub.db.get_meta(&key), Some(was), "{key}");
+        }
+        // The chips that were riding: nobody plays before it's known whose they are; and who can't be paid stays on the list, whatever else they've riding since.
+        with_chips(&hub, "bob", 5_000);
+        Poker::set_meta_json(&hub, AT_RISK, &BTreeMap::from([("alice".to_string(), 700u64), ("bob".to_string(), 300)]));
+        let (alice, bob) = (hub.db.poker_record("alice").0.chips, hub.db.poker_record("bob").0.chips);
+        hub.poker.state.lock().casino = CasinoState::default();
+        turns(AT_RISK, "BLOB");
+        assert!(ask_new(&hub, "alice", CasinoReq::Open).unwrap_err().contains("trouble with its books"));
+        turns(AT_RISK, "TEXT");
+        hub.db.run("UPDATE poker_records SET record = CAST(record AS BLOB) WHERE uid = 'bob'");
+        open(&hub, "alice");
+        assert_eq!(hub.db.poker_record("alice").0.chips, alice + 700);
+        assert_eq!(Poker::at_risk(&hub), BTreeMap::from([("bob".to_string(), 300)]));
+        hub.db.run("UPDATE poker_records SET record = CAST(record AS TEXT) WHERE uid = 'bob'");
+        assert_eq!(hub.db.poker_record("bob").0.chips, bob);
+        ask_new(&hub, "bob", CasinoReq::CrapsBets { bets: craps::Bets { field: 20, ..Default::default() } }).unwrap();
+        assert_eq!(Poker::at_risk(&hub), BTreeMap::from([("bob".to_string(), 320)]));
+        ask_new(&hub, "bob", CasinoReq::CrapsBets { bets: craps::Bets::default() }).unwrap();
+        assert_eq!(Poker::at_risk(&hub), BTreeMap::from([("bob".to_string(), 300)]));
+        Poker::casino_after_restart(&hub, &mut State::default());
+        assert_eq!((hub.db.poker_record("bob").0.chips, Poker::at_risk(&hub).len()), (bob + 300, 0));
     }
 
     /// (Dec 29) The same slot's open on two Pyrs of mine: a bonus that waits on the one is on the other too, as soon as that asks for a spin. (It was told to play that first, each time, and knew of

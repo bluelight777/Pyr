@@ -25,6 +25,7 @@ pub mod last_words;
 mod desktop_note;
 pub mod desk_window;
 pub mod idle;
+mod in_turn;
 pub mod ink;
 pub mod ink_text;
 pub mod judge;
@@ -276,6 +277,8 @@ pub struct Shared {
     /// The same for messages being changed: each one's last edit, till it's gone. (One that waits for a link's
     /// card would come after a quicker one made later, and be what stays.)
     pub(crate) changing: Mutex<HashMap<(String, MessageId), tokio::sync::oneshot::Receiver<()>>>,
+    /// And whose answer's taken in next, of what's been asked of each server's casino.
+    pub(crate) in_turn: in_turn::InTurn,
 }
 
 /// What sound files are, to the file streams.
@@ -1166,6 +1169,7 @@ impl Engine {
             sealed: Mutex::new(sealed_book),
             leaving: Mutex::new(HashMap::new()),
             changing: Mutex::new(HashMap::new()),
+            in_turn: Default::default(),
         });
         // (A bot isn't at a keyboard: it's never idle.)
         if !opts.bot {
@@ -1623,12 +1627,14 @@ impl Engine {
     /// into its `error`).
     pub fn poker(&self, key: &str, msg: pyr_poker::net::ToServer) {
         let k = key.to_string();
+        let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
+        let round = matches!(msg, pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Play { .. } | pyr_poker::net::CasinoReq::CrapsRoll { .. } });
         let Some(h) = self.handle(key) else {
             // (Not inline: the app calls this while drawing, holding the state. That's an answer too: a game's page waited ten seconds for one.)
-            let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
             self.poker_later(key, move |p| {
                 p.error = Some("Not connected to that server right now.".into());
                 p.casino.answers += u64::from(casino);
+                p.casino.turns += u64::from(round);
             });
             return;
         };
@@ -1638,9 +1644,7 @@ impl Engine {
         if let Some((at, table, click)) = opens {
             self.poker_later(key, move |p| p.back_at_table(at, table, click));
         }
-        let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
-        let round = matches!(msg, pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Play { .. } | pyr_poker::net::CasinoReq::CrapsRoll { .. } });
-        self.ask(&h, Request::Poker { msg }, move |shared, r| {
+        let taken = move |shared: &Arc<Shared>, r: Result<Event, String>| {
             let mut seed = None;
             let mut resync = false;
             {
@@ -1668,22 +1672,22 @@ impl Engine {
                             if casino {
                                 s.poker.casino.answers += 1;
                             }
-                            s.poker.casino.turns += u64::from(round);
-                            if e.contains("out of step with the house") {
+                            // (Or there's something of mine there that I know nothing of: one of my other Pyrs may have begun it.)
+                            if e.contains("out of step with the house") || e.contains("waiting on this machine") {
                                 resync = true;
                             }
                             s.poker.error = Some(e);
                         }
                     }
+                    s.poker.casino.turns += u64::from(round);
                 }
             }
             if resync && let Some(h) = shared.servers.lock().get(&k).cloned() {
                 // (Dec 29: and what it answers is taken in. That was let go of before, and the next round was as far out of step as this one.)
-                let asked = h.request(Request::Poker { msg: pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Open } });
-                let (shared, k) = (shared.clone(), k.clone());
-                shared.rt.clone().spawn(async move {
-                    if let Ok(Event::Poker { msg }) = asked.await {
-                        if let Some(s) = shared.state.write().server_mut(&k) {
+                let (at, open) = (k.clone(), Request::Poker { msg: pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Open } });
+                ask_in_turn(shared, &k, &h, open, move |shared, r| {
+                    if let Ok(Event::Poker { msg }) = r {
+                        if let Some(s) = shared.state.write().server_mut(&at) {
                             s.poker.apply(msg, std::time::Instant::now());
                         }
                         (shared.repaint)();
@@ -1696,7 +1700,9 @@ impl Engine {
                 let _ = h.request(Request::Poker { msg: pyr_poker::net::ToServer::Seed { table: sd.table, hand: sd.hand, seed: sd.seed } });
             }
             (shared.repaint)();
-        });
+        };
+        // (Every answer of the casino's brings the word for the next round: they're taken in as they were asked for.)
+        if casino { ask_in_turn(&self.shared, key, &h, Request::Poker { msg }, taken) } else { self.ask(&h, Request::Poker { msg }, taken) }
     }
 
     /// The casino's store: what I have there and what there is (`PokerState::store`).
@@ -1996,13 +2002,7 @@ impl Engine {
     fn ask(&self, h: &server::ServerHandle, req: Request, then: impl FnOnce(&Arc<Shared>, Result<Event, String>) + Send + 'static) {
         let shared = self.shared.clone();
         let reply = h.request(req);
-        self.shared.rt.spawn(async move {
-            match reply.await {
-                Ok(Event::Error { message, .. }) => then(&shared, Err(message)),
-                Ok(ev) => then(&shared, Ok(ev)),
-                Err(_) => then(&shared, Err("The connection to the server dropped. Try again in a moment.".into())),
-            }
-        });
+        self.shared.rt.spawn(async move { then(&shared, answer(reply.await)) });
     }
 
     /// Sends a request and waits for the server's answer, for up to `wait`: for bots (like the
@@ -5125,6 +5125,25 @@ impl Engine {
         }
         self.settings_saved();
     }
+}
+
+/// What came of something that was asked: the answer, or the refusal in the server's words.
+fn answer(came: Result<Event, tokio::sync::oneshot::error::RecvError>) -> Result<Event, String> {
+    match came {
+        Ok(Event::Error { message, .. }) => Err(message),
+        Ok(ev) => Ok(ev),
+        Err(_) => Err("The connection to the server dropped. Try again in a moment.".into()),
+    }
+}
+
+/// [`Engine::ask`], in line: what's asked of one server this way is taken in in the order it was asked for ([`in_turn`]).
+fn ask_in_turn(shared: &Arc<Shared>, key: &str, h: &server::ServerHandle, req: Request, then: impl FnOnce(&Arc<Shared>, Result<Event, String>) + Send + 'static) {
+    let (reply, turn) = shared.in_turn.asks(key, || h.request(req));
+    let shared = shared.clone();
+    shared.rt.clone().spawn(async move {
+        let said = answer(reply.await);
+        turn.takes(|| then(&shared, said)).await;
+    });
 }
 
 /// Whether what `gone` tells the end of is still on its way.
