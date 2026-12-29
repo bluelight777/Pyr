@@ -794,7 +794,7 @@ impl Scene for Double {
         film: "him",
         pieces: include_str!("../assets/double/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
-        acts: &[Act(&[("spell1", 56), ("spell2", 60)]), Act(&[("cackles1", 37), ("cackles2", 28)])],
+        acts: &[Act(&["spell1", "spell2"]), Act(&["cackles1", "cackles2"])],
         joy: Some(CACKLE),
     };
 
@@ -1095,8 +1095,8 @@ impl Scene for Double {
                     if j != RED {
                         k.hush();
                     }
-                    // What she throws: out of her hand, over to the reels.
-                    let hand = lay.him.map_or(brew, |r| pos2(r.left() + r.width() * 0.10, r.top() + r.height() * 0.46));
+                    // What she throws: out of her hand, over to the reels. (Or out of the kettle, if she couldn't be there.)
+                    let hand = lay.him.filter(|_| k.comes(now)).map_or(brew, |r| pos2(r.left() + r.width() * 0.10, r.top() + r.height() * 0.46));
                     if j != PURPLE {
                         k.flights.push(Flight { from: hand, to: lay.reels.center(), since: k.clock, long: 0.20 / fast, arch: 0.3, what: Flies::Light(c[1]) });
                     }

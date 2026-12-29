@@ -137,7 +137,7 @@ const SHOW: [u8; CELLS] = [3, 2, 5, 7, 0, 6, 1, 4, 7, 6, 3, 2, 5, 7, 1];
 const OWN: f32 = 0.89;
 /// Where his foot comes down, and where the water comes out of his can, in parts of his picture.
 const TREADS: Vec2 = Vec2 { x: 0.35, y: 0.985 };
-const POURS: Vec2 = Vec2 { x: 0.345, y: 0.60 };
+const POURS: [Vec2; 2] = [Vec2 { x: 0.345, y: 0.60 }, Vec2 { x: 0.40, y: 0.69 }];
 
 /// How long after one reel the next one stands, as it's played and while a stone walks; and how much longer it takes that a stone's coming on.
 const APART: (f64, f64) = (0.13, 0.085);
@@ -575,7 +575,8 @@ impl Garden {
         self.walked += 1;
         house.sound(Sound { name: "stamp", loud: 1.0, pan: 0.45, cents: 0 });
         k.fx.shake(now, 9.0, 0.36);
-        if let Some(r) = lay.him {
+        // (Out from under it, if he could be there in time.)
+        if let Some(r) = lay.him.filter(|_| k.did(0.25, now)) {
             let foot = r.min + r.size() * TREADS;
             dust(k, now, foot, r.width() * 0.34, 10, 0.50);
             k.fx.add(Bit { at: foot, size: (r.width() * 0.3, r.width() * 1.3), born: now, life: 0.34, cell: bit::SOFT, c: EMBER, a: 0.55, layer: Layer::Over, ..Default::default() });
@@ -1135,7 +1136,7 @@ impl Scene for Garden {
         film: "him",
         pieces: include_str!("../assets/garden/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
-        acts: &[Act(&[("cheers1", 44), ("cheers2", 37)]), Act(&[("stamps1", 84), ("stamps2", 84)]), Act(&[("waters1", 42), ("waters2", 42)])],
+        acts: &[Act(&["cheers1", "cheers2"]), Act(&["stamps1", "stamps2"]), Act(&["waters1", "waters2"])],
         joy: Some(CHEERS),
     };
 
@@ -1497,8 +1498,8 @@ impl Scene for Garden {
                     let clock = k.clock;
                     house.sound(Sound { name: "water", loud: 1.0, pan: 0.3, cents: 0 });
                     (self.ripple, self.blooms) = (clock + 0.22, 0);
-                    if let Some(r) = lay.him {
-                        let from = r.min + r.size() * POURS;
+                    if let Some(r) = lay.him.filter(|_| k.did(0.25, now)) {
+                        let from = r.min + r.size() * POURS[k.actor.mood.min(1)];
                         let far = r.height() * 0.36;
                         for j in 0..34 {
                             let (x, s, w) = {

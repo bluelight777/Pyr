@@ -518,7 +518,7 @@ impl Scene for Ronin {
         asks: "Whoever wins a reel in there holds it for three rounds. Which hall? Each is worth the same.",
         home: "You kept your honor",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cuts", 55)]), Act(&[("salutes", 45)])], joy: Some(SALUTES) };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&["cuts"]), Act(&["salutes"])], joy: Some(SALUTES) };
 
     fn new() -> Ronin {
         // (Something to look at before the first spin.)
@@ -705,7 +705,12 @@ impl Scene for Ronin {
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         // (He draws as they face each other, and cuts in the first of the duels: that one waits for him.)
-        matches!(beat, Beat::Faces { .. }).then_some(Cue { act: 0, after: FACES + SLOW[2], waited: MOMENT })
+        matches!(beat, Beat::Duel { .. }).then_some(Cue { act: 0, after: SLOW[2], waited: MOMENT })
+    }
+
+    // (One fight, one cut.)
+    fn same(&self, before: &Beat, beat: &Beat) -> bool {
+        matches!((before, beat), (Beat::Duel { .. }, Beat::Duel { .. }))
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {

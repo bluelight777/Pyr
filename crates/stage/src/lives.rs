@@ -503,7 +503,7 @@ impl Scene for Lives {
         asks: "What do you bring her? Each is worth the same.",
         home: "She lets you off with a purr",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/lives/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 26)]), Act(&[("dances", 31)])], joy: Some(DANCES) };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/lives/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&["strikes"]), Act(&["dances"])], joy: Some(DANCES) };
 
     fn new() -> Lives {
         // (Something to look at before the first spin.)

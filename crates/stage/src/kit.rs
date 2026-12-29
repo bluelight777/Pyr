@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
 
-use crate::actor::{Actor, BRISK, Cast};
+use crate::actor::{ASIDE, Actor, BRISK, Cast};
 use crate::art::{Art, How};
 use crate::brush::{WHOLE, back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::fx::{Fx, Layer, bit, uv};
@@ -518,7 +518,8 @@ pub struct Doing<B> {
 }
 
 /// Something whoever stands there does in a beat: which of theirs, and how long after its beginning (by the clock) they come to what that's about; and for how long the beat waits for them at the most, in seconds
-/// ([`Kit::waits`]; 0: not at all). They do it only if they can be there in time: what's shown goes on without them, and nobody's hammer comes down a second after its thunder.
+/// ([`Kit::waits`]; 0: not at all). They do it only if they can be there in time: what's shown goes on without them else, and nobody's hammer comes down a second after its thunder. (Where it's pressed on, whoever's
+/// winding up already goes with it, as much faster.)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cue {
     pub act: usize,
@@ -549,21 +550,38 @@ impl Told {
 
     /// They're told of what they do in the `nth` beat, that's to come to what it's about `when`; or, if they know it, that it's then now.
     pub(crate) fn of(&mut self, nth: u64, cue: Cue, when: f64, now: f64, actor: &mut Actor) {
-        #[cfg(test)]
-        if nth == self.nth && cue.waited > 0.0 {
-            crate::actor::ASKED.set(crate::actor::ASKED.get() + 1);
-        }
+        let waited = cue.waited as f64;
         if self.called == nth {
-            actor.moves(nth, when);
-        } else if !actor.told() {
+            actor.moves(nth, when, waited);
+        } else if !actor.told() && !actor.first(self.nth, cue.act, (waited > 0.0).then_some(when + waited)) {
             // (Who couldn't be in time is asked again as it's nearer: it may come later than it seemed.)
-            if if cue.waited > 0.0 { actor.does(nth, cue.act, when, cue.waited as f64, now) } else { actor.would(nth, cue.act, when, MISSED, now) } {
+            if if waited > 0.0 { actor.does(nth, cue.act, when, waited, now) } else { actor.would(nth, cue.act, when, MISSED, now) } {
                 self.called = nth;
             }
         }
     }
+
+    /// The next beat's on, and that's what's theirs in it.
+    pub(crate) fn on(&mut self, _cue: Option<Cue>) {
+        self.nth += 1;
+        #[cfg(test)]
+        if _cue.is_some_and(|c| c.waited > 0.0) {
+            crate::actor::ASKED.set(crate::actor::ASKED.get() + 1);
+        }
+    }
+
+    /// What was next for them, in that beat, isn't any more. (If they've let it be, and it comes after all, they've to hear of it again: but not of what's gone on without them, in the beat that's on.)
+    pub(crate) fn is_off(&mut self, nth: u64, actor: &Actor) -> bool {
+        if actor.next().is_none() && !actor.began(nth) && nth > self.nth {
+            self.called = self.called.min(nth - 1);
+        }
+        actor.next() != Some(nth)
+    }
 }
 
+/// How much faster it all goes where every spin's quick; and while it's pressed on, till that beat's over.
+pub(crate) const QUICK: f32 = 1.8;
+pub(crate) const HURRIES: f32 = 2.8;
 /// A spin that's come to so many hundredths of the bet is something to be glad of, for whoever stands there ([`Kit::glad`]).
 pub(crate) const GLAD: u64 = 500;
 
@@ -634,6 +652,8 @@ pub struct Kit {
     pub crowned: Option<(usize, usize)>,
     /// What whoever stands there does when they're glad of it (as they were last asked to, in this round).
     cheer: Option<usize>,
+    /// What this round's won is being celebrated since then, and they haven't come round to being glad of that.
+    joins: Option<f64>,
     /// The spins go by themselves: what's asked in the middle of them may be answered by itself, too ([`Scene::alone`]).
     pub alone: bool,
     /// Nothing's being shown, and nothing's asked: it's waiting for the next spin.
@@ -688,6 +708,7 @@ impl Kit {
             held: false,
             crowned: None,
             cheer: None,
+            joins: None,
             alone: false,
             still: true,
         }
@@ -704,13 +725,12 @@ impl Kit {
     }
 
     pub fn pace(&self) -> f32 {
-        if self.hurry {
-            2.8
-        } else if self.quick {
-            1.8
-        } else {
-            1.0
-        }
+        if self.hurry { HURRIES } else { self.strides() }
+    }
+
+    /// The pace where nobody's pressing it on.
+    pub(crate) fn strides(&self) -> f32 {
+        if self.quick { QUICK } else { 1.0 }
     }
 
     /// Whoever stands there is glad of it (something of theirs that's nothing to the game: it comes to what it's about in `after`), if they've nothing else to do and haven't only just done something.
@@ -750,6 +770,16 @@ impl Kit {
     /// How long it is, in seconds, till they come to what's theirs in this beat (0: they have, or they don't do anything).
     pub(crate) fn left(&self, now: f64) -> f32 {
         self.actor.left(self.beat, now)
+    }
+
+    /// Whether whoever stands there came to what's theirs no longer ago than that: then what comes of it comes out of their hands. (If they couldn't be there it comes by itself.)
+    pub(crate) fn did(&self, secs: f64, now: f64) -> bool {
+        self.actor.came_ago(now) < secs
+    }
+
+    /// Or they do in a moment.
+    pub(crate) fn comes(&self, now: f64) -> bool {
+        self.did(0.20, now) || self.left(now) > 0.0
     }
 
     /// Nothing's won yet in this spin.
@@ -871,10 +901,7 @@ impl Kit {
         if level > 0 || (self.cost > 0 && paid > 0) {
             self.party = Some(Party { to: paid, since: self.clock, long: COUNTS[level], done: None, level, crown: crowned.map(|c| c.0), banged: [None; SHOTS[5]] });
             house.sound(Sound { name: ["gather", "big1", "big2", "big3", "big4", "big5"][level], loud: 1.0, pan: 0.0, cents: 0 });
-            // (Who had something in hand just then is glad of it yet, once they're through with that: it's counted for a while.)
-            if let (Some(now), 1..) = (self.last, level) {
-                self.actor.joins(self.cheer, (COUNTS[level] / self.pace()) as f64, now);
-            }
+            self.joins = self.last.filter(|_| level > 0);
         }
     }
 
@@ -884,6 +911,14 @@ impl Kit {
         self.last = Some(now);
         self.clock += (dt * self.pace()) as f64;
         self.actor.brisk = if self.quick { BRISK } else { 1.0 };
+        self.actor.rush = (self.pace() / self.strides()) as f64;
+        // (Who had something in hand as it began is glad of what's celebrated yet, once they're through with that: it's counted for a while.)
+        if let Some(on) = self.joins {
+            let left = self.party.as_ref().filter(|p| p.done.is_none()).map_or(0.0, |p| (p.long as f64 - (self.clock - p.since)) / self.pace() as f64);
+            if left <= 0.0 || self.actor.joins(self.cheer, now - on, left, now) {
+                self.joins = None;
+            }
+        }
         self.fx.step(now);
         let want = if self.party.is_some() || (self.choice.is_some() && !self.open) { 1.0 } else { 0.0 };
         self.dark += (want - self.dark) * (1.0 - (-7.0 * dt).exp());
@@ -1462,6 +1497,9 @@ pub struct Show<S: Scene> {
     /// It's been told to go home since the last beats came.
     homed: bool,
     told: Told,
+    /// What's theirs in the beat that's on, and when that is by the clock; and that it's being pressed on, and they've heard of it.
+    cue: Option<(Cue, f64)>,
+    hurried: bool,
 }
 
 /// How long the last card's stood there, with all of it told, before the machine goes home behind it. (The card itself goes from the second on.)
@@ -1477,7 +1515,7 @@ impl<S: Scene> Default for Show<S> {
 
 impl<S: Scene> Show<S> {
     pub fn new() -> Show<S> {
-        Show { kit: Kit::new(const { &S::LOOK }, const { &S::CAST }), scene: S::new(), beats: VecDeque::new(), doing: None, till: 0.0, homed: true, told: Told::default() }
+        Show { kit: Kit::new(const { &S::LOOK }, const { &S::CAST }), scene: S::new(), beats: VecDeque::new(), doing: None, till: 0.0, homed: true, told: Told::default(), cue: None, hurried: false }
     }
 
     /// (For the lab, which has beats of its own.)
@@ -1498,7 +1536,7 @@ impl<S: Scene> Show<S> {
         (k.paid, k.cost, k.party, k.partied) = (0, cost, None, true);
         k.counts_from(0);
         k.cards_down();
-        (k.told, k.crowned, k.cheer) = (None, None, None);
+        (k.told, k.crowned, k.cheer, k.joins) = (None, None, None, None);
         // (What they were still going to be glad of was the round before this one.)
         if !k.actor.told() {
             k.actor.lets_be();
@@ -1514,29 +1552,39 @@ impl<S: Scene> Show<S> {
 
     /// Whoever stands there is told of the next thing that's theirs to do, if it's near: it's so `long` till the beat after this one is over.
     fn calls(&mut self, beat: &S::Beat, long: f32, now: f64) {
-        let (mut before, mut t) = (beat, long);
+        // (By the clock; and in seconds. It's only pressed on till this beat's over.)
+        let (mut before, mut t, mut secs, strides) = (beat, long, long / self.kit.pace(), self.kit.strides());
         for (i, beat) in self.beats.iter().enumerate() {
-            if t > AHEAD && !self.told.knows(self.told.nth + 1 + i as u64) {
+            let nth = self.told.nth + 1 + i as u64;
+            if t > AHEAD && !self.told.knows(nth) {
                 return;
             }
             if let Some(cue) = self.scene.does(&self.kit, beat).filter(|_| !self.scene.same(before, beat)) {
-                return self.tells(self.told.nth + 1 + i as u64, cue, t, now);
+                let when = now + (secs + cue.after / strides) as f64;
+                return self.told.of(nth, cue, when, now, &mut self.kit.actor);
             }
-            t += self.scene.takes(&self.kit, beat);
+            let takes = self.scene.takes(&self.kit, beat);
+            (t, secs) = (t + takes, secs + takes / strides);
             before = beat;
         }
-    }
-
-    /// They're told of what they do in the `nth` beat, that begins in so `long`; or, if they know it, of when that is now.
-    fn tells(&mut self, nth: u64, cue: Cue, long: f32, now: f64) {
-        let when = now + ((long + cue.after) / self.kit.pace()) as f64;
-        self.told.of(nth, cue, when, now, &mut self.kit.actor);
     }
 
     /// (For the tests.) It's all over, and what stood as it did in a bonus has gone home.
     #[cfg(test)]
     pub(crate) fn is_home(&self) -> bool {
         self.homed
+    }
+
+    /// They're told once more of what's to come, in the middle of a beat, as it is by now.
+    fn again(&mut self, now: f64) {
+        let Some(d) = self.doing.take() else { return };
+        let (clock, nth) = (self.kit.clock, self.told.nth);
+        if let Some((cue, at)) = self.cue.filter(|c| clock < c.1 && !self.told.knows(nth + 1)) {
+            self.told.of(nth, cue, now + (at - clock) / self.kit.pace() as f64, now, &mut self.kit.actor);
+        }
+        let long = if d.long.is_finite() { d.long } else { self.scene.takes(&self.kit, &d.beat) };
+        self.calls(&d.beat, (d.since + long as f64 - clock).max(0.0) as f32, now);
+        self.doing = Some(d);
     }
 
     /// Goes on to `now`: the beats, and all that's moving.
@@ -1548,6 +1596,11 @@ impl<S: Scene> Show<S> {
                 self.picks(way, house);
             }
         }
+        // (It's pressed on: they hear of it, and go with it.)
+        if self.kit.hurry && !std::mem::replace(&mut self.hurried, self.kit.hurry) {
+            self.again(now);
+        }
+        let next = self.kit.actor.next().filter(|b| *b != ASIDE);
         self.kit.actor.steps(now);
         self.scene.steps(&mut self.kit, dt, now, lay, house);
         // (Several may be over between one frame and the next.)
@@ -1565,20 +1618,27 @@ impl<S: Scene> Show<S> {
                     self.doing = Some(d);
                     break;
                 }
-                self.kit.hurry = false;
+                (self.kit.hurry, self.hurried) = (false, false);
                 before = Some(d.beat);
             }
             let Some(beat) = self.beats.pop_front() else { break };
             let since = self.kit.clock;
-            self.told.nth += 1;
+            let cue = self.scene.does(&self.kit, &beat).filter(|_| !before.as_ref().is_some_and(|b| self.scene.same(b, &beat)));
+            self.cue = cue.map(|c| (c, since + c.after as f64));
+            self.told.on(cue);
             self.kit.beat = self.told.nth;
-            if let Some(cue) = self.scene.does(&self.kit, &beat).filter(|_| !before.as_ref().is_some_and(|b| self.scene.same(b, &beat))) {
-                self.tells(self.told.nth, cue, 0.0, now);
+            if let Some(cue) = cue {
+                let when = now + (cue.after / self.kit.pace()) as f64;
+                self.told.of(self.told.nth, cue, when, now, &mut self.kit.actor);
             }
             let long = self.scene.begins(&mut self.kit, &beat, &self.beats, now, lay, house);
             self.till = since + long as f64;
             self.calls(&beat, if long.is_finite() { long } else { self.scene.takes(&self.kit, &beat) }, now);
             self.doing = Some(Doing { beat, since, long, step: 0 });
+        }
+        // (They've begun with what was next, or that's off: they've ears for what comes after it.)
+        if next.is_some_and(|b| self.told.is_off(b, &self.kit.actor)) {
+            self.again(now);
         }
         if self.doing.is_none() && self.beats.is_empty() && !self.kit.asked {
             // (All of it's been seen: what's kept is what there is now. A bonus went home to how it was before it, for a moment.)

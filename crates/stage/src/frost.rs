@@ -449,7 +449,7 @@ impl Scene for Frost {
         asks: "What do you take with you? Each is worth the same.",
         home: "Home before the mead got cold",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/frost/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("drinks", 47)]), Act(&[("roars", 48)])], joy: Some(ROARS) };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/frost/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&["drinks"]), Act(&["roars"])], joy: Some(ROARS) };
 
     fn new() -> Frost {
         // (Something to look at before the first spin.)

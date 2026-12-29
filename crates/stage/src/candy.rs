@@ -455,7 +455,7 @@ impl Scene for Candy {
         asks: "How will you go down? Each way is worth the same.",
         home: "Your miner came back up with",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/candy/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 53)]), Act(&[("cheers", 34)])], joy: Some(CHEERS) };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/candy/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&["strikes"]), Act(&["cheers"])], joy: Some(CHEERS) };
 
     fn new() -> Candy {
         // (Something to look at before the first spin.)

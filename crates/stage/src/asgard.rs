@@ -218,10 +218,11 @@ pub struct Asgard {
     /// How many of the first reels are in step, and when that last changed; which reels are split, and when; and how many places from the second reel on are Freya's.
     steps: (usize, f64),
     split: (u8, [f64; REELS]),
-    /// When Thor struck last; and whether he does as soon as what's won has been seen.
-    struck: f64,
-    thunder: bool,
     trees: (usize, f64),
+    /// How far the turn that's on goes with the reels in step and with those (they come up to that a moment after it's begun).
+    grown: (u8, u8),
+    /// Whether Thor strikes as soon as what's won has been seen.
+    thunder: bool,
     /// The reels a third horn can still come on, and how many horns there are yet.
     waits: [bool; REELS],
     horns: usize,
@@ -1087,7 +1088,7 @@ impl Scene for Asgard {
             Mood { stands: "stands2", into: &[None, None, None], sways: 0.0 },
             Mood { stands: "stands3", into: &[None, None, None], sways: 0.0 },
         ],
-        acts: &[Act(&[("cheers1", 48), ("cheers2", 55), ("cheers3", 52)]), Act(&[("acts1", 89), ("acts2", 60), ("acts3", 48)])],
+        acts: &[Act(&["cheers1", "cheers2", "cheers3"]), Act(&["acts1", "acts2", "acts3"])],
         joy: Some(CHEERS),
     };
 
@@ -1110,9 +1111,9 @@ impl Scene for Asgard {
             gem: None,
             steps: (0, -10.0),
             split: (0, [-10.0; REELS]),
-            struck: -10.0,
-            thunder: false,
             trees: (0, -10.0),
+            grown: (0, 0),
+            thunder: false,
             waits: [false; REELS],
             horns: 0,
             feast: None,
@@ -1196,7 +1197,7 @@ impl Scene for Asgard {
             k.unsay(&s);
         }
         self.tags.clear();
-        (self.asked, self.gem, self.steps, self.split, self.trees) = (None, None, (0, -10.0), (0, [-10.0; REELS]), (0, -10.0));
+        (self.asked, self.gem, self.steps, self.split, self.trees, self.grown) = (None, None, (0, -10.0), (0, [-10.0; REELS]), (0, -10.0), (0, 0));
         (self.waits, self.horns, self.best) = ([false; REELS], 0, 0);
         self.remembers(k);
         if spun {
@@ -1247,6 +1248,7 @@ impl Scene for Asgard {
                 self.reels.spins(since, 0);
                 self.counts_ways(since);
                 house.sound(Sound { name: "spin", loud: 0.66, pan: 0.0, cents: 0 });
+                self.grown = (*linked, *wild);
                 let (linked, wild) = (*linked as usize, *wild as usize);
                 let mut long = 0.10;
                 if linked > 1 {
@@ -1298,7 +1300,7 @@ impl Scene for Asgard {
                     self.counts_ways(since);
                     return 0.02;
                 }
-                let from = lay.him.map_or(lay.reels.right_center(), |r| r.min + r.size() * vec2(0.10, 0.30));
+                let from = lay.him.filter(|_| k.comes(now)).map_or(lay.reels.right_center(), |r| r.min + r.size() * vec2(0.10, 0.30));
                 k.flights.push(Flight { from, to: lay.at(ROWS), since, long: 0.26, arch: 0.7, what: Flies::Light(POWERS[FREYA]) });
                 for i in ROWS..ROWS + *places as usize {
                     if grid[i] == TREE {
@@ -1336,11 +1338,10 @@ impl Scene for Asgard {
                 let c = *reel as usize;
                 let x = lay.reels.left() + (c as f32 + 0.5) * lay.cell.x;
                 let top = pos2(x, lay.reels.top());
-                // Out of his hammer and down that reel; and if he's at it already, out of the sky.
-                let first = since - self.struck > 1.4;
-                self.struck = since;
+                // Out of his hammer and down that reel; and if he's at it already, or couldn't be there, out of the sky.
+                let first = k.did(0.20, now);
                 let from = match lay.him.filter(|_| first) {
-                    Some(r) => r.min + r.size() * vec2(0.20, 0.235),
+                    Some(r) => r.min + r.size() * vec2(0.13, 0.355),
                     None => pos2(x + lay.cell.x * if c % 2 == 0 { 0.8 } else { -0.8 }, lay.area.top() - 20.0),
                 };
                 k.fx.bolt(now, from, top, 5.0 * lay.k.max(0.4), POWERS[THOR], 0.34);
@@ -1387,7 +1388,7 @@ impl Scene for Asgard {
                 let god = *god as usize;
                 self.feast = Some(Feast { god, golden: *golden, left: *spins, of: *spins, last: false });
                 (self.counted, self.asked, self.gem) = (since, None, None);
-                (self.steps, self.split, self.trees) = ((0, since), (0, [-10.0; REELS]), (0, since));
+                (self.steps, self.split, self.trees, self.grown) = ((0, since), (0, [-10.0; REELS]), (0, since), (0, 0));
                 self.calls(god, now, house);
                 house.music(Some("night"));
                 house.sound(Sound { name: "sits", loud: 1.0, pan: 0.0, cents: 0 });
@@ -1455,10 +1456,10 @@ impl Scene for Asgard {
         let cheers = |after| Some(Cue { act: CHEERS, after, waited: 0.0 });
         match beat {
             Beat::Steps { .. } => power(0.55),
-            Beat::Turn { linked, .. } if *linked > 1 && *linked as usize > self.steps.0 => power(0.20),
-            Beat::Turn { wild, .. } if *wild as usize > self.trees.0 => power(0.14),
+            Beat::Turn { linked, .. } if *linked > 1 && *linked > self.grown.0 => power(0.20),
+            Beat::Turn { wild, .. } if *wild > self.grown.1 => power(0.14),
             Beat::Rides { .. } if self.feast.is_none() => power(0.10),
-            Beat::Strikes { .. } if k.clock - self.struck > 1.4 => Some(Cue { act: POWER, after: 0.0, waited: BLINK }),
+            Beat::Strikes { .. } => Some(Cue { act: POWER, after: 0.0, waited: BLINK }),
             Beat::Feast { .. } => cheers(0.75),
             Beat::Over { won } if *won > 0 => cheers(0.55),
             _ => None,

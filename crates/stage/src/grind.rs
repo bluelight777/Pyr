@@ -923,7 +923,7 @@ impl Scene for Grind {
         film: "him",
         pieces: include_str!("../assets/grind/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
-        acts: &[Act(&[("cheers1", 55), ("cheers2", 23)]), Act(&[("calls1", 36), ("calls2", 37)]), Act(&[("gulps1", 35), ("cheers2", 23)])],
+        acts: &[Act(&["cheers1", "cheers2"]), Act(&["calls1", "calls2"]), Act(&["gulps1", "cheers2"])],
         joy: Some(CHEERS),
     };
 

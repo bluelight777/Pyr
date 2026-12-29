@@ -240,6 +240,8 @@ enum Due {
     Shrinks(usize),
     /// Something to be heard: what, how loud, from where, how much higher.
     Plays(&'static str, f32, f32, i32),
+    /// He draws breath, if he's at it.
+    Draws,
 }
 
 /// An ember on its way.
@@ -321,7 +323,7 @@ const BABY: Cast = Cast {
     film: "baby",
     pieces: include_str!("../assets/ember/baby.json"),
     moods: &[Mood { stands: "sits", into: &[None], sways: 0.0 }],
-    acts: &[Act(&[("snaps", 47)]), Act(&[("joys", 39)])],
+    acts: &[Act(&["snaps"]), Act(&["joys"])],
     joy: None,
 };
 
@@ -613,11 +615,15 @@ impl Ember {
                 house.sound(Sound { name: "puff", loud: 0.9, pan: 0.0, cents: 0 });
             }
             Due::Plays(name, loud, pan, cents) => house.sound(Sound { name, loud, pan, cents }),
+            Due::Draws => if k.actor.busy() {
+                house.sound(Sound { name: "draws", loud: 0.85, pan: 0.45, cents: 0 });
+            },
         }
     }
 
-    /// He breathes out: the chip he's found flies up to the others, and as many embers as it says come out of his mouth, one after the other. How long that takes.
-    fn breathes(&mut self, k: &mut Kit, n: u8, embers: &[u8], lay: &Lay, house: &mut dyn House) -> f32 {
+    /// He breathes out: the chip he's found flies up to the others, and as many embers as it says come out of his mouth, one after the other. (Two of them go in one breath. And where he couldn't be in time they
+    /// come down the chimney.) How long that takes.
+    fn breathes(&mut self, k: &mut Kit, n: u8, embers: &[u8], now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let clock = k.clock;
         let at = embers.first().map_or(0, |i| *i as usize);
         self.tosses.push(Toss { n, from: lay.at(at), since: clock });
@@ -625,8 +631,10 @@ impl Ember {
         self.later(clock + TOSS as f64, Due::Lies(n));
         self.calls(k, 4 + n as usize, 0.80, lay);
         house.sound(Sound { name: "count", loud: 1.0, pan: 0.0, cents: climb(n as usize - 1) });
-        house.sound(Sound { name: "blows", loud: 1.0, pan: 0.45, cents: 0 });
-        let mouth = self.stands(lay).map(|r| r.min + r.size() * MOUTH);
+        let mouth = self.stands(lay).filter(|_| k.did(1.20, now)).map(|r| r.min + r.size() * MOUTH);
+        if mouth.is_some() {
+            house.sound(Sound { name: "blows", loud: 1.0, pan: 0.45, cents: 0 });
+        }
         self.throws(embers, mouth, clock, lay);
         let long = FLIES + (embers.len().max(1) - 1) as f32 * EACH as f32 + 0.14;
         if n < NINE {
@@ -1197,7 +1205,7 @@ impl Scene for Ember {
         film: "him",
         pieces: include_str!("../assets/ember/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None], sways: 0.0 }],
-        acts: &[Act(&[("blows", 58)]), Act(&[("cheers", 40)]), Act(&[("roars", 52)]), Act(&[("yawns", 100)])],
+        acts: &[Act(&["blows"]), Act(&["cheers"]), Act(&["roars"]), Act(&["yawns"])],
         joy: Some(CHEERS),
     };
 
@@ -1376,7 +1384,7 @@ impl Scene for Ember {
                 self.draws = false;
                 if let Some(more) = breathes_next(next) {
                     self.draws = true;
-                    self.later(since + (long + more - 0.50).max(0.0) as f64, Due::Plays("draws", 0.85, 0.45, 0));
+                    self.later(since + (long + more - 0.50).max(0.0) as f64, Due::Draws);
                 }
                 if matches!(next.front(), Some(Beat::Hops { .. })) {
                     self.baby.does(BITE, SNAPS, real(long + HOP + 0.06), BITES, now);
@@ -1600,7 +1608,7 @@ impl Scene for Ember {
             Beat::Counts { n, embers } => {
                 if d.step == 0 && t >= 0.10 && !k.waits(now) {
                     d.step = 1;
-                    d.long = t + self.breathes(k, *n, embers, lay, house);
+                    d.long = t + self.breathes(k, *n, embers, now, lay, house);
                 }
                 t >= d.long
             }
@@ -1770,6 +1778,8 @@ impl Scene for Ember {
         eases(&mut self.grown, self.counted as f32 / 8.0, 4.0);
         eases(&mut self.deep, f32::from(self.meal.is_some_and(|m| m.night) || self.asked.is_some_and(|q| q.0)), 2.4);
         eases(&mut self.fire, f32::from(self.meal.is_some()), 3.0);
+        // (Pressed on, the young one bites the sooner.)
+        self.baby.paced(k.actor.brisk, k.actor.rush, now);
         if self.asked.is_some() || self.meal.is_some() || self.outs.is_some() {
             self.baby.steps(now);
         }

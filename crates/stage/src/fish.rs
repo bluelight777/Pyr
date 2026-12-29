@@ -84,6 +84,8 @@ const WAYS: [(&str, &str); 3] = [("A long afternoon", "Small fry, and plenty of 
 
 /// How long till he bites, once he's come up (seconds).
 const BITES: f32 = 0.95;
+/// How long one of them flies to him.
+const SWIMS_IN: f32 = 0.46;
 /// What he does when he's glad: thumbs up.
 const THUMBS: usize = 1;
 
@@ -322,14 +324,14 @@ impl Fish {
         let side = lay.side();
         for (n, (from, kind, worth, at)) in self.flies.iter().enumerate() {
             let t = (k.clock - at) as f32;
-            if !(0.0..1.0).contains(&(t / 0.46)) {
+            if !(0.0..1.0).contains(&(t / SWIMS_IN)) {
                 if t < 0.0 {
                     pic(p, syms.id(), sixteenth(SWIMS as usize + *kind as usize), *from, Vec2::splat(side * 1.05), 0.10 * (k.clock as f32 * 30.0 + n as f32).sin(), Color32::WHITE);
                     self.tag(k, p, *from + vec2(0.0, side * PRICE), *worth, side * 0.25, 1.0);
                 }
                 continue;
             }
-            let u = t / 0.46;
+            let u = t / SWIMS_IN;
             let e = u * u * (3.0 - 2.0 * u);
             let d = to - *from;
             let q = *from + d * e + vec2(0.0, -side * (1.1 + 0.5 * hash(n as u64, 3)) * (u * std::f32::consts::PI).sin());
@@ -426,7 +428,7 @@ impl Scene for Fish {
         asks: "How long does it stay out? Each tide is worth the same.",
         home: "Gary saved you",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/fish/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("bites", 23)]), Act(&[("thumbs", 28)])], joy: Some(THUMBS) };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/fish/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&["bites"]), Act(&["thumbs"])], joy: Some(THUMBS) };
 
     fn new() -> Fish {
         // (Something to look at before the first spin.)
@@ -651,10 +653,11 @@ impl Scene for Fish {
                     // (All of them there in the last quarter of a second before he shuts it: whenever that is.)
                     let all: Vec<usize> = each(*fish).collect();
                     let there = k.clock + ((k.left(now) * k.pace()).max(BITES - t) - 0.04) as f64;
-                    self.flies = all.iter().enumerate().map(|(n, i)| (lay.at(*i), which(self.reels.cells[*i].worth) as u8, self.reels.cells[*i].worth, there - 0.46 - 0.24 * (all.len() - 1 - n) as f64 / all.len() as f64)).collect();
+                    self.flies = all.iter().enumerate().map(|(n, i)| (lay.at(*i), which(self.reels.cells[*i].worth) as u8, self.reels.cells[*i].worth, there - SWIMS_IN as f64 - 0.24 * (all.len() - 1 - n) as f64 / all.len() as f64)).collect();
                 }
                 if d.step == 1 {
-                    if k.waits(now) || t < BITES - 0.05 {
+                    // (He bites when he bites; and if he couldn't be in time, or it's all pressed on, they're there before they're gone.)
+                    if k.waits(now) || t < BITES - 0.05 || self.flies.iter().any(|f| k.clock < f.3 + SWIMS_IN as f64) {
                         return false;
                     }
                     (d.step, d.since) = (2, k.clock);

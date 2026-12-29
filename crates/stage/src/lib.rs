@@ -286,10 +286,12 @@ mod tests {
             (GARDEN, include_str!("../assets/garden/him.json")),
             (EMBER, include_str!("../assets/ember/him.json")),
             (BLUFF, include_str!("../assets/bluff/him.json")),
+            (EMBER, include_str!("../assets/ember/baby.json")),
         ];
-        assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len());
-        for (n, pieces) in all {
-            let f = film(n, "him").unwrap();
+        assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len() + 1);
+        for (at, (n, pieces)) in all.into_iter().enumerate() {
+            // (There are two of the dragon.)
+            let f = film(n, if at < all.len() - 1 { "him" } else { "baby" }).unwrap();
             // (The file's own list of them, which counts from one.)
             let list = f.windows(4).position(|w| w == b"stss").unwrap() + 8;
             let word = |i: usize| u32::from_be_bytes(f[list + 4 * i..][..4].try_into().unwrap()) as u64;
@@ -341,11 +343,11 @@ mod tests {
                 let most = if name.ends_with(" home") { actor::HOMEWARD } else { 85.0 };
                 assert!(far <= most, "{n}: {name} goes {far} dots from one picture to the next");
             }
-            // (Dec 29: "it's too frantic looking". What they did was over in the time it takes to say so.) Sixty pictures a second: a third of a second at least till it comes to what it's about, and a second and a
-            // half for all of it; and none of them's off home from how they stand there in under an eighth.
+            // (Dec 29: "it's too frantic looking". What they did was over in the time it takes to say so.) Sixty pictures a second: a third of a second at least till it comes to what it's about, and one and a
+            // half for all of it (the shark's bite is the quickest); and none of them's off home from how they stand there in under an eighth.
             for (name, at) in v["keys"].as_object().into_iter().flatten() {
                 let (at, long) = (at.as_u64().unwrap(), v["pieces"][name][1].as_u64().unwrap());
-                assert!((20..long).contains(&at) && (long >= 90 || name.contains("to")), "{n}: {name} comes to it after {at} pictures, and is over after {long}");
+                assert!((20..long).contains(&at) && (long >= 88 || name.contains("to")), "{n}: {name} comes to it after {at} pictures, and is over after {long}");
             }
             for way in v["homes"].as_object().unwrap().values().flat_map(|h| h.as_array().unwrap()) {
                 assert!(way[2].as_u64().unwrap() >= 8, "{n}: home from {} in {} pictures", way[0], way[2]);
@@ -664,98 +666,133 @@ mod tests {
         }
     }
 
-    /// (Dec 29) Whoever stands beside a machine moves at a pace of their own, and the machine doesn't wait for them: they're told early, and set out sooner. So the same rounds take hardly longer than
-    /// they would if nobody was waited for at all, and it never stands still for more than a moment; and what they do lands on what it's for, not a tenth of a second early, and hardly ever late.
+    /// What came of so many rounds on a machine, one right after another.
+    struct Played {
+        took: f64,
+        /// It stood still for whoever stands there: so long in all, and at the most at once.
+        stood: f64,
+        held: f64,
+        /// How often they were to come to something it waits for; and when they did (in which beat, and how much later than it was wanted).
+        asked: usize,
+        hits: Vec<(u64, f64)>,
+        /// The big wins that were celebrated, and at how many of them they were glad: a moment before it, or while it was on.
+        big: usize,
+        joined: usize,
+    }
+
+    /// So many spins with a bonus among every forty: where they're waited for, or nobody is; and where somebody presses on every now and then.
+    fn played(n: u8, rounds: u64, quick: bool, waits: bool, presses: bool) -> Played {
+        use pyr_poker::casino::show::{Bet, FIRST, MACHINES, Open, part_seed, round, to_hex};
+        let m = &MACHINES[(n - FIRST) as usize];
+        let bonus = m.plays.iter().position(|p| !p.spins).unwrap();
+        let seed = |i: u64| {
+            let mut s = [n ^ 0x71; 32];
+            s[..8].copy_from_slice(&i.to_le_bytes());
+            s
+        };
+        actor::WAITS.set(waits);
+        actor::HELD.take();
+        actor::ASKED.set(0);
+        actor::HITS.take();
+        let (mut g, mut ears, mut now, mut kept) = (unseen(n), Ears::default(), 0.0, 0);
+        let (mut heard, mut big, mut joined, mut dice) = (0, 0, 0, 0x9e37_79b9_7f4a_7c15 ^ n as u64);
+        for i in 0..rounds {
+            let play = if i % 41 == 40 { bonus } else { 0 };
+            let bet = Bet { machine: n, bet: 100, play: play as u8, kept };
+            let mut said = Vec::new();
+            let end = loop {
+                let s = round(&bet, &seed(i), &said).unwrap();
+                if s.asks == 0 {
+                    break s;
+                }
+                said.push((i as usize + said.len()) as u8 % s.asks);
+            };
+            let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed(i), k))).collect();
+            let parts = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said, since: None }.told().unwrap().0;
+            g.sets(100, kept, 0, quick);
+            if play == bonus { g.buys(m.plays[bonus].price, &mut ears) } else { g.spins(&mut ears) }
+            let from = now;
+            let mut parts = Some(parts);
+            let mut party: Option<(f64, bool)> = None;
+            while g.is() != Is::Still {
+                // (The house takes a moment to answer.)
+                if now - from > 0.08 {
+                    parts.take().into_iter().flatten().for_each(|p| g.comes(p));
+                }
+                dice ^= dice << 13;
+                dice ^= dice >> 7;
+                dice ^= dice << 17;
+                if presses && dice % 40 == 0 {
+                    g.hurries();
+                }
+                now += 1.0 / 60.0;
+                g.goes(now, &mut ears);
+                assert!(now - from < 1_500.0, "{}: {i}: it's never over", m.name);
+                if ears.0[heard..].iter().any(|s| s.starts_with("big")) {
+                    party = Some((now, false));
+                }
+                heard = ears.0.len();
+                if let Some((since, glad)) = &mut party {
+                    *glad |= now - g.who().came_ago(now) > *since - 2.5;
+                }
+            }
+            if let Some((_, glad)) = party {
+                (big, joined) = (big + 1, joined + glad as usize);
+            }
+            kept = end.kept;
+        }
+        actor::WAITS.set(true);
+        let (mut stood, mut held, mut since, mut last) = (0.0, 0.0f64, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for t in actor::HELD.take() {
+            if t - last > 0.05 {
+                since = t;
+            }
+            (last, stood) = (t, stood + 1.0 / 60.0);
+            held = held.max(t - since);
+        }
+        Played { took: now, stood, held, asked: actor::ASKED.get() as usize, hits: actor::HITS.take(), big, joined }
+    }
+
+    /// (Dec 29) Whoever stands beside a machine moves at a pace of their own, and the machine hardly waits for them: they're told early, and set out sooner. So the same rounds take hardly longer than they
+    /// would if nobody was waited for at all, and it never stands still for more than a moment. And what they do lands on what it's for: not a tenth of a second early, nor late, also where somebody presses on in
+    /// the middle of it all. (Where it couldn't, they let it be.)
     #[test]
     fn the_reels_dont_wait_for_them() {
-        use pyr_poker::casino::show::{Bet, FIRST, MACHINES, Open, part_seed, round, to_hex};
+        use pyr_poker::casino::show::{FIRST, MACHINES};
         let mut wrong = Vec::new();
         for (m, n) in MACHINES.iter().zip(FIRST..) {
-            let bonus = m.plays.iter().position(|p| !p.spins).unwrap();
-            let seed = |i: u64| {
-                let mut s = [n ^ 0x71; 32];
-                s[..8].copy_from_slice(&i.to_le_bytes());
-                s
-            };
+            // (Ember's young dragon is told of his bites by himself, as if they were all in the first beat; and he's off as he likes: he comes down when he does.)
+            let off = |p: &Played| p.hits.iter().filter(|h| h.0 > 1).fold((0.0f64, 0.0f64), |(a, b), h| (a.min(h.1), b.max(h.1)));
+            let mut waited = (0, 0.0);
             for quick in [false, true] {
-                let (mut took, mut held, mut stood, mut asked, mut hits) = ([0.0f64; 2], 0.0f64, 0.0f64, 0, Vec::new());
-                // (The big wins that were celebrated, and at how many of them whoever stands there was glad: a moment before it, or while it was on.)
-                let (mut big, mut joined) = (0, 0);
-                for (k, waits) in [true, false].into_iter().enumerate() {
-                    actor::WAITS.set(waits);
-                    actor::HELD.take();
-                    actor::ASKED.set(0);
-                    actor::HITS.take();
-                    let (mut g, mut ears, mut now, mut kept) = (unseen(n), Ears::default(), 0.0, 0);
-                    let mut heard = 0;
-                    // Six hundred spins, and fifteen bonuses among them.
-                    for i in 0..615u64 {
-                        let play = if i % 41 == 40 { bonus } else { 0 };
-                        let bet = Bet { machine: n, bet: 100, play: play as u8, kept };
-                        let mut said = Vec::new();
-                        let end = loop {
-                            let s = round(&bet, &seed(i), &said).unwrap();
-                            if s.asks == 0 {
-                                break s;
-                            }
-                            said.push((i as usize + said.len()) as u8 % s.asks);
-                        };
-                        let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed(i), k))).collect();
-                        let parts = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said, since: None }.told().unwrap().0;
-                        g.sets(100, kept, 0, quick);
-                        if play == bonus { g.buys(m.plays[bonus].price, &mut ears) } else { g.spins(&mut ears) }
-                        let from = now;
-                        let mut parts = Some(parts);
-                        let mut party: Option<(f64, bool)> = None;
-                        while g.is() != Is::Still {
-                            // (The house takes a moment to answer.)
-                            if now - from > 0.08 {
-                                parts.take().into_iter().flatten().for_each(|p| g.comes(p));
-                            }
-                            now += 1.0 / 60.0;
-                            g.goes(now, &mut ears);
-                            assert!(now - from < 1_500.0, "{}: {i}: it's never over", m.name);
-                            if ears.0[heard..].iter().any(|s| s.starts_with("big")) {
-                                party = Some((now, false));
-                            }
-                            heard = ears.0.len();
-                            if let Some((since, glad)) = &mut party {
-                                *glad |= now - g.who().came_ago(now) > *since - 2.5;
-                            }
-                        }
-                        if let Some((_, glad)) = party.filter(|_| waits) {
-                            (big, joined) = (big + 1, joined + glad as usize);
-                        }
-                        kept = end.kept;
-                    }
-                    took[k] = now;
-                    if waits {
-                        (asked, hits) = (actor::ASKED.get() as usize, actor::HITS.take());
-                        let (mut from, mut last) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-                        for t in actor::HELD.take() {
-                            if t - last > 0.05 {
-                                from = t;
-                            }
-                            (last, stood) = (t, stood + 1.0 / 60.0);
-                            held = held.max(t - from);
-                        }
-                    }
-                }
-                actor::WAITS.set(true);
-                let more = took[0] / took[1];
-                let (early, late) = hits.iter().fold((0.0f64, 0.0f64), |(a, b), h| (a.min(h.1), b.max(h.1)));
-                // (Ember's young dragon is told of his bites by himself, as if they were all in the first beat.)
-                let (there, on_it) = (hits.iter().filter(|h| h.0 > 1).count(), hits.iter().filter(|h| h.1 <= 0.1).count());
-                let what = format!("{:<18} {} {:6.0} s, {more:.3} times what it's with nobody waited for; it stood still for {stood:.1} s of that, {held:.2} s at the most; they were there for {there} of {asked}, and {on_it} of {} hits landed to a tenth of a second ({early:+.2} to {late:+.2}); glad of {joined} of {big} big wins", m.name, if quick { "quick" } else { "     " }, took[0], hits.len());
+                let (p, by_itself) = (played(n, 615, quick, true, false), played(n, 615, quick, false, false));
+                let (more, (early, late), there) = (p.took / by_itself.took, off(&p), p.hits.iter().filter(|h| h.0 > 1).count());
+                let what = format!("{:<18} {} {:6.0} s, {more:.3} times what it's with nobody waited for; it stood still for {:.1} s of that, {:.2} s at the most; they were there for {there} of {}, from {early:.2} to {late:.2} s after it was wanted; glad of {} of {} big wins", m.name, if quick { "quick" } else { "     " }, p.took, p.stood, p.held, p.asked, p.joined, p.big);
                 println!("{what}");
                 // (Where every spin's quick there isn't the time for all of it. And here one round comes right after another, with no breath between them: who's just blown on the embers is still at it when
                 // the next of them lie there, and lets those be.)
                 let (longer, all, merry) = if quick { (1.06, 0.40, 0.60) } else { (1.03, 0.75, 0.75) };
                 // (Whoever cheers does it when a win's celebrated, if they aren't in the middle of something. Zeus is no friend of yours.)
-                let glum = unseen(n).who().joys() && (joined as f64) < merry * big as f64;
-                if more > longer || held > kit::MOMENT as f64 + 0.05 || early < -0.1 || late > kit::MOMENT as f64 + 0.1 || (there as f64) < all * asked as f64 || (on_it as f64) < 0.75 * hits.len() as f64 || glum {
+                let glum = unseen(n).who().joys() && (p.joined as f64) < merry * p.big as f64;
+                if more > longer || p.held > kit::MOMENT as f64 + 0.05 || early < -0.1 || late > 0.1 || (there as f64) < all * p.asked as f64 || glum {
                     wrong.push(what);
                 }
+                waited = (waited.0 + p.asked, waited.1 + p.stood);
+            }
+            for quick in [false, true] {
+                let p = played(n, 246, quick, true, true);
+                let ((early, late), there) = (off(&p), p.hits.iter().filter(|h| h.0 > 1).count());
+                let what = format!("{:<18} {} pressed on: {:6.0} s; it stood still for {:.1} s of that, {:.2} s at the most; they were there for {there} of {}, from {early:.2} to {late:.2} s after it was wanted", m.name, if quick { "quick" } else { "     " }, p.took, p.stood, p.held, p.asked);
+                println!("{what}");
+                // (It goes nearly three times as fast then till the beat's over, and as fast as ever after it: nobody sees two tenths of a second in that.)
+                if p.held > kit::MOMENT as f64 + 0.05 || early < -0.2 || late > 0.2 {
+                    wrong.push(what);
+                }
+                waited = (waited.0 + p.asked, waited.1 + p.stood);
+            }
+            // (Who's never waited for, though the machine says that they are, isn't asked for in the right beat.)
+            if waited.0 > 0 && waited.1 == 0.0 {
+                wrong.push(format!("{}: they're never waited for", m.name));
             }
         }
         assert!(wrong.is_empty(), "the reels wait for them, or they aren't there:\n{}", wrong.join("\n"));

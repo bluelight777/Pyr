@@ -10,12 +10,12 @@ use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
 use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, Grid, ORB, Places, ROWS, RULES, THRONE};
 
-use crate::actor::{Act, Actor, Cast, Mood};
+use crate::actor::{Act, Actor, BRISK, Cast, Mood};
 use crate::art::Art;
 use crate::brush::out;
 use crate::files::kept;
 use crate::fx::{Bit, Fx, Layer, bit};
-use crate::kit::{AHEAD, BLINK, Cue, MOMENT, Told};
+use crate::kit::{AHEAD, BLINK, Cue, HURRIES, MOMENT, QUICK, Told};
 use crate::num::{Glyphs, Letters, commas};
 use crate::{House, Is, Sound};
 
@@ -235,7 +235,7 @@ static CAST: Cast = Cast {
         Mood { stands: "stands2", into: &[Some("2to1"), None, Some("2to3")], sways: 0.0 },
         Mood { stands: "stands3", into: &[Some("3to1"), None, None], sways: 0.0 },
     ],
-    acts: &[Act(&[("throws1", 23), ("throws2", 41), ("throws3", 36)])],
+    acts: &[Act(&["throws1", "throws2", "throws3"])],
     joy: None,
 };
 const THROWS: usize = 0;
@@ -356,8 +356,9 @@ pub struct Zeus {
     pub(crate) actor: Actor,
     cells: [Cell; CELLS],
     beats: VecDeque<Beat>,
-    /// What he's been told of already.
+    /// What he's been told of already; and what's his in the beat that's on, and when that is by the clock.
     cues: Told,
+    cue: Option<(Cue, f64)>,
     /// When he threw the first of the bolts that are coming, and when the last of them came.
     threw: (f64, f64),
     doing: Option<Doing>,
@@ -369,6 +370,8 @@ pub struct Zeus {
     /// Every spin's quick.
     pub quick: bool,
     hurry: bool,
+    /// He's heard of that.
+    hurried: bool,
     /// Chips a spin.
     pub bet: u64,
     /// What the round on the stage is played for: its sums stay what they are, whatever I set for the next one while they stand there.
@@ -476,6 +479,7 @@ impl Zeus {
             cells: [NOTHING; CELLS],
             beats: VecDeque::new(),
             cues: Told::default(),
+            cue: None,
             threw: (-9.0, -9.0),
             doing: None,
             asked: false,
@@ -483,6 +487,7 @@ impl Zeus {
             last: None,
             quick: false,
             hurry: false,
+            hurried: false,
             bet: 100,
             at: 100,
             level: 0,
@@ -667,13 +672,12 @@ impl Zeus {
     }
 
     fn pace(&self) -> f32 {
-        if self.hurry {
-            2.8
-        } else if self.quick {
-            1.8
-        } else {
-            1.0
-        }
+        if self.hurry { HURRIES } else { self.strides() }
+    }
+
+    /// The pace where nobody's pressing it on.
+    fn strides(&self) -> f32 {
+        if self.quick { QUICK } else { 1.0 }
     }
 
     fn say(&mut self, text: &str, at: Pos2, big: f32, c: Color32) {
@@ -724,22 +728,32 @@ impl Zeus {
 
     /// He's told of the next thing he throws, if it's near: it's so `long` till this beat's over. (He needs a second or two to wind up.)
     fn calls(&mut self, beat: &Beat, long: f32, now: f64) {
-        let (mut before, mut t) = (beat, long);
-        let mut next = None;
+        // (By the clock; and in seconds. It's only pressed on till this beat's over.)
+        let (mut before, mut t, mut secs, strides) = (beat, long, long / self.pace(), self.strides());
         for (i, beat) in self.beats.iter().enumerate() {
-            if t > AHEAD && !self.cues.knows(self.cues.nth + 1 + i as u64) {
-                break;
+            let nth = self.cues.nth + 1 + i as u64;
+            if t > AHEAD && !self.cues.knows(nth) {
+                return;
             }
-            if let Some(after) = Self::throws(beat) {
-                next = Some((self.cues.nth + 1 + i as u64, t + after, Self::holds(beat)));
-                break;
+            if let Some(cue) = Self::cue_of(beat) {
+                return self.cues.of(nth, cue, now + (secs + cue.after / strides) as f64, now, &mut self.actor);
             }
-            t += self.lasts(beat, before);
+            let lasts = self.lasts(beat, before);
+            (t, secs) = (t + lasts, secs + lasts / strides);
             before = beat;
         }
-        if let Some((nth, long, waited)) = next {
-            self.tells(nth, long, waited, now);
+    }
+
+    /// He's told once more of what's to come, in the middle of a beat, as it is by now.
+    fn again(&mut self, now: f64) {
+        let Some(d) = self.doing.take() else { return };
+        let (clock, nth) = (self.clock, self.cues.nth);
+        if let Some((cue, at)) = self.cue.filter(|c| clock < c.1 && !self.cues.knows(nth + 1)) {
+            self.cues.of(nth, cue, now + (at - clock) / self.pace() as f64, now, &mut self.actor);
         }
+        let long = if d.long.is_finite() { d.long } else { self.lasts(&d.beat, &d.beat) };
+        self.calls(&d.beat, (d.since + long as f64 - clock).max(0.0) as f32, now);
+        self.doing = Some(d);
     }
 
     /// For how long what he throws in that beat is waited for: his fits for a moment; and the bolts for a blink. (One after another they'd have the reels stand still for him again and again: he throws those he
@@ -748,9 +762,9 @@ impl Zeus {
         if matches!(beat, Beat::Bolts { .. }) { BLINK } else { MOMENT }
     }
 
-    fn tells(&mut self, nth: u64, long: f32, waited: f32, now: f64) {
-        let when = now + (long / self.pace()) as f64;
-        self.cues.of(nth, Cue { act: THROWS, after: 0.0, waited }, when, now, &mut self.actor);
+    /// What's his in that beat.
+    fn cue_of(beat: &Beat) -> Option<Cue> {
+        Self::throws(beat).map(|after| Cue { act: THROWS, after, waited: Self::holds(beat) })
     }
 
     /// What he's in the mood for, as angry as that. (He can feel it coming, if he's about to lose it.)
@@ -766,9 +780,11 @@ impl Zeus {
     /// The next beat begins.
     fn begins(&mut self, beat: Beat, now: f64, lay: &Lay, house: &mut dyn House) {
         let since = self.clock;
-        self.cues.nth += 1;
-        if let Some(after) = Self::throws(&beat) {
-            self.tells(self.cues.nth, after, Self::holds(&beat), now);
+        let cue = Self::cue_of(&beat);
+        self.cue = cue.map(|c| (c, since + c.after as f64));
+        self.cues.on(cue);
+        if let Some(cue) = cue {
+            self.cues.of(self.cues.nth, cue, now + (cue.after / self.pace()) as f64, now, &mut self.actor);
         }
         let mut step = 0;
         let long = match &beat {
@@ -1137,6 +1153,12 @@ impl Zeus {
 
     /// Goes on to `now`: the beats, and all that's moving.
     fn steps(&mut self, now: f64, lay: &Lay, house: &mut dyn House) {
+        (self.actor.brisk, self.actor.rush) = (if self.quick { BRISK } else { 1.0 }, (self.pace() / self.strides()) as f64);
+        // (It's pressed on: he hears of it, and goes with it.)
+        if self.hurry && !std::mem::replace(&mut self.hurried, self.hurry) {
+            self.again(now);
+        }
+        let next = self.actor.next();
         self.actor.steps(now);
         let dt = (now - self.last.unwrap_or(now)).clamp(0.0, 0.1) as f32;
         self.last = Some(now);
@@ -1155,10 +1177,14 @@ impl Zeus {
                     self.doing = Some(d);
                     break;
                 }
-                self.hurry = false;
+                (self.hurry, self.hurried) = (false, false);
             }
-            let Some(next) = self.beats.pop_front() else { break };
-            self.begins(next, now, lay, house);
+            let Some(beat) = self.beats.pop_front() else { break };
+            self.begins(beat, now, lay, house);
+        }
+        // (He's begun with what was next, or that's off: he has ears for what comes after it.)
+        if next.is_some_and(|b| self.cues.is_off(b, &self.actor)) {
+            self.again(now);
         }
         if self.doing.is_none() && self.beats.is_empty() && !self.asked && !self.partied {
             self.partied = true;

@@ -662,7 +662,7 @@ impl Scene for Mole {
         asks: "Which gallery? Each is worth the same.",
         home: "Your mole came back up with",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/mole/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cheers", 31)]), Act(&[("laughs", 31)])], joy: Some(LAUGHS) };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/mole/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&["cheers"]), Act(&["laughs"])], joy: Some(LAUGHS) };
 
     fn new() -> Mole {
         let tools: Yard = std::array::from_fn(|i| [0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 6, 0, 0, 0, 1, 0, 3, 0][i]);

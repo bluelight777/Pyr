@@ -947,7 +947,7 @@ impl Scene for LastLight {
             Mood { stands: "stands2", into: &[Some("2to1"), None, Some("2to3")], sways: 0.0 },
             Mood { stands: "stands3", into: &[Some("3to1"), None, None], sways: 0.0 },
         ],
-        acts: &[Act(&[("lights1", 35), ("lights2", 35), ("lights3", 33)]), Act(&[("lights1", 35), ("cheers", 62), ("lights3", 33)])],
+        acts: &[Act(&["lights1", "lights2", "lights3"]), Act(&["lights1", "cheers", "lights3"])],
         joy: Some(CHEERS),
     };
 
@@ -1258,7 +1258,7 @@ impl Scene for LastLight {
                         return false;
                     }
                     (d.step, d.since) = (1, k.clock);
-                    let from = self.lantern(k, lay, true);
+                    let from = self.lantern(k, lay, k.did(0.45, now));
                     k.fx.sparks(now, from, 10, side * 3.0, side * 0.10, GOLD, 0.5, Layer::Over);
                     if *ran {
                         self.imp = Some(Imp { from, to: burns(lay, cells[0] as usize), since: k.clock, long: 0.42, home: false });
@@ -1401,7 +1401,7 @@ impl Scene for LastLight {
                         return false;
                     }
                     (d.step, d.since) = (1, k.clock);
-                    let from = self.lantern(k, lay, true);
+                    let from = self.lantern(k, lay, k.did(0.45, now));
                     k.fx.sparks(now, from, 16, side * 4.0, side * 0.12, EMBER, 0.6, Layer::Over);
                     for (n, i) in cells.iter().enumerate() {
                         k.flights.push(Flight { from, to: lay.at(*i as usize), since: k.clock, long: 0.36 + 0.10 * n as f32, arch: 0.7 + 0.5 * n as f32, what: Flies::Light(EMBER) });

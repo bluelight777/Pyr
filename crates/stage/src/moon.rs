@@ -1355,7 +1355,7 @@ impl Scene for Moon {
         film: "him",
         pieces: include_str!("../assets/moon/him.json"),
         moods: &[Mood { stands: "stands1", into: &[None, Some("1to2")], sways: 0.0 }, Mood { stands: "stands2", into: &[Some("2to1"), None], sways: 0.0 }],
-        acts: &[Act(&[("hops", 35), ("cheers", 47)]), Act(&[("points", 38), ("cheers", 47)]), Act(&[("waves", 60), ("cheers", 47)])],
+        acts: &[Act(&["hops", "cheers"]), Act(&["points", "cheers"]), Act(&["waves", "cheers"])],
         joy: Some(CHEER),
     };
 
