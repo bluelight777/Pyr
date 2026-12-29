@@ -18,7 +18,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cue, Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, on_card, says_on, sixteenth};
+use crate::kit::{MOMENT, Cue, Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, on_card, says_on, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -2347,13 +2347,17 @@ impl Scene for Bluff {
     }
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
-        let spreads = |after| Some(Cue { act: SPREADS, after, waited: 0.0 });
+        let spreads = |after, waited| Some(Cue { act: SPREADS, after, waited });
         match beat {
-            Beat::Pays { line, .. } if line.kind == PHOENIX => spreads(0.55),
-            Beat::Party { .. } => spreads(0.70),
-            Beat::Again { .. } => spreads(0.62),
+            Beat::Pays { line, .. } if line.kind == PHOENIX => spreads(0.55, MOMENT),
+            Beat::Party { .. } => spreads(0.70, MOMENT),
+            Beat::Again { .. } => spreads(0.62, 0.0),
             _ => None,
         }
+    }
+
+    fn held(&self, beat: &Beat) -> bool {
+        matches!(beat, Beat::Pays { .. })
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
@@ -2376,11 +2380,11 @@ impl Scene for Bluff {
         }
     }
 
-    fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, _now: f64, _lay: &Lay, _house: &mut dyn House) -> bool {
+    fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, _lay: &Lay, _house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         match &d.beat {
             Beat::Party { .. } => {
-                if d.step == 0 && t >= 1.35 {
+                if d.step == 0 && k.called_out(t, 1.35, now) {
                     d.step = 1;
                     k.asks();
                 }

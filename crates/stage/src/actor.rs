@@ -108,14 +108,28 @@ impl Due {
     }
 }
 
-// (For the tests: whether anybody's waited for at all; when somebody was; how much was theirs to do; and what they did of that: in which beat, and how much later than it was wanted, or on it where the machine
-// stood still for them till they came.)
+// (For the tests: whether anybody's waited for at all; when somebody was; what was theirs to do, and whether it's waited for; and what they did of that: in which beat, and how much later than it was wanted, or
+// on it where the machine stood still for them till they came.)
 #[cfg(test)]
 thread_local! {
     pub(crate) static WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    pub(crate) static HELD: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
-    pub(crate) static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    pub(crate) static HITS: std::cell::RefCell<Vec<(u64, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static HELD: std::cell::RefCell<Vec<(f64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static ASKED: std::cell::RefCell<Vec<Asked>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static BEATS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whenever they were told of something: in which beat, how long before it's wanted, how long they'd need, and what they were at.
+    pub(crate) static TOLD: std::cell::RefCell<Vec<(u64, f64, f64, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static TOOK: std::cell::RefCell<Vec<(f32, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static HITS: std::cell::RefCell<Vec<(u64, f64, &'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// (For the tests: something that's theirs to do, and whether it's waited for; in which beat, and what that's called.)
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct Asked {
+    pub what: &'static str,
+    pub waits: bool,
+    pub beat: u64,
+    pub of: String,
 }
 
 pub struct Actor {
@@ -279,6 +293,18 @@ impl Actor {
     fn takes_on(&mut self, due: Due, now: f64) -> bool {
         let was = self.due.replace(due);
         let late = self.too_late(&due, now + self.home_in(now));
+        #[cfg(test)]
+        TOLD.with_borrow_mut(|t| {
+            if due.beat != ASIDE && t.last().is_none_or(|t| t.0 != due.beat) {
+                let at = match self.on {
+                    On::Stands => "standing".into(),
+                    On::Does { act } => format!("at {}{}", self.named(act), if self.came { ", done" } else { "" }),
+                    On::Turns { .. } => "turning".into(),
+                    _ => "on the way home".into(),
+                };
+                t.push((due.beat, due.when - now, self.home_in(now) + self.soon(&due), at));
+            }
+        });
         if late {
             self.due = was;
         }
@@ -339,6 +365,22 @@ impl Actor {
     /// What they've been told of is off, if they haven't set out for it yet.
     pub fn lets_be(&mut self) {
         self.due = None;
+    }
+
+    /// What that act is called, in the mood they're in.
+    #[cfg(test)]
+    pub(crate) fn named(&self, act: usize) -> &'static str {
+        self.cast.acts[act].0[self.mood]
+    }
+
+    /// (For the tests.) That beat's on, and that's theirs in it.
+    #[cfg(test)]
+    pub(crate) fn asked(&self, cue: Option<crate::kit::Cue>, beat: u64, of: &dyn std::fmt::Debug) {
+        let of: String = format!("{of:?}").chars().take_while(|c| c.is_alphanumeric()).collect();
+        BEATS.with_borrow_mut(|b| b.push(of.clone()));
+        if let Some(c) = cue {
+            ASKED.with_borrow_mut(|a| a.push(Asked { what: self.named(c.act), waits: c.waited > 0.0, beat, of }));
+        }
     }
 
     /// They've something to do yet, or are at it.
@@ -411,7 +453,7 @@ impl Actor {
         // (It stands still from when it was wanted: up to there it's no longer than it is.)
         #[cfg(test)]
         if waits && now > d.when - but as f64 {
-            HELD.with_borrow_mut(|h| h.push(now));
+            HELD.with_borrow_mut(|h| h.push((now, beat)));
         }
         waits
     }
@@ -579,9 +621,9 @@ impl Actor {
                     if !self.came && gone >= key {
                         (self.came, self.came_at) = (true, self.after(key));
                         #[cfg(test)]
-                        if let Some(d) = self.at.filter(|d| d.sure) {
-                            let stood = HELD.with_borrow(|h| h.last().is_some_and(|t| now - t < 0.05));
-                            HITS.with_borrow_mut(|h| h.push((d.beat, if stood { 0.0 } else { self.came_at - d.when })));
+                        if let Some(d) = self.at {
+                            let stood = d.sure && HELD.with_borrow(|h| h.last().is_some_and(|t| now - t.0 < 0.05));
+                            HITS.with_borrow_mut(|h| h.push((d.beat, if stood { 0.0 } else { self.came_at - d.when }, self.named(d.act), d.sure)));
                         }
                     }
                     // (There's something else to be done already: they're a little quicker about coming to rest.)

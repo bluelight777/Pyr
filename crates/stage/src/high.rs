@@ -15,7 +15,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{BLINK, Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{BLINK, MOMENT, Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -1453,8 +1453,8 @@ impl Scene for High {
         match beat {
             // (The first of them waits for her breath. From then on it's one long note, or as many as she has the time for.)
             Beat::Wins { .. } | Beat::Breaks { .. } => Some(Cue { act: SINGS, after: 0.20, waited: if self.sang { 0.0 } else { BLINK } }),
-            Beat::Encore { .. } => Some(Cue { act: CHEERS, after: 0.70, waited: 0.0 }),
-            Beat::Gala { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: 0.0 }),
+            Beat::Encore { .. } => Some(Cue { act: CHEERS, after: 0.70, waited: MOMENT }),
+            Beat::Gala { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: MOMENT }),
             _ => None,
         }
     }
@@ -1538,8 +1538,9 @@ impl Scene for High {
                 }
                 t >= d.long
             }
+            Beat::Encore { .. } => k.called_out(t, d.long, now),
             Beat::Gala { .. } => {
-                if d.step == 0 && t >= 0.95 {
+                if d.step == 0 && k.called_out(t, 0.95, now) {
                     d.step = 1;
                     k.asks();
                 }

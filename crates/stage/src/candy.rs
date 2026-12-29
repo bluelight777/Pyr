@@ -628,6 +628,8 @@ impl Scene for Candy {
             Beat::Down { .. } => 1.7,
             Beat::More { .. } => 1.1,
             Beat::Mine { .. } => f32::INFINITY,
+            Beat::Spin { n, of } if n == of => 1.0,
+            Beat::Over { paid } if *paid > 0 => 0.30,
             _ => 0.1,
         }
     }

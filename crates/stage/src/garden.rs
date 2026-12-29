@@ -9,14 +9,14 @@ use std::collections::VecDeque;
 use egui::epaint::RectShape;
 use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
-use pyr_poker::casino::show::garden::{Beat, CELLS, DAISY, DOUBLE, GOLDEN, GREY, Grid, KINDS, MOSSY, NONE, Places, REELS, ROWS, RULES, STONE, SUN, WALL, Win};
+use pyr_poker::casino::show::garden::{Beat, CELLS, DAISY, DOUBLE, GOLDEN, GREY, Grid, KINDS, MOSSY, NONE, Places, REELS, ROWS, RULES, STONE, SUN, Stones, WALL, Win};
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{BLINK, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
+use crate::kit::{BLINK, MOMENT, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::{Reels, Seen};
 use crate::{House, Sound};
@@ -1115,6 +1115,21 @@ fn places<'a>(reels: &'a Reels, w: &'a Win) -> impl Iterator<Item = usize> + 'a 
     })
 }
 
+impl Garden {
+    /// How long the reels turn till they've come to that: each of them stands a little after the one before it, and where a stone's new they wait till it's come down, and has woken.
+    fn turns(&self, stones: &Stones) -> f32 {
+        let there = |c: usize| self.rocks.iter().any(|r| r.on == Spot::Bed(c));
+        let (walked, spring) = (self.walked > 0, self.spring.is_some());
+        let first = if walked { 0.16 } else if spring { 0.34 } else { 0.42 };
+        let apart = if walked || spring { APART.1 } else { APART.0 };
+        let turn = (1..REELS).filter(|c| !there(*c)).count();
+        let new = (0..REELS).filter(|c| stones[*c] != 0 && !there(*c)).count();
+        // (And a hair more: they stand by whole symbols.)
+        let woken = if new == 0 { 0.0 } else if walked { 0.50 } else { 0.95 };
+        (first + turn as f64 * apart + new as f64 * COMES + woken + 0.14) as f32
+    }
+}
+
 impl Scene for Garden {
     type Beat = Beat;
     const LOOK: Look = Look {
@@ -1462,7 +1477,7 @@ impl Scene for Garden {
         match beat {
             Beat::Stamps { .. } => Some(Cue { act: STAMPS, after: 0.20, waited: BLINK }),
             Beat::Waters { .. } => Some(Cue { act: WATERS, after: 0.25, waited: BLINK }),
-            Beat::Spring { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: 0.0 }),
+            Beat::Spring { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: MOMENT }),
             _ => None,
         }
     }
@@ -1470,7 +1485,7 @@ impl Scene for Garden {
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
         match beat {
             Beat::Rain { .. } => 0.5,
-            Beat::Reels { .. } => 1.1,
+            Beat::Reels { stones, .. } => self.turns(stones),
             Beat::Waters { .. } => 1.2,
             Beat::Stamps { .. } => 0.75,
             Beat::Wins { .. } => WINS,
@@ -1522,7 +1537,7 @@ impl Scene for Garden {
                 t >= d.long
             }
             Beat::Spring { .. } => {
-                if d.step == 0 && t >= 0.95 {
+                if d.step == 0 && k.called_out(t, 0.95, now) {
                     d.step = 1;
                     k.asks();
                 }

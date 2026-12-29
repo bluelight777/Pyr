@@ -16,7 +16,7 @@ use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, p
 use crate::crossing::Crossing;
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
-use crate::kit::{BLINK, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
+use crate::kit::{AWHILE, BLINK, MOMENT, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::Reels;
 use crate::{House, Sound};
@@ -1450,20 +1450,30 @@ impl Scene for Asgard {
         }
     }
 
-    fn does(&self, k: &Kit, beat: &Beat) -> Option<Cue> {
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         // Whoever's there winds up while the reels still run: a look at them tells that something's really coming. (And the thunder waits for the hammer: `goes_on`.)
-        let power = |after| Some(Cue { act: POWER, after, waited: 0.0 });
-        let cheers = |after| Some(Cue { act: CHEERS, after, waited: 0.0 });
+        let power = |after, waited| Some(Cue { act: POWER, after, waited });
+        let cheers = |after, waited| Some(Cue { act: CHEERS, after, waited });
         match beat {
-            Beat::Steps { .. } => power(0.55),
-            Beat::Turn { linked, .. } if *linked > 1 && *linked > self.grown.0 => power(0.20),
-            Beat::Turn { wild, .. } if *wild > self.grown.1 => power(0.14),
-            Beat::Rides { .. } if self.feast.is_none() => power(0.10),
-            Beat::Strikes { .. } => Some(Cue { act: POWER, after: 0.0, waited: BLINK }),
-            Beat::Feast { .. } => cheers(0.75),
-            Beat::Over { won } if *won > 0 => cheers(0.55),
+            // (Loki's comes first of all: the reels turn on till he's snapped his fingers.)
+            Beat::Steps { .. } => power(0.55, AWHILE),
+            Beat::Turn { linked, .. } if *linked > 1 && *linked > self.grown.0 => power(0.20, 2.5 * BLINK),
+            Beat::Turn { wild, .. } if *wild > self.grown.1 => power(0.14, 2.5 * BLINK),
+            Beat::Rides { .. } if self.feast.is_none() => power(0.10, 2.5 * BLINK),
+            Beat::Strikes { .. } => power(0.0, BLINK),
+            Beat::Feast { .. } => cheers(0.75, MOMENT),
+            Beat::Over { won } if *won > 0 => cheers(0.55, 0.0),
             _ => None,
         }
+    }
+
+    // (Two bolts in a row are of one swing.)
+    fn same(&self, before: &Beat, beat: &Beat) -> bool {
+        matches!((before, beat), (Beat::Strikes { .. }, Beat::Strikes { .. }))
+    }
+
+    fn held(&self, beat: &Beat) -> bool {
+        matches!(beat, Beat::Steps { .. } | Beat::Turn { .. } | Beat::Rides { .. })
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
@@ -1501,7 +1511,7 @@ impl Scene for Asgard {
                 t >= d.long
             }
             Beat::Feast { .. } => {
-                if d.step == 0 && t >= 0.95 {
+                if d.step == 0 && k.called_out(t, 0.95, now) {
                     d.step = 1;
                     k.asks();
                 }

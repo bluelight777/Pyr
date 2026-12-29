@@ -16,7 +16,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cue, Cell, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{MOMENT, Cue, Cell, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{commas, short};
 use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
@@ -1708,16 +1708,21 @@ impl Scene for Moon {
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         let does = |act, after| Some(Cue { act, after, waited: 0.0 });
+        let waits = |act, after| Some(Cue { act, after, waited: MOMENT });
         match beat {
             // She sees them off,
             Beat::Red { .. } => does(SEES, COUNTS + 0.55),
             Beat::Lifts { .. } => does(SEES, 0.55),
             // (one that's been bought, too)
-            Beat::Where { .. } if self.voyage.as_ref().is_none_or(|v| v.over) => does(SEES, 0.55),
+            Beat::Where { .. } if self.voyage.as_ref().is_none_or(|v| v.over) => waits(SEES, 0.55),
             // and there's no holding her where all of the sky's full.
-            Beat::Full { .. } => does(CHEER, 0.5),
+            Beat::Full { .. } => waits(CHEER, 0.5),
             _ => None,
         }
+    }
+
+    fn held(&self, beat: &Beat) -> bool {
+        matches!(beat, Beat::Full { .. })
     }
 
     fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
@@ -1859,7 +1864,7 @@ impl Scene for Moon {
                 let there = self.away >= 0.97 && self.voyage.as_ref().is_some_and(|v| v.crafts.iter().take(1).all(|c| (clock - c.comes) as f32 >= COMES * 0.7));
                 // (One that was bought is only just off: that's said first.)
                 let bought = self.voyage.as_ref().is_some_and(|v| v.crafts.iter().all(|c| !c.red && c.from.is_none()));
-                if d.step == 0 && there && t >= if bought && *stop == 0 { 1.15 } else { 0.08 } {
+                if d.step == 0 && there && !k.waits(now) && t >= if bought && *stop == 0 { 1.15 } else { 0.08 } {
                     d.step = 1;
                     k.asks();
                     // (Unless it's known already.)

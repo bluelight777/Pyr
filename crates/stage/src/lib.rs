@@ -668,23 +668,32 @@ mod tests {
 
     /// What came of so many rounds on a machine, one right after another.
     struct Played {
-        took: f64,
+        all: f64,
         /// It stood still for whoever stands there: so long in all, and at the most at once.
         stood: f64,
         held: f64,
-        /// How often they were to come to something it waits for; and when they did (in which beat, and how much later than it was wanted).
-        asked: usize,
-        hits: Vec<(u64, f64)>,
+        /// In which beat, and how long in that.
+        stands: std::collections::HashMap<u64, f64>,
+        /// What was theirs to do; and what they did of it (in which beat, how much later than it was wanted, what, and whether it's waited for).
+        asked: Vec<actor::Asked>,
+        hits: Vec<(u64, f64, &'static str, bool)>,
         /// The big wins that were celebrated, and at how many of them they were glad: a moment before it, or while it was on.
         big: usize,
         joined: usize,
+        /// What the beats were called, one after another (the first is the first).
+        beats: Vec<String>,
+        /// How long before each of theirs they heard of it, how long they'd have needed, and what they were at.
+        told: Vec<(u64, f64, f64, String)>,
+        /// How long each of them took, by what's reckoned and by the clock.
+        took: Vec<(f32, f32)>,
     }
 
     /// So many spins with a bonus among every forty: where they're waited for, or nobody is; and where somebody presses on every now and then.
     fn played(n: u8, rounds: u64, quick: bool, waits: bool, presses: bool) -> Played {
         use pyr_poker::casino::show::{Bet, FIRST, MACHINES, Open, part_seed, round, to_hex};
         let m = &MACHINES[(n - FIRST) as usize];
-        let bonus = m.plays.iter().position(|p| !p.spins).unwrap();
+        // (Every way there is to spin, and every bonus there is to buy.)
+        let (spins, bought): (Vec<usize>, Vec<usize>) = (0..m.plays.len()).partition(|p| m.plays[*p].spins);
         let seed = |i: u64| {
             let mut s = [n ^ 0x71; 32];
             s[..8].copy_from_slice(&i.to_le_bytes());
@@ -692,12 +701,16 @@ mod tests {
         };
         actor::WAITS.set(waits);
         actor::HELD.take();
-        actor::ASKED.set(0);
+        actor::ASKED.take();
+        actor::BEATS.take();
+        actor::TOLD.take();
+        actor::TOOK.take();
         actor::HITS.take();
         let (mut g, mut ears, mut now, mut kept) = (unseen(n), Ears::default(), 0.0, 0);
         let (mut heard, mut big, mut joined, mut dice) = (0, 0, 0, 0x9e37_79b9_7f4a_7c15 ^ n as u64);
         for i in 0..rounds {
-            let play = if i % 41 == 40 { bonus } else { 0 };
+            let nth = (i / 41) as usize;
+            let play = if i % 41 == 40 { bought[nth % bought.len()] } else { spins[nth % spins.len()] };
             let bet = Bet { machine: n, bet: 100, play: play as u8, kept };
             let mut said = Vec::new();
             let end = loop {
@@ -709,8 +722,8 @@ mod tests {
             };
             let seeds = (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed(i), k))).collect();
             let parts = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds, said, since: None }.told().unwrap().0;
-            g.sets(100, kept, 0, quick);
-            if play == bonus { g.buys(m.plays[bonus].price, &mut ears) } else { g.spins(&mut ears) }
+            g.sets(100, kept, spins[nth % spins.len()] as u8, quick);
+            if m.plays[play].spins { g.spins(&mut ears) } else { g.buys(m.plays[play].price, &mut ears) }
             let from = now;
             let mut parts = Some(parts);
             let mut party: Option<(f64, bool)> = None;
@@ -743,14 +756,16 @@ mod tests {
         }
         actor::WAITS.set(true);
         let (mut stood, mut held, mut since, mut last) = (0.0, 0.0f64, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for t in actor::HELD.take() {
+        let mut stands = std::collections::HashMap::<u64, f64>::new();
+        for (t, beat) in actor::HELD.take() {
             if t - last > 0.05 {
                 since = t;
             }
+            *stands.entry(beat).or_default() += 1.0 / 60.0;
             (last, stood) = (t, stood + 1.0 / 60.0);
             held = held.max(t - since);
         }
-        Played { took: now, stood, held, asked: actor::ASKED.get() as usize, hits: actor::HITS.take(), big, joined }
+        Played { all: now, stood, stands, held, asked: actor::ASKED.take(), hits: actor::HITS.take(), big, joined, beats: actor::BEATS.take(), told: actor::TOLD.take(), took: actor::TOOK.take() }
     }
 
     /// (Dec 29) Whoever stands beside a machine moves at a pace of their own, and the machine hardly waits for them: they're told early, and set out sooner. So the same rounds take hardly longer than they
@@ -762,33 +777,82 @@ mod tests {
         let mut wrong = Vec::new();
         for (m, n) in MACHINES.iter().zip(FIRST..) {
             // (Ember's young dragon is told of his bites by himself, as if they were all in the first beat; and he's off as he likes: he comes down when he does.)
-            let off = |p: &Played| p.hits.iter().filter(|h| h.0 > 1).fold((0.0f64, 0.0f64), |(a, b), h| (a.min(h.1), b.max(h.1)));
+            let off = |p: &Played| p.hits.iter().filter(|h| h.0 > 1 && h.3).fold((0.0f64, 0.0f64), |(a, b), h| (a.min(h.1), b.max(h.1)));
+            let sure = |p: &Played| (p.hits.iter().filter(|h| h.0 > 1 && h.3).count(), p.asked.iter().filter(|a| a.waits).count());
+            // (What came before those that were off, and after.)
+            let around = |p: &Played, by: f64| p.hits.iter().filter(|h| h.0 > 1 && h.3 && h.1.abs() > by).for_each(|h| println!("    OFF {:+.2} s, {} in the last of: {}", h.1, h.2, p.beats[(h.0 as usize).saturating_sub(6)..h.0 as usize].join(" ")));
+            // (Each of their moves by itself: how often it was theirs to do, and how often they did it.)
+            let moves = |p: &Played| {
+                let did: std::collections::HashSet<u64> = p.hits.iter().map(|h| h.0).collect();
+                let mut all = std::collections::BTreeMap::<(&'static str, &str, bool), (usize, usize)>::new();
+                for a in &p.asked {
+                    let e = all.entry((a.what, a.of.as_str(), a.waits)).or_default();
+                    *e = (e.0 + 1, e.1 + did.contains(&a.beat) as usize);
+                }
+                all.into_iter().map(|((what, of, waits), (asked, there))| (format!("{what} at {of}"), (asked, there, waits))).collect::<Vec<_>>()
+            };
             let mut waited = (0, 0.0);
             for quick in [false, true] {
                 let (p, by_itself) = (played(n, 615, quick, true, false), played(n, 615, quick, false, false));
-                let (more, (early, late), there) = (p.took / by_itself.took, off(&p), p.hits.iter().filter(|h| h.0 > 1).count());
-                let what = format!("{:<18} {} {:6.0} s, {more:.3} times what it's with nobody waited for; it stood still for {:.1} s of that, {:.2} s at the most; they were there for {there} of {}, from {early:.2} to {late:.2} s after it was wanted; glad of {} of {} big wins", m.name, if quick { "quick" } else { "     " }, p.took, p.stood, p.held, p.asked, p.joined, p.big);
+                let (more, (early, late), (there, asked)) = (p.all / by_itself.all, off(&p), sure(&p));
+                let what = format!("{:<18} {} {:6.0} s, {more:.3} times what it's with nobody waited for; it stood still for {:.1} s of that, {:.2} s at the most; they were there for {there} of {asked}, from {early:.2} to {late:.2} s after it was wanted; glad of {} of {} big wins", m.name, if quick { "quick" } else { "     " }, p.all, p.stood, p.held, p.joined, p.big);
                 println!("{what}");
+                around(&p, 0.1);
+                if !quick {
+                    let mut all = std::collections::BTreeMap::<&str, Vec<(f32, f32)>>::new();
+                    by_itself.beats.iter().zip(&by_itself.took).for_each(|(b, t)| all.entry(b).or_default().push(*t));
+                    for (of, t) in all {
+                        let n = t.len() as f32;
+                        let (said, took) = (t.iter().map(|t| t.0.min(9.9)).sum::<f32>() / n, t.iter().map(|t| t.1).sum::<f32>() / n);
+                        let (less, more) = t.iter().fold((0.0f32, 0.0f32), |(a, b), t| (a.min(t.1 - t.0), b.max(t.1 - t.0)));
+                        println!("    TOOK {} {of}: {} times, reckoned {said:.2}, took {took:.2} s ({less:+.2} to {more:+.2})", m.id, t.len());
+                    }
+                }
+                if !quick {
+                    let did: std::collections::HashSet<u64> = p.hits.iter().map(|h| h.0).collect();
+                    for a in p.asked.iter().filter(|a| a.waits && !did.contains(&a.beat)) {
+                        let told = p.told.iter().find(|t| t.0 == a.beat);
+                        let told = told.map_or("never told".into(), |t| format!("told {:.2} s before, needing {:.2}, {}", t.1, t.2, t.3));
+                        println!("    MISS {} {} at {}: {told}; after {}", m.id, a.what, a.of, p.beats[(a.beat as usize).saturating_sub(5)..a.beat as usize].join(" "));
+                    }
+                }
+                let mut stands = std::collections::BTreeMap::<(&'static str, &str), Vec<f64>>::new();
+                for a in p.asked.iter().filter(|a| a.waits) {
+                    stands.entry((a.what, a.of.as_str())).or_default().push(p.stands.get(&a.beat).copied().unwrap_or(0.0));
+                }
+                for ((what, of), t) in stands {
+                    let (n, all, most) = (t.len(), t.iter().sum::<f64>(), t.iter().fold(0.0f64, |a, b| a.max(*b)));
+                    println!("    STOOD {} {} {what} at {of}: {:.2} s of {n} times, {most:.2} at the most; over a second {} times", m.id, if quick { "quick" } else { "plain" }, all / n as f64, t.iter().filter(|t| **t > 1.0).count());
+                }
+                for (name, (asked, there, waits)) in moves(&p) {
+                    let what = format!("{} {} {name}: {there} of {asked}{}", m.id, if quick { "quick" } else { "plain" }, if waits { ", waited for" } else { "" });
+                    println!("    MOVE {what}");
+                    // (One that's hardly ever seen would be lost among all the others.)
+                    if waits && asked >= 5 && (there as f64) < if quick { 0.35 } else { 0.5 } * asked as f64 {
+                        wrong.push(what);
+                    }
+                }
                 // (Where every spin's quick there isn't the time for all of it. And here one round comes right after another, with no breath between them: who's just blown on the embers is still at it when
                 // the next of them lie there, and lets those be.)
                 let (longer, all, merry) = if quick { (1.06, 0.40, 0.60) } else { (1.03, 0.75, 0.75) };
                 // (Whoever cheers does it when a win's celebrated, if they aren't in the middle of something. Zeus is no friend of yours.)
                 let glum = unseen(n).who().joys() && (p.joined as f64) < merry * p.big as f64;
-                if more > longer || p.held > kit::MOMENT as f64 + 0.05 || early < -0.1 || late > 0.1 || (there as f64) < all * p.asked as f64 || glum {
+                if more > longer || p.held > kit::MOMENT as f64 + 0.05 || early < -0.1 || late > 0.1 || (there as f64) < all * asked as f64 || glum {
                     wrong.push(what);
                 }
-                waited = (waited.0 + p.asked, waited.1 + p.stood);
+                waited = (waited.0 + asked, waited.1 + p.stood);
             }
             for quick in [false, true] {
                 let p = played(n, 246, quick, true, true);
-                let ((early, late), there) = (off(&p), p.hits.iter().filter(|h| h.0 > 1).count());
-                let what = format!("{:<18} {} pressed on: {:6.0} s; it stood still for {:.1} s of that, {:.2} s at the most; they were there for {there} of {}, from {early:.2} to {late:.2} s after it was wanted", m.name, if quick { "quick" } else { "     " }, p.took, p.stood, p.held, p.asked);
+                let ((early, late), (there, asked)) = (off(&p), sure(&p));
+                let what = format!("{:<18} {} pressed on: {:6.0} s; it stood still for {:.1} s of that, {:.2} s at the most; they were there for {there} of {asked}, from {early:.2} to {late:.2} s after it was wanted", m.name, if quick { "quick" } else { "     " }, p.all, p.stood, p.held);
                 println!("{what}");
+                around(&p, 0.2);
                 // (It goes nearly three times as fast then till the beat's over, and as fast as ever after it: nobody sees two tenths of a second in that.)
                 if p.held > kit::MOMENT as f64 + 0.05 || early < -0.2 || late > 0.2 {
                     wrong.push(what);
                 }
-                waited = (waited.0 + p.asked, waited.1 + p.stood);
+                waited = (waited.0 + asked, waited.1 + p.stood);
             }
             // (Who's never waited for, though the machine says that they are, isn't asked for in the right beat.)
             if waited.0 > 0 && waited.1 == 0.0 {

@@ -1576,7 +1576,7 @@ impl Scene for Ember {
             Beat::Counts { .. } => Some(Cue { act: BLOWS, after: 0.10, waited: BLINK }),
             Beat::Nine { .. } => Some(Cue { act: ROARS, after: 0.20, waited: MOMENT }),
             Beat::Wins { wins, .. } if self.meal.is_none() && wins.iter().any(|w| w.kind == EMBER) => Some(Cue { act: ROARS, after: 0.45, waited: 0.0 }),
-            Beat::Bells { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: 0.0 }),
+            Beat::Bells { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: MOMENT }),
             _ => None,
         }
     }
@@ -1633,7 +1633,7 @@ impl Scene for Ember {
                 t >= d.long
             }
             Beat::Bells { .. } => {
-                if d.step == 0 && t >= 1.05 {
+                if d.step == 0 && k.called_out(t, 1.05, now) {
                     d.step = 1;
                     k.asks();
                 }

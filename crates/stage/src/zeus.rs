@@ -782,7 +782,9 @@ impl Zeus {
         let since = self.clock;
         let cue = Self::cue_of(&beat);
         self.cue = cue.map(|c| (c, since + c.after as f64));
-        self.cues.on(cue);
+        self.cues.on();
+        #[cfg(test)]
+        self.actor.asked(cue, self.cues.nth, &beat);
         if let Some(cue) = cue {
             self.cues.of(self.cues.nth, cue, now + (cue.after / self.pace()) as f64, now, &mut self.actor);
         }

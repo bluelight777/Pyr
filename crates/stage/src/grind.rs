@@ -15,7 +15,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{BLINK, MOMENT, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas};
 use crate::slab::caps;
 use crate::{House, Sound};
@@ -1126,15 +1126,20 @@ impl Scene for Grind {
 
     fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
         let does = |act, after| Some(Cue { act, after, waited: 0.0 });
+        let waits = |act, after, waited| Some(Cue { act, after, waited });
         match beat {
             // (What's left in the flask is his.)
             Beat::Pours { at, .. } => does(GULPS, pours(*at) + 0.55),
             Beat::Makes { size: 8..=9, .. } => does(CHEERS, MEET + 0.5),
-            Beat::Golden { .. } => does(CHEERS, 0.7),
-            Beat::Calls { .. } => does(PHONES, 0.65),
-            Beat::Payday { pays, day, .. } if *pays > 0 || *day > 0 => does(CHEERS, 0.85),
+            Beat::Golden { .. } => waits(CHEERS, 0.7, MOMENT),
+            Beat::Calls { .. } => waits(PHONES, 0.65, 2.5 * BLINK),
+            Beat::Payday { pays, day, .. } if *pays > 0 || *day > 0 => waits(CHEERS, 0.85, 2.5 * BLINK),
             _ => None,
         }
+    }
+
+    fn held(&self, beat: &Beat) -> bool {
+        matches!(beat, Beat::Golden { .. } | Beat::Calls { .. } | Beat::Payday { .. })
     }
 
     fn takes(&self, k: &Kit, beat: &Beat) -> f32 {
