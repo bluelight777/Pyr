@@ -137,10 +137,10 @@ pub struct Rules {
 
 pub const RULES: Rules = Rules {
     falls: [
-        [0, 10_000, 6_400, 2_700, 700, 240, 2_084],
-        [0, 15_000, 9_600, 4_050, 1_050, 360, 2_411],
+        [0, 10_000, 6_400, 2_700, 700, 240, 2_088],
+        [0, 15_000, 9_600, 4_050, 1_050, 360, 2_413],
         [0, 3_655, 3_655, 2_284, 548, 228, 0],
-        [0, 3_663, 3_663, 2_290, 549, 229, 0],
+        [0, 3_681, 3_681, 2_301, 552, 230, 0],
         [0, 3_641, 3_641, 2_276, 546, 228, 0],
         [0, 3_504, 3_504, 2_190, 526, 219, 0],
         [0, 3_438, 3_438, 2_149, 516, 215, 0],
@@ -452,6 +452,7 @@ mod tests {
                 "chests" => r.chests[at[0]] = v.try_into().unwrap(),
                 "rich" => r.rich = v.try_into().unwrap(),
                 "lives" => r.lives = v[0],
+                "only" => {}
                 _ => panic!("{name}"),
             }
         }
@@ -580,6 +581,43 @@ mod tests {
         }
         for way in 0..3 {
             r.falls[5 + way] = many(&r, 5 + way, way, LOADED, PLAYS[3].price);
+        }
+        println!("falls {:?}", r.falls);
+    }
+
+    /// The same once they're nearly right ([`lab::near`]), so that each gallery is worth what the others are: how much falls there as the lift's bought
+    /// (`SET=only=1`), with it loaded (2), and how often the lamps fall (4), each spun a few times in a row, with the lift worth what it's sold for.
+    #[test]
+    #[ignore]
+    fn turns() {
+        let (n, mut r) = (lab::env("N", 100_000), rules());
+        let what = lab::set().iter().find(|s| s.0 == "only").map_or(7, |s| s.2[0]);
+        let price = |play: usize| PLAYS[play].price as f64 * 0.0099;
+        for (half, way, play) in (0..6).map(|i| (2 + i, i % 3, 2 + i / 3)).filter(|(_, _, play)| what & (play - 1) as u32 != 0) {
+            let (was, had) = (r.clone(), r.falls[half]);
+            // (In thousandths of what falls there now.)
+            let times = move |x: f64| had.map(|f| (f as f64 * x / 1000.0).round() as u32);
+            let x = lab::near(&format!("gallery {way}, {}", PLAYS[play].name), price(play), 1000.0, 30.0, n, move |x, d| {
+                let mut r = was.clone();
+                r.falls[half] = times(x);
+                down(&r, way, BOUGHT[play - 2], 0, d, &mut Silent)
+            });
+            r.falls[half] = times(x);
+        }
+        for play in (0..2).filter(|_| what & 4 != 0) {
+            let (was, x) = (r.clone(), r.falls[play][LAMP as usize] as f64);
+            let x = lab::near(PLAYS[play].name, price(play), x, x * 0.06, n * 20, move |x, d| {
+                let mut r = was.clone();
+                r.falls[play][LAMP as usize] = x as u32;
+                let (mut kept, mut all) = (pack(&fresh(&r, 0, d)), 0);
+                for _ in 0..8 {
+                    let a = super::play(&r, kept, play == 1, d, &mut Silent);
+                    all += a.paid + if a.lamps >= 3 { (PLAYS[2].price as u64 * 99 + 50) / 100 } else { 0 };
+                    kept = a.kept;
+                }
+                all / 8
+            });
+            r.falls[play][LAMP as usize] = x.round() as u32;
         }
         println!("falls {:?}", r.falls);
     }

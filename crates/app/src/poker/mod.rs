@@ -299,6 +299,9 @@ impl PyrApp {
         // (Somebody else is talking, in the call I'm in: a slot's music goes under them.)
         self.poker.casino.voices = st.call.as_ref().is_some_and(|c| !c.deafened && c.speaking.iter().any(|who| *who != c.session));
         self.poker.casino.store.at(&s.key, Self::in_the_store(s));
+        // (The slots' pictures come while I'm looking round, what I've played lately first: a machine's there before I am.)
+        let lately = self.casino_recent.iter().filter_map(|k| crate::casino::show::here(s).map(|(n, _)| n).find(|n| pyr_poker::casino::reels_key(*n) == *k));
+        crate::casino::packs::the(&self.engine.shared.config_dir).ahead(lately.chain(crate::casino::show::here(s).map(|(n, _)| n)), st.call.is_some(), Instant::now());
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
         cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.faces.here(s.poker.me.as_ref()));
         // (0.16.29: the chips I've unlocked and picked are the ones I see on every table. Till now they were only on my own page.)

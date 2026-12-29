@@ -13,6 +13,7 @@ use pyr_poker::casino::show::sticky::{BOXES, Beat, Boxes, COLS, CROWN, DIAMOND, 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, shines, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas, short};
@@ -21,29 +22,29 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "symbols" => include_bytes!("../assets/sticky/symbols.webp"),
-        "doors" => include_bytes!("../assets/sticky/doors.webp"),
-        "sacks" => include_bytes!("../assets/sticky/sacks.webp"),
-        "numbers" => include_bytes!("../assets/sticky/numbers.webp"),
-        "brass" => include_bytes!("../assets/sticky/letters.webp"),
-        "plate" => include_bytes!("../assets/sticky/plate.webp"),
-        "letters" => include_bytes!("../assets/sticky/gilt.webp"),
-        "titles" => include_bytes!("../assets/sticky/titles.webp"),
-        "signs" => include_bytes!("../assets/sticky/signs.webp"),
-        "frame" => include_bytes!("../assets/sticky/frame.webp"),
-        "logo" => include_bytes!("../assets/sticky/logo.webp"),
-        "ways" => include_bytes!("../assets/sticky/ways.webp"),
-        "back" => include_bytes!("../assets/sticky/back.webp"),
-        "night" => include_bytes!("../assets/sticky/night.webp"),
-        "him" => include_bytes!("../assets/sticky/him.webp"),
+        "fx" => kept("fx.webp"),
+        "symbols" => kept("sticky/symbols.webp"),
+        "doors" => kept("sticky/doors.webp"),
+        "sacks" => kept("sticky/sacks.webp"),
+        "numbers" => kept("sticky/numbers.webp"),
+        "brass" => kept("sticky/letters.webp"),
+        "plate" => kept("sticky/plate.webp"),
+        "letters" => kept("sticky/gilt.webp"),
+        "titles" => kept("sticky/titles.webp"),
+        "signs" => kept("sticky/signs.webp"),
+        "frame" => kept("sticky/frame.webp"),
+        "logo" => kept("sticky/logo.webp"),
+        "ways" => kept("sticky/ways.webp"),
+        "back" => kept("sticky/back.webp"),
+        "night" => kept("sticky/night.webp"),
+        "him" => kept("sticky/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/sticky/him.mp4"))
+    (name == "him").then_some(kept("sticky/him.mp4"))
 }
 
 include!("../assets/sticky/sounds.rs");

@@ -12,6 +12,7 @@ use pyr_poker::casino::show::double::{BAT, BLUE, Beat, CELLS, GREEN, HAT, JARS, 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
@@ -20,28 +21,28 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/double/plate.webp"),
-        "letters" => include_bytes!("../assets/double/letters.webp"),
-        "symbols" => include_bytes!("../assets/double/symbols.webp"),
-        "numbers" => include_bytes!("../assets/double/numbers.webp"),
-        "titles" => include_bytes!("../assets/double/titles.webp"),
-        "signs" => include_bytes!("../assets/double/signs.webp"),
-        "frame" => include_bytes!("../assets/double/frame.webp"),
-        "logo" => include_bytes!("../assets/double/logo.webp"),
-        "ways" => include_bytes!("../assets/double/ways.webp"),
-        "jar" => include_bytes!("../assets/double/jar.webp"),
-        "pot" => include_bytes!("../assets/double/pot.webp"),
-        "back" => include_bytes!("../assets/double/back.webp"),
-        "back2" => include_bytes!("../assets/double/back2.webp"),
-        "him" => include_bytes!("../assets/double/him.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("double/plate.webp"),
+        "letters" => kept("double/letters.webp"),
+        "symbols" => kept("double/symbols.webp"),
+        "numbers" => kept("double/numbers.webp"),
+        "titles" => kept("double/titles.webp"),
+        "signs" => kept("double/signs.webp"),
+        "frame" => kept("double/frame.webp"),
+        "logo" => kept("double/logo.webp"),
+        "ways" => kept("double/ways.webp"),
+        "jar" => kept("double/jar.webp"),
+        "pot" => kept("double/pot.webp"),
+        "back" => kept("double/back.webp"),
+        "back2" => kept("double/back2.webp"),
+        "him" => kept("double/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/double/him.mp4"))
+    (name == "him").then_some(kept("double/him.mp4"))
 }
 
 include!("../assets/double/sounds.rs");

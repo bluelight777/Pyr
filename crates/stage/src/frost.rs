@@ -12,8 +12,9 @@ use pyr_poker::casino::show::frost::{BIGGEST, Beat, CELLS, COLS, Frozen, HOLDS, 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, on_card, sixteenth};
+use crate::kit::{Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, on_card, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins, ray};
 use crate::{House, Sound};
@@ -21,24 +22,24 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/frost/plate.webp"),
-        "letters" => include_bytes!("../assets/frost/letters.webp"),
-        "symbols" => include_bytes!("../assets/frost/symbols.webp"),
-        "numbers" => include_bytes!("../assets/frost/numbers.webp"),
-        "titles" => include_bytes!("../assets/frost/titles.webp"),
-        "signs" => include_bytes!("../assets/frost/signs.webp"),
-        "frame" => include_bytes!("../assets/frost/frame.webp"),
-        "logo" => include_bytes!("../assets/frost/logo.webp"),
-        "back" => include_bytes!("../assets/frost/back.webp"),
-        "him" => include_bytes!("../assets/frost/him.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("frost/plate.webp"),
+        "letters" => kept("frost/letters.webp"),
+        "symbols" => kept("frost/symbols.webp"),
+        "numbers" => kept("frost/numbers.webp"),
+        "titles" => kept("frost/titles.webp"),
+        "signs" => kept("frost/signs.webp"),
+        "frame" => kept("frost/frame.webp"),
+        "logo" => kept("frost/logo.webp"),
+        "back" => kept("frost/back.webp"),
+        "him" => kept("frost/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/frost/him.mp4"))
+    (name == "him").then_some(kept("frost/him.mp4"))
 }
 
 include!("../assets/frost/sounds.rs");
@@ -53,6 +54,8 @@ const NIGHT: Color32 = Color32::from_rgb(8, 16, 38);
 
 /// In the sheet: a block of ice, and a bridge with snow on it. (Between them there's his daughter's work: a braid with daisies in it.)
 const BLOCK: usize = 10;
+/// What he does when he's glad: he roars, both fists up.
+const ROARS: usize = 1;
 /// How big the small crystals on a block are, that count its spins (in blocks).
 const SMALL: f32 = 0.185;
 const BRIDGE: usize = 12;
@@ -398,7 +401,7 @@ impl Scene for Frost {
         asks: "What do you take with you? Each is worth the same.",
         home: "Home before the mead got cold",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/frost/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("drinks", 40)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/frost/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("drinks", 40)]), Act(&[("roars", 43)])] };
 
     fn new() -> Frost {
         // (Something to look at before the first spin.)
@@ -532,6 +535,8 @@ impl Scene for Frost {
                     // (Something to drink to.)
                     if *won >= 2_000 && !k.actor.busy() {
                         k.actor.does(0, now + 0.65);
+                    } else if *won >= GLAD {
+                        k.glad(ROARS, 0.8, now);
                     }
                 }
                 if *won > 0 || *melts != 0 { 0.30 } else { 0.06 }
@@ -556,6 +561,7 @@ impl Scene for Frost {
                 k.fx.flash(now, ICE, 0.5, 0.7);
                 house.sound(Sound { name: "in", loud: 1.0, pan: 0.0, cents: 0 });
                 house.music(Some("night"));
+                k.glad(ROARS, 1.0, now);
                 for (n, c) in (0..COLS).filter(|c| ice[*c].size > 0).enumerate() {
                     let late = 0.9 + 0.28 * n as f64;
                     self.ice[c] = Held { ice: ice[c], since: since + late, was: ice[c].size, ..NONE };
@@ -581,6 +587,7 @@ impl Scene for Frost {
             }
             Beat::More { spins, ice } => {
                 k.say(&format!("+{spins} SPINS"), lay.reels.center(), 1.1, GOLD);
+                k.glad(ROARS, 0.8, now);
                 if let Some((_, of)) = &mut self.night {
                     *of += spins;
                 }

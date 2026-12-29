@@ -673,6 +673,29 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.18.0 (begun Dec 26, 2026, on a copy of its own beside 0.17.x; Blue: "remake all Pyr Casino's slots so they are massively improved", "Each game should be unique and have different mechanics", "make it
+super fun and addictive", "Keep the rtp to about 99%"):
+- **Seventeen slots made anew**, each a game of its own: Zeus on Tilt, Candy Quake, Mole Money, Fish & Chips, Neon Ronin, Nine Lives, Frostbeard, Last Light (from a design Blue sent), Double Trouble, To
+  the Moon, High Note, The Daily Grind, Sticky Fingers, Fortune of Asgard, Rock Garden, Ember Dragon and Pyr Sevens. A server says how many of them it plays (`casino_show:N`, `SHOW_FEATURE`); one from before
+  has the old ones, and where a machine was made anew the old one isn't shown beside it (`Machine::was`).
+- **The rules** are in `crates/poker/src/casino/show/`, a file a machine: `RULES` (its numbers), `PLAYS` (its ways to spin and what can be bought), `part` (plays it on from what was picked last), and a list
+  of beats that says all that happens. The house plays a round part by part (`net.rs`: `CASINO_SHOW` 140): each part has a seed of its own, promised beforehand, so a choice in a bonus can't be known ahead,
+  and everybody's Pyr plays it again to be sure. A round that waits for a choice is kept by the house, till next week if need be.
+- **99 of every 100 comes back**, however it's played and whatever's chosen: every choice is worth the same, and the game never says otherwise. It's measured, not reckoned: `lab.rs` plays hundreds of
+  millions of rounds (the ignored test `proof`; `tunes` and `turns` find the numbers), and what came of that is held in `PROVED` with a mark over all the numbers. Change one and
+  `it_pays_back_what_it_says` fails until it's been proved again. Nothing's rigged, no near miss is made up, and a win smaller than the bet isn't celebrated.
+- **Fortune of Asgard has three jackpots** (Mini, Major, Grand) and Pyr Sevens has the Phoenix: they grow with everybody's bets, and what they pay is in the 99.
+- **The stage** is `crates/stage` (it knows nothing of the app: `House` is all it has of it): `kit.rs` (what all of them have: the board, the cards, the meters, the celebrations; `Scene` is what each does by
+  itself), `actor.rs` (the host: a film of pieces with ways home from every picture, so he can turn to the next thing at any moment without a jump), `fx.rs`, `brush.rs`, `num.rs` and `slab.rs` (words cut
+  into a plate), `put.rs` (tests that look at a page as a person does: everybody's whole in the picture, everything that's written can be read, at nine sizes of window). `examples/lab.rs` draws any moment
+  of any round to a picture or a film without a window.
+- **Each machine's pictures, films and sounds are a pack of its own**, fetched as it's first opened (`crates/stage/build.rs`, `files.rs`; the app's `casino/packs.rs`): all of them are 250 MB. As a rule
+  they're all in the program (tests, the lab, quick builds). For a release both systems are built with `PYR_SLOT_PACKS=<folder>`: the packs go there and the program has only their names, lengths and
+  SHA-256; `make-release.sh` sees that both systems' are the same and uploads those pyr.gg hasn't got (`/library/slots/`). With the casino open the rest come by themselves, one at a time and gently
+  (1 MB/s in a call). They're kept in `slots` beside the Library's folder; the uninstaller takes them away.
+- **What Blue said of the look, held by tests or by rule in every machine:** what lies in a cell is whole inside it and centred; words on a plate stand on the plate; a logo is polished, whole and easily
+  read; no rainbow in Asgard; no rune or sign that hate groups use, anywhere; no "Don't" on Zeus's; hosts move without a skip (`they_go_no_faster_than_can_be_seen`).
+
 0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28):
 - **The Studio** (`app::studio`, `engine::studio`, `proto::made`): apps, plugins and skins made inside Pyr. Blue: "We want people to be able to make an app within
   Pyr, we also want plugins that change the way Pyr functions. please show me a comp of what it could look like"; "make it make sense"; of the pictures,

@@ -13,6 +13,7 @@ use pyr_poker::casino::show::grind::{Beat, CELLS, Desk, GOLDEN, Places, RULES, S
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas};
@@ -22,31 +23,31 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/grind/plate.webp"),
-        "letters" => include_bytes!("../assets/grind/letters.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("grind/plate.webp"),
+        "letters" => kept("grind/letters.webp"),
         // (On his blackboard, and in the brass.)
-        "chalk" => include_bytes!("../assets/grind/chalk.webp"),
-        "cut" => include_bytes!("../assets/grind/cut.webp"),
-        "symbols" => include_bytes!("../assets/grind/symbols.webp"),
-        "bits" => include_bytes!("../assets/grind/bits.webp"),
-        "numbers" => include_bytes!("../assets/grind/numbers.webp"),
-        "titles" => include_bytes!("../assets/grind/titles.webp"),
-        "signs" => include_bytes!("../assets/grind/signs.webp"),
-        "frame" => include_bytes!("../assets/grind/frame.webp"),
-        "logo" => include_bytes!("../assets/grind/logo.webp"),
-        "ways" => include_bytes!("../assets/grind/ways.webp"),
-        "back" => include_bytes!("../assets/grind/back.webp"),
-        "night" => include_bytes!("../assets/grind/night.webp"),
-        "dawn" => include_bytes!("../assets/grind/dawn.webp"),
-        "him" => include_bytes!("../assets/grind/him.webp"),
+        "chalk" => kept("grind/chalk.webp"),
+        "cut" => kept("grind/cut.webp"),
+        "symbols" => kept("grind/symbols.webp"),
+        "bits" => kept("grind/bits.webp"),
+        "numbers" => kept("grind/numbers.webp"),
+        "titles" => kept("grind/titles.webp"),
+        "signs" => kept("grind/signs.webp"),
+        "frame" => kept("grind/frame.webp"),
+        "logo" => kept("grind/logo.webp"),
+        "ways" => kept("grind/ways.webp"),
+        "back" => kept("grind/back.webp"),
+        "night" => kept("grind/night.webp"),
+        "dawn" => kept("grind/dawn.webp"),
+        "him" => kept("grind/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/grind/him.mp4"))
+    (name == "him").then_some(kept("grind/him.mp4"))
 }
 
 include!("../assets/grind/sounds.rs");

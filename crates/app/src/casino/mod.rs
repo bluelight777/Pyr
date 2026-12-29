@@ -49,6 +49,7 @@ pub mod pick;
 pub(crate) mod pokerroom;
 pub mod picker;
 pub mod menubar;
+pub mod packs;
 pub mod plinko;
 pub mod pics;
 pub mod pace;

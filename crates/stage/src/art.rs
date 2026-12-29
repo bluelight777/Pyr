@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2, vec2};
 
+use crate::files::kept;
+
 /// One, as it's read: how big it was made, and what it is.
 type Made = Arc<Mutex<Option<Result<ColorImage, String>>>>;
 
@@ -32,7 +34,7 @@ pub struct Art {
 fn shared(name: &str) -> Option<&'static [u8]> {
     match name {
         // (A coin, struck with Pyr's fire, turning half round: eight pictures across and five down.)
-        "coins" => Some(include_bytes!("../assets/coins.webp")),
+        "coins" => Some(kept("coins.webp")),
         _ => None,
     }
 }

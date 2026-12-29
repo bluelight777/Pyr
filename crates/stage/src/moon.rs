@@ -14,6 +14,7 @@ use pyr_poker::casino::show::moon::{A_MOON, Beat, CELLS, GOLD as GOLDEN, LEGS, L
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{commas, short};
@@ -23,30 +24,30 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/moon/plate.webp"),
-        "letters" => include_bytes!("../assets/moon/letters.webp"),
-        "symbols" => include_bytes!("../assets/moon/symbols.webp"),
-        "sky" => include_bytes!("../assets/moon/sky.webp"),
-        "numbers" => include_bytes!("../assets/moon/numbers.webp"),
-        "titles" => include_bytes!("../assets/moon/titles.webp"),
-        "signs" => include_bytes!("../assets/moon/signs.webp"),
-        "frame" => include_bytes!("../assets/moon/frame.webp"),
-        "tube" => include_bytes!("../assets/moon/tube.webp"),
-        "logo" => include_bytes!("../assets/moon/logo.webp"),
-        "ways" => include_bytes!("../assets/moon/ways.webp"),
-        "back" => include_bytes!("../assets/moon/back.webp"),
-        "back2" => include_bytes!("../assets/moon/back2.webp"),
-        "space" => include_bytes!("../assets/moon/space.webp"),
-        "sun" => include_bytes!("../assets/moon/sun.webp"),
-        "him" => include_bytes!("../assets/moon/him.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("moon/plate.webp"),
+        "letters" => kept("moon/letters.webp"),
+        "symbols" => kept("moon/symbols.webp"),
+        "sky" => kept("moon/sky.webp"),
+        "numbers" => kept("moon/numbers.webp"),
+        "titles" => kept("moon/titles.webp"),
+        "signs" => kept("moon/signs.webp"),
+        "frame" => kept("moon/frame.webp"),
+        "tube" => kept("moon/tube.webp"),
+        "logo" => kept("moon/logo.webp"),
+        "ways" => kept("moon/ways.webp"),
+        "back" => kept("moon/back.webp"),
+        "back2" => kept("moon/back2.webp"),
+        "space" => kept("moon/space.webp"),
+        "sun" => kept("moon/sun.webp"),
+        "him" => kept("moon/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/moon/him.mp4"))
+    (name == "him").then_some(kept("moon/him.mp4"))
 }
 
 include!("../assets/moon/sounds.rs");

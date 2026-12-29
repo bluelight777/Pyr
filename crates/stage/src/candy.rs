@@ -11,33 +11,34 @@ use pyr_poker::casino::show::candy::{Beat, CELLS, Ground, HOTTEST, MACHINE, Plac
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Board, Cell, Doing, Flies, Flight, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/candy/plate.webp"),
-        "letters" => include_bytes!("../assets/candy/letters.webp"),
-        "symbols" => include_bytes!("../assets/candy/symbols.webp"),
-        "numbers" => include_bytes!("../assets/candy/numbers.webp"),
-        "titles" => include_bytes!("../assets/candy/titles.webp"),
-        "signs" => include_bytes!("../assets/candy/signs.webp"),
-        "frame" => include_bytes!("../assets/candy/frame.webp"),
-        "logo" => include_bytes!("../assets/candy/logo.webp"),
-        "ways" => include_bytes!("../assets/candy/ways.webp"),
-        "jar" => include_bytes!("../assets/candy/jar.webp"),
-        "back" => include_bytes!("../assets/candy/back.webp"),
-        "miner" => include_bytes!("../assets/candy/miner.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("candy/plate.webp"),
+        "letters" => kept("candy/letters.webp"),
+        "symbols" => kept("candy/symbols.webp"),
+        "numbers" => kept("candy/numbers.webp"),
+        "titles" => kept("candy/titles.webp"),
+        "signs" => kept("candy/signs.webp"),
+        "frame" => kept("candy/frame.webp"),
+        "logo" => kept("candy/logo.webp"),
+        "ways" => kept("candy/ways.webp"),
+        "jar" => kept("candy/jar.webp"),
+        "back" => kept("candy/back.webp"),
+        "miner" => kept("candy/miner.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/candy/him.mp4"))
+    (name == "him").then_some(kept("candy/him.mp4"))
 }
 
 include!("../assets/candy/sounds.rs");
@@ -62,6 +63,8 @@ const GLOWS: [[Color32; 2]; 8] = [
 
 /// The chocolate tiles in the sheet, from whole to all but molten.
 const TILE: usize = 8;
+/// What he does when he's glad: up with the pick.
+const CHEERS: usize = 1;
 
 include!("../assets/candy/plate.rs");
 
@@ -400,7 +403,7 @@ impl Scene for Candy {
         asks: "How will you go down? Each way is worth the same.",
         home: "Your miner came back up with",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/candy/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 29)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/candy/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 29)]), Act(&[("cheers", 27)])] };
 
     fn new() -> Candy {
         // (Something to look at before the first spin.)
@@ -495,6 +498,9 @@ impl Scene for Candy {
             }
             Beat::Fall { grid } => self.board.falls(grid, since),
             Beat::Over { paid } => {
+                if *paid >= GLAD {
+                    k.glad(CHEERS, 0.6, now);
+                }
                 if *paid == 0 {
                     0.10
                 } else {
@@ -506,7 +512,10 @@ impl Scene for Candy {
                 self.jar_to = *n as f32;
                 0.05
             }
-            Beat::Machines { at } => 0.55 + at.count_ones() as f32 * 0.24,
+            Beat::Machines { at } => {
+                k.glad(CHEERS, 0.9, now);
+                0.55 + at.count_ones() as f32 * 0.24
+            }
             Beat::Mine { hot } => {
                 self.hot = *hot;
                 house.sound(Sound { name: "mine", loud: 1.0, pan: 0.0, cents: 0 });
@@ -533,6 +542,7 @@ impl Scene for Candy {
             }
             Beat::More { spins } => {
                 k.say(&format!("+{spins} SPINS"), lay.reels.center(), 1.15, MINT);
+                k.glad(CHEERS, 0.5, now);
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.1
             }

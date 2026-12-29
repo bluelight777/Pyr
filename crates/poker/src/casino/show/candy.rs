@@ -80,12 +80,12 @@ pub struct Rules {
 pub const RULES: Rules = Rules {
     pays: PAYS,
     falls: [[9_600, 11_200, 12_800, 14_200, 15_600, 17_000, 18_600, 751], [9_600, 11_200, 12_800, 14_200, 15_600, 17_000, 18_600, 600]],
-    tooth: 1_207,
+    tooth: 1_206,
     same: [7, 2],
     strike: [38, 9],
     jar: (150, 8, 2),
-    ways: [(12, 2_370, 1), (8, 11_467, 2), (5, 11_647, 3)],
-    more: [[3_000, 7_000, 10_500, 26_164], [1_500, 3_000, 4_500, 12_309], [1_000, 2_000, 3_000, 7_754]],
+    ways: [(12, 2_370, 1), (8, 11_425, 2), (5, 11_654, 3)],
+    more: [[3_000, 7_000, 10_500, 25_824], [1_500, 3_000, 4_500, 12_303], [1_000, 2_000, 3_000, 7_795]],
     again: 5,
     most: 1_000_000,
 };
@@ -490,6 +490,7 @@ mod tests {
                 "ways" => r.ways[at[0]] = (v[0], v[1], v[2] as u8),
                 "more" => r.more[at[0]] = v.try_into().unwrap(),
                 "again" => r.again = v[0],
+                "only" => {}
                 _ => panic!("{name}"),
             }
         }
@@ -623,6 +624,50 @@ mod tests {
                 lab::worth(n, move |d| down(&r, way, HOT, 0, d, &mut Silent))
             });
             r.more[way][3] = x.round() as u32;
+        }
+        println!("ways {:?}\nmachines {} tooth {}\nmore {:?}", r.ways, r.falls[0][KINDS], r.tooth, r.more);
+    }
+
+    /// The same once they're nearly right ([`lab::near`]), so that each way down is worth what the others are: as it's bought (`SET=only=1`), bought hot (2), and
+    /// how often the mine opens (4), each spun a few times in a row, with the mine worth what it's sold for.
+    #[test]
+    #[ignore]
+    fn turns() {
+        let (n, mut r) = (lab::env("N", 100_000), rules());
+        let what = lab::set().iter().find(|s| s.0 == "only").map_or(7, |s| s.2[0]);
+        let price = |play: usize| PLAYS[play].price as f64 * 0.0099;
+        for way in (0..3).filter(|_| what & 1 != 0) {
+            let (was, x) = (r.clone(), r.ways[way].1 as f64);
+            let x = lab::near(&format!("way {way}, hot tiles"), price(2), x, x * 0.10, n, move |x, d| {
+                let mut r = was.clone();
+                r.ways[way].1 = x as u32;
+                down(&r, way, BOUGHT[0], 0, d, &mut Silent)
+            });
+            r.ways[way].1 = x.round() as u32;
+        }
+        for way in (0..3).filter(|_| what & 2 != 0) {
+            let (was, x) = (r.clone(), r.more[way][3] as f64);
+            let x = lab::near(&format!("way {way}, bought hot"), price(3), x, x * 0.10, n, move |x, d| {
+                let mut r = was.clone();
+                r.more[way][3] = x as u32;
+                down(&r, way, HOT, 0, d, &mut Silent)
+            });
+            r.more[way][3] = x.round() as u32;
+        }
+        for play in (0..2).filter(|_| what & 4 != 0) {
+            let (was, x) = (r.clone(), if play == 1 { r.tooth } else { r.falls[0][KINDS] } as f64);
+            let x = lab::near(PLAYS[play].name, price(play), x, x * 0.06, n * 20, move |x, d| {
+                let mut r = was.clone();
+                if play == 1 { r.tooth = x as u32 } else { r.falls[0][KINDS] = x as u32 }
+                let (mut jar, mut all) = (d.below(RULES.jar.0), 0);
+                for _ in 0..8 {
+                    let a = super::play(&r, jar, play == 1, d, &mut Silent);
+                    all += a.paid + if a.machines >= 3 { (PLAYS[2].price as u64 * 99 + 50) / 100 } else { 0 };
+                    jar = a.jar;
+                }
+                all / 8
+            });
+            if play == 1 { r.tooth = x.round() as u32 } else { r.falls[0][KINDS] = x.round() as u32 }
         }
         println!("ways {:?}\nmachines {} tooth {}\nmore {:?}", r.ways, r.falls[0][KINDS], r.tooth, r.more);
     }

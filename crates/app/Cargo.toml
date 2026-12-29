@@ -37,6 +37,8 @@ serde_json = "1.0.152"
 # Links in chat, taken apart for their previews (links.rs).
 url = "2.5.8"
 ureq = { version = "3.4.2", default-features = false, features = ["rustls", "json"] }
+# (A slot's pictures are read from the disk as they're needed, and take none of Pyr's own memory: casino/packs.rs.)
+memmap2 = "0.9.11"
 # Images in chat and profile pictures.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # (0.16.24) Moving pictures kept packed (moving.rs): a GIF's frames as it has them (the crate `image`

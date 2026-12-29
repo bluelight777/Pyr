@@ -12,34 +12,35 @@ use pyr_poker::casino::show::mole::{BLOCK, BLOCKS, Beat, COLS, DRILL, Ground, HA
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, flares, ink, light, mix, over, pic, pic4, quad, shines, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Doing, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Board, Doing, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/mole/plate.webp"),
-        "letters" => include_bytes!("../assets/mole/letters.webp"),
-        "symbols" => include_bytes!("../assets/mole/symbols.webp"),
-        "blocks" => include_bytes!("../assets/mole/blocks.webp"),
-        "cracks" => include_bytes!("../assets/mole/cracks.webp"),
-        "numbers" => include_bytes!("../assets/mole/numbers.webp"),
-        "titles" => include_bytes!("../assets/mole/titles.webp"),
-        "signs" => include_bytes!("../assets/mole/signs.webp"),
-        "frame" => include_bytes!("../assets/mole/frame.webp"),
-        "logo" => include_bytes!("../assets/mole/logo.webp"),
-        "back" => include_bytes!("../assets/mole/back.webp"),
-        "him" => include_bytes!("../assets/mole/him.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("mole/plate.webp"),
+        "letters" => kept("mole/letters.webp"),
+        "symbols" => kept("mole/symbols.webp"),
+        "blocks" => kept("mole/blocks.webp"),
+        "cracks" => kept("mole/cracks.webp"),
+        "numbers" => kept("mole/numbers.webp"),
+        "titles" => kept("mole/titles.webp"),
+        "signs" => kept("mole/signs.webp"),
+        "frame" => kept("mole/frame.webp"),
+        "logo" => kept("mole/logo.webp"),
+        "back" => kept("mole/back.webp"),
+        "him" => kept("mole/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/mole/him.mp4"))
+    (name == "him").then_some(kept("mole/him.mp4"))
 }
 
 include!("../assets/mole/sounds.rs");
@@ -69,6 +70,8 @@ const CANARY: usize = 0;
 const NUGGET: usize = 7;
 const SHUT: usize = 8;
 const OPEN: usize = 12;
+/// What he does when he's glad: laughs till his belly shakes, and the canary with it.
+const LAUGHS: usize = 1;
 
 /// The hatches, the blocks under them, and the chest.
 const ROWS: usize = HATCH + BLOCKS + 1;
@@ -593,7 +596,7 @@ impl Scene for Mole {
         asks: "Which gallery? Each is worth the same.",
         home: "Your mole came back up with",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/mole/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cheers", 31)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/mole/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cheers", 31)]), Act(&[("laughs", 31)])] };
 
     fn new() -> Mole {
         // (Something to look at before the first spin.)
@@ -690,6 +693,9 @@ impl Scene for Mole {
                 f32::INFINITY
             }
             Beat::Over { won, .. } => {
+                if *won >= GLAD {
+                    k.glad(LAUGHS, 0.6, now);
+                }
                 if *won == 0 {
                     0.12
                 } else {
@@ -735,6 +741,7 @@ impl Scene for Mole {
                     *d = (*left, *times, since);
                 }
                 k.say("3 MORE SPINS", lay.reels.center() - vec2(0.0, lay.reels.height() * 0.12), 0.9, GOLD);
+                k.glad(LAUGHS, 0.5, now);
                 house.sound(Sound { name: "again", loud: 0.9, pan: 0.0, cents: climb((*times as usize).min(9)) / 2 });
                 0.95
             }

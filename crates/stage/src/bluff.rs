@@ -16,6 +16,7 @@ use pyr_poker::casino::show::bluff::{BAR1, BAR3, BELL, BIG, Beat, GUESTS, HIGH, 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, quad, ribbon, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, line, on_card, sixteenth};
 use crate::num::{Letters, commas};
@@ -24,36 +25,36 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and its sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "symbols" => include_bytes!("../assets/bluff/symbols.webp"),
-        "blurs" => include_bytes!("../assets/bluff/blurs.webp"),
-        "faces" => include_bytes!("../assets/bluff/faces.webp"),
-        "faceblurs" => include_bytes!("../assets/bluff/faceblurs.webp"),
-        "guests" => include_bytes!("../assets/bluff/guests.webp"),
-        "laughs" => include_bytes!("../assets/bluff/laughs.webp"),
-        "parts" => include_bytes!("../assets/bluff/parts.webp"),
-        "table" => include_bytes!("../assets/bluff/table.webp"),
-        "plate" => include_bytes!("../assets/bluff/plate.webp"),
-        "letters" => include_bytes!("../assets/bluff/letters.webp"),
-        "gilt" => include_bytes!("../assets/bluff/gilt.webp"),
+        "fx" => kept("fx.webp"),
+        "symbols" => kept("bluff/symbols.webp"),
+        "blurs" => kept("bluff/blurs.webp"),
+        "faces" => kept("bluff/faces.webp"),
+        "faceblurs" => kept("bluff/faceblurs.webp"),
+        "guests" => kept("bluff/guests.webp"),
+        "laughs" => kept("bluff/laughs.webp"),
+        "parts" => kept("bluff/parts.webp"),
+        "table" => kept("bluff/table.webp"),
+        "plate" => kept("bluff/plate.webp"),
+        "letters" => kept("bluff/letters.webp"),
+        "gilt" => kept("bluff/gilt.webp"),
         // (The same two once more, for where they're bigger: on his chin, and on the cards.)
-        "capitals" => include_bytes!("../assets/bluff/letters.webp"),
-        "plaque" => include_bytes!("../assets/bluff/plate.webp"),
-        "numbers" => include_bytes!("../assets/bluff/numbers.webp"),
-        "titles" => include_bytes!("../assets/bluff/titles.webp"),
-        "signs" => include_bytes!("../assets/bluff/signs.webp"),
-        "frame" => include_bytes!("../assets/bluff/frame.webp"),
-        "logo" => include_bytes!("../assets/bluff/logo.webp"),
-        "back" => include_bytes!("../assets/bluff/back.webp"),
-        "night" => include_bytes!("../assets/bluff/night.webp"),
-        "him" => include_bytes!("../assets/bluff/him.webp"),
+        "capitals" => kept("bluff/letters.webp"),
+        "plaque" => kept("bluff/plate.webp"),
+        "numbers" => kept("bluff/numbers.webp"),
+        "titles" => kept("bluff/titles.webp"),
+        "signs" => kept("bluff/signs.webp"),
+        "frame" => kept("bluff/frame.webp"),
+        "logo" => kept("bluff/logo.webp"),
+        "back" => kept("bluff/back.webp"),
+        "night" => kept("bluff/night.webp"),
+        "him" => kept("bluff/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film: the phoenix on its perch.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/bluff/him.mp4"))
+    (name == "him").then_some(kept("bluff/him.mp4"))
 }
 
 include!("../assets/bluff/sounds.rs");

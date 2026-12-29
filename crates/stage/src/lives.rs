@@ -11,9 +11,10 @@ use pyr_poker::casino::show::lives::{BLACK, BOOK, Beat, CAT, CELLS, COLS, KINDS,
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, flares, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::brush::{WHOLE, back, cover, flares, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cell, Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cell, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
@@ -21,24 +22,24 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/lives/plate.webp"),
-        "letters" => include_bytes!("../assets/lives/letters.webp"),
-        "symbols" => include_bytes!("../assets/lives/symbols.webp"),
-        "numbers" => include_bytes!("../assets/lives/numbers.webp"),
-        "titles" => include_bytes!("../assets/lives/titles.webp"),
-        "signs" => include_bytes!("../assets/lives/signs.webp"),
-        "frame" => include_bytes!("../assets/lives/frame.webp"),
-        "logo" => include_bytes!("../assets/lives/logo.webp"),
-        "back" => include_bytes!("../assets/lives/back.webp"),
-        "him" => include_bytes!("../assets/lives/him.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("lives/plate.webp"),
+        "letters" => kept("lives/letters.webp"),
+        "symbols" => kept("lives/symbols.webp"),
+        "numbers" => kept("lives/numbers.webp"),
+        "titles" => kept("lives/titles.webp"),
+        "signs" => kept("lives/signs.webp"),
+        "frame" => kept("lives/frame.webp"),
+        "logo" => kept("lives/logo.webp"),
+        "back" => kept("lives/back.webp"),
+        "him" => kept("lives/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/lives/him.mp4"))
+    (name == "him").then_some(kept("lives/him.mp4"))
 }
 
 include!("../assets/lives/sounds.rs");
@@ -79,6 +80,10 @@ const WAYS: [(&str, &str, usize); 3] = [("A bowl of milk", "Something small is c
 /// How long till she strikes, once she's had enough; and from then on, till the first paw's down, and from one to the next (seconds).
 const STRIKES: f32 = 1.0;
 const PAWS: (f32, f32) = (0.42, 0.26);
+/// How many claws she has out.
+const CLAWS: usize = 4;
+/// What he does when he's glad: he dances, the cat on his shoulder.
+const DANCES: usize = 1;
 
 /// What runs past in the reels, about as often as it falls.
 fn strip(n: u64) -> (u8, u32) {
@@ -105,6 +110,8 @@ pub struct Lives {
     choosing: Option<(u8, f64)>,
     /// Her paws: what they leave, on which reels (from the left), since when the first comes down.
     paws: Option<(u8, Vec<usize>, f64)>,
+    /// Her claws have gone over the reels: since when.
+    clawed: Option<f64>,
     /// Reels that fill from what lies there already: which of them, what with, since when.
     fills: Vec<(usize, u8, f64)>,
     /// Lines that pay: which, how far along it, since when, what colour.
@@ -207,6 +214,7 @@ impl Lives {
             self.slab(k, &clip, lay, *c, *kind, (k.clock - since) as f32, now);
         }
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
+        self.scratches(k, &clip, lay);
         self.stone(k, &clip, lay, now);
     }
 
@@ -237,6 +245,47 @@ impl Lives {
             }
         }
         p.rect_stroke(r, CornerRadius::same((8.0 * lay.k) as u8), Stroke::new((6.0 * lay.k).max(1.5), mix(GOLD, Color32::WHITE, 0.4 * (1.0 - over(t, 0.0, 0.5)))), StrokeKind::Inside);
+    }
+
+    /// Where one of her claws goes in, and where it comes out.
+    fn claw(lay: &Lay, j: usize) -> (Pos2, Pos2) {
+        let (r, x) = (lay.reels, j as f32);
+        (pos2(r.left() + r.width() * (0.97 - 0.05 * x), r.top() + r.height() * (0.02 + 0.19 * x)), pos2(r.left() + r.width() * (0.13 - 0.03 * x), r.top() + r.height() * (0.40 + 0.18 * x)))
+    }
+
+    /// What they leave: four furrows, one after another, with the tomb's own fire in them, and it goes out. (They were four white lights over one another, and made one white hole of the reels.)
+    fn scratches(&self, k: &Kit, p: &Painter, lay: &Lay) {
+        let (Some(since), Some(fx)) = (self.clawed, k.art.here("fx", How::AsItIs)) else { return };
+        let t = (k.clock - since) as f32;
+        if !(0.0..0.95).contains(&t) {
+            return;
+        }
+        const N: usize = 20;
+        let (band, side) = (uv(bit::BAND), lay.side());
+        let (mut glow, mut dark, mut fire) = (Mesh::with_texture(fx.id()), Mesh::with_texture(fx.id()), Mesh::with_texture(fx.id()));
+        let (there, hot) = (1.0 - smooth(t, 0.45, 0.95), 1.0 - smooth(t, 0.12, 0.70));
+        for j in 0..CLAWS {
+            let (from, to) = Self::claw(lay, j);
+            let bend = (to - from).normalized().rot90() * -0.34 * side;
+            let far = out(over(t, 0.02 * j as f32, 0.02 * j as f32 + 0.15));
+            let way = |wide: f32, c: Color32| {
+                (0..=N).map(|i| {
+                    let u = i as f32 / N as f32;
+                    // (Thin where they go in, and to a point where they are.)
+                    let w = (1.0 - (2.0 * u - 0.9).abs().min(1.0).powi(2)).max(0.0) * [0.085, 0.115, 0.115, 0.085][j];
+                    let f = u * far;
+                    (from + (to - from) * f + bend * (std::f32::consts::PI * f).sin(), side * w * wide, c)
+                })
+                .collect::<Vec<_>>()
+            };
+            ribbon(&mut glow, band, &way(3.4, light(EMBER, 0.55 * hot)));
+            ribbon(&mut dark, band, &way(1.7, ink(Color32::from_rgb(26, 10, 6), 0.96 * there)));
+            ribbon(&mut dark, band, &way(1.2, ink(Color32::from_rgb(12, 4, 3), 0.96 * there)));
+            ribbon(&mut fire, band, &way(0.55, light(mix(GOLD, EMBER, over(t, 0.05, 0.45)), 0.95 * hot)));
+        }
+        for m in [glow, dark, fire] {
+            p.add(Shape::mesh(m));
+        }
     }
 
     /// Her paws, coming down.
@@ -381,7 +430,7 @@ impl Scene for Lives {
         asks: "What do you bring her? Each is worth the same.",
         home: "She lets you off with a purr",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/lives/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 26)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/lives/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("strikes", 26)]), Act(&[("dances", 31)])] };
 
     fn new() -> Lives {
         // (Something to look at before the first spin.)
@@ -394,6 +443,7 @@ impl Scene for Lives {
             chosen: Vec::new(),
             choosing: None,
             paws: None,
+            clawed: None,
             fills: Vec::new(),
             lines: Vec::new(),
             tomb: false,
@@ -432,7 +482,7 @@ impl Scene for Lives {
         self.fills.clear();
         self.chosen.clear();
         self.ghosts.clear();
-        (self.choosing, self.paws) = (None, None);
+        (self.choosing, self.paws, self.clawed) = (None, None, None);
         if std::mem::take(&mut self.tomb) {
             house.music(Some("temple"));
         }
@@ -499,11 +549,14 @@ impl Scene for Lives {
             Beat::Over { won } => {
                 self.reels.cells.iter_mut().for_each(|c| c.lit = None);
                 self.lines.clear();
-                self.paws = None;
+                (self.paws, self.clawed) = (None, None);
                 // (She has all nine again.)
                 if !self.tomb && self.left == 0 {
                     (self.left, self.came) = (LIVES, (LIVES, since));
                     house.sound(Sound { name: "lives", loud: 0.8, pan: 0.0, cents: 0 });
+                }
+                if *won >= GLAD {
+                    k.glad(DANCES, 0.6, now);
                 }
                 if *won == 0 {
                     0.06
@@ -517,6 +570,7 @@ impl Scene for Lives {
                     k.say(&commas(k.chips(*pays)), lay.reels.center(), 1.0, GOLD);
                     k.banks(*pays, 0.5);
                 }
+                k.glad(DANCES, 0.9, now);
                 0.55 + at.count_ones() as f32 * 0.24
             }
             Beat::Tomb { chosen } => {
@@ -554,6 +608,7 @@ impl Scene for Lives {
             }
             Beat::More { lives } => {
                 k.say(&format!("{lives} MORE LIVES"), lay.reels.center(), 1.1, GOLD);
+                k.glad(DANCES, 0.5, now);
                 self.left += lives;
                 self.came = (self.left.min(LIVES), since);
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
@@ -632,10 +687,18 @@ impl Scene for Lives {
                     k.say("MEOW!", lay.reels.center() - vec2(0.0, side * 0.2), 1.1, GOLD);
                     k.fx.shake(now, 9.0, 0.4);
                     house.sound(Sound { name: "meow", loud: 1.0, pan: 0.3, cents: 0 });
-                    // (Four claws across the reels.)
-                    for j in 0..4 {
-                        let y = lay.reels.top() + lay.reels.height() * (0.22 + 0.17 * j as f32);
-                        k.fx.add(Bit { at: pos2(lay.reels.center().x, y), vel: Vec2::ZERO, size: (lay.reels.width() * 1.05, lay.reels.width() * 1.25), turn: -0.16, born: now + 0.025 * j as f64, life: 0.36, cell: bit::STREAK, c: Color32::from_rgb(255, 244, 214), layer: Layer::Over, ..Default::default() });
+                    // (Four claws across the reels, and what flies where they've been.)
+                    self.clawed = Some(k.clock);
+                    for j in 0..CLAWS {
+                        let (from, to) = Self::claw(lay, j);
+                        for f in [0.25, 0.5, 0.75, 1.0] {
+                            let at = from + (to - from) * f;
+                            for n in 0..3u64 {
+                                let i = 40 * j as u64 + (f * 8.0) as u64 * 3 + n;
+                                let vel = (to - from).normalized() * side * (1.5 + 3.5 * hash(i, 31)) + vec2(hash(i, 32) - 0.5, hash(i, 33) - 0.7) * side * 3.0;
+                                k.fx.add(Bit { at, vel, fall: side * 9.0, drag: 0.8, size: (side * 0.16, 0.0), turn: vel.angle(), born: now + (0.02 * j as f32 + 0.13 * f) as f64, life: 0.45 + 0.35 * hash(i, 34), c: GOLD, long: 2.2, layer: Layer::Over, ..Default::default() });
+                            }
+                        }
                     }
                     return false;
                 }

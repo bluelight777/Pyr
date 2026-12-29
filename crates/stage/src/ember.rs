@@ -14,6 +14,7 @@ use pyr_poker::casino::show::ember::{BELL, BELLS, BIG, Beat, CELLS, CHIP, EMBER,
 use crate::actor::{Act, Actor, Cast, Mood};
 use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, line, on_card, sixteenth};
 use crate::num::{Letters, commas};
@@ -22,24 +23,24 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its films and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "symbols" => include_bytes!("../assets/ember/symbols.webp"),
-        "coals" => include_bytes!("../assets/ember/coals.webp"),
-        "chips" => include_bytes!("../assets/ember/chips.webp"),
-        "wall" => include_bytes!("../assets/ember/wall.webp"),
-        "hearth" => include_bytes!("../assets/ember/hearth.webp"),
-        "slate" => include_bytes!("../assets/ember/slate.webp"),
-        "chalk" => include_bytes!("../assets/ember/chalk.webp"),
-        "letters" => include_bytes!("../assets/ember/letters.webp"),
-        "numbers" => include_bytes!("../assets/ember/numbers.webp"),
-        "titles" => include_bytes!("../assets/ember/titles.webp"),
-        "signs" => include_bytes!("../assets/ember/signs.webp"),
-        "frame" => include_bytes!("../assets/ember/frame.webp"),
-        "logo" => include_bytes!("../assets/ember/logo.webp"),
-        "back" => include_bytes!("../assets/ember/back.webp"),
-        "night" => include_bytes!("../assets/ember/night.webp"),
-        "him" => include_bytes!("../assets/ember/him.webp"),
-        "sits" => include_bytes!("../assets/ember/sits.webp"),
+        "fx" => kept("fx.webp"),
+        "symbols" => kept("ember/symbols.webp"),
+        "coals" => kept("ember/coals.webp"),
+        "chips" => kept("ember/chips.webp"),
+        "wall" => kept("ember/wall.webp"),
+        "hearth" => kept("ember/hearth.webp"),
+        "slate" => kept("ember/slate.webp"),
+        "chalk" => kept("ember/chalk.webp"),
+        "letters" => kept("ember/letters.webp"),
+        "numbers" => kept("ember/numbers.webp"),
+        "titles" => kept("ember/titles.webp"),
+        "signs" => kept("ember/signs.webp"),
+        "frame" => kept("ember/frame.webp"),
+        "logo" => kept("ember/logo.webp"),
+        "back" => kept("ember/back.webp"),
+        "night" => kept("ember/night.webp"),
+        "him" => kept("ember/him.webp"),
+        "sits" => kept("ember/sits.webp"),
         _ => return None,
     })
 }
@@ -47,8 +48,8 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
 /// Its films: him beside the fireplace, with an armful of chips; and him in it, with a bellyful.
 pub fn film(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "him" => include_bytes!("../assets/ember/him.mp4"),
-        "baby" => include_bytes!("../assets/ember/baby.mp4"),
+        "him" => kept("ember/him.mp4"),
+        "baby" => kept("ember/baby.mp4"),
         _ => return None,
     })
 }

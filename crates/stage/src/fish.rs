@@ -12,8 +12,9 @@ use pyr_poker::casino::show::fish::{Beat, CELLS, COLS, FISH, GARY, PARCEL, Place
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, cover, ink, light, mix, pic, pic4, quad, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{commas, short};
 use crate::reels::{LEAP, Reels, Way};
 use crate::{House, Sound};
@@ -21,24 +22,24 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/fish/plate.webp"),
-        "letters" => include_bytes!("../assets/fish/letters.webp"),
-        "symbols" => include_bytes!("../assets/fish/symbols.webp"),
-        "numbers" => include_bytes!("../assets/fish/numbers.webp"),
-        "titles" => include_bytes!("../assets/fish/titles.webp"),
-        "signs" => include_bytes!("../assets/fish/signs.webp"),
-        "frame" => include_bytes!("../assets/fish/frame.webp"),
-        "logo" => include_bytes!("../assets/fish/logo.webp"),
-        "back" => include_bytes!("../assets/fish/back.webp"),
-        "him" => include_bytes!("../assets/fish/him.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("fish/plate.webp"),
+        "letters" => kept("fish/letters.webp"),
+        "symbols" => kept("fish/symbols.webp"),
+        "numbers" => kept("fish/numbers.webp"),
+        "titles" => kept("fish/titles.webp"),
+        "signs" => kept("fish/signs.webp"),
+        "frame" => kept("fish/frame.webp"),
+        "logo" => kept("fish/logo.webp"),
+        "back" => kept("fish/back.webp"),
+        "him" => kept("fish/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/fish/him.mp4"))
+    (name == "him").then_some(kept("fish/him.mp4"))
 }
 
 include!("../assets/fish/sounds.rs");
@@ -78,6 +79,8 @@ const WAYS: [(&str, &str); 3] = [("A long afternoon", "Small fry, and plenty of 
 
 /// How long till he bites, once he's come up (seconds).
 const BITES: f32 = 0.95;
+/// What he does when he's glad: thumbs up.
+const THUMBS: usize = 1;
 
 /// What runs past in the reels, about as often as it falls.
 fn strip(n: u64) -> (u8, u32) {
@@ -343,7 +346,7 @@ impl Scene for Fish {
         asks: "How long does it stay out? Each tide is worth the same.",
         home: "Gary saved you",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/fish/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("bites", 23)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/fish/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("bites", 23)]), Act(&[("thumbs", 28)])] };
 
     fn new() -> Fish {
         // (Something to look at before the first spin.)
@@ -449,6 +452,9 @@ impl Scene for Fish {
                 self.reels.cells.iter_mut().for_each(|c| c.lit = None);
                 // (What wasn't eaten lies there; out here it stays.)
                 self.lies = if self.tide.is_some() { (0..CELLS).filter(|i| self.reels.cells[*i].sym == FISH && self.reels.cells[*i].worth > 0).fold(0, |m, i| m | 1 << i) } else { 0 };
+                if *won >= GLAD {
+                    k.glad(THUMBS, 0.6, now);
+                }
                 if *won == 0 {
                     0.10
                 } else {
@@ -461,6 +467,7 @@ impl Scene for Fish {
                     k.say(&commas(k.chips(*pays)), lay.reels.center(), 1.0, GOLD);
                     k.banks(*pays, 0.5);
                 }
+                k.glad(THUMBS, 0.9, now);
                 0.55 + at.count_ones() as f32 * 0.24
             }
             Beat::Tide { times } => {
@@ -493,6 +500,7 @@ impl Scene for Fish {
             }
             Beat::More { spins } => {
                 k.say(&format!("+{spins} SPINS"), lay.reels.center(), 1.1, GOLD);
+                k.glad(THUMBS, 0.5, now);
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.1
             }

@@ -85,6 +85,23 @@ if [ -n "${OLD_RELEASES:-}" ]; then
 else
   echo "no OLD_RELEASES: every Pyr brings the whole of $VERSION" >&2
 fi
+# (0.18) The slots' packs, one a machine, that Pyr fetches as it's first opened (crates/stage/build.rs makes them as the
+# program's built: PYR_SLOT_PACKS=dist/slot-packs/<system>). Both systems' have to be the same, and what both programs ask
+# for. What pyr.gg has already isn't uploaded again; nothing there is taken away, so older Pyrs keep finding theirs.
+# (Beside the Library's files: no server can have "library" for its invite.)
+if grep -qaF "$BASE/library/slots" target/release/pyr; then
+  diff -r dist/slot-packs/linux dist/slot-packs/windows >&2 || { echo "the two systems' slot packs differ" >&2; exit 1; }
+  mkdir -p "$SITE/library/slots"
+  for F in dist/slot-packs/linux/*.pack; do
+    SUM=$(sha256sum < "$F" | cut -c1-64)
+    for B in target-win/x86_64-pc-windows-gnu/release/pyr.exe target/release/pyr; do
+      grep -qaF "$SUM" "$B" || { echo "$B doesn't ask for $(basename "$F")" >&2; exit 1; }
+    done
+    LONG=$( (curl -sfI -m 60 "$BASE/library/slots/$(basename "$F")" || true) | tr -d '\r' | sed -n 's/^[Cc]ontent-[Ll]ength: *//p')
+    [ "$LONG" = "$(stat -c %s "$F")" ] || cp -lf "$F" "$SITE/library/slots/"
+  done
+  echo "slot packs: $(ls dist/slot-packs/linux/*.pack | wc -l), of them new to pyr.gg: $(find "$SITE/library/slots" -name '*.pack' | wc -l)"
+fi
 # Every version released so far (apps show how many updates they're behind).
 grep -qx "$VERSION" installer/site/releases.txt || echo "$VERSION" >> installer/site/releases.txt
 RELEASED=$(paste -sd, installer/site/releases.txt)

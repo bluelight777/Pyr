@@ -17,6 +17,7 @@ pub mod double;
 pub mod fish;
 pub mod frost;
 pub mod ember;
+pub mod files;
 pub mod fx;
 pub mod garden;
 pub mod grind;
@@ -216,14 +217,14 @@ pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
         BLUFF => bluff::SOUNDS,
         _ => return None,
     };
-    all.iter().chain(SHARED).filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
+    all.iter().chain(SHARED).filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (files::kept(s.2), cents - s.1))
 }
 
 /// What's heard in every one of them: a firework that bursts. (Made by sound/shared.py.)
-const SHARED: &[(&str, i32, &[u8])] = &[
-    ("burst", 0, include_bytes!("../assets/sound/burst.0.opus")),
-    ("burst", 300, include_bytes!("../assets/sound/burst.300.opus")),
-    ("burst", -300, include_bytes!("../assets/sound/burst.-300.opus")),
+const SHARED: &[(&str, i32, &str)] = &[
+    ("burst", 0, "sound/burst.0.opus"),
+    ("burst", 300, "sound/burst.300.opus"),
+    ("burst", -300, "sound/burst.-300.opus"),
 ];
 
 const ZEUS: u8 = pyr_poker::casino::show::FIRST;

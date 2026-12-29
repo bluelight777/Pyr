@@ -13,6 +13,7 @@ use pyr_poker::casino::show::high::{ARIAS, Beat, CELLS, CRYSTAL, GLASS, Grid, HI
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas};
@@ -21,32 +22,32 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/high/plate.webp"),
-        "letters" => include_bytes!("../assets/high/letters.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("high/plate.webp"),
+        "letters" => kept("high/letters.webp"),
         // (Those on her staff, in red on cream.)
-        "wine" => include_bytes!("../assets/high/wine.webp"),
-        "symbols" => include_bytes!("../assets/high/symbols.webp"),
-        "bits" => include_bytes!("../assets/high/bits.webp"),
-        "numbers" => include_bytes!("../assets/high/numbers.webp"),
-        "titles" => include_bytes!("../assets/high/titles.webp"),
-        "signs" => include_bytes!("../assets/high/signs.webp"),
-        "frame" => include_bytes!("../assets/high/frame.webp"),
-        "curtain" => include_bytes!("../assets/high/curtain.webp"),
-        "curtain2" => include_bytes!("../assets/high/curtain2.webp"),
-        "chandelier" => include_bytes!("../assets/high/chandelier.webp"),
-        "logo" => include_bytes!("../assets/high/logo.webp"),
-        "ways" => include_bytes!("../assets/high/ways.webp"),
-        "back" => include_bytes!("../assets/high/back.webp"),
-        "night" => include_bytes!("../assets/high/night.webp"),
-        "him" => include_bytes!("../assets/high/him.webp"),
+        "wine" => kept("high/wine.webp"),
+        "symbols" => kept("high/symbols.webp"),
+        "bits" => kept("high/bits.webp"),
+        "numbers" => kept("high/numbers.webp"),
+        "titles" => kept("high/titles.webp"),
+        "signs" => kept("high/signs.webp"),
+        "frame" => kept("high/frame.webp"),
+        "curtain" => kept("high/curtain.webp"),
+        "curtain2" => kept("high/curtain2.webp"),
+        "chandelier" => kept("high/chandelier.webp"),
+        "logo" => kept("high/logo.webp"),
+        "ways" => kept("high/ways.webp"),
+        "back" => kept("high/back.webp"),
+        "night" => kept("high/night.webp"),
+        "him" => kept("high/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/high/him.mp4"))
+    (name == "him").then_some(kept("high/him.mp4"))
 }
 
 include!("../assets/high/sounds.rs");

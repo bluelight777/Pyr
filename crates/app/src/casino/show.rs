@@ -17,6 +17,7 @@ use pyr_poker::net::RoundView;
 use pyr_stage::{self as stage, Film, House, Is, Sound};
 
 use super::auto::Auto;
+use super::packs::{self, Seen};
 use super::split::Soon;
 use super::stake::{SlotKind, StakeUi};
 use super::{col, look, mix, radial, vgrad};
@@ -185,6 +186,8 @@ pub struct ShowUi {
     short: Option<Instant>,
     /// How far round the button's arrows are, how fast they go, and when that was last looked at.
     turn: (f32, f32, f64),
+    /// It had to be fetched (`packs`): its poster's there till it's on.
+    fetched: bool,
 }
 
 impl Default for ShowUi {
@@ -212,6 +215,7 @@ impl Default for ShowUi {
             rushing: false,
             short: None,
             turn: (0.0, 0.0, 0.0),
+            fetched: false,
         }
     }
 }
@@ -219,7 +223,10 @@ impl Default for ShowUi {
 impl ShowUi {
     /// Machine `n`'s on, with nothing begun; the bet and how fast it goes stay as they were.
     fn sets_up(&mut self, n: u8) {
-        *self = ShowUi { machine: n, on: stage::open(n), here: Here { machine: n, ..Here::default() }, bet: self.bet, quick: self.quick, turn: self.turn, ..ShowUi::default() };
+        // (Not without its pictures: those may have to be fetched first.)
+        let on = if stage::files::pack(n).is_none_or(|p| p.is_here()) { stage::open(n) } else { None };
+        let fetched = self.fetched && self.machine == n;
+        *self = ShowUi { machine: n, on, here: Here { machine: n, ..Here::default() }, bet: self.bet, quick: self.quick, turn: self.turn, fetched, ..ShowUi::default() };
         self.here.music = self.on.as_ref().map(|g| g.music());
     }
 
@@ -284,7 +291,7 @@ fn dearer(m: &rules::Machine) -> impl Iterator<Item = (usize, &rules::Play)> {
 }
 
 /// The ones the server plays.
-pub(super) fn here(s: &ServerView) -> impl Iterator<Item = (u8, &'static rules::Machine)> {
+pub(crate) fn here(s: &ServerView) -> impl Iterator<Item = (u8, &'static rules::Machine)> {
     rules::MACHINES[..how_many(&s.features)].iter().enumerate().map(|(i, m)| (rules::FIRST + i as u8, m))
 }
 
@@ -397,13 +404,30 @@ impl PyrApp {
         let Some(m) = rules::machine(n) else { return };
         let (now, ctx) = (Instant::now(), ui.ctx().clone());
         let time = ctx.input(|i| i.time);
+        let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high(area.size()));
+        if let Some(pack) = stage::files::pack(n)
+            && let Some(seen) = packs::the(&self.engine.shared.config_dir).wants(pack, now)
+        {
+            if self.poker.casino.show.machine != n {
+                self.poker.casino.show.sets_up(n);
+            }
+            self.poker.casino.show.fetched |= seen != Seen::Soon;
+            // (Where its bar will be there's nothing yet.)
+            ui.painter().rect_filled(bar, 0.0, Color32::from_rgb(10, 9, 22));
+            if !self.poker.casino.show.fetched {
+                comes(ui.painter(), page, m.name, time);
+            } else if fetches(ui, page, m, seen) {
+                packs::the(&self.engine.shared.config_dir).again(pack);
+            }
+            ctx.request_repaint();
+            return;
+        }
         if self.poker.casino.show.machine != n || self.poker.casino.show.on.is_none() {
             self.poker.casino.show.sets_up(n);
         }
         self.show_heard(s, now);
         self.show_speakers();
 
-        let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high(area.size()));
         let u = &mut self.poker.casino.show;
         let jackpots = if n == rules::BLUFF { [u.pool.unwrap_or(s.poker.casino.jackpot), 0, 0] } else { u.jackpots(s.poker.casino.pots.get(&(n, u.bet)).copied().unwrap_or_default()) };
         let (mut said, mut pulled) = (None, false);
@@ -413,6 +437,9 @@ impl PyrApp {
             on.pots(jackpots);
             if on.show(ui, page, time, &mut u.here) {
                 said = on.said();
+                u.fetched = false;
+            } else if u.fetched {
+                fetches(ui, page, m, Seen::Comes(1.0));
             } else {
                 comes(ui.painter(), page, m.name, time);
             }
@@ -1113,9 +1140,74 @@ fn comes(p: &Painter, r: Rect, name: &str, time: f64) {
     look::fill(p, line, 2.0 * k, 40, |x, _| mix(Color32::from_rgb(40, 34, 60), col::GOLD2, (1.0 - (x - at).abs() * 5.0).max(0.0)));
 }
 
+/// It's being fetched, which it is once: its poster with its name, and under that how much of it has come; or that it couldn't be had, and a button to ask for it again. Whether that was
+/// pressed.
+fn fetches(ui: &mut egui::Ui, r: Rect, m: &rules::Machine, seen: Seen) -> bool {
+    let (p, ctx) = (ui.painter().with_clip_rect(r.intersect(ui.clip_rect())), ui.ctx().clone());
+    p.rect_filled(r, 0.0, Color32::from_rgb(10, 9, 22));
+    // (All of it goes by this: how big it is on a page of the usual size.)
+    let k = (r.height() / 820.0).min(r.width() / 620.0).clamp(0.38, 1.3);
+    let (high, under) = (500.0 * k, 96.0 * k);
+    let card = Rect::from_center_size(r.center() - vec2(0.0, under / 2.0), vec2(high * 0.75, high));
+    radial(&p, card.center(), high * 0.95, col::EMBER.gamma_multiply(0.20), Color32::TRANSPARENT);
+    let art = format!("tile-{}", m.id);
+    let resp = ui.interact(card, ui.id().with(("fetched", m.id)), Sense::hover());
+    let (shown, _) = super::lobby::poster(&p, &ctx, &resp, card, super::floor::poster(&art), col::GOLD);
+    super::floor::name_on(&p, shown, &art, 18.0 * k);
+
+    let line = Rect::from_min_size(pos2(card.left(), card.bottom() + 50.0 * k), vec2(card.width(), 12.0 * k));
+    let words = line.top() - 17.0 * k;
+    if let Seen::No(secs) = seen {
+        p.text(pos2(line.center().x, words), Align2::CENTER_CENTER, "It didn't come through.", theme::bold_font(17.0 * k), col::TEXT);
+        let b = Rect::from_center_size(pos2(line.center().x, line.top() + 22.0 * k), vec2(150.0, 42.0) * k);
+        let pressed = look::gold_button(ui, b, ("again", m.id), "Try again", 17.0 * k).clicked();
+        p.text(pos2(line.center().x, b.bottom() + 16.0 * k), Align2::CENTER_CENTER, format!("Trying by itself in {secs} s"), theme::font(14.0 * k), look::QUIET);
+        return pressed;
+    }
+    let come = if let Seen::Comes(c) = seen { c.clamp(0.0, 1.0) } else { 0.0 };
+    // (It comes in pieces: the bar goes on smoothly between them.)
+    let come = ctx.animate_value_with_time(resp.id.with("come"), come, 0.25);
+    p.text(pos2(line.left(), words), Align2::LEFT_CENTER, "Getting it ready", theme::bold_font(17.0 * k), col::TEXT);
+    p.text(pos2(line.right(), words), Align2::RIGHT_CENTER, format!("{:.0}%", come * 100.0), theme::bold_font(17.0 * k), col::GOLD2);
+    look::progress(&p, line, come, col::GOLD);
+    p.text(pos2(line.center().x, line.bottom() + 20.0 * k), Align2::CENTER_CENTER, "Only the first time you play it", theme::font(14.0 * k), look::QUIET);
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (0.18) A machine that's being fetched: its poster, how far it is, and what's said under it are all on the page and clear of one another, however big that is; and a button to ask for
+    /// it again only where it couldn't be had.
+    #[test]
+    fn what_comes_is_all_on_its_page() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let m = rules::machine(rules::FIRST).unwrap();
+        for size in [vec2(1288.0, 813.0), vec2(640.0, 420.0), vec2(420.0, 900.0), vec2(2560.0, 1300.0), vec2(340.0, 360.0)] {
+            for seen in [Seen::Comes(0.54), Seen::Comes(1.0), Seen::No(12)] {
+                let mut words = Vec::new();
+                for _ in 0..2 {
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), max_texture_side: Some(8192), ..Default::default() };
+                    let out = ctx.run(input, |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| assert!(!fetches(ui, ui.max_rect(), m, seen)));
+                    });
+                    words = out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
+                }
+                let page = Rect::from_min_size(Pos2::ZERO, size);
+                assert!(words.iter().all(|w| page.contains_rect(w.1)), "{size}: {words:?}");
+                let said = |t: &str| words.iter().find(|w| w.0 == t).map(|w| w.1);
+                let all: Vec<Rect> = match seen {
+                    Seen::No(_) => ["It didn't come through.", "Try again", "Trying by itself in 12 s"].map(|t| said(t).expect(t)).to_vec(),
+                    _ => ["Getting it ready", "Only the first time you play it"].map(|t| said(t).expect(t)).into_iter().chain(words.iter().find(|w| w.0.ends_with('%')).map(|w| w.1)).collect(),
+                };
+                assert_eq!(all.len(), 3);
+                assert!(all.iter().enumerate().all(|(i, a)| all[..i].iter().all(|b| !a.intersects(*b))), "{size}: {words:?}");
+                assert_eq!(said("Try again").is_some(), matches!(seen, Seen::No(_)));
+            }
+        }
+    }
 
     /// (Dec 26) Every machine has a tile, a poster, its name in letters, and says how far it goes; and it's found again by its key.
     #[test]

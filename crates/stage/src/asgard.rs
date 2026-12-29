@@ -14,6 +14,7 @@ use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::crossing::Crossing;
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
 use crate::num::{Letters, commas};
@@ -23,32 +24,32 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "symbols" => include_bytes!("../assets/asgard/symbols.webp"),
-        "shields" => include_bytes!("../assets/asgard/shields.webp"),
-        "gods" => include_bytes!("../assets/asgard/gods.webp"),
-        "gates" => include_bytes!("../assets/asgard/gates.webp"),
-        "road" => include_bytes!("../assets/asgard/road.webp"),
-        "rail" => include_bytes!("../assets/asgard/rail.webp"),
-        "numbers" => include_bytes!("../assets/asgard/numbers.webp"),
-        "letters" => include_bytes!("../assets/asgard/letters.webp"),
-        "gilded" => include_bytes!("../assets/asgard/gilded.webp"),
-        "titles" => include_bytes!("../assets/asgard/titles.webp"),
-        "signs" => include_bytes!("../assets/asgard/signs.webp"),
-        "frame" => include_bytes!("../assets/asgard/frame.webp"),
-        "plate" => include_bytes!("../assets/asgard/plate.webp"),
-        "logo" => include_bytes!("../assets/asgard/logo.webp"),
-        "back" => include_bytes!("../assets/asgard/back.webp"),
-        "night" => include_bytes!("../assets/asgard/night.webp"),
-        "sky" => include_bytes!("../assets/asgard/sky.webp"),
-        "him" => include_bytes!("../assets/asgard/him.webp"),
+        "fx" => kept("fx.webp"),
+        "symbols" => kept("asgard/symbols.webp"),
+        "shields" => kept("asgard/shields.webp"),
+        "gods" => kept("asgard/gods.webp"),
+        "gates" => kept("asgard/gates.webp"),
+        "road" => kept("asgard/road.webp"),
+        "rail" => kept("asgard/rail.webp"),
+        "numbers" => kept("asgard/numbers.webp"),
+        "letters" => kept("asgard/letters.webp"),
+        "gilded" => kept("asgard/gilded.webp"),
+        "titles" => kept("asgard/titles.webp"),
+        "signs" => kept("asgard/signs.webp"),
+        "frame" => kept("asgard/frame.webp"),
+        "plate" => kept("asgard/plate.webp"),
+        "logo" => kept("asgard/logo.webp"),
+        "back" => kept("asgard/back.webp"),
+        "night" => kept("asgard/night.webp"),
+        "sky" => kept("asgard/sky.webp"),
+        "him" => kept("asgard/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film: all three of them.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/asgard/him.mp4"))
+    (name == "him").then_some(kept("asgard/him.mp4"))
 }
 
 include!("../assets/asgard/sounds.rs");

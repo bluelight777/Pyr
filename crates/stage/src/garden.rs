@@ -14,6 +14,7 @@ use pyr_poker::casino::show::garden::{Beat, CELLS, DAISY, DOUBLE, GOLDEN, GREY, 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, Scene, climb, fits, hash, line, on_card, rises, sixteenth};
 use crate::num::{Letters, commas};
@@ -23,32 +24,32 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "symbols" => include_bytes!("../assets/garden/symbols.webp"),
-        "stones" => include_bytes!("../assets/garden/stones.webp"),
-        "wall" => include_bytes!("../assets/garden/wall.webp"),
-        "plank" => include_bytes!("../assets/garden/plank.webp"),
-        "sign" => include_bytes!("../assets/garden/sign.webp"),
-        "grass" => include_bytes!("../assets/garden/grass.webp"),
-        "bed" => include_bytes!("../assets/garden/bed.webp"),
-        "numbers" => include_bytes!("../assets/garden/numbers.webp"),
-        "letters" => include_bytes!("../assets/garden/letters.webp"),
-        "gilt" => include_bytes!("../assets/garden/gilt.webp"),
-        "chisel" => include_bytes!("../assets/garden/chisel.webp"),
-        "titles" => include_bytes!("../assets/garden/titles.webp"),
-        "signs" => include_bytes!("../assets/garden/signs.webp"),
-        "frame" => include_bytes!("../assets/garden/frame.webp"),
-        "logo" => include_bytes!("../assets/garden/logo.webp"),
-        "back" => include_bytes!("../assets/garden/back.webp"),
-        "spring" => include_bytes!("../assets/garden/spring.webp"),
-        "him" => include_bytes!("../assets/garden/him.webp"),
+        "fx" => kept("fx.webp"),
+        "symbols" => kept("garden/symbols.webp"),
+        "stones" => kept("garden/stones.webp"),
+        "wall" => kept("garden/wall.webp"),
+        "plank" => kept("garden/plank.webp"),
+        "sign" => kept("garden/sign.webp"),
+        "grass" => kept("garden/grass.webp"),
+        "bed" => kept("garden/bed.webp"),
+        "numbers" => kept("garden/numbers.webp"),
+        "letters" => kept("garden/letters.webp"),
+        "gilt" => kept("garden/gilt.webp"),
+        "chisel" => kept("garden/chisel.webp"),
+        "titles" => kept("garden/titles.webp"),
+        "signs" => kept("garden/signs.webp"),
+        "frame" => kept("garden/frame.webp"),
+        "logo" => kept("garden/logo.webp"),
+        "back" => kept("garden/back.webp"),
+        "spring" => kept("garden/spring.webp"),
+        "him" => kept("garden/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film: the golem, and the golem in bloom.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/garden/him.mp4"))
+    (name == "him").then_some(kept("garden/him.mp4"))
 }
 
 include!("../assets/garden/sounds.rs");

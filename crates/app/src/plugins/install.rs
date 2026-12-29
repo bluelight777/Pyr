@@ -573,7 +573,7 @@ pub(crate) mod tests {
     }
 
     /// As `serve`, and every path asked for, in a list.
-    fn serve_counting(files: Vec<(String, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    pub(crate) fn serve_counting(files: Vec<(String, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

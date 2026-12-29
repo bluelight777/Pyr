@@ -517,6 +517,9 @@ pub struct Doing<B> {
     pub step: u32,
 }
 
+/// A spin that's come to so many hundredths of the bet is something to be glad of, for whoever stands there ([`Kit::glad`]).
+pub(crate) const GLAD: u64 = 500;
+
 /// All that a machine has of what they have in common.
 pub struct Kit {
     pub look: &'static Look,
@@ -640,6 +643,13 @@ impl Kit {
             1.8
         } else {
             1.0
+        }
+    }
+
+    /// Whoever stands there is glad of it (something of theirs that's nothing to the game: it comes to what it's about in `after`), if they've nothing else to do and haven't only just done something.
+    pub(crate) fn glad(&mut self, act: usize, after: f32, now: f64) {
+        if !self.actor.busy() && self.actor.came_ago(now) > 2.5 {
+            self.actor.does(act, now + (after / self.pace()) as f64);
         }
     }
 

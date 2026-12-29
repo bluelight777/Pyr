@@ -12,6 +12,10 @@ image = { version = "0.25", default-features = false, features = ["webp"] }
 pyr-poker = { path = "../poker" }
 serde_json = "1.0.152"
 
+[build-dependencies]
+# (build.rs puts a machine's files into one for a release: what that one's SHA-256 is.)
+sha2 = "0.10"
+
 [dev-dependencies]
 # (examples/lab.rs draws a game to pictures and films, on a graphics card but in no window.)
 egui-wgpu = "0.33.3"

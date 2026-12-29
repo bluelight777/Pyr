@@ -12,8 +12,9 @@ use pyr_poker::casino::show::ronin::{BLOSSOM, Beat, CELLS, COLS, FISTS, GATE, HO
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
+use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, crackle, uv};
-use crate::kit::{Doing, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins, ray};
 use crate::{House, Sound};
@@ -21,24 +22,24 @@ use crate::{House, Sound};
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
 pub fn file(name: &str) -> Option<&'static [u8]> {
     Some(match name {
-        "fx" => include_bytes!("../assets/fx.webp"),
-        "plate" => include_bytes!("../assets/ronin/plate.webp"),
-        "letters" => include_bytes!("../assets/ronin/letters.webp"),
-        "symbols" => include_bytes!("../assets/ronin/symbols.webp"),
-        "numbers" => include_bytes!("../assets/ronin/numbers.webp"),
-        "titles" => include_bytes!("../assets/ronin/titles.webp"),
-        "signs" => include_bytes!("../assets/ronin/signs.webp"),
-        "frame" => include_bytes!("../assets/ronin/frame.webp"),
-        "logo" => include_bytes!("../assets/ronin/logo.webp"),
-        "back" => include_bytes!("../assets/ronin/back.webp"),
-        "him" => include_bytes!("../assets/ronin/him.webp"),
+        "fx" => kept("fx.webp"),
+        "plate" => kept("ronin/plate.webp"),
+        "letters" => kept("ronin/letters.webp"),
+        "symbols" => kept("ronin/symbols.webp"),
+        "numbers" => kept("ronin/numbers.webp"),
+        "titles" => kept("ronin/titles.webp"),
+        "signs" => kept("ronin/signs.webp"),
+        "frame" => kept("ronin/frame.webp"),
+        "logo" => kept("ronin/logo.webp"),
+        "back" => kept("ronin/back.webp"),
+        "him" => kept("ronin/him.webp"),
         _ => return None,
     })
 }
 
 /// Its film.
 pub fn film(name: &str) -> Option<&'static [u8]> {
-    (name == "him").then_some(include_bytes!("../assets/ronin/him.mp4"))
+    (name == "him").then_some(kept("ronin/him.mp4"))
 }
 
 include!("../assets/ronin/sounds.rs");
@@ -53,6 +54,8 @@ const PETAL: Color32 = Color32::from_rgb(255, 176, 214);
 
 /// In the sheet: the drum of the thunder hall.
 const DRUM: usize = 12;
+/// What he does when something's well done: he salutes it with the blade.
+const SALUTES: usize = 1;
 
 include!("../assets/ronin/plate.rs");
 
@@ -456,7 +459,7 @@ impl Scene for Ronin {
         asks: "Whoever wins a reel in there holds it for three rounds. Which hall? Each is worth the same.",
         home: "You kept your honor",
     };
-    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cuts", 45)])] };
+    const CAST: Cast = Cast { film: "him", pieces: include_str!("../assets/ronin/him.json"), moods: &[Mood { stands: "stands", into: &[None], sways: 0.0 }], acts: &[Act(&[("cuts", 45)]), Act(&[("salutes", 45)])] };
 
     fn new() -> Ronin {
         // (Something to look at before the first spin.)
@@ -562,6 +565,9 @@ impl Scene for Ronin {
                         (w.holds, w.less) = (w.holds - 1, since);
                     }
                 }
+                if *won >= GLAD {
+                    k.glad(SALUTES, 0.6, now);
+                }
                 if *won == 0 {
                     0.10
                 } else {
@@ -582,6 +588,7 @@ impl Scene for Ronin {
                     k.say(&commas(k.chips(*pays)), lay.reels.center(), 1.0, GOLD);
                     k.banks(*pays, 0.5);
                 }
+                k.glad(SALUTES, 0.9, now);
                 0.55 + at.count_ones() as f32 * 0.24
             }
             Beat::Dojo { stand } => {
@@ -615,6 +622,7 @@ impl Scene for Ronin {
             }
             Beat::More { rounds } => {
                 k.say(&format!("+{rounds} ROUNDS"), lay.reels.center(), 1.1, GOLD);
+                k.glad(SALUTES, 0.6, now);
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
                 1.1
             }

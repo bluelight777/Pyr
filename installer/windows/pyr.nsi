@@ -486,6 +486,11 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall Pyr.exe"
   ; Only removes the folder if it's empty, so nothing you put there is lost.
   RMDir "$INSTDIR"
+  ; (0.18) The slots' pictures that Pyr fetched as they were first played (casino/packs.rs): a quarter of a gigabyte, and
+  ; they'd come again by themselves. What's yours (settings, skins, apps) stays.
+  Delete "$LOCALAPPDATA\Pyr\data\slots\*.pack"
+  Delete "$LOCALAPPDATA\Pyr\data\slots\*.part"
+  RMDir "$LOCALAPPDATA\Pyr\data\slots"
 
   Delete "$SMPROGRAMS\Pyr.lnk"
   Delete "$SMPROGRAMS\Pyr Server.lnk"
