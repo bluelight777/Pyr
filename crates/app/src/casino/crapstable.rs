@@ -22,7 +22,7 @@ use pyr_poker::casino::craps::{self as cr, Bets, Decided, HARD_NUMBERS, PLACE_NU
 use pyr_poker::crapsroom::{BET_MS, SEATS, SHOW_MS};
 use pyr_poker::net::{CrapsReveal, CrapsSeatView, CrapsStage, CrapsView, TableGame, ToServer};
 
-use super::{art, chip_pile, chip_stack, chips_for, chips_now, col, ease_out, glow_text, radial, vgrad};
+use super::{art, chip_pile, chip_ring, chip_stack, chips_for, chips_now, chips_place, col, cube, ease_out, glow_text, radial, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
 use crate::theme;
@@ -32,7 +32,9 @@ const ROLL_SECS: f32 = 1.15;
 const BAR_H: f32 = 96.0;
 use super::picker::STRIP_H;
 /// The seats along the rail, and their colors (each player's chips are ringed in theirs).
-const PLATES_H: f32 = 74.0;
+const PLATES_H: f32 = 84.0;
+/// How long what a roll did with the bets is seen: what's lost swept up, what's won paid on its place and pushed across.
+const SEEN_TO: f32 = 2.1;
 const SEAT_COLORS: [Color32; SEATS] = [
     Color32::from_rgb(0xf5, 0xc4, 0x51),
     Color32::from_rgb(0x5a, 0xb8, 0xff),
@@ -88,37 +90,49 @@ fn amount(b: &Bets, s: Spot) -> u64 {
     }
 }
 
-/// Whether a bet's spot is wide (chips along it) or a box (chips in a little cluster).
-fn wide(s: Spot) -> bool {
-    matches!(s, Spot::Pass | Spot::DontPass | Spot::Field | Spot::AnySeven | Spot::AnyCraps)
+/// How big the chips on the layout are: as big as its tightest places (a number's box, the don't pass bar) have room for. (They were 12 across the half in the
+/// lines and 9 on a strip, a third of the rack's: whose they were could be seen, and what they came to couldn't.)
+fn chip_size(main: Vec2, strips: bool) -> f32 {
+    let dont = main.y * (1.0 - number_high(strips)) / 3.0 * 0.8;
+    (main.x / 6.0 * 0.155).min(dont * 0.235).clamp(9.0, 34.0)
 }
 
-/// A chip's size on a spot: 12 along the wide ones, 10 in a box, 9 on a BUY or LAY strip.
-fn chip_r(s: Spot) -> f32 {
-    match s {
-        Spot::Buy(_) | Spot::Lay(_) => 9.0,
-        _ if wide(s) => 12.0,
-        _ => 10.0,
-    }
+/// How much of the layout's height the numbers' boxes are.
+fn number_high(strips: bool) -> f32 {
+    if strips { 0.42 } else { 0.34 }
 }
 
-/// Where seat `i`'s chips go on a spot (seat 0's on the right, as its seat is).
-fn chip_at(r: Rect, s: Spot, i: usize) -> Pos2 {
-    let i = SEATS - 1 - i.min(SEATS - 1);
-    match s {
-        // (Along the strip, right of its word, 1 under its middle: 0.13.28's, its chips fitted
-        // on its screen at three sizes.)
-        Spot::Buy(_) | Spot::Lay(_) => pos2(r.left() + r.width() * (0.12 + 0.76 * (i as f32 + 0.5) / SEATS as f32), r.center().y + 1.0),
-        _ if wide(s) => {
-            let x0 = if matches!(s, Spot::Field) { 0.30 } else { 0.10 };
-            let span = if matches!(s, Spot::Field) { 0.66 } else { 0.80 };
-            pos2(r.left() + r.width() * (x0 + span * (i as f32 + 0.5) / SEATS as f32), r.top() + r.height() * 0.66)
-        }
-        _ => {
-            let (x, y) = [(0.22, 0.58), (0.5, 0.58), (0.78, 0.58), (0.36, 0.86), (0.64, 0.86)][i % SEATS];
-            pos2(r.left() + r.width() * x, r.top() + r.height() * y)
-        }
+/// Where the chips on a place go, clear of what's written on it: mine there, and the others' round them. (They were in a row, each in their seat's order: mine
+/// were off at one end of an empty line.)
+fn chips_on(r: Rect, s: Spot, place: usize, size: f32) -> Pos2 {
+    let (x, y) = match s {
+        Spot::Buy(_) | Spot::Lay(_) => (0.62, 0.46),
+        Spot::Field => (0.83, 0.56),
+        Spot::Pass | Spot::DontPass => (0.80, 0.54),
+        Spot::Odds | Spot::DontOdds => (0.72, 0.54),
+        Spot::Place(_) | Spot::Hard(_) => (0.5, 0.75),
+        Spot::AnySeven | Spot::AnyCraps => (0.5, 0.68),
+    };
+    let out = if matches!(s, Spot::Buy(_) | Spot::Lay(_)) { vec2(1.55, 0.45) } else { vec2(1.72, 0.80) } * size;
+    let (a, b) = [(0.0, 0.0), (-1.0, -0.85), (1.0, -0.85), (-1.0, 1.0), (1.0, 1.0)][place.min(4)];
+    r.min + r.size() * vec2(x, y) + vec2(a, b) * out
+}
+
+/// Which place a bet the rules have decided was on, by its name.
+fn place_of(bet: &str) -> Option<Spot> {
+    let number = |word: &str| bet.strip_prefix(word).and_then(|n| n.trim().parse::<u8>().ok());
+    let nth = |of: &[u8], n: u8| of.iter().position(|x| *x == n);
+    match bet {
+        "Pass line" => return Some(Spot::Pass),
+        "Odds" => return Some(Spot::Odds),
+        "Don't pass" => return Some(Spot::DontPass),
+        "Lay odds" => return Some(Spot::DontOdds),
+        "Field" => return Some(Spot::Field),
+        "Any seven" => return Some(Spot::AnySeven),
+        "Any craps" => return Some(Spot::AnyCraps),
+        _ => {}
     }
+    number("Place").and_then(|n| nth(&PLACE_NUMBERS, n)).map(Spot::Place).or_else(|| number("Buy").and_then(|n| nth(&PLACE_NUMBERS, n)).map(Spot::Buy)).or_else(|| number("Lay").and_then(|n| nth(&PLACE_NUMBERS, n)).map(Spot::Lay)).or_else(|| number("Hard").and_then(|n| nth(&HARD_NUMBERS, n)).map(Spot::Hard))
 }
 
 /// The server feature that says its craps tables take lay odds behind don't pass (0.13.6).
@@ -293,9 +307,142 @@ fn numbers_of(felt: Rect) -> Rect {
     Rect::from_min_max(felt.min + vec2(18.0, 16.0), pos2(felt.left() + felt.width() * 0.68, felt.bottom() - 16.0))
 }
 
+/// How far across a line its odds begin.
+const ODDS_FROM: f32 = 0.74;
+
+/// Under the numbers: the field, the don't pass bar and the pass line.
+fn lines_of(main: Rect, strips: bool) -> (Rect, Rect, Rect) {
+    let rest = Rect::from_min_max(pos2(main.left(), main.top() + main.height() * number_high(strips)), main.max);
+    let band = rest.height() / 3.0;
+    let down = |from: f32, to: f32| Rect::from_min_max(pos2(rest.left(), rest.top() + band * from), pos2(rest.right(), rest.top() + band * to));
+    (down(0.0, 1.0), down(1.0, 1.8), down(1.8, 3.0))
+}
+
 /// How much bigger than its own size what's written on a felt this big is: as it was up to a window of the usual size, and with it from there.
 fn print(main: Vec2) -> f32 {
     (main.y / 560.0).min(main.x / 860.0).clamp(1.0, 1.75)
+}
+
+/// Where the odds go, whether they can be put down now or not.
+fn odds_at(felt: Rect, strips: bool, s: Spot) -> Option<Rect> {
+    let (_, dont, pass) = lines_of(numbers_of(felt), strips);
+    match s {
+        Spot::Odds => Some(Rect::from_min_max(pos2(pass.left() + ODDS_FROM * pass.width(), pass.top()), pass.max)),
+        Spot::DontOdds => Some(Rect::from_min_max(pos2(dont.left() + ODDS_FROM * dont.width(), dont.top()), dont.max)),
+        _ => None,
+    }
+}
+
+/// The layout, with the puck on the `point`: each bet's spot. `strips`: with LAY and BUY
+/// along each number's box; `lay_odds`: with LAY ODDS beside don't pass, open on a point.
+fn layout(p: &egui::Painter, felt: Rect, table: u64, point: Option<u8>, strips: bool, lay_odds: bool) -> Vec<(Spot, Rect)> {
+    let line = Stroke::new(2.0f32, Color32::from_white_alpha(200));
+    let thin = Stroke::new(1.0f32, Color32::from_white_alpha(110));
+    let mut spots: Vec<(Spot, Rect)> = Vec::new();
+    let main = numbers_of(felt);
+    let bw = main.width() / 6.0;
+    // (What's written on the felt grows with it: in a big window it was small words in big empty boxes.)
+    let g = print(main.size());
+    let place_h = main.height() * number_high(strips);
+    let mut puck = None;
+    for (i, n) in PLACE_NUMBERS.iter().enumerate() {
+        // A number's box: LAY along its top, the number (its place bet), BUY along its bottom.
+        let r = Rect::from_min_size(pos2(main.left() + i as f32 * bw, main.top()), vec2(bw, place_h));
+        p.rect_stroke(r, 0, line, StrokeKind::Inside);
+        let label = if *n == 6 { "SIX".to_string() } else if *n == 9 { "NINE".to_string() } else { n.to_string() };
+        let size = (place_h * 0.24).min(bw * 0.22);
+        let ink = if *n == 6 || *n == 8 { RED_PRINT } else { col::GOLD2 };
+        let pays = ["9:5", "7:5", "7:6", "7:6", "7:5", "9:5"][i];
+        let pays_font = theme::bold_font((bw * 0.13).clamp(12.5, 17.0 * g));
+        let num = if strips {
+            let lay = Rect::from_min_max(r.min, pos2(r.right(), r.top() + place_h * 0.2));
+            let buy = Rect::from_min_max(pos2(r.left(), r.top() + place_h * 0.78), r.max);
+            let num = Rect::from_min_max(lay.left_bottom(), buy.right_top());
+            // (The strips before the number: 0.13.28 puts a seat's place chips down over
+            // its buy's tag.)
+            spots.push((Spot::Lay(i), lay));
+            spots.push((Spot::Buy(i), buy));
+            p.hline(r.x_range(), lay.bottom(), thin);
+            p.hline(r.x_range(), buy.top(), thin);
+            p.text(lay.left_center() + vec2(6.0 * g, 0.0), Align2::LEFT_CENTER, "LAY", theme::bold_font(13.0 * g), Color32::from_white_alpha(180));
+            p.text(buy.left_center() + vec2(6.0 * g, 0.0), Align2::LEFT_CENTER, "BUY", theme::bold_font(13.0 * g), col::GOLD2);
+            p.text(num.center_top() + vec2(0.0, num.height() * 0.24), Align2::CENTER_CENTER, label, theme::display_font("anton", size * 1.2), ink);
+            p.text(num.center_top() + vec2(0.0, num.height() * 0.44), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
+            num
+        } else {
+            // (A table without buys and lays: the box is all the number's, as 0.13.0's.)
+            p.text(r.center_top() + vec2(0.0, place_h * 0.2), Align2::CENTER_CENTER, label, theme::display_font("anton", size * 1.2), ink);
+            p.text(r.center_top() + vec2(0.0, place_h * 0.38), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
+            r
+        };
+        spots.push((Spot::Place(i), num));
+        if point == Some(*n) {
+            puck = Some(num.right_top() + vec2(-19.0, 19.0) * g);
+        }
+    }
+    let (field, dont, pass) = lines_of(main, strips);
+    let band = field.height();
+    p.rect_stroke(field, 0, line, StrokeKind::Inside);
+    p.text(field.left_top() + vec2(16.0 * g, band * 0.34), Align2::LEFT_CENTER, "FIELD", theme::display_font("anton", 28.0 * g), col::GOLD2);
+    p.text(field.left_top() + vec2(16.0 * g, band * 0.70), Align2::LEFT_CENTER, "2 double · 12 triple", theme::font(14.5 * g), Color32::from_white_alpha(215));
+    p.text(field.left_center() + vec2(field.width() * 0.47, 0.0), Align2::CENTER_CENTER, "2 · 3 · 4 · 9 · 10 · 11 · 12", theme::display_font("anton", 23.0 * g), Color32::from_white_alpha(235));
+    spots.push((Spot::Field, field));
+    // The two lines, each with its odds beside it: open on a point, and there before it too, so neither its word nor anybody's chips move when one's made.
+    // (Where they'd be was an empty end of the pass line, its word off to the left of it.)
+    let shut = Color32::from_white_alpha(120);
+    for (all, spot, words, big, behind, odds, pays) in [
+        (dont, Spot::DontPass, "DON'T PASS BAR", 22.0, Spot::DontOdds, "LAY ODDS", &LAY_ODDS),
+        (pass, Spot::Pass, "PASS LINE", 32.0, Spot::Odds, "ODDS", &BUY_ODDS),
+    ] {
+        p.rect_stroke(all, 0, line, StrokeKind::Inside);
+        let beside = odds_at(felt, strips, behind).filter(|_| spot == Spot::Pass || lay_odds);
+        let bar = Rect::from_min_max(all.min, pos2(beside.map_or(all.right(), |r| r.left()), all.bottom()));
+        p.text(bar.center(), Align2::CENTER_CENTER, words, theme::display_font("anton", big * g), Color32::WHITE);
+        spots.push((spot, bar));
+        let Some(r) = beside else { continue };
+        let at = point.and_then(|n| PLACE_NUMBERS.iter().position(|x| *x == n));
+        p.vline(r.left(), all.y_range().shrink(1.0), thin);
+        p.rect_stroke(r.shrink(6.0), theme::r(10), Stroke::new(1.5f32, if at.is_some() { col::GOLD } else { col::GOLD.gamma_multiply(0.35) }), StrokeKind::Inside);
+        let from = r.left_center() + vec2(18.0 * g, 0.0);
+        p.text(from - vec2(0.0, 9.5 * g), Align2::LEFT_CENTER, odds, theme::bold_font(15.0 * g), if at.is_some() { col::GOLD2 } else { shut });
+        p.text(from + vec2(0.0, 9.5 * g), Align2::LEFT_CENTER, at.map_or("on a point", |i| pays[i]), theme::font(14.0 * g), if at.is_some() { Color32::from_white_alpha(215) } else { shut });
+        if at.is_some() {
+            spots.push((behind, r));
+        }
+    }
+    // The puck: ON the point, or OFF at the field's far end; it slides from the one to the other.
+    {
+        let on = puck.is_some();
+        let to = puck.unwrap_or(field.right_top() + vec2(-24.0, 24.0) * g);
+        let slide = |k: &str, to: f32| p.ctx().animate_value_with_time(egui::Id::new(("crt-puck", table, k)), to, 0.35);
+        let (c, r) = (pos2(slide("x", to.x), slide("y", to.y)), 15.0 * g);
+        super::chips::shade(p, c + vec2(0.1, 0.25) * r, 1.3 * r, 1.2 * r, 120);
+        let (face, ink) = if on { (Color32::WHITE, Color32::BLACK) } else { (Color32::from_rgb(0x18, 0x18, 0x1c), Color32::WHITE) };
+        p.circle_filled(c, r, face);
+        p.circle_stroke(c, r, Stroke::new(2.0f32, ink));
+        p.text(c, Align2::CENTER_CENTER, if on { "ON" } else { "OFF" }, theme::bold_font(if on { 13.0 } else { 11.5 } * g), ink);
+    }
+    let props = Rect::from_min_max(pos2(main.right() + 18.0, main.top()), pos2(felt.right() - 18.0, felt.bottom() - 16.0));
+    p.rect_stroke(props, theme::r(10), line, StrokeKind::Inside);
+    let ph = props.height() / 4.0;
+    let seven = Rect::from_min_size(props.min, vec2(props.width(), ph * 0.9));
+    p.text(seven.center_top() + vec2(0.0, ph * 0.21), Align2::CENTER_CENTER, "ANY SEVEN  ·  4 TO 1", theme::display_font("anton", 19.0 * g), RED_PRINT);
+    spots.push((Spot::AnySeven, seven));
+    for (i, n) in HARD_NUMBERS.iter().enumerate() {
+        let (cx, cy) = (i % 2, i / 2);
+        let r = Rect::from_min_size(pos2(props.left() + cx as f32 * props.width() / 2.0, props.top() + ph * 0.9 + cy as f32 * ph * 1.05), vec2(props.width() / 2.0, ph * 1.05));
+        p.rect_stroke(r, 0, Stroke::new(1.0f32, Color32::from_white_alpha(120)), StrokeKind::Inside);
+        let half = n / 2;
+        let d = (r.height() * 0.24).min(r.width() * 0.2);
+        art::die(p, r.center_top() + vec2(-d * 0.62, d * 0.9), d, half, 0.0, Color32::from_rgb(0xf4, 0xf0, 0xe8));
+        art::die(p, r.center_top() + vec2(d * 0.62, d * 0.9), d, half, 0.0, Color32::from_rgb(0xf4, 0xf0, 0xe8));
+        p.text(r.center_top() + vec2(0.0, d * 1.9), Align2::CENTER_CENTER, format!("{} to 1", if *n == 4 || *n == 10 { 7 } else { 9 }), theme::bold_font(14.0 * g), col::GOLD2);
+        spots.push((Spot::Hard(i), r));
+    }
+    let crapsr = Rect::from_min_max(pos2(props.left(), props.top() + ph * 3.0), props.max);
+    p.text(crapsr.center_top() + vec2(0.0, ph * 0.21), Align2::CENTER_CENTER, "ANY CRAPS  ·  7 TO 1", theme::display_font("anton", 19.0 * g), RED_PRINT);
+    spots.push((Spot::AnyCraps, crapsr));
+    spots
 }
 
 impl PyrApp {
@@ -344,7 +491,8 @@ impl PyrApp {
         let bar = Rect::from_min_max(pos2(area.left() + 16.0, area.bottom() - BAR_H + 6.0), pos2(area.right() - 16.0, area.bottom() - 10.0));
         // The table: a wooden rail round the felt, the seats along the near side.
         let room = Rect::from_min_max(pos2(area.left() + 22.0, strip.bottom() + 16.0), pos2(area.right() - 22.0, bar.top() - 10.0));
-        let plates = Rect::from_min_max(pos2(room.left(), room.bottom() - PLATES_H), room.max);
+        // (On the cloth, inside the rail: the first and the last of them were over it.)
+        let plates = Rect::from_min_max(pos2(area.left() + 68.0, room.bottom() - PLATES_H), pos2(area.right() - 68.0, room.bottom()));
         // (0.16.29: a real one's picture, its walls round the felt however wide the window is; whoever's playing stands along its near rail.)
         const WALL: f32 = 0.36;
         let felt = Rect::from_min_max(pos2(area.left() + 68.0, strip.bottom() + 58.0), pos2(area.right() - 68.0, plates.top() - 8.0));
@@ -372,7 +520,6 @@ impl PyrApp {
         // An older server's table keeps the layout it knows, as 0.13.28 shows it there.)
         let strips = s.has(pyr_proto::control::CRAPS_BUY_LAY_FEATURE);
         let lay_odds = s.has(LAY_ODDS_FEATURE);
-        let spots = self.crt_layout(&p, felt, &v, strips, lay_odds);
         // The roll on the table, on its own clock (joined late: part way through already).
         let shown = (v.stage == CrapsStage::Shown).then(|| v.last.clone()).flatten();
         if let Some(r) = &shown
@@ -394,17 +541,32 @@ impl PyrApp {
             self.poker.casino.crt.flying = Some((v.roll_no, v.seats.iter().map(|x| x.as_ref().map(|x| x.bets.clone())).collect(), v.shooter));
         }
         // (While the dice fly: the bets and the shooter as they were when they were thrown.)
-        let before = self.poker.casino.crt.flying.clone().filter(|(n, ..)| !landed && shown.as_ref().is_some_and(|r| r.roll == *n));
+        let as_thrown = self.poker.casino.crt.flying.clone().filter(|(n, ..)| shown.as_ref().is_some_and(|r| r.roll == *n));
+        let before = as_thrown.clone().filter(|_| !landed);
+        // (And the point: the puck was on it before the dice had come down.)
+        let point = match &shown {
+            Some(r) if !landed => r.point_before,
+            _ => v.point,
+        };
+        let spots = layout(&p, felt, v.id, point, strips, lay_odds);
         // My chips while my bets ride.
         let mine_in = v.my_seat.and_then(|m| v.seats.get(m as usize).cloned().flatten()).is_some_and(|x| x.bets.total() > 0);
         if mine_in && v.stage == CrapsStage::Betting {
             self.poker.casino.crt.playing_chips = Some(chips_now(s));
         }
-        // Everyone's chips on the layout (mine as I put them down, till the table has them).
+        // Everyone's chips on the layout (mine as I put them down, till the table has them), the others' first.
         let desired = self.poker.casino.crt.desired.clone().filter(|(n, _)| *n == v.roll_no).map(|(_, b)| b);
-        for (i, seat) in v.seats.iter().enumerate() {
-            let Some(x) = seat else { continue };
-            let me = v.my_seat == Some(i as u8);
+        let size = chip_size(numbers_of(felt).size(), strips);
+        let mine_at = v.my_seat.map(usize::from);
+        let where_at = |spot: Spot, r: Rect, i: usize| {
+            let place = chips_place(i, mine_at);
+            (chips_on(r, spot, place, size), if place == 0 { size } else { size * 0.72 })
+        };
+        let mut order: Vec<usize> = (0..v.seats.len()).collect();
+        order.sort_by_key(|i| Some(*i) == mine_at);
+        for i in order {
+            let Some(x) = &v.seats[i] else { continue };
+            let me = mine_at == Some(i);
             let mut bets = if me { desired.clone().unwrap_or_else(|| x.bets.clone()) } else { x.bets.clone() };
             if let Some((_, was, _)) = &before {
                 bets = was.get(i).cloned().flatten().unwrap_or_default();
@@ -415,14 +577,12 @@ impl PyrApp {
                 if a == 0 {
                     continue;
                 }
-                let c = chip_at(*r, *spot, i);
-                let cr_ = chip_r(*spot) * print(numbers_of(felt).size());
-                let ring = SEAT_COLORS[i];
-                p.circle_stroke(c + vec2(0.0, 1.0), cr_ + 2.5, Stroke::new(if me { 2.5f32 } else { 1.6 }, ring.gamma_multiply(if me { 1.0 } else { 0.75 })));
+                let (c, cr_) = where_at(*spot, *r, i);
                 let mut g = p.clone();
                 if ghost {
                     g.set_opacity(0.6);
                 }
+                chip_ring(&g, c, cr_, SEAT_COLORS[i], me);
                 // (Mine as I piled them, while they still come to what's on the bet.)
                 match self.poker.casino.crt.pile(*spot, a).filter(|_| me) {
                     Some(chips) => chip_pile(&g, c, cr_, chips),
@@ -430,27 +590,67 @@ impl PyrApp {
                 }
             }
         }
+        // What the roll did with each bet: swept up to the stickman, or paid where it lies and pushed across to whose it is.
+        if let (Some((_, was, _)), Some(t)) = (&as_thrown, since.map(|k| k - ROLL_SECS).filter(|t| (0.0..SEEN_TO).contains(t))) {
+            let sweep = ease_out(((t - 0.35) / 0.6).clamp(0.0, 1.0));
+            let push = ease_out(((t - 1.35) / 0.6).clamp(0.0, 1.0));
+            for (i, x) in v.seats.iter().enumerate().filter_map(|(i, x)| Some((i, x.as_ref()?))) {
+                for d in &x.decided {
+                    let Some((spot, r)) = place_of(&d.bet).and_then(|at| spots.iter().find(|(s, _)| *s == at).copied().or_else(|| Some((at, odds_at(felt, strips, at)?)))) else { continue };
+                    let (c, cr_) = where_at(spot, r, i);
+                    let mut g = p.clone();
+                    if !d.won {
+                        let stake = was.get(i).and_then(|b| b.as_ref()).map_or(d.stake, |b| amount(b, spot));
+                        let to = pos2(felt.center().x, felt.top() - 30.0);
+                        g.set_opacity(1.0 - sweep);
+                        chip_stack(&g, c + (to - c) * sweep, cr_, stake);
+                        continue;
+                    }
+                    // (What stays up is there already, and what it's won is beside it.)
+                    let up = stays_up(&d.bet);
+                    let at = if up { c + vec2(1.15 * cr_, -0.55 * cr_) } else { c };
+                    let come = ease_out((t / 0.25).min(1.0));
+                    let light = come * (1.0 - push);
+                    radial(&p, c, cr_ * 3.0, col::GOLD.gamma_multiply(0.55 * light), Color32::TRANSPARENT);
+                    let to = self.crt_plate_at(plates, i);
+                    g.set_opacity(come * (1.0 - push * push));
+                    if !up {
+                        chip_ring(&g, at, cr_, SEAT_COLORS[i], mine_at == Some(i));
+                    }
+                    chip_stack(&g, at + (to - at) * push, cr_, d.returned);
+                }
+            }
+        }
         // Clicks on the layout: my bets.
         self.crt_clicks(ui, s, &v, &spots, desired.clone(), landed || v.stage != CrapsStage::Shown);
         // The dice, thrown from the shooter's seat; the call; each seat's result.
         if let (Some(r), Some(k)) = (&shown, since) {
-            let land = pos2(felt.center().x - 20.0, felt.top() + felt.height() * 0.62);
-            let from = self.crt_plate_at(plates, r.shooter.unwrap_or(2) as usize);
-            for (i, face) in [r.dice.0, r.dice.1].iter().enumerate() {
-                let u = (k / ROLL_SECS).min(1.0);
-                let end = land + vec2(i as f32 * 66.0, (i as f32 - 0.5) * 16.0);
-                let e = ease_out(u);
-                let bounce = ((u * 9.0).sin() * (1.0 - u) * 50.0).abs();
-                let q = from + (end - from) * e - vec2(0.0, bounce);
-                let shown_face = if u < 0.85 { ((k * 23.0 + i as f32 * 3.0) as u8 % 6) + 1 } else { *face };
-                let angle = (1.0 - u) * 9.0 + i as f32;
-                art::die(&p, q, 52.0, shown_face, angle, Color32::from_rgb(0xd8, 0x1f, 0x2e));
+            let g = print(numbers_of(felt).size());
+            let side = 44.0 * g;
+            let from = self.crt_plate_at(plates, r.shooter.unwrap_or(2) as usize) - vec2(0.0, 40.0);
+            // (A little differently each time: where they lie, how they're turned, and where along the far wall they come back from.)
+            let odd = |n: u64| ((r.roll ^ v.id.rotate_left(17)).wrapping_add(n).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as f32 / (1u64 << 24) as f32 - 0.5;
+            let land = pos2(felt.center().x - 20.0 * g + 40.0 * odd(1), felt.top() + felt.height() * 0.62);
+            let u = (k / ROLL_SECS).min(1.0);
+            let mut dice: Vec<cube::Die> = [r.dice.0, r.dice.1]
+                .into_iter()
+                .zip([0.0f32, 1.0])
+                .map(|(face, i)| {
+                    let to = land + vec2(i * 1.5 * side, (i - 0.5) * (0.36 + 0.3 * odd(2)) * side);
+                    let wall = pos2(theme::within(land.x + (land.x - from.x) * 0.45 + (i - 0.5) * 1.8 * side + 60.0 * odd(3), felt.left() + side, felt.right() - side), felt.top() + 0.3 * side);
+                    let by = [-0.30, 0.42][i as usize] + 0.3 * odd(4 + i as u64);
+                    cube::thrown(from + vec2((i - 0.5) * 1.3 * side, 0.0), Some(wall), to, face, by, u)
+                })
+                .collect();
+            dice.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
+            for d in &dice {
+                cube::draw(&p, d, side, cube::RUBY);
             }
             if landed {
                 let a = ((k - ROLL_SECS) / 0.25).min(1.0);
                 let text = call(r);
                 let g = p.layout_no_wrap(text.clone(), super::said_font(&text, theme::bold_font(34.0)), col::GOLD2);
-                let plate = Rect::from_center_size(pos2(land.x + 33.0, land.y - 70.0), g.size() + vec2(36.0, 14.0));
+                let plate = Rect::from_center_size(pos2(land.x + 0.75 * side, land.y - 1.42 * side - 32.0), g.size() + vec2(36.0, 14.0));
                 p.rect_filled(plate, theme::r(14), Color32::from_black_alpha((205.0 * a) as u8));
                 p.rect_stroke(plate, theme::r(14), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.6 * a)), StrokeKind::Inside);
                 glow_text(&p, plate.center(), Align2::CENTER_CENTER, &text, theme::bold_font(34.0), col::GOLD2.gamma_multiply(a), Color32::from_black_alpha((120.0 * a) as u8));
@@ -483,118 +683,6 @@ impl PyrApp {
         self.crt_controls(ui, s, &live, bar, now);
         // Emotes, big over the plate of whoever sent them.
         super::emotes::pops(&p, ui.ctx(), &s.poker.game_emotes, TableGame::Craps, v.id, 112.0, |seat| self.crt_plate_at(plates, (seat as usize).min(SEATS - 1)) - vec2(0.0, 58.0));
-    }
-
-    /// The layout, with the puck on the point: each bet's spot. `strips`: with LAY and BUY
-    /// along each number's box; `lay_odds`: with LAY ODDS beside don't pass on a point.
-    fn crt_layout(&self, p: &egui::Painter, felt: Rect, v: &CrapsView, strips: bool, lay_odds: bool) -> Vec<(Spot, Rect)> {
-        let line = Stroke::new(2.0f32, Color32::from_white_alpha(200));
-        let thin = Stroke::new(1.0f32, Color32::from_white_alpha(110));
-        let mut spots: Vec<(Spot, Rect)> = Vec::new();
-        let main = numbers_of(felt);
-        let bw = main.width() / 6.0;
-        // (What's written on the felt grows with it: in a big window it was small words in big empty boxes.)
-        let g = print(main.size());
-        let place_h = main.height() * if strips { 0.42 } else { 0.34 };
-        for (i, n) in PLACE_NUMBERS.iter().enumerate() {
-            // A number's box: LAY along its top, the number (its place bet), BUY along its bottom.
-            let r = Rect::from_min_size(pos2(main.left() + i as f32 * bw, main.top()), vec2(bw, place_h));
-            p.rect_stroke(r, 0, line, StrokeKind::Inside);
-            let label = if *n == 6 { "SIX".to_string() } else if *n == 9 { "NINE".to_string() } else { n.to_string() };
-            let size = (place_h * 0.24).min(bw * 0.22);
-            let ink = if *n == 6 || *n == 8 { RED_PRINT } else { col::GOLD2 };
-            let pays = ["9:5", "7:5", "7:6", "7:6", "7:5", "9:5"][i];
-            let pays_font = theme::bold_font((bw * 0.13).clamp(12.5, 17.0 * g));
-            let num = if strips {
-                let lay = Rect::from_min_max(r.min, pos2(r.right(), r.top() + place_h * 0.2));
-                let buy = Rect::from_min_max(pos2(r.left(), r.top() + place_h * 0.78), r.max);
-                let num = Rect::from_min_max(lay.left_bottom(), buy.right_top());
-                // (The strips before the number: 0.13.28 puts a seat's place chips down over
-                // its buy's tag.)
-                spots.push((Spot::Lay(i), lay));
-                spots.push((Spot::Buy(i), buy));
-                p.hline(r.x_range(), lay.bottom(), thin);
-                p.hline(r.x_range(), buy.top(), thin);
-                p.text(lay.left_center() + vec2(6.0 * g, 0.0), Align2::LEFT_CENTER, "LAY", theme::bold_font(13.0 * g), Color32::from_white_alpha(180));
-                p.text(buy.left_center() + vec2(6.0 * g, 0.0), Align2::LEFT_CENTER, "BUY", theme::bold_font(13.0 * g), col::GOLD2);
-                p.text(num.center_top() + vec2(0.0, num.height() * 0.24), Align2::CENTER_CENTER, label, theme::display_font("anton", size * 1.2), ink);
-                p.text(num.center_top() + vec2(0.0, num.height() * 0.44), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
-                num
-            } else {
-                // (A table without buys and lays: the box is all the number's, as 0.13.0's.)
-                p.text(r.center_top() + vec2(0.0, place_h * 0.2), Align2::CENTER_CENTER, label, theme::display_font("anton", size * 1.2), ink);
-                p.text(r.center_top() + vec2(0.0, place_h * 0.38), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
-                r
-            };
-            spots.push((Spot::Place(i), num));
-            if v.point == Some(*n) {
-                let pc = num.right_top() + vec2(-18.0, 18.0);
-                p.circle_filled(pc + vec2(1.0, 2.0), 15.0, Color32::from_black_alpha(120));
-                p.circle_filled(pc, 15.0, Color32::WHITE);
-                p.circle_stroke(pc, 15.0, Stroke::new(2.0f32, Color32::BLACK));
-                p.text(pc, Align2::CENTER_CENTER, "ON", theme::bold_font(13.0), Color32::BLACK);
-            }
-        }
-        let rest = Rect::from_min_max(pos2(main.left(), main.top() + place_h), main.max);
-        let band = rest.height() / 3.0;
-        let field = Rect::from_min_size(rest.min, vec2(rest.width(), band));
-        let dont = Rect::from_min_size(pos2(rest.left(), rest.top() + band), vec2(rest.width(), band * 0.8));
-        let pass = Rect::from_min_max(pos2(rest.left(), rest.top() + band * 1.8), rest.max);
-        p.rect_stroke(field, 0, line, StrokeKind::Inside);
-        p.text(field.left_top() + vec2(16.0 * g, band * 0.3), Align2::LEFT_CENTER, "FIELD", theme::display_font("anton", 24.0 * g), col::GOLD2);
-        p.text(field.left_top() + vec2(16.0 * g, band * 0.62), Align2::LEFT_CENTER, "2 double · 12 triple", theme::font(14.0 * g), Color32::from_white_alpha(210));
-        p.text(field.center_top() + vec2(field.width() * 0.12, band * 0.26), Align2::CENTER_CENTER, "2 · 3 · 4 · 9 · 10 · 11 · 12", theme::display_font("anton", 19.0 * g), Color32::from_white_alpha(235));
-        spots.push((Spot::Field, field));
-        if v.point.is_none() {
-            // (At the field's far end since 0.13.23: it covered the word FIELD.)
-            let pc = field.right_top() + vec2(-24.0, 24.0);
-            p.circle_filled(pc, 15.0, Color32::from_rgb(0x18, 0x18, 0x1c));
-            p.circle_stroke(pc, 15.0, Stroke::new(2.0f32, Color32::WHITE));
-            p.text(pc, Align2::CENTER_CENTER, "OFF", theme::bold_font(11.5), Color32::WHITE);
-        }
-        // Don't pass, and its lay odds beside it once there's a point.
-        p.rect_stroke(dont, 0, line, StrokeKind::Inside);
-        let lay_odds = lay_odds && v.point.is_some();
-        let dont_label = if lay_odds { Rect::from_min_size(dont.min, vec2(dont.width() * 0.74, dont.height())) } else { dont };
-        p.text(dont_label.center_top() + vec2(0.0, dont.height() * 0.26), Align2::CENTER_CENTER, "DON'T PASS BAR", theme::display_font("anton", 18.0 * g), Color32::from_white_alpha(235));
-        spots.push((Spot::DontPass, dont_label));
-        if lay_odds {
-            let behind = Rect::from_min_max(pos2(dont_label.right(), dont.top()), dont.max);
-            p.rect_stroke(behind.shrink(5.0), theme::r(10), Stroke::new(1.5f32, col::GOLD), StrokeKind::Inside);
-            p.text(behind.center_top() + vec2(0.0, dont.height() * 0.26), Align2::CENTER_CENTER, "LAY ODDS", theme::bold_font(15.0 * g), col::GOLD2);
-            spots.push((Spot::DontOdds, behind));
-        }
-        p.rect_stroke(pass, 0, line, StrokeKind::Inside);
-        let pass_label = Rect::from_min_size(pass.min, vec2(pass.width() * 0.74, pass.height()));
-        p.text(pass_label.center_top() + vec2(0.0, pass.height() * 0.26), Align2::CENTER_CENTER, "PASS LINE", theme::display_font("anton", 25.0 * g), Color32::WHITE);
-        spots.push((Spot::Pass, pass_label));
-        let odds = Rect::from_min_max(pos2(pass_label.right(), pass.top()), pass.max);
-        if v.point.is_some() {
-            p.rect_stroke(odds.shrink(5.0), theme::r(10), Stroke::new(1.5f32, col::GOLD), StrokeKind::Inside);
-            p.text(odds.center_top() + vec2(0.0, odds.height() * 0.24), Align2::CENTER_CENTER, "ODDS", theme::bold_font(15.0 * g), col::GOLD2);
-            spots.push((Spot::Odds, odds));
-        }
-        let props = Rect::from_min_max(pos2(main.right() + 18.0, main.top()), pos2(felt.right() - 18.0, felt.bottom() - 16.0));
-        p.rect_stroke(props, theme::r(10), line, StrokeKind::Inside);
-        let ph = props.height() / 4.0;
-        let seven = Rect::from_min_size(props.min, vec2(props.width(), ph * 0.9));
-        p.text(seven.center_top() + vec2(0.0, ph * 0.26), Align2::CENTER_CENTER, "ANY SEVEN  ·  4 TO 1", theme::display_font("anton", 17.0 * g), RED_PRINT);
-        spots.push((Spot::AnySeven, seven));
-        for (i, n) in HARD_NUMBERS.iter().enumerate() {
-            let (cx, cy) = (i % 2, i / 2);
-            let r = Rect::from_min_size(pos2(props.left() + cx as f32 * props.width() / 2.0, props.top() + ph * 0.9 + cy as f32 * ph * 1.05), vec2(props.width() / 2.0, ph * 1.05));
-            p.rect_stroke(r, 0, Stroke::new(1.0f32, Color32::from_white_alpha(120)), StrokeKind::Inside);
-            let half = n / 2;
-            let d = (r.height() * 0.24).min(r.width() * 0.2);
-            art::die(p, r.center_top() + vec2(-d * 0.62, d * 0.9), d, half, 0.0, Color32::from_rgb(0xf4, 0xf0, 0xe8));
-            art::die(p, r.center_top() + vec2(d * 0.62, d * 0.9), d, half, 0.0, Color32::from_rgb(0xf4, 0xf0, 0xe8));
-            p.text(r.center_top() + vec2(0.0, d * 1.9), Align2::CENTER_CENTER, format!("{} to 1", if *n == 4 || *n == 10 { 7 } else { 9 }), theme::bold_font(14.0 * g), col::GOLD2);
-            spots.push((Spot::Hard(i), r));
-        }
-        let crapsr = Rect::from_min_max(pos2(props.left(), props.top() + ph * 3.0), props.max);
-        p.text(crapsr.center_top() + vec2(0.0, crapsr.height() * 0.26), Align2::CENTER_CENTER, "ANY CRAPS  ·  7 TO 1", theme::display_font("anton", 17.0 * g), RED_PRINT);
-        spots.push((Spot::AnyCraps, crapsr));
-        spots
     }
 
     /// Clicks on the layout: the chip picked onto a bet (right-click takes it down), where the
@@ -690,8 +778,9 @@ impl PyrApp {
     /// Where seat `i`'s plate is along the rail.
     fn crt_plate_at(&self, plates: Rect, i: usize) -> Pos2 {
         // (Seat 0 on the right, as at the other tables: the dealer's left.)
+        // (Clear of what's said over the controls, under them.)
         let w = plates.width() / SEATS as f32;
-        pos2(plates.right() - w * (i as f32 + 0.5), plates.center().y)
+        pos2(plates.right() - w * (i as f32 + 0.5), plates.bottom() - 52.0)
     }
 
     /// One seat along the rail: who's in it (the shooter with the dice), or an open seat; what
@@ -739,9 +828,9 @@ impl PyrApp {
                 }
                 if shooter {
                     // The dice, by the shooter.
-                    let d = pos2(plate.right() - 22.0, plate.bottom() - 16.0);
-                    art::die(&p, d - vec2(9.0, 0.0), 15.0, 5, -0.2, Color32::from_rgb(0xd8, 0x1f, 0x2e));
-                    art::die(&p, d + vec2(8.0, 2.0), 15.0, 2, 0.3, Color32::from_rgb(0xd8, 0x1f, 0x2e));
+                    let d = pos2(plate.right() - 26.0, plate.bottom() - 13.0);
+                    cube::draw(&p, &cube::lying(d - vec2(10.0, 2.0), 5, -0.2), 16.0, cube::RUBY);
+                    cube::draw(&p, &cube::lying(d + vec2(9.0, 1.0), 2, 0.3), 16.0, cube::RUBY);
                     let tag = Rect::from_center_size(plate.center_top() - vec2(0.0, 2.0), vec2(86.0, 21.0));
                     p.rect_filled(tag, theme::r(9), col::RED);
                     p.text(tag.center(), Align2::CENTER_CENTER, "SHOOTER", theme::bold_font(12.5), Color32::WHITE);
@@ -928,7 +1017,7 @@ impl PyrApp {
             String::new()
         };
         if !hint.is_empty() {
-            p.text(pos2(bar.center().x, bar.top() - 14.0), Align2::CENTER_CENTER, hint, theme::font(15.0), col::TEXT);
+            super::look::hint(&p, bar, &hint);
         }
         if betting {
             let frac = (left as f32 / BET_MS as f32).clamp(0.0, 1.0);
@@ -942,5 +1031,98 @@ impl PyrApp {
             self.poker.casino.crt.desired = None;
         }
         let _ = now;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The felt, in windows of all kinds (what's round it taken off).
+    fn felts() -> Vec<Rect> {
+        [(820.0, 420.0), (860.0, 470.0), (1000.0, 560.0), (1152.0, 610.0), (1480.0, 700.0), (2100.0, 1000.0)].map(|(w, h)| Rect::from_min_size(pos2(40.0, 60.0), vec2(w, h))).to_vec()
+    }
+
+    /// Every bet the rules decide is found on the layout by its name, whatever's rolled, on a point or without one.
+    #[test]
+    fn every_decided_bet_has_its_place() {
+        let mut all = Bets { pass: 10, pass_odds: 10, dont_pass: 10, dont_odds: 10, field: 10, any_seven: 10, any_craps: 10, place: [10; 6], hard: [10; 4], ..Default::default() };
+        (all.buy, all.lay, all.buys_working) = ([20; 6], [40; 6], true);
+        let mut seen = std::collections::HashSet::new();
+        for point in [None].into_iter().chain(PLACE_NUMBERS.map(Some)) {
+            for (a, b) in (1..=6).flat_map(|a| (1..=6).map(move |b| (a, b))) {
+                let (_, o) = cr::settle(&Table { point, bets: all.clone(), streak: 0 }, (a, b));
+                for d in o.decided {
+                    let at = place_of(&d.bet).unwrap_or_else(|| panic!("{} is nowhere", d.bet));
+                    assert!(amount(&all, at) > 0, "{}", d.bet);
+                    seen.insert(format!("{at:?}"));
+                }
+            }
+        }
+        // (All of them: seven of one kind each, six numbers three ways and four hardways.)
+        assert_eq!(seen.len(), 7 + 18 + 4, "{seen:?}");
+    }
+
+    /// The chips are on their own places, nobody's on anybody else's number, big enough to read from a window of the usual size up, and off the words.
+    #[test]
+    fn the_chips_are_on_their_places() {
+        for felt in felts() {
+            let main = numbers_of(felt);
+            for strips in [true, false] {
+                let size = chip_size(main.size(), strips);
+                assert!(felt.width() < 1100.0 || size > 17.0, "{felt:?}: {size}");
+                let (field, dont, pass) = lines_of(main, strips);
+                let bw = main.width() / 6.0;
+                let high = main.height() * number_high(strips);
+                let number = Rect::from_min_size(main.min + vec2(0.0, if strips { 0.2 * high } else { 0.0 }), vec2(bw, if strips { 0.58 * high } else { high }));
+                let bar = |r: Rect| Rect::from_min_max(r.min, pos2(r.left() + ODDS_FROM * r.width(), r.bottom()));
+                let odds = |r: Rect| Rect::from_min_max(pos2(r.left() + ODDS_FROM * r.width(), r.top()), r.max);
+                for (spot, r) in [(Spot::Field, field), (Spot::DontPass, bar(dont)), (Spot::Pass, bar(pass)), (Spot::Odds, odds(pass)), (Spot::DontOdds, odds(dont)), (Spot::Place(0), number)] {
+                    let on = |place: usize| {
+                        let (c, k) = (chips_on(r, spot, place, size), if place == 0 { size } else { 0.72 * size });
+                        // (Its face, and the thickness of it under that.)
+                        Rect::from_min_max(c - vec2(k, 0.788 * k), c + vec2(k, super::super::chips::FOOT * k))
+                    };
+                    for a in 0..SEATS {
+                        assert!(r.expand(if a == 0 { 1.0 } else { 5.0 }).contains_rect(on(a)), "{felt:?}, {spot:?}: {a}'s {:?} isn't in {r:?}", on(a));
+                        for b in 0..a {
+                            let over = on(a).intersect(on(b));
+                            assert!(!over.is_positive() || over.area() < 0.12 * on(a).area(), "{felt:?}, {spot:?}: {a}'s is on {b}'s");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// PASS LINE and DON'T PASS BAR are in the middle of their bars, and they, the odds and everybody's chips are where they were when a point's made: all it
+    /// does is open the odds.
+    #[test]
+    fn a_point_moves_nothing_but_the_puck() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for felt in felts() {
+            let mut laid = Vec::new();
+            for point in [None, Some(6)] {
+                let out = ctx.run(Default::default(), |ctx| {
+                    let p = ctx.layer_painter(egui::LayerId::background());
+                    laid.push(layout(&p, felt, 1, point, true, true));
+                });
+                let said = |words: &str| {
+                    out.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == words).then(|| t.visual_bounding_rect()) } else { None }).unwrap_or_else(|| panic!("{words} isn't on it"))
+                };
+                let spots = laid.last().unwrap();
+                for (words, spot) in [("PASS LINE", Spot::Pass), ("DON'T PASS BAR", Spot::DontPass)] {
+                    let r = spots.iter().find(|(s, _)| *s == spot).unwrap().1;
+                    let off = said(words).center() - r.center();
+                    assert!(off.x.abs() < 1.5 && off.y.abs() < 0.08 * r.height(), "{felt:?}: {words} is off by {off:?}");
+                    let chips = chips_on(r, spot, 1, chip_size(numbers_of(felt).size(), true)).x - 0.72 * chip_size(numbers_of(felt).size(), true);
+                    assert!(said(words).right() < chips, "{felt:?}: chips on {words}");
+                }
+            }
+            let (before, after) = (&laid[0], &laid[1]);
+            assert!(before.iter().all(|x| after.contains(x)));
+            assert_eq!(after.len(), before.len() + 2);
+        }
     }
 }

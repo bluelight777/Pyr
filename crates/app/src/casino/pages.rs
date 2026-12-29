@@ -404,7 +404,7 @@ impl PyrApp {
                 .collect()
         };
         if all.is_empty() {
-            return say(ui, "Nobody's on it yet. Play a hand and you're the first.");
+            return say(ui, "Play a hand and you're the first on it.");
         }
         // The first three stand on the steps; the rest are under them, in order.
         let w = ui.available_width() - 2.0 * SIDE;

@@ -48,7 +48,7 @@ fn which(value: u64) -> u32 {
 }
 
 /// A soft shadow on the felt round `c`, `a` across the half and `b` down it.
-fn shade(p: &Painter, c: Pos2, a: f32, b: f32, dark: u8) {
+pub(super) fn shade(p: &Painter, c: Pos2, a: f32, b: f32, dark: u8) {
     const N: u32 = 28;
     let mut m = Mesh::default();
     m.colored_vertex(c, Color32::from_black_alpha(dark));

@@ -836,7 +836,7 @@ impl PyrApp {
             String::new()
         };
         if !hint.is_empty() {
-            p.text(pos2(bar.center().x, bar.top() - 14.0), Align2::CENTER_CENTER, hint, theme::font(15.0), col::TEXT);
+            super::look::hint(&p, bar, &hint);
         }
         // How long's left to bet: a line along the top of the controls.
         if v.stage == BacStage::Betting {

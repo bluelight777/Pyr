@@ -209,14 +209,14 @@ impl PyrApp {
             let chance = if v.total_embers > 0 { v.my_embers as f64 / v.total_embers as f64 } else { 0.0 };
             let (mine, more) = if small {
                 // (Short, over the dark that comes up from the foot.)
-                let in_it = if v.entrants > 0 { format!("{} in so far", people(v.entrants)) } else { "Nobody's in it yet".to_string() };
+                let in_it = if v.entrants > 0 { format!("{} in so far", people(v.entrants)) } else { "Be the first one in".to_string() };
                 (if v.my_embers > 0 { format!("Your chance: {}", percent(chance)) } else { "Play any game to be in it".to_string() }, in_it)
             } else if v.my_embers > 0 {
                 (format!("Your embers: {} · {} chance at half of it", chips_text(v.my_embers), percent(chance)), format!("{}, {} so far", people(v.entrants), ember_count(v.total_embers)))
             } else if v.entrants > 0 {
                 ("Play any game to throw your first ember".to_string(), format!("{}, {} so far", people(v.entrants), ember_count(v.total_embers)))
             } else {
-                ("Play any game to throw your first ember".to_string(), "Nobody's in yet: be the first".to_string())
+                ("Play any game to throw your first ember".to_string(), "Be the first one in".to_string())
             };
             for (text, dy, font, ink) in [(mine, -9.5, theme::bold_font(15.0), col::GOLD2), (more, 11.0, theme::font(14.0), Color32::from_white_alpha(190))] {
                 let g = super::lobby::fitted(&p, &text, font, ink, room, 1);
@@ -260,7 +260,7 @@ impl PyrApp {
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new("The most embers on this fire").strong());
                 if v.top.is_empty() {
-                    ui.label(egui::RichText::new("Nobody yet: be the first.").color(col::MUTED));
+                    ui.label(egui::RichText::new("Be the first: every round you play throws one.").color(col::MUTED));
                 }
                 for (n, (name, e)) in v.top.iter().enumerate() {
                     let chance = if v.total_embers > 0 { *e as f64 / v.total_embers as f64 } else { 0.0 };

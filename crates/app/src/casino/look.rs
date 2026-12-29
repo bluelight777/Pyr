@@ -693,6 +693,17 @@ pub fn face_of(p: &Painter, resp: &Response, r: Rect, text: &str, main: bool, en
     said(resp, text);
 }
 
+/// What there is to do next, over the tray's edge at `tray`: on a dark slip of its own, so it's read whatever of the table it's over (at blackjack, the rail's
+/// stitches).
+pub fn hint(p: &Painter, tray: Rect, text: &str) {
+    let room = tray.width() - 60.0;
+    let lay = |size: f32| super::lobby::fitted(p, text, theme::font(size), col::TEXT, room, 1);
+    let g = Some(lay(15.0)).filter(|g| !g.elided).unwrap_or_else(|| lay(13.0));
+    let r = Rect::from_center_size(pos2(tray.center().x, tray.top() - 18.0), g.size() + vec2(26.0, 7.0));
+    p.rect_filled(r, CornerRadius::same((r.height() / 2.0) as u8), Color32::from_black_alpha(175));
+    p.galley(r.center() - g.size() / 2.0, g, col::TEXT);
+}
+
 /// The tray along a table's foot: the chips to bet with, and what there is to press.
 pub fn tray(p: &Painter, r: Rect) {
     shadow(p, r, 18.0, 0.6);

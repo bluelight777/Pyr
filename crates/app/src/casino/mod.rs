@@ -28,6 +28,7 @@ pub mod chips;
 pub mod cheer;
 pub mod craps;
 pub mod crapstable;
+pub mod cube;
 pub mod curtain;
 pub mod dice;
 pub mod domtable;
@@ -811,11 +812,26 @@ pub fn chip_stack(p: &egui::Painter, c: Pos2, r: f32, amount: u64) {
 
 /// What a stack or a pile comes to, on a tag over it.
 fn chips_tag(p: &egui::Painter, at: Pos2, amount: u64) {
-    let t = chips_text(amount);
-    let w = 12.0 + t.len() as f32 * 7.0;
-    let tag = Rect::from_center_size(at, vec2(w, 18.0));
-    p.rect_filled(tag, CornerRadius::same(9), Color32::from_black_alpha(190));
-    p.text(tag.center(), Align2::CENTER_CENTER, t, theme::bold_font(11.5), col::GOLD2);
+    let g = p.layout_no_wrap(chips_text(amount), theme::bold_font(13.0), col::GOLD2);
+    let tag = Rect::from_center_size(at, vec2(g.size().x + 14.0, 19.0));
+    p.rect_filled(tag, CornerRadius::same(9), Color32::from_black_alpha(200));
+    p.galley(tag.center() - g.size() / 2.0, g, col::GOLD2);
+}
+
+/// Whose chips they are, where everybody's are on the same places: a ring in their colour on the cloth, round the foot of the stack (`c` and `r` as the stack's).
+pub(super) fn chip_ring(p: &egui::Painter, c: Pos2, r: f32, whose: Color32, mine: bool) {
+    let (out, wide) = if mine { (1.18, 0.15) } else { (1.15, 0.12) };
+    p.add(egui::epaint::EllipseShape::stroke(c + vec2(0.0, 0.5 * chips::STEP * r), vec2(r, r * 0.84) * out, Stroke::new((wide * r).max(1.5), whose)));
+}
+
+/// Where each seat's chips go on a place that's everybody's: mine in the middle (my place stays free till I've some there), the others' round it, each always
+/// in the same one of them.
+pub(super) fn chips_place(seat: usize, mine: Option<usize>) -> usize {
+    match mine {
+        Some(m) if m == seat => 0,
+        Some(m) => seat + usize::from(seat < m),
+        None => seat,
+    }
 }
 
 /// The most chips of a pile that are drawn (the last put down; the tag says all of them).

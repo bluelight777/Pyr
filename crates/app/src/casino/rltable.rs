@@ -270,7 +270,7 @@ impl PyrApp {
             p.text(c, Align2::CENTER_CENTER, n.to_string(), theme::bold_font(ball * 0.82), Color32::WHITE);
         }
         if hist.is_empty() {
-            p.text(pos2(side.left(), y + 16.0), Align2::LEFT_CENTER, "None yet", theme::font(15.5), col::MUTED);
+            p.text(pos2(side.left(), y + 16.0), Align2::LEFT_CENTER, "The first spin's coming up", theme::font(15.5), col::MUTED);
             y += 40.0;
         } else {
             y += if hist.len() > per_row { step * rows as f32 } else { step } + 8.0;
@@ -327,7 +327,8 @@ impl PyrApp {
             board.tip(&p, spot, on);
         }
         // On each spot, mine in the middle and the others round it.
-        let r = (board.cw * 0.22).clamp(8.0, 15.0);
+        // (Two thirds of a number's height: what's on them can be read. They were 15 at the most, however big the table.)
+        let r = (board.cw * 0.26).clamp(8.0, 30.0);
         let small = r * 0.72;
         let called = shown.zip(since).filter(|(_, t)| *t >= rt::RESULT_S);
         let mut spots: Vec<Spot> = Vec::new();
@@ -339,12 +340,12 @@ impl PyrApp {
             }
         }
         for spot in spots {
-            let at = board.spot_pos(&spot);
+            let at = board.chips_at(&spot);
             let mut here: Vec<(u8, u64, bool)> = by_seat.iter().filter_map(|(i, chips, unsent)| chips.iter().find(|c| c.spot == spot).map(|c| (*i, c.chips, *unsent))).collect();
             here.sort_by_key(|(i, _, _)| (Some(*i) != me, *i));
-            let mine_here = here.first().is_some_and(|(i, _, _)| Some(*i) == me);
-            for (k, (i, amount, unsent)) in here.iter().enumerate() {
-                let slot = if mine_here || me.is_none() { k } else { k + 1 };
+            // (Mine last, over the others' edges.)
+            for (i, amount, unsent) in here.iter().rev() {
+                let slot = super::chips_place(*i as usize, me.map(usize::from));
                 let mine = Some(*i) == me;
                 let rr = if mine { r } else { small };
                 let mut q = at + seat_offset(slot, r * 1.3);
@@ -363,8 +364,8 @@ impl PyrApp {
                         painter.set_opacity(1.0 - u);
                     }
                 }
+                super::chip_ring(&painter, q, rr, SEAT_COLORS[*i as usize % SEATS], mine);
                 chip_stack(&painter, q, rr, *amount);
-                painter.circle_stroke(q, rr + 1.5, Stroke::new(if mine { 2.5f32 } else { 2.0 }, SEAT_COLORS[*i as usize % SEATS]));
             }
         }
         // My clicks: the chip picked goes down (right-click takes the place off).
@@ -647,7 +648,7 @@ impl PyrApp {
             String::new()
         };
         if !hint.is_empty() {
-            p.text(pos2(bar.center().x, bar.top() - 14.0), Align2::CENTER_CENTER, hint, theme::font(15.0), col::TEXT);
+            super::look::hint(&p, bar, &hint);
         }
         // How long's left to bet: a line along the top of the controls.
         if v.stage == RlStage::Betting {

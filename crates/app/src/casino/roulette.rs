@@ -604,6 +604,16 @@ impl Board {
         }
     }
 
+    /// Where its chips are at a table: there, but beside the word on what has room for both ("1ST 12" was under them).
+    pub fn chips_at(&self, spot: &Spot) -> Pos2 {
+        let beside = match spot {
+            Spot::Straight { .. } | Spot::Split { .. } | Spot::Street { .. } | Spot::Line { .. } | Spot::Corner { .. } | Spot::Column { .. } => 0.0,
+            Spot::Dozen { .. } => 1.1,
+            _ => 0.66,
+        };
+        self.spot_pos(spot) + vec2(beside * self.cw, 0.0)
+    }
+
     /// The numbers a bet covers, lit.
     pub fn light(&self, p: &egui::Painter, spot: &Spot) {
         for n in 0..=36u8 {

@@ -273,12 +273,7 @@ impl PyrApp {
                 let u = (k / ROLL_SECS).min(1.0);
                 let start = pos2(felt.right() - 30.0, felt.top() + 40.0 + i as f32 * 50.0);
                 let end = land + vec2(i as f32 * 74.0, (i as f32 - 0.5) * 18.0);
-                let e = super::ease_out(u);
-                let bounce = ((u * 9.0).sin() * (1.0 - u) * 40.0).abs();
-                let q = start + (end - start) * e - vec2(0.0, bounce);
-                let shown = if u < 0.85 { ((k * 23.0 + i as f32 * 3.0) as u8 % 6) + 1 } else { *face };
-                let angle = (1.0 - u) * 9.0 + i as f32;
-                art::die(&p, q, 56.0, shown, angle, Color32::from_rgb(0xd8, 0x1f, 0x2e));
+                super::cube::draw(&p, &super::cube::thrown(start, None, end, *face, [-0.30, 0.42][i], u), 46.0, super::cube::RUBY);
             }
             if k > ROLL_SECS {
                 let a = ((k - ROLL_SECS) / 0.25).min(1.0);

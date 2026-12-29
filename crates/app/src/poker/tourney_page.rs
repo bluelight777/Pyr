@@ -297,7 +297,7 @@ impl PyrApp {
             room(ui, 74.0, |ui, r| {
                 let p = ui.painter().clone();
                 look::panel(&p, r, look::ROUND, col::GOLD, 0.0);
-                let g = fitted(&p, "Nobody yet. Register, and you're the first.", theme::font(16.0), look::QUIET, r.width() - 40.0, 2);
+                let g = fitted(&p, "Register, and you're the first.", theme::font(16.0), look::QUIET, r.width() - 40.0, 2);
                 p.galley(pos2(r.left() + 20.0, r.center().y - g.size().y / 2.0), g, look::QUIET);
             });
             return;

@@ -165,13 +165,13 @@ impl PyrApp {
                 };
                 let game = format!("{} · {} chips · {} a table", game_name(&t.rules), chips_text(t.rules.stack), t.rules.seats);
                 let fee = if t.rules.buy_in == 0 { "Free to enter".to_string() } else { format!("Buy-in {}", chips_text(t.rules.buy_in)) };
-                let short = if t.entrants == 0 { format!("{fee} · nobody's in yet") } else { format!("{fee} · {} in", t.entrants) };
+                let short = if t.entrants == 0 { format!("{fee} · be the first in") } else { format!("{fee} · {} in", t.entrants) };
                 let (line, ink) = state_line(&t);
                 say(pos2(x, r.top() + 23.0), &t.rules.name, theme::bold_font(18.5), col::TEXT, wide);
                 say(pos2(x, r.top() + 44.0), if mid.is_some() { &game } else { &short }, theme::font(15.0), col::MUTED, wide);
                 say(pos2(x, r.top() + 63.0), &line, theme::bold_font(14.5), ink, wide);
                 if let Some((mid, wide)) = mid {
-                    let who = if t.entrants == 0 { "Nobody's in yet: be the first".to_string() } else { format!("{} in, room for {}", t.entrants, t.rules.max_players) };
+                    let who = if t.entrants == 0 { format!("Be the first in, room for {}", t.rules.max_players) } else { format!("{} in, room for {}", t.entrants, t.rules.max_players) };
                     say(pos2(mid, r.top() + 29.0), &fee, theme::bold_font(16.0), col::TEXT, wide);
                     say(pos2(mid, r.top() + 52.0), &who, theme::font(15.0), col::MUTED, wide);
                 }

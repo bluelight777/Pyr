@@ -53,6 +53,15 @@ fn prize(chips: u64, picks: usize, caught: usize, short: bool) -> String {
     if short { chips_short(much) } else { chips_text(much) }
 }
 
+/// The machine's globe in the page's picture: its middle, and how far across it is, in the picture's widths.
+const GLOBE: (f32, f32) = (0.773, 0.216);
+
+/// Which part of the picture is in the page's middle for the globe's to be `middle` of the way across the page (as near as its edges let it be).
+fn beside(area: Rect, middle: f32) -> f32 {
+    let shown = (area.width() / area.height().max(1.0) / (16.0 / 9.0)).min(1.0);
+    GLOBE.0 + (0.5 - middle) * shown
+}
+
 /// How the table of prizes goes in `wide`: how big its words are, whether what they come to is in short, and how far from the right the multiples end.
 /// (With 25,000 down, ten caught are 2,500,000,000: that was written over the "100,000×" before it, and that over "Catch 10".)
 fn prizes(wide: f32, chips: u64, picks: usize, width: impl Fn(&str, f32) -> f32) -> (f32, bool, f32) {
@@ -98,7 +107,13 @@ impl PyrApp {
         let now = Instant::now();
         let p = ui.painter().clone();
         vgrad(&p, area, Color32::from_rgb(0x18, 0x0a, 0x0c), Color32::from_rgb(0x08, 0x05, 0x06));
-        super::sharp::draw(&p, "back-keno", (0, 1), area, (0.62, 0.45), 0.0, Color32::WHITE);
+        // The board: 8 rows of 10.
+        let board_w = (area.width() * 0.62).min((area.height() - 190.0) * 1.25);
+        let cell = board_w / 10.0;
+        let board = Rect::from_min_size(pos2(area.left() + 30.0, area.top() + 24.0), vec2(board_w, cell * 8.0));
+        // (The machine the balls come from is in the middle of what's beside the board. It was half behind it.)
+        let middle = ((board.right() + 12.0 + area.right()) / 2.0 - area.left()) / area.width();
+        super::sharp::draw(&p, "back-keno", (0, 1), area, (beside(area, middle), 0.45), 0.0, Color32::WHITE);
         let gap = self.poker.casino.keno.gap();
         let show = self.poker.casino.keno.show.clone();
         let k = show.as_ref().map(|(_, at, _)| (now - *at).as_secs_f32()).unwrap_or(99.0);
@@ -113,10 +128,6 @@ impl PyrApp {
             None => (vec![], vec![]),
         };
         let done = show.as_ref().is_none_or(|(r, _, _)| matches!(&r.outcome, Outcome::Keno(o) if k >= o.drawn.len() as f32 * gap + 0.2));
-        // The board: 8 rows of 10.
-        let board_w = (area.width() * 0.62).min((area.height() - 190.0) * 1.25);
-        let cell = board_w / 10.0;
-        let board = Rect::from_min_size(pos2(area.left() + 30.0, area.top() + 24.0), vec2(board_w, cell * 8.0));
         look::shadow(&p, board.expand(12.0), 18.0, 0.7);
         look::fill(&p, board.expand(12.0), 18.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.93));
         look::gold_rim(&p, board.expand(12.0), 18.0, 1.5, 0.1);
@@ -179,7 +190,9 @@ impl PyrApp {
             if g.size().y + 66.0 > board.height() + 24.0 { lay(14.5) } else { g }
         });
         let high = how.as_ref().map_or(60.0 + 34.0 * pays as f32 + if show.is_some() { 104.0 } else { 8.0 }, |g| g.size().y + 66.0);
-        let side = Rect::from_min_max(pos2(from, (board.bottom() + 12.0 - high).max(board.top() - 12.0)), pos2(to, board.bottom() + 12.0));
+        // (Down to the controls, so the machine's globe is over it.)
+        let foot = (area.bottom() - 84.0 - 16.0).max(board.bottom() + 12.0);
+        let side = Rect::from_min_max(pos2(from, (foot - high).max(board.top() - 12.0)), pos2(to, foot));
         look::shadow(&p, side, 16.0, 0.7);
         look::fill(&p, side, 16.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
         look::gold_rim(&p, side, 16.0, 1.5, 0.1);
