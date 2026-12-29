@@ -379,6 +379,14 @@ mod tests {
             assert_eq!(lobby::clauses("Hold'em and Omaha, with bots · 3 open")[1..], ["Hold'em and Omaha, with bots", "Hold'em and Omaha"]);
             // (0.16.31: "Seize the cursed amulets. 243 way…".)
             assert_eq!(lobby::clauses("Seize the amulets. 243 ways, and the Curse. By Chimbita.")[1..], ["Seize the amulets. 243 ways, and the Curse.", "Seize the amulets. 243 ways.", "Seize the amulets."]);
+            // (What's over a table where there isn't room for all of it: "Blackjack pays 3 to 2; double.", and "play in pairs or on …".)
+            let over = |g: pyr_poker::casino::Game| lobby::clauses(g.pitch())[1..].iter().map(|w| w.to_string()).collect::<Vec<_>>();
+            assert_eq!(over(pyr_poker::casino::Game::Blackjack), ["Beat the dealer to 21. Blackjack pays 3 to 2.", "Beat the dealer to 21."]);
+            assert_eq!(over(pyr_poker::casino::Game::Domino), ["Double-nine Cuban dominoes for chips."]);
+            assert_eq!(over(pyr_poker::casino::Game::Craps), ["The loudest table in the house."]);
+            assert_eq!(over(pyr_poker::casino::Game::Baccarat), ["Player, Banker or Tie."]);
+            // (A number after a colon stays with what it's a number of.)
+            assert_eq!(lobby::clauses("The price on your head: 1,200 · bounties won: 3")[1..], ["The price on your head: 1,200"]);
         });
     }
 

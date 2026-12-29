@@ -58,11 +58,20 @@ pub(crate) fn whole<S: AsRef<str>>(p: &Painter, ways: &[S], font: egui::FontId, 
 /// full stop does so wherever it's cut. (Under some slots' names there was one, and under others there wasn't.)
 pub(crate) fn clauses(line: &str) -> Vec<std::borrow::Cow<'_, str>> {
     let mut ways = vec![line];
-    while let Some(cut) = ways.last().and_then(|l| l.rfind(", ").max(l.rfind(" · ")).max(l.rfind(". ").map(|i| i + 1))) {
+    while let Some(cut) = ways.last().and_then(|l| shorter_at(l)) {
         ways.push(&line[..cut]);
     }
     let stops = line.ends_with('.');
     ways.into_iter().map(|w| if stops && !w.ends_with(['.', '!', '?']) { format!("{w}.").into() } else { w.into() }).collect()
+}
+
+/// Where a line's cut for the next of its `clauses`. What follows a colon or a semicolon goes as a whole, not a comma at a time ("Blackjack pays 3 to 2; double."
+/// was over the table, of "double, split and insurance"), and a comma isn't cut at where there'd be one word left.
+fn shorter_at(l: &str) -> Option<usize> {
+    let sentence = l.rfind(". ").map_or(0, |i| i + 1);
+    let list = [": ", "; "].iter().filter_map(|m| l[sentence..].find(m).map(|i| sentence + i)).filter(|i| l[i + 2..].starts_with(char::is_alphabetic)).min();
+    let comma = l.rfind(", ").filter(|i| list.is_none_or(|from| *i < from) && (*i < sentence || l[sentence..*i].trim().contains(' ')));
+    comma.max(l.rfind(" · ")).max(list).max(Some(sentence).filter(|i| *i > 0))
 }
 
 /// How far the next level is, in fewer and fewer words: "almost there: 80 XP to level 2", "80 XP to level 2", "80 XP to go", "80 XP".

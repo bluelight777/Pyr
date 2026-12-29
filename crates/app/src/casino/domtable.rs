@@ -37,9 +37,14 @@ const TABLE: f32 = 446.0;
 const FELT: Rect = Rect { min: pos2(0.1570, 0.1794), max: pos2(0.8430, 0.8229) };
 /// A tile on the line, long side (its short side half that), at the table's full size.
 const TILE_L: f32 = 27.0;
-/// How far the line runs either side of the first tile before it turns (in short sides): 0.13.28
-/// turned a tile that would have reached 10.5 and kept one reaching 9.5.
-const ROW_HALF: f32 = 9.5;
+/// The table itself in its picture, down it: over it and under it there's a strip of the floor.
+const WOOD: (f32, f32) = (0.0215, 0.9805);
+/// How far the line runs either side of the first tile before it turns (in short sides): about as wide as it'll be high, so its tiles can be as big as the
+/// felt has room for. (0.13.28's rows were 9.5 either side: a line as wide as the felt and a third of it high, in tiles too small to read.)
+const ROW_HALF: f32 = 6.0;
+/// The biggest a tile on the line gets, in times `TILE_L`; and the room there is round the line, in short sides.
+const NEAREST: f32 = 2.2;
+const AIR: f32 = 0.7;
 /// A seat's plate.
 const PLATE: Vec2 = vec2(175.0, 58.0);
 /// Each seat's own colour (before the first hand), and the two sides' in a hand.
@@ -87,6 +92,8 @@ pub struct DomTableUi {
     /// When each tile in the line came (by hand and tile), for its slide in; the hand they're of.
     came: HashMap<Tile, Instant>,
     hand_of: Option<u64>,
+    /// How the line's looked at now (on its way to how it should be), the hand that's of, and since when.
+    look: Option<(u64, Look, Instant)>,
     /// The last hand whose result was called out here.
     told: Option<u64>,
     /// My chips while I'm in a hand (the balance waits for its result).
@@ -128,11 +135,35 @@ pub struct Laid {
 }
 
 /// The line laid out: each tile where it lies (in the line's order), and where the next tile
-/// goes at each end (its middle; the end's number is marked there).
+/// goes at each end (the end's number is marked there).
 #[derive(Debug, PartialEq)]
 pub struct Layout {
     pub tiles: Vec<Laid>,
-    pub next: [Pos2; 2],
+    pub next: [Rect; 2],
+}
+
+/// How the line's looked at: how many times `TILE_L` its tiles are, and what of it is in the felt's middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    near: f32,
+    mid: Pos2,
+}
+
+impl Look {
+    /// All of the line, and the places the next tiles go: as near as the felt (its size, in short sides at `TILE_L`) has room for.
+    fn at(l: &Layout, felt: Vec2) -> Look {
+        let all = l.tiles.iter().map(|t| t.rect).chain(l.next).fold(Rect::NOTHING, |a, r| a.union(r)).expand(AIR);
+        Look { near: (felt.x / all.width()).min(felt.y / all.height()).min(NEAREST), mid: all.center() }
+    }
+
+    /// On its way to `to`, `dt` seconds on: soon, without a jump. None once it's there.
+    fn toward(self, to: Look, dt: f32) -> Option<Look> {
+        if (self.near - to.near).abs() < 0.004 && (self.mid - to.mid).length() < 0.02 {
+            return None;
+        }
+        let k = 1.0 - (-7.0 * dt).exp();
+        Some(Look { near: self.near + (to.near - self.near) * k, mid: self.mid + (to.mid - self.mid) * k })
+    }
 }
 
 /// One arm of the line, from the first tile out: the way it's going along its row (-1 left, +1
@@ -144,6 +175,8 @@ struct Arm {
     at: f32,
     row: f32,
     last: Rect,
+    /// How far a row runs from the first tile's middle.
+    half: f32,
 }
 
 impl Arm {
@@ -151,7 +184,7 @@ impl Arm {
     fn place(&self, double: bool) -> (Rect, bool) {
         let (w, ht) = if double { (1.0, 2.0) } else { (2.0, 1.0) };
         let far = self.at + self.h * w;
-        if far.abs() <= ROW_HALF + 1e-3 {
+        if far.abs() <= self.half + 1e-3 {
             let (x0, x1) = if self.h > 0.0 { (self.at, far) } else { (far, self.at) };
             return (Rect::from_min_max(pos2(x0, self.row - ht / 2.0), pos2(x1, self.row + ht / 2.0)), false);
         }
@@ -175,20 +208,20 @@ impl Arm {
 }
 
 /// Lays the line out as 0.13.28 does: the first tile in the middle (a double crosswise), each
-/// end running out along the row to `ROW_HALF` either side, then turning (the left end up, the
+/// end running out along the row to `half` either side (`ROW_HALF`), then turning (the left end up, the
 /// right end down) and coming back the other way a row over, and so on; doubles crosswise in a
-/// row. (Up and down it's then put in the felt's middle by its tiles' middles: see `draw_line`.)
-pub fn layout(chain: &[Tile], lead: usize) -> Layout {
+/// row. (What of it's in the felt's middle, and how near it is: `Look`.)
+pub fn layout(chain: &[Tile], lead: usize, half: f32) -> Layout {
     let mut tiles: Vec<Option<Laid>> = vec![None; chain.len()];
-    let Some(&first) = chain.get(lead) else { return Layout { tiles: Vec::new(), next: [pos2(-1.5, 0.0), pos2(1.5, 0.0)] } };
+    let Some(&first) = chain.get(lead) else { return Layout { tiles: Vec::new(), next: [-1.5, 1.5].map(|x| Rect::from_center_size(pos2(x, 0.0), vec2(2.0, 1.0))) } };
     let double = first[0] == first[1];
     let lead_rect = if double { Rect::from_center_size(Pos2::ZERO, vec2(1.0, 2.0)) } else { Rect::from_center_size(Pos2::ZERO, vec2(2.0, 1.0)) };
     tiles[lead] = Some(Laid { rect: lead_rect, across: !double, first: first[0], second: first[1] });
-    let mut next = [Pos2::ZERO; 2];
+    let mut next = [Rect::NOTHING; 2];
     // The left arm: the tiles before the first one, nearest first; its open number at each step
     // is the near number of the tile laid.
     for (k, dir) in [(0usize, -1.0f32), (1, 1.0)] {
-        let mut arm = Arm { h: dir, v: dir, at: dir * lead_rect.width() / 2.0, row: 0.0, last: lead_rect };
+        let mut arm = Arm { h: dir, v: dir, at: dir * lead_rect.width() / 2.0, row: 0.0, last: lead_rect, half };
         let idx: Vec<usize> = if k == 0 { (0..lead).rev().collect() } else { (lead + 1..chain.len()).collect() };
         for i in idx {
             let t = chain[i];
@@ -209,16 +242,39 @@ pub fn layout(chain: &[Tile], lead: usize) -> Layout {
             tiles[i] = Some(laid);
             arm.lay(r, turned);
         }
-        let (r, _) = arm.place(false);
-        next[k] = r.center();
+        next[k] = arm.place(false).0;
     }
     Layout { tiles: tiles.into_iter().map(|t| t.unwrap()).collect(), next }
 }
 
-/// The line's up-and-down middle: halfway between its highest and lowest tile middles.
-fn line_middle(l: &Layout) -> f32 {
-    let (lo, hi) = l.tiles.iter().fold((f32::MAX, f32::MIN), |(lo, hi), t| (lo.min(t.rect.center().y), hi.max(t.rect.center().y)));
-    if l.tiles.is_empty() { 0.0 } else { (lo + hi) / 2.0 }
+/// Where `t` lies laid on that end of the line, whose number there is `n`.
+fn as_laid(chain: &[Tile], lead: usize, t: Tile, end: End, n: u8) -> Option<Laid> {
+    let mut with = chain.to_vec();
+    let turned = [t[1], t[0]];
+    match end {
+        End::Left => {
+            with.insert(0, if t[1] == n { t } else { turned });
+            layout(&with, lead + 1, ROW_HALF).tiles.first().copied()
+        }
+        End::Right => {
+            with.push(if t[0] == n { t } else { turned });
+            layout(&with, lead, ROW_HALF).tiles.last().copied()
+        }
+    }
+}
+
+/// Things to say one after another with a dot between them, in lines `room` wide at the most: a line's never cut anywhere but between two of them, and no dot's
+/// left at the end of one.
+fn in_lines(p: &egui::Painter, said: &[&str], font: &egui::FontId, room: f32) -> String {
+    let wide = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
+    let mut lines: Vec<String> = Vec::new();
+    for s in said {
+        match lines.last_mut() {
+            Some(l) if wide(&format!("{l} · {s}")) <= room => *l = format!("{l} · {s}"),
+            _ => lines.push(s.to_string()),
+        }
+    }
+    lines.join("\n")
 }
 
 /// Where the pips go on half a tile (fractions of the half, across and down), 1 to 9.
@@ -290,14 +346,6 @@ pub fn tile(p: &egui::Painter, r: Rect, across: bool, first: u8, second: u8, dim
     if dim > 0.0 {
         p.rect_filled(r.expand2(vec2(0.0, depth / 2.0)).translate(vec2(0.0, depth / 2.0)), round, Color32::from_rgba_unmultiplied(88, 69, 24, (dim * 115.0) as u8));
     }
-}
-
-/// An end's number on the line, in its pips' colour made brighter (0.13.28's: half again and a
-/// little more; a blank's in the 9's gold, a 6's as dark as its pips, hardly to be seen).
-fn marker_ink(n: u8) -> Color32 {
-    let c = PIP[if n == 0 { 9 } else { n.min(9) } as usize];
-    let up = |v: u8| (v as f32 * 1.585).round().min(255.0) as u8;
-    Color32::from_rgb(up(c.r()), up(c.g()), up(c.b()))
 }
 
 /// A tile face down, across or down: 0.13.28's dark red back, a gold line round it just inside
@@ -446,7 +494,13 @@ impl PyrApp {
         let side_px = room.height().min(area.width() - 2.0 * 190.0).min(TABLE * 1.6).max(160.0);
         let table = Rect::from_center_size(pos2(area.center().x, room.top() + side_px / 2.0), vec2(side_px, side_px));
         let k = side_px / TABLE;
-        super::pics::part(&p, ui.ctx(), "table-domino", Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), table, side_px as u32, Color32::WHITE);
+        // (The table and none of the floor in its picture, standing in the room: a shadow under it, its corners worn a little. It was the whole picture, a strip
+        // of tiles over it and another under it.)
+        let wood = Rect::from_min_max(pos2(table.left(), table.top() + WOOD.0 * side_px), pos2(table.right(), table.top() + WOOD.1 * side_px));
+        for (down, out, blur, dark) in [(16.0, 6.0, 46.0, 170), (5.0, 1.0, 14.0, 130)] {
+            p.add(egui::epaint::RectShape::filled(wood.translate(vec2(0.0, down * k)).expand(out * k), theme::r((8.0 * k) as u8), Color32::from_black_alpha(dark)).with_blur_width(blur * k));
+        }
+        super::pics::part_rounded(&p, ui.ctx(), "table-domino", Rect::from_min_max(pos2(0.0, WOOD.0), pos2(1.0, WOOD.1)), wood, 5.0 * k, side_px as u32, Color32::WHITE);
         // My tiles' place, along the bottom.
         p.rect_filled(rack, theme::r(18), Color32::from_black_alpha(128));
         self.dom_strip(ui, s, strip, &tables, at);
@@ -582,7 +636,9 @@ impl PyrApp {
     /// The plate by the table: the kind and the table's name, the ante (the pot in a hand); in a
     /// hand, the doubling cube under it.
     fn dom_info(&self, p: &egui::Painter, v: &DomView, table: Rect, k: f32) {
-        let r = Rect::from_min_size(pos2(table.left() - 22.0 * k - 172.0, table.top() + 53.0 * k), vec2(172.0, 60.0));
+        // (In a hand that can be doubled, the cube's on it too, under the pot it doubles. It hung by itself on the wall.)
+        let cube_there = v.hand.as_ref().filter(|h| h.kind == Kind::Pairs || h.seats.len() <= 2);
+        let r = Rect::from_min_size(pos2(table.left() - 22.0 * k - 172.0, table.top() + 53.0 * k), vec2(172.0, if cube_there.is_some() { 114.0 } else { 60.0 }));
         super::look::name_plate(p, r, false);
         let kind = if v.kind == Kind::Pairs { "PAIRS" } else { "SOLO" };
         let name = super::lobby::fitted(p, &format!("{kind} · {}", v.name), theme::bold_font(14.0), col::MUTED, r.width() - 24.0, 1);
@@ -594,12 +650,10 @@ impl PyrApp {
         };
         p.text(r.left_top() + vec2(12.0, 28.0), Align2::LEFT_TOP, big, theme::bold_font(19.0), col::GOLD2);
         // The cube: what a ¡Doblo! would take the stake to, and whose it is to turn.
-        let Some(h) = &v.hand else { return };
-        if h.kind == Kind::Solo && h.seats.len() > 2 {
-            return;
-        }
-        let c = pos2(r.center().x, table.top() + 141.0 * k);
-        let cube = Rect::from_center_size(c, vec2(34.0, 34.0));
+        let Some(h) = cube_there else { return };
+        p.hline(r.x_range().shrink(12.0), r.top() + 59.0, Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.22)));
+        let cube = Rect::from_min_size(r.left_top() + vec2(12.0, 69.0), vec2(34.0, 34.0));
+        let c = cube.center();
         let can = h.mult < MAX_MULT;
         // (Its shadow as a tile's, down and to the right.)
         p.rect_filled(cube.translate(vec2(34.0 * 0.065, 34.0 * 0.093)), theme::r(6), Color32::from_black_alpha(97));
@@ -614,13 +668,15 @@ impl PyrApp {
         p.rect_stroke(cube, theme::r(6), ring, StrokeKind::Inside);
         let shown = if h.mult == 1 { 2 } else { h.mult };
         p.text(c - vec2(0.0, 1.0), Align2::CENTER_CENTER, shown.to_string(), theme::bold_font(17.0), Color32::from_rgb(42, 16, 4));
-        let who = match h.cube {
-            None => "¡DOBLO! open".to_string(),
-            Some(side) => {
-                if mine == Some(side) { format!("×{} · yours to double", h.mult) } else { format!("×{} · theirs", h.mult) }
-            }
+        // (How many times the stake it is, and who may double it next.)
+        let (much, who) = match h.cube {
+            None => ("¡Doblo!".to_string(), "open to all"),
+            Some(side) => (format!("Stake ×{}", h.mult), if !can { "as high as it goes" } else if mine == Some(side) { "yours to double" } else { "theirs to double" }),
         };
-        p.text(c + vec2(0.0, 29.0), Align2::CENTER_CENTER, who, theme::font(13.0), col::MUTED);
+        for (y, words, font, ink) in [(-8.5, much.as_str(), theme::bold_font(15.0), col::TEXT), (9.0, who, theme::font(13.0), col::MUTED)] {
+            let g = super::lobby::fitted(p, words, font, ink, r.right() - 10.0 - (cube.right() + 11.0), 1);
+            p.galley(pos2(cube.right() + 11.0, c.y + y - g.size().y / 2.0), g, ink);
+        }
     }
 
     /// The line on the felt: each tile where it lies (the newest sliding in from whoever laid it,
@@ -629,17 +685,23 @@ impl PyrApp {
     fn dom_line(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &DomView, h: &DomHandView, table: Rect, k: f32, now: Instant, faded: bool) {
         let p = ui.painter().clone();
         let felt = Rect::from_min_max(table.min + FELT.min.to_vec2() * table.width(), table.min + FELT.max.to_vec2() * table.height());
-        let l = layout(&h.chain, h.lead);
-        let unit = TILE_L * k / 2.0;
-        // (Too tall for the felt, a very long line: smaller.)
-        let (lo, hi) = l.tiles.iter().fold((f32::MAX, f32::MIN), |(lo, hi), t| (lo.min(t.rect.top()), hi.max(t.rect.bottom())));
-        let tall = (hi - lo + 2.0) * unit;
-        let fit = (felt.height() / tall.max(1.0)).min(1.0);
-        let unit = unit * fit;
-        let mid = line_middle(&l);
-        // (0.13.28's sits 0.6 above the felt's middle and 0.2 left of it: matched to it over 40
-        // hands, side by side, by where its tiles' edges and shadows fall on the pixels.)
-        let origin = pos2(felt.center().x - 0.2 * k, felt.center().y - 0.6 * k - mid * unit);
+        let l = layout(&h.chain, h.lead, ROW_HALF);
+        // (Looked at from as near as there's room for all of it: big while it's short, and a little further off each time it needs it.)
+        let small = TILE_L * k / 2.0;
+        let to = Look::at(&l, felt.size() / small);
+        let look = match self.poker.casino.domt.look {
+            Some((round, had, when)) if round == v.round_no && !faded => {
+                let went = had.toward(to, now.saturating_duration_since(when).as_secs_f32().min(0.1));
+                if went.is_some() {
+                    ui.ctx().request_repaint();
+                }
+                went.unwrap_or(to)
+            }
+            _ => to,
+        };
+        self.poker.casino.domt.look = Some((v.round_no, look, now));
+        let unit = small * look.near;
+        let origin = felt.center() - look.mid.to_vec2() * unit;
         let to_screen = |r: Rect| Rect::from_min_max(origin + r.min.to_vec2() * unit, origin + r.max.to_vec2() * unit);
         let painter = p.clone();
         // (The tile as it was played, either way round: the line has it turned to fit.)
@@ -663,15 +725,14 @@ impl PyrApp {
             // (The newest one glows on after the hand's over, as 0.13.28's: the dominó that won it,
             // under the result, and under the felt darkened till the next hand's dealt.)
             let newest = last_tile.is_some_and(|t| same(t, tile_here));
-            // (Its glow 26 round its middle, and its gold edge just outside it, round its depth and
-            // shadow: 0.13.28's, side by side.)
+            // (Its glow round its middle, and its gold edge just outside it, round its depth and shadow.)
             if newest {
-                super::radial(&painter, r.center(), 26.0 * k, col::GOLD.gamma_multiply(0.32), Color32::TRANSPARENT);
+                super::radial(&painter, r.center(), 1.93 * unit, col::GOLD.gamma_multiply(0.32), Color32::TRANSPARENT);
             }
             tile(&painter, r, t.across, t.first, t.second, 0.0);
             if newest {
-                let round_it = Rect::from_min_max(r.min, r.max + vec2(0.9, 0.6) * k);
-                painter.rect_stroke(round_it, 2.5, Stroke::new(1.5f32, col::GOLD.gamma_multiply(0.9)), StrokeKind::Outside);
+                let round_it = Rect::from_min_max(r.min, r.max + vec2(0.066, 0.045) * unit);
+                painter.rect_stroke(round_it, 0.12 * unit + 1.0, Stroke::new((0.08 * unit).max(1.5), col::GOLD.gamma_multiply(0.9)), StrokeKind::Outside);
             }
         }
         if faded {
@@ -682,29 +743,34 @@ impl PyrApp {
         if faded || h.over.is_some() || h.chain.is_empty() {
             return;
         }
-        // Each end's number, where the next tile goes; a picked tile's ends, to click (0.13.28's:
-        // a tile's room, ringed in gold, glowing orange, the number orange in it).
+        // Each end's number, in a place of the next tile's size and shape; and where the one I've picked goes, itself there as it'd lie, to be put down.
         let ends = [h.chain[0][0], h.chain[h.chain.len() - 1][1]];
         let picked = self.poker.casino.domt.picked;
         for (e, at) in l.next.iter().enumerate() {
-            let c = origin + at.to_vec2() * unit;
             let n = ends[e];
             let end = if e == 0 { End::Left } else { End::Right };
-            if let Some(t) = picked.filter(|t| h.allowed.contains(&Move::Play { tile: *t, end })) {
-                let spot = Rect::from_center_size(c, vec2(28.0, 28.0) * k);
-                let resp = ui.interact(spot, ui.id().with(("dom-end", e)), Sense::click());
-                super::radial(&p, c, 30.0 * k, col::EMBER.gamma_multiply(0.30), Color32::TRANSPARENT);
-                p.rect_filled(spot, theme::r(8), Color32::from_black_alpha(if resp.hovered() { 90 } else { 130 }));
-                super::radial(&p, c, 10.0 * k, col::EMBER.gamma_multiply(0.35), Color32::TRANSPARENT);
-                p.rect_stroke(spot, theme::r(8), Stroke::new(3.0f32, col::GOLD2), StrokeKind::Middle);
-                p.text(c, Align2::CENTER_CENTER, n.to_string(), theme::bold_font(9.0 * k.max(0.8)), Color32::from_rgb(255, 112, 40));
+            if let Some(t) = picked.filter(|t| h.allowed.contains(&Move::Play { tile: *t, end }))
+                && let Some(there) = as_laid(&h.chain, h.lead, t, end, n)
+            {
+                let r = to_screen(there.rect);
+                let more = ((30.0 - r.width().min(r.height())) / 2.0).max(4.0);
+                let resp = ui.interact(r.expand(more), ui.id().with(("dom-end", e)), Sense::click());
+                super::radial(&p, r.center(), 2.4 * unit, col::EMBER.gamma_multiply(0.34), Color32::TRANSPARENT);
+                let mut ghost = p.clone();
+                ghost.set_opacity(if resp.hovered() { 1.0 } else { 0.62 });
+                tile(&ghost, r, there.across, there.first, there.second, 0.0);
+                p.rect_stroke(r.expand(0.10 * unit + 1.0), 0.14 * unit + 1.0, Stroke::new((0.10 * unit).max(2.0), if resp.hovered() { col::EMBER } else { col::GOLD2 }), StrokeKind::Middle);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.dom_send(s, v, Move::Play { tile: t, end });
                 }
                 continue;
             }
-            p.circle_filled(c, 5.5 * k, Color32::from_black_alpha(115));
-            p.text(c, Align2::CENTER_CENTER, n.to_string(), theme::bold_font(8.5 * k.max(0.8)), marker_ink(n));
+            let r = to_screen(*at).shrink(0.09 * unit);
+            p.rect_filled(r, 0.12 * unit, Color32::from_black_alpha(70));
+            p.rect_stroke(r, 0.12 * unit, Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.45)), StrokeKind::Inside);
+            let f = (0.72 * unit).max(11.0);
+            p.text(r.center() + vec2(0.0, 0.05 * f), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(f), Color32::from_black_alpha(190));
+            p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(f), col::GOLD2);
         }
     }
 
@@ -894,7 +960,7 @@ impl PyrApp {
     fn dom_welcome(&self, p: &egui::Painter, v: &DomView, table: Rect, k: f32) {
         let c = pos2(table.center().x, table.center().y + 7.0 * k);
         // (A hand's coming: 0.13.28 says so while it gathers.)
-        let title = if v.stage == DomStage::Gathering { "Next hand: put up your chips" } else { "Sit down and put up the ante to play" };
+        let title = if v.stage == DomStage::Gathering { "Next hand: put up your chips" } else if v.my_seat.is_some() { "Put up the ante to play" } else { "Sit down and put up the ante to play" };
         let rules = if v.kind == Kind::Pairs { "Two against two, partners facing. Double-nine, ten tiles each." } else { "Each for themselves. Double-nine, ten tiles each; three or fewer draw from the pozo." };
         // (0.16.29: its panel as big as its words, which ran out of 0.13.28's on both sides; and they're cut into lines where the felt's narrow.)
         let room = (table.width() * (FELT.max.x - FELT.min.x) - 48.0).max(240.0);
@@ -906,7 +972,7 @@ impl PyrApp {
         let lines = [
             lay(title, theme::bold_font(21.0), col::GOLD2),
             lay(rules, theme::font(15.0), col::TEXT),
-            lay("Capicúa pays half again · Chiva pays double · ¡Doblo! up to ×8", theme::font(15.0), Color32::from_rgb(0xe8, 0xb7, 0x52)),
+            lay(&in_lines(p, &["Capicúa pays half again", "Chiva pays double", "¡Doblo! up to ×8"], &theme::font(15.0), room), theme::font(15.0), Color32::from_rgb(0xe8, 0xb7, 0x52)),
         ];
         let size = lines.iter().fold(vec2(0.0, 0.0), |a, g| vec2(a.x.max(g.size().x), a.y + g.size().y)) + vec2(0.0, 12.0);
         super::look::panel(p, Rect::from_center_size(c, size + vec2(40.0, 30.0)), 14.0, col::GOLD, 0.2);
@@ -972,7 +1038,7 @@ impl PyrApp {
         let h = v.hand.as_ref().filter(|_| v.stage == DomStage::Playing);
         let mine = h.map(|h| h.mine.clone()).unwrap_or_default();
         if v.my_seat.is_none() {
-            p.text(rack.center(), Align2::CENTER_CENTER, "Watching: sit in an open seat to play", theme::font(14.0), col::MUTED);
+            p.text(rack.center(), Align2::CENTER_CENTER, "Your tiles come here once you've sat down", theme::font(14.0), col::MUTED);
             return;
         }
         let Some(h) = h.filter(|_| !mine.is_empty()) else {
@@ -1106,7 +1172,7 @@ impl PyrApp {
             let free = v.seats.iter().position(|x| x.is_none());
             say(
                 match free {
-                    Some(_) => format!("{}: {kind} · ante {}. Sit in an open seat to play.", v.name, chips_text(v.ante)),
+                    Some(_) => format!("{}: {kind} · ante {}", v.name, chips_text(v.ante)),
                     None => format!("{} is full: watch, or try another table.", v.name),
                 },
                 col::MUTED,
@@ -1323,7 +1389,8 @@ mod tests {
             [0, 0], [0, 6], [6, 1], [1, 5], [5, 0], [0, 2], [2, 8],
         ];
         let lead = chain.iter().position(|t| *t == [7, 7]).unwrap();
-        let l = layout(&chain, lead);
+        // (In its long rows: ours turn sooner, so its tiles can be bigger, and are laid the same way.)
+        let l = layout(&chain, lead, 9.5);
         let at = |t: Tile| l.tiles[chain.iter().position(|x| *x == t).unwrap()].rect;
         let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
         // The first row: the lead crosswise, four tiles each side.
@@ -1355,17 +1422,123 @@ mod tests {
         assert_eq!((t.first, t.second), (8, 2));
         // Where the next tiles go: past the 4-8 on the top row, past the 8-2 on the bottom (0.13.28
         // marked the 8 there, not round the corner: a tile reaching 9.5 doesn't turn).
-        assert_eq!(l.next[0], pos2(-2.5, -4.5));
-        assert_eq!(l.next[1], pos2(-8.5, 2.0));
+        assert_eq!(l.next[0].center(), pos2(-2.5, -4.5));
+        assert_eq!(l.next[1].center(), pos2(-8.5, 2.0));
     }
 
-    /// The line's middle, up and down, follows 0.13.28's (from its film of the same hand: the
-    /// lead's row 0, 0.6, 0.9, 0.3, 0, 1.0, 1.3 short sides down as the line grew).
+    /// Hands played to their end by a rule of thumb, forty tiles of a double nine: the line and where its lead is, tile by tile.
+    fn hands(n: u32) -> Vec<Vec<(Vec<Tile>, usize)>> {
+        (0..n)
+            .map(|game| {
+                let mut seed = 0x9e37_79b9u32.wrapping_mul(game + 1) | 1;
+                let mut dice = |k: usize| {
+                    (seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5);
+                    seed as usize % k
+                };
+                let mut all: Vec<Tile> = (0..=9u8).flat_map(|a| (a..=9).map(move |b| [a, b])).collect();
+                (1..all.len()).rev().for_each(|i| all.swap(i, dice(i + 1)));
+                let mut hands: Vec<Vec<Tile>> = all.chunks(10).take(4).map(<[Tile]>::to_vec).collect();
+                let (mut line, mut lead, mut grew, mut passed) = (vec![hands[0].pop().unwrap()], 0, Vec::new(), 0);
+                grew.push((line.clone(), lead));
+                for turn in 1.. {
+                    let hand = &mut hands[turn % 4];
+                    let (l, r) = (line[0][0], line[line.len() - 1][1]);
+                    if let Some(i) = hand.iter().position(|t| t.contains(&l) || t.contains(&r)) {
+                        let t = hand.remove(i);
+                        if t.contains(&l) {
+                            line.insert(0, if t[1] == l { t } else { [t[1], t[0]] });
+                            lead += 1;
+                        } else {
+                            line.push(if t[0] == r { t } else { [t[1], t[0]] });
+                        }
+                        grew.push((line.clone(), lead));
+                        passed = 0;
+                        if hands[turn % 4].is_empty() {
+                            break;
+                        }
+                    } else {
+                        passed += 1;
+                        if passed == 4 {
+                            break;
+                        }
+                    }
+                }
+                grew
+            })
+            .collect()
+    }
+
+    /// All of the line's on the felt with room round it, however long it gets, and no tile's on another; and its tiles are as big as that lets them be, from the
+    /// first to the last: bigger than they ever were at the least, and twice that for most of a hand.
     #[test]
-    fn the_line_sits_in_the_middle_of_the_felt() {
-        let l = layout(&[[7, 7]], 0);
-        assert_eq!(line_middle(&l), 0.0);
-        let l = layout(&[[1, 7], [7, 3], [3, 6], [6, 4], [4, 7], [7, 7]], 5);
-        assert!((line_middle(&l) + 0.75).abs() < 0.01);
+    fn the_line_is_as_big_as_the_felt_lets_it_be() {
+        let felt = FELT.size() * TABLE / (TILE_L / 2.0);
+        let (mut near, mut looks) = (0.0, 0);
+        for hand in hands(60) {
+            assert!(hand.len() > 12, "{}", hand.len());
+            for (chain, lead) in &hand {
+                let l = layout(chain, *lead, ROW_HALF);
+                let look = Look::at(&l, felt);
+                let on = Rect::from_center_size(Pos2::ZERO, felt);
+                for r in l.tiles.iter().map(|t| t.rect).chain(l.next) {
+                    let seen = Rect::from_min_max(((r.min - look.mid) * look.near).to_pos2(), ((r.max - look.mid) * look.near).to_pos2());
+                    assert!(on.contains_rect(seen.expand(0.5 * AIR)), "{} tiles: {seen:?} of {on:?}", chain.len());
+                }
+                for (i, a) in l.tiles.iter().enumerate() {
+                    assert!(l.tiles[..i].iter().map(|t| t.rect).chain(l.next).all(|b| !a.rect.shrink(0.01).intersects(b.shrink(0.01)) || chain.len() > 1 && l.next.contains(&b)), "{chain:?}: {a:?} is on another");
+                }
+                assert!(look.near > 1.15, "{} tiles: {}", chain.len(), look.near);
+                near += look.near;
+                looks += 1;
+            }
+            // A few tiles are looked at from as near as it gets.
+            let (chain, lead) = &hand[1];
+            assert_eq!(Look::at(&layout(chain, *lead, ROW_HALF), felt).near, NEAREST);
+        }
+        assert!(near / looks as f32 > 1.75, "{}", near / looks as f32);
+    }
+
+    /// The camera goes to where it should be without a jump, and gets there.
+    #[test]
+    fn it_steps_back_smoothly() {
+        let (mut at, to) = (Look { near: 2.2, mid: pos2(0.0, 0.0) }, Look { near: 1.5, mid: pos2(2.0, -1.5) });
+        let mut frames = 0;
+        while let Some(next) = at.toward(to, 1.0 / 60.0) {
+            assert!((next.near - at.near).abs() < 0.12 && (next.mid - at.mid).length() < 0.4 && next.near < at.near, "{at:?} to {next:?}");
+            (at, frames) = (next, frames + 1);
+            assert!(frames < 90, "{at:?}");
+        }
+        // (A long time between two frames goes all the way, not past it.)
+        let far = Look { near: 2.2, mid: pos2(0.0, 0.0) }.toward(to, 5.0).unwrap();
+        assert!((far.near - to.near).abs() < 1e-3 && (far.mid - to.mid).length() < 1e-3);
+    }
+
+    /// A tile I've picked is shown where it'll lie, the number that matches against the line's, on both ends.
+    #[test]
+    fn a_picked_tile_is_shown_as_itll_lie() {
+        let chain = [[3, 5], [5, 5], [5, 2]];
+        let l = layout(&chain, 1, ROW_HALF);
+        let left = as_laid(&chain, 1, [3, 9], End::Left, 3).unwrap();
+        assert_eq!((left.rect, left.across, left.first, left.second), (l.next[0], true, 9, 3));
+        let right = as_laid(&chain, 1, [2, 7], End::Right, 2).unwrap();
+        assert_eq!((right.rect, right.across, right.first, right.second), (l.next[1], true, 2, 7));
+        // (A double lies crosswise, where a tile that isn't one would be along the line.)
+        let double = as_laid(&chain, 1, [2, 2], End::Right, 2).unwrap();
+        assert!(!double.across && double.rect.left() == l.next[1].left() && double.rect.width() == 1.0);
+    }
+
+    /// Between two things that are said, never in one, and with no dot left over at a line's end.
+    #[test]
+    fn a_line_breaks_between_what_it_says() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            let said = ["Capicúa pays half again", "Chiva pays double", "¡Doblo! up to ×8"];
+            let cut = |room: f32| in_lines(&p, &said, &theme::font(15.0), room);
+            assert_eq!(cut(2000.0), "Capicúa pays half again · Chiva pays double · ¡Doblo! up to ×8");
+            assert_eq!(cut(330.0), "Capicúa pays half again · Chiva pays double\n¡Doblo! up to ×8");
+            assert_eq!(cut(200.0), "Capicúa pays half again\nChiva pays double\n¡Doblo! up to ×8");
+        });
     }
 }
