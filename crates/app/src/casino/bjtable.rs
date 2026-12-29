@@ -520,9 +520,7 @@ impl PyrApp {
         // few hundredths of a pixel.)
         let ring_r = if me { r * 0.9444 } else { r - k };
         if turn {
-            for g in 0..5 {
-                p.circle_filled(c, r + 4.0 + g as f32 * 3.0 * k, col::GOLD.gamma_multiply(0.06));
-            }
+            super::shed_round(&p, c, r, 24.0 * k, col::GOLD.gamma_multiply(0.42));
             let total = if seat.is_some_and(|x| x.bot) { 2_000.0 } else { pyr_poker::bjroom::TURN_MS as f32 };
             let frac = (clock_ms as f32 / total).clamp(0.0, 1.0);
             let ring = if frac > 0.5 { col::WIN } else if frac > 0.2 { col::GOLD } else { col::RED };
@@ -639,7 +637,7 @@ impl PyrApp {
             let m = hand.cards.len() as f32;
             let first = base - step * ((m - 1.0) / 2.0).max(0.0);
             if playing_hand && h == sp.active {
-                p.add(egui::epaint::EllipseShape::filled(base + vec2(0.0, hs.y * 0.55), vec2(hs.x * 0.9, 6.0 * k), col::GOLD.gamma_multiply(0.45)));
+                super::shed(&p, base, hs * 0.42, hs * vec2(0.98, 0.86), col::GOLD.gamma_multiply(0.50));
             }
             let mut seen = Vec::new();
             for (ci, cd) in hand.cards.iter().enumerate() {

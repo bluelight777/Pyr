@@ -68,7 +68,7 @@ pub mod store;
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::casino::Game;
@@ -618,6 +618,71 @@ pub fn radial(p: &egui::Painter, c: Pos2, r: f32, inner: Color32, outer: Color32
     }
     for i in 1..=n as u32 {
         m.add_triangle(0, i, i + 1);
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// Light shed about `c`: `col` as far as `from` (each way), then less and less, and gone at `to`. It falls off fast, then slowly, as light does. (Whoever's
+/// turn it is, at blackjack and at poker, was lit by five or six circles one on another: rings to be counted.)
+pub fn shed(p: &egui::Painter, c: Pos2, from: Vec2, to: Vec2, col: Color32) {
+    if look::off(p, Rect::from_center_size(c, 2.0 * to), 0.0) {
+        return;
+    }
+    const N: u32 = 72;
+    const FALL: [(f32, f32); 6] = [(0.0, 1.0), (0.16, 0.70), (0.36, 0.40), (0.58, 0.18), (0.80, 0.05), (1.0, 0.0)];
+    let mut m = egui::Mesh::default();
+    for (n, (far, much)) in FALL.into_iter().enumerate() {
+        let half = from + (to - from) * far;
+        for i in 0..N {
+            let (y, x) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+            m.colored_vertex(c + vec2(x * half.x, y * half.y), col.gamma_multiply(much));
+        }
+        if n > 0 {
+            let (a, b) = ((n as u32 - 1) * N, n as u32 * N);
+            for i in 0..N {
+                let j = (i + 1) % N;
+                m.add_triangle(a + i, b + i, b + j);
+                m.add_triangle(a + i, b + j, a + j);
+            }
+        }
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// The same round something round, from its edge (`r` from its middle) to `out` past it.
+pub fn shed_round(p: &egui::Painter, c: Pos2, r: f32, out: f32, col: Color32) {
+    shed(p, c, Vec2::splat(r), Vec2::splat(r + out), col);
+}
+
+/// A ball, `r` across the half, lit from over its left shoulder: `dark` at its edge, `light` where the light is.
+pub fn ball(p: &egui::Painter, c: Pos2, r: f32, dark: Color32, light: Color32) {
+    if look::off(p, Rect::from_center_size(c, Vec2::splat(2.0 * r)), 1.0) {
+        return;
+    }
+    const N: u32 = 64;
+    const RINGS: u32 = 10;
+    let soft = look::soft(p);
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(c + vec2(-0.18, -0.22) * r, mix(dark, light, 0.86));
+    // (Out from the light, each ring nearer to being about the ball's own middle; and past its edge, where it's gone.)
+    for n in 0..=RINGS + 1 {
+        let k = 1.0 - (n.min(RINGS) as f32 / RINGS as f32);
+        let far = if n > RINGS { r + soft } else { r * (1.0 - 0.55 * k) - if n == RINGS { soft } else { 0.0 } };
+        let colour = if n > RINGS { Color32::TRANSPARENT } else { mix(dark, light, 0.8 * k) };
+        for i in 0..N {
+            let (y, x) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+            m.colored_vertex(c + vec2(-0.18, -0.22) * r * k + vec2(x, y) * far, colour);
+        }
+        for i in 0..N {
+            let j = (i + 1) % N;
+            let b = 1 + n * N;
+            if n == 0 {
+                m.add_triangle(0, b + i, b + j);
+            } else {
+                m.add_triangle(b - N + i, b + i, b + j);
+                m.add_triangle(b - N + i, b + j, b - N + j);
+            }
+        }
     }
     p.add(Shape::mesh(m));
 }

@@ -916,9 +916,7 @@ impl PyrApp {
                 let rr = fr_full * (1.0 + 2.5 * ease_out((wave / 0.72).min(1.0)));
                 p.circle_stroke(c, rr, Stroke::new(2.5f32, col::GOLD2.gamma_multiply((1.0 - wave) * fade)));
             }
-            for g in 0..6 {
-                p.circle_filled(c, fr + 6.0 + g as f32 * 5.0, Color32::from_rgba_unmultiplied(0xff, 0xd0, 0x60, (22.0 * fade) as u8));
-            }
+            crate::casino::shed_round(&p, c, fr + 4.0, 46.0, Color32::from_rgba_unmultiplied(0xff, 0xd0, 0x60, (138.0 * fade) as u8));
             let laurel = ((since - 0.8) / 0.3).clamp(0.0, 1.0);
             if laurel > 0.0 {
                 art(&p, ctx, "win-laurel", c + vec2(0.0, fr_full * 0.09), fr_full * 3.1 * (0.85 + 0.15 * ease_out(laurel)), 0.0, Color32::WHITE.gamma_multiply(laurel * fade));

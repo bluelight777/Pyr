@@ -246,6 +246,17 @@ fn band(m: &mut Mesh, c: Pos2, (a0, b0): (f32, f32), (a1, b1): (f32, f32), col0:
     }
 }
 
+/// A ring of the oval laid on what's under it, both its edges let go over a pixel of the screen (`soft`: half of one). (Brass between a dark rail and dark cloth, cut
+/// off hard, was a staircase all the way round the poker table.)
+fn inlay(m: &mut Mesh, soft: f32, c: Pos2, (a0, b0): (f32, f32), (a1, b1): (f32, f32), col0: impl Fn(f32) -> Color32, col1: impl Fn(f32) -> Color32) {
+    let soft = soft.min(0.4 * (a0 - a1).abs());
+    let by = |(a, b): (f32, f32), far: f32| (a + far, b + far);
+    let gone = |_: f32| Color32::TRANSPARENT;
+    band(m, c, by((a0, b0), soft), by((a0, b0), -soft), gone, &col0);
+    band(m, c, by((a0, b0), -soft), by((a1, b1), soft), &col0, &col1);
+    band(m, c, by((a1, b1), soft), by((a1, b1), -soft), &col1, gone);
+}
+
 /// A little table with a cloth on it (a look to choose), `a` across the half and `b` down it.
 pub fn little(p: &Painter, c: Pos2, a: f32, b: f32, id: &str) {
     let (lit, dark) = cloth(id);
@@ -253,20 +264,16 @@ pub fn little(p: &Painter, c: Pos2, a: f32, b: f32, id: &str) {
     let ring = |f: f32| (a * (1.0 - f * b / a), b * (1.0 - f));
     let (leather, sheen, edge) = (Color32::from_rgb(0x30, 0x20, 0x19), Color32::from_rgb(0x9a, 0x76, 0x5e), Color32::from_rgb(0x0c, 0x08, 0x07));
     let mut m = Mesh::default();
-    let soft = 0.75 / p.ctx().pixels_per_point().max(0.5);
+    let soft = crate::casino::look::soft(p);
     band(&mut m, c + vec2(0.0, 5.0), (a + 7.0, b + 7.0), (a - 4.0, b - 4.0), |_| Color32::TRANSPARENT, |_| Color32::from_black_alpha(170));
-    band(&mut m, c, (a + soft, b + soft), ring(0.0), |_| Color32::TRANSPARENT, |_| edge);
-    band(&mut m, c, ring(0.0), ring(0.11), |_| edge, move |t| mix(leather, sheen, light(t)));
-    band(&mut m, c, ring(0.11), ring(0.24), move |t| mix(leather, sheen, light(t)), |_| edge);
-    let brass = if id == "felt_blackgold" { Color32::from_rgb(0xff, 0xd0, 0x62) } else { Color32::from_rgb(0xe8, 0xc0, 0x6a) };
-    band(&mut m, c, ring(0.24), ring(0.29), move |t| mix(Color32::from_rgb(0x6a, 0x4a, 0x1e), brass, 0.25 + 0.75 * light(t)), move |t| mix(Color32::from_rgb(0x6a, 0x4a, 0x1e), brass, 0.6 * light(t)));
-    // The cloth, lit a little above its middle.
+    // The cloth, lit a little above its middle, out to under the brass.
     let lamp = c - vec2(0.0, b * 0.14);
     let first = m.vertices.len() as u32;
     m.colored_vertex(lamp, mix(lit, Color32::WHITE, 0.10));
     let (ca, cb) = ring(0.29);
+    let under = ring(0.265);
     for i in 0..STEPS {
-        let q = on_oval(c, ca, cb, i as f32 / STEPS as f32 * TAU);
+        let q = on_oval(c, under.0, under.1, i as f32 / STEPS as f32 * TAU);
         m.colored_vertex(lamp + (q - lamp) * 0.55, mix(lit, dark, 0.35));
         m.colored_vertex(q, mix(lit, dark, 0.92));
     }
@@ -277,6 +284,13 @@ pub fn little(p: &Painter, c: Pos2, a: f32, b: f32, id: &str) {
         m.add_triangle(a0, a1, b1);
         m.add_triangle(a0, b1, b0);
     }
+    // The rail round it, and the brass between them.
+    band(&mut m, c, (a + soft, b + soft), (a - soft, b - soft), |_| Color32::TRANSPARENT, |_| edge);
+    band(&mut m, c, (a - soft, b - soft), ring(0.11), |_| edge, move |t| mix(leather, sheen, light(t)));
+    band(&mut m, c, ring(0.11), ring(0.25), move |t| mix(leather, sheen, light(t)), |_| edge);
+    let brass = if id == "felt_blackgold" { Color32::from_rgb(0xff, 0xd0, 0x62) } else { Color32::from_rgb(0xe8, 0xc0, 0x6a) };
+    let low = Color32::from_rgb(0x6a, 0x4a, 0x1e);
+    inlay(&mut m, soft, c, ring(0.24), ring(0.29), move |t| mix(low, brass, 0.25 + 0.75 * light(t)), move |t| mix(low, brass, 0.6 * light(t)));
     p.add(Shape::mesh(m));
     // (What's in it that isn't its colour.)
     let on = |x: f32, y: f32| pos2(c.x + x * ca * 0.86, c.y + y * cb * 0.86);
@@ -338,7 +352,8 @@ pub fn ledge(p: &Painter, r: Rect, cx: f32, wide: f32, tex: &TextureHandle) {
         }
     };
     // The cloth: its own weave, its lit part under whoever's there, the rail's shadow along the top of it.
-    let (top, foot) = (wide + 3.0, r.height() + 10.0);
+    let soft = crate::casino::look::soft(p);
+    let (top, foot) = (wide + 2.0, r.height());
     const DOWN: usize = 12;
     let mut m = Mesh::with_texture(tex.id());
     for j in 0..=DOWN {
@@ -364,14 +379,19 @@ pub fn ledge(p: &Painter, r: Rect, cx: f32, wide: f32, tex: &TextureHandle) {
     let lit = |k: f32| move |x: f32| mix(dark, mix(leather, sheen, k), 0.30 + 0.70 * near(x));
     let edge = |_: f32| dark;
     let mut m = Mesh::default();
-    strip(&mut m, (-7.0, 0.0), &|_| Color32::TRANSPARENT, &|_| Color32::from_black_alpha(120));
-    strip(&mut m, (0.0, 0.10 * wide), &edge, &lit(0.30));
+    let gone = |_: f32| Color32::TRANSPARENT;
+    strip(&mut m, (-7.0, 0.0), &gone, &|_| Color32::from_black_alpha(120));
+    strip(&mut m, (-soft, soft), &gone, &edge);
+    strip(&mut m, (soft, 0.10 * wide), &edge, &lit(0.30));
     strip(&mut m, (0.10 * wide, 0.36 * wide), &lit(0.30), &lit(1.0));
     strip(&mut m, (0.36 * wide, 0.74 * wide), &lit(1.0), &lit(0.30));
     strip(&mut m, (0.74 * wide, wide), &lit(0.30), &edge);
     let (low, high) = (Color32::from_rgb(0x6a, 0x4a, 0x1e), Color32::from_rgb(0xff, 0xdc, 0x8c));
-    strip(&mut m, (wide - 0.5, wide + 1.2), &|x| mix(low, high, 0.15 + 0.85 * near(x)), &|x| mix(low, high, 0.10 + 0.75 * near(x)));
-    strip(&mut m, (wide + 1.2, wide + 3.4), &|x| mix(low, high, 0.10 + 0.75 * near(x)), &|x| mix(dark, low, 0.3 + 0.7 * near(x)));
+    let (over, middle, under) = (|x: f32| mix(low, high, 0.15 + 0.85 * near(x)), |x: f32| mix(low, high, 0.10 + 0.75 * near(x)), |x: f32| mix(dark, low, 0.3 + 0.7 * near(x)));
+    strip(&mut m, (wide - 0.5 - soft, wide - 0.5 + soft), &gone, &over);
+    strip(&mut m, (wide - 0.5 + soft, wide + 1.2), &over, &middle);
+    strip(&mut m, (wide + 1.2, wide + 3.4 - soft), &middle, &under);
+    strip(&mut m, (wide + 3.4 - soft, wide + 3.4 + soft), &under, &gone);
     p.add(Shape::mesh(m));
     // Its stitches.
     let mut at = r.left() + 8.0;
@@ -382,7 +402,10 @@ pub fn ledge(p: &Painter, r: Rect, cx: f32, wide: f32, tex: &TextureHandle) {
     }
 }
 
-/// The table: shadow, rail, trim, cloth (`tex`), the line where bets go, and the room's mark.
+/// How far in from the rail the brass reaches: the cloth's own edge.
+const BRASS: f32 = 4.0;
+
+/// The table: its shadow, the cloth (`tex`), the rail, the trim over where they meet, and the line where bets go.
 pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle) {
     let rail = (a * 0.075).clamp(22.0, 40.0);
     // A soft shadow on the floor.
@@ -401,6 +424,27 @@ pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle) {
     }
     p.add(Shape::mesh(fill));
 
+    // The cloth, out to under the brass, and the rail's shadow on it.
+    let soft = crate::casino::look::soft(p);
+    let (ca, cb) = (a - BRASS, b - BRASS);
+    let mut m = Mesh::with_texture(tex.id());
+    m.vertices.push(Vertex { pos: c, uv: pos2(0.5, 0.5), color: Color32::WHITE });
+    for i in 0..STEPS {
+        let t = i as f32 / STEPS as f32 * TAU;
+        let q = on_oval(c, ca + 2.0, cb + 2.0, t);
+        let uv = pos2(0.5 + (q.x - c.x) / ca * 0.5, 0.5 + (q.y - c.y) / cb * 0.5);
+        m.vertices.push(Vertex { pos: q, uv, color: Color32::WHITE });
+    }
+    for i in 0..STEPS as u32 {
+        m.add_triangle(0, 1 + i, 1 + (i + 1) % STEPS as u32);
+    }
+    p.add(Shape::mesh(m));
+    let mut m = Mesh::default();
+    let shade = |_: f32| Color32::from_black_alpha(110);
+    band(&mut m, c, (ca + 2.0, cb + 2.0), (ca, cb), shade, shade);
+    band(&mut m, c, (ca, cb), (ca - 26.0, cb - 22.0), shade, |_| Color32::TRANSPARENT);
+    p.add(Shape::mesh(m));
+
     // The rail: padded leather, rounded in section (dark at both edges, a sheen along the
     // top), lit from above (the far side catches more light).
     let light = |t: f32| 0.55 + 0.45 * (-t.sin()).max(0.0) - 0.25 * t.sin().max(0.0);
@@ -410,7 +454,8 @@ pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle) {
     let lit = |k: f32, t: f32| mix(edge_dark, mix(leather, sheen, k), light(t));
     let mut m = Mesh::default();
     let ring = |f: f32| (a + rail * f, b + rail * f);
-    band(&mut m, c, ring(1.0), ring(0.82), |_| edge_dark, move |t| lit(0.25, t));
+    band(&mut m, c, (a + rail + soft, b + rail + soft), (a + rail - soft, b + rail - soft), |_| Color32::TRANSPARENT, |_| edge_dark);
+    band(&mut m, c, (a + rail - soft, b + rail - soft), ring(0.82), |_| edge_dark, move |t| lit(0.25, t));
     band(&mut m, c, ring(0.82), ring(0.55), move |t| lit(0.25, t), move |t| lit(0.95, t));
     band(&mut m, c, ring(0.55), ring(0.2), move |t| lit(0.95, t), move |t| lit(0.35, t));
     band(&mut m, c, ring(0.2), ring(0.0), move |t| lit(0.35, t), |_| edge_dark);
@@ -425,31 +470,11 @@ pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle) {
         }
     }
 
-    // Brass trim between the rail and the cloth.
+    // Brass trim, over where the rail and the cloth meet.
     let mut m = Mesh::default();
     let brass_lo = Color32::from_rgb(0x6a, 0x4a, 0x1e);
     let brass_hi = Color32::from_rgb(0xe8, 0xc0, 0x6a);
-    band(&mut m, c, (a + 1.0, b + 1.0), (a - 4.0, b - 4.0), move |t| mix(brass_lo, brass_hi, light(t) * 0.9), move |t| mix(brass_lo, brass_hi, light(t) * 0.5));
-    p.add(Shape::mesh(m));
-
-    // The cloth.
-    let ca = a - 4.0;
-    let cb = b - 4.0;
-    let mut m = Mesh::with_texture(tex.id());
-    m.vertices.push(Vertex { pos: c, uv: pos2(0.5, 0.5), color: Color32::WHITE });
-    for i in 0..STEPS {
-        let t = i as f32 / STEPS as f32 * TAU;
-        let q = on_oval(c, ca, cb, t);
-        let uv = pos2(0.5 + (q.x - c.x) / ca * 0.5, 0.5 + (q.y - c.y) / cb * 0.5);
-        m.vertices.push(Vertex { pos: q, uv, color: Color32::WHITE });
-    }
-    for i in 0..STEPS as u32 {
-        m.add_triangle(0, 1 + i, 1 + (i + 1) % STEPS as u32);
-    }
-    p.add(Shape::mesh(m));
-    // The rail's shadow on the cloth.
-    let mut m = Mesh::default();
-    band(&mut m, c, (ca, cb), (ca - 26.0, cb - 22.0), |_| Color32::from_black_alpha(110), |_| Color32::TRANSPARENT);
+    inlay(&mut m, soft, c, (a + 1.0, b + 1.0), (ca, cb), move |t| mix(brass_lo, brass_hi, light(t) * 0.9), move |t| mix(brass_lo, brass_hi, light(t) * 0.5));
     p.add(Shape::mesh(m));
 
     // The line where bets go, printed on the cloth.
@@ -551,6 +576,84 @@ mod tests {
             c.come();
         }
         assert_eq!(c.tex.size(), [WHOLE.0, WHOLE.1]);
+    }
+
+    /// What a graphics card makes of the meshes `draw` draws, in red, `w` by `h`: it looks at the middle of each pixel, so a mesh has no soft edges but its own.
+    /// (What's textured is black here.)
+    fn seen(w: usize, h: usize, draw: impl Fn(&Painter, &TextureHandle)) -> Vec<f32> {
+        fn meshes(s: &Shape, all: &mut Vec<std::sync::Arc<Mesh>>) {
+            match s {
+                Shape::Mesh(m) => all.push(m.clone()),
+                Shape::Vec(v) => v.iter().for_each(|s| meshes(s, all)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32))), ..Default::default() };
+        let out = ctx.run(input, |ctx| {
+            let tex = ctx.load_texture("cloth", ColorImage::filled([4, 4], Color32::WHITE), TextureOptions::LINEAR);
+            draw(&ctx.layer_painter(egui::LayerId::background()), &tex);
+        });
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|s| meshes(&s.shape, &mut all));
+        assert!(!all.is_empty());
+        let mut red = vec![0.0f32; w * h];
+        for m in all {
+            let bare = m.texture_id != egui::TextureId::default();
+            for t in m.indices.chunks(3) {
+                let v = [0, 1, 2].map(|i| m.vertices[t[i] as usize]);
+                let side = |a: Pos2, b: Pos2, q: Pos2| (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+                let whole = side(v[0].pos, v[1].pos, v[2].pos);
+                if whole.abs() < 1e-6 {
+                    continue;
+                }
+                let span = |f: fn(Pos2) -> f32, most: usize| {
+                    let all = [f(v[0].pos), f(v[1].pos), f(v[2].pos)];
+                    (all.iter().fold(f32::MAX, |a, b| a.min(*b)).floor().max(0.0) as usize, (all.iter().fold(0.0f32, |a, b| a.max(*b)).ceil().max(0.0) as usize).min(most))
+                };
+                let ((x0, x1), (y0, y1)) = (span(|q| q.x, w), span(|q| q.y, h));
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let q = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                        let k = [side(v[1].pos, v[2].pos, q) / whole, side(v[2].pos, v[0].pos, q) / whole, side(v[0].pos, v[1].pos, q) / whole];
+                        if k.iter().any(|k| *k < 0.0) {
+                            continue;
+                        }
+                        let of = |f: fn(Color32) -> u8| (0..3).map(|i| k[i] * f(v[i].color) as f32 / 255.0).sum::<f32>();
+                        let (r, a) = (if bare { 0.0 } else { of(|c| c.r()) }, of(|c| c.a()));
+                        red[y * w + x] = r + red[y * w + x] * (1.0 - a);
+                    }
+                }
+            }
+        }
+        red
+    }
+
+    /// The gold round the cloth is a line, not a staircase (Dec 29: both its edges were one, on the poker table, on the New table card's little one and along Take
+    /// a seat's rail). Going along it a pixel at a time, how much gold there is changes a little at a time: at a step a whole pixel of it came or went.
+    #[test]
+    fn the_gold_rim_has_no_stairs() {
+        let check = |what: &str, red: &[f32], w: usize, along: std::ops::Range<usize>, near: usize, at: &dyn Fn(f32) -> f32| {
+            let much: Vec<f32> = along
+                .map(|x| {
+                    let y = at(x as f32 + 0.5);
+                    (0..=2 * near).map(|i| red[(y as usize + i - near) * w + x]).sum()
+                })
+                .collect();
+            let most = much.iter().fold(0.0f32, |a, b| a.max(*b));
+            let step = much.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+            assert!(most > 1.2, "{what}: there's gold ({most})");
+            assert!(step < 0.34, "{what}: {step} of a pixel of gold at once");
+        };
+        let on = |c: Pos2, a: f32, b: f32| move |x: f32| c.y - b * (1.0 - ((x - c.x).abs() / a).powf(3.2)).powf(1.0 / 3.2);
+        let c = pos2(400.3, 230.4);
+        let red = seen(800, 460, |p, tex| table(p, c, 330.0, 170.0, tex));
+        check("the table", &red, 800, 160..640, 6, &on(c, 328.5, 168.5));
+        let c = pos2(150.2, 80.6);
+        let red = seen(300, 160, |p, _| little(p, c, 126.0, 48.0, ""));
+        check("the little one", &red, 300, 60..240, 3, &on(c, 126.0 - 0.265 * 48.0, 48.0 - 0.265 * 48.0));
+        let red = seen(420, 130, |p, tex| ledge(p, Rect::from_min_size(pos2(0.0, 10.0), vec2(420.0, 110.0)), 250.0, 24.0, tex));
+        check("Take a seat", &red, 420, 50..370, 4, &|x| 10.0 + 10.0 * ((x - 250.0) / 250.0f32).powi(2) + 25.4);
     }
 
     #[test]

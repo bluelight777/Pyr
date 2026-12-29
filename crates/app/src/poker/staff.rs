@@ -3,7 +3,7 @@
 //! reads what they gave; each gives at most a day's allowance, which follows the rake. The
 //! owner gives as much as they like (0.12.0 servers), and that's in the log too.
 
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind, vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2, vec2};
 use pyr_engine::state::ServerView;
 use pyr_poker::net::{PrizeView, Role, TableId, ToServer};
 use pyr_poker::progress::{COSMETICS, Kind};
@@ -461,9 +461,7 @@ impl PyrApp {
 pub fn paint_prize(p: &egui::Painter, at: Pos2, prize: &PrizeView, t: f32) {
     let bob = (t * 2.2).sin() * 3.0;
     let c = at + vec2(0.0, bob);
-    for k in 0..6 {
-        p.circle_filled(c, 30.0 + k as f32 * 6.0, Color32::from_rgba_unmultiplied(0xff, 0xc8, 0x4a, 10));
-    }
+    crate::casino::shed(p, c, Vec2::splat(16.0), Vec2::splat(68.0), Color32::from_rgba_unmultiplied(0xff, 0xc8, 0x4a, 84));
     let body = Rect::from_center_size(c + vec2(0.0, 7.0), vec2(44.0, 32.0));
     let lid = Rect::from_center_size(c + vec2(0.0, -12.0), vec2(52.0, 12.0));
     let red = Color32::from_rgb(0xc8, 0x2a, 0x3a);

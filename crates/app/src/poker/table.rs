@@ -1430,9 +1430,7 @@ impl PyrApp {
         // The clock round whoever's turn it is, and a glow.
         let turn = v.to_act == Some(i);
         if turn {
-            for g in 0..6 {
-                p.circle_filled(at, r0 + (6.0 + g as f32 * 3.0) * k, theme::GLOW().gamma_multiply(0.05));
-            }
+            crate::casino::shed_round(&p, at, r0 + 5.0 * k, 26.0 * k, theme::GLOW().gamma_multiply(0.42));
         }
         // The picture: theirs (friends' real faces), or a bot's.
         p.circle_filled(at + vec2(0.0, 3.0 * k), r0 + 4.0 * k, Color32::from_black_alpha(120));
@@ -2649,10 +2647,7 @@ pub(crate) fn bot_face(p: &egui::Painter, at: Pos2, r: f32, name: &str, level: L
     ];
     let (a0, a1, a2, b0, b1, b2) = palette[(h as usize) % palette.len()];
     let (dark, light) = (Color32::from_rgb(a0, a1, a2), Color32::from_rgb(b0, b1, b2));
-    for k in 0..8 {
-        let f = k as f32 / 7.0;
-        p.circle_filled(at + vec2(-r * 0.18 * f, -r * 0.22 * f), r * (1.0 - 0.55 * f), mix(dark, light, f * 0.8));
-    }
+    crate::casino::ball(p, at, r, dark, light);
     let suit = (h / 7 % 4) as u8;
     // (As 0.13.28's: the suit one solid shape in near-white, its shadow 1.5 down and dark.)
     let mark = Rect::from_center_size(at + vec2(0.0, 1.0), vec2(r * 0.95, r * 0.95));

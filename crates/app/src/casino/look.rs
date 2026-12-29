@@ -107,36 +107,46 @@ pub fn off(p: &Painter, r: Rect, more: f32) -> bool {
 /// `r`, its corners rounded by `round`, each place in it in the colour `c` gives it (how far across and down it is, 0 to
 /// 1), worked out at `cols` places across and as many down as its shape needs.
 pub fn fill(p: &Painter, r: Rect, round: f32, cols: usize, c: impl Fn(f32, f32) -> Color32) {
-    if off(p, r, 0.0) {
+    if off(p, r, 1.0) {
         return;
     }
-    p.add(Shape::mesh(filled(r, round, cols, c)));
+    p.add(Shape::mesh(filled(r, round, cols, soft(p), c)));
 }
 
-fn filled(r: Rect, round: f32, cols: usize, c: impl Fn(f32, f32) -> Color32) -> egui::Mesh {
+/// Half a pixel of the screen: as far inside its edge, and outside it, as a shape of ours is let go in. (egui does that for what it draws itself, but a mesh is
+/// cut off hard: a staircase, on anything round. The poker table's gold rim was one, and every bot's tag had them at its ends. What ends where a pixel does
+/// is as sharp as it was.)
+pub fn soft(p: &Painter) -> f32 {
+    0.5 / p.ctx().pixels_per_point().max(0.5)
+}
+
+fn filled(r: Rect, round: f32, cols: usize, soft: f32, c: impl Fn(f32, f32) -> Color32) -> egui::Mesh {
     const BEND: usize = 7;
-    let round = round.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
+    let soft = soft.min(0.25 * r.width()).min(0.25 * r.height()).max(0.0);
+    let round = (round.min(r.width() / 2.0).min(r.height() / 2.0) - soft).max(0.0);
     let cols = cols.max(1);
-    // Its rows: close together where the corners bend, spread out between them.
-    let mut rows: Vec<(f32, f32)> = Vec::with_capacity(2 * BEND + 16);
+    // (What's solid of it; its edge fades from there.)
+    let solid = r.shrink(soft);
+    // Its rows: close together where the corners bend, spread out between them. (And which way is out, at the left end of each.)
+    let mut rows: Vec<(f32, f32, Vec2)> = Vec::with_capacity(2 * BEND + 16);
     let bend = |i: usize| (i as f32 / BEND as f32 * FRAC_PI_2).sin_cos();
     for i in 0..=BEND {
         let (s, k) = bend(i);
-        rows.push((r.top() + round * (1.0 - k), round * (1.0 - s)));
+        rows.push((solid.top() + round * (1.0 - k), round * (1.0 - s), vec2(-s, -k)));
     }
-    let middle = r.height() - 2.0 * round;
+    let middle = solid.height() - 2.0 * round;
     // (Something low, a plate or a button, has its whole shape in a few points: a row for each two and a half of them.)
     let steps = if r.height() < 64.0 { (middle / 2.5).ceil().clamp(1.0, 24.0) } else { (middle / 22.0).ceil().clamp(1.0, 14.0) } as usize;
-    rows.extend((1..steps).map(|i| (r.top() + round + middle * i as f32 / steps as f32, 0.0)));
+    rows.extend((1..steps).map(|i| (solid.top() + round + middle * i as f32 / steps as f32, 0.0, vec2(-1.0, 0.0))));
     for i in (0..=BEND).rev() {
         let (s, k) = bend(i);
-        rows.push((r.bottom() - round * (1.0 - k), round * (1.0 - s)));
+        rows.push((solid.bottom() - round * (1.0 - k), round * (1.0 - s), vec2(-s, k)));
     }
     let mut m = egui::Mesh::default();
     let (w, h) = (r.width().max(1.0), r.height().max(1.0));
-    for (n, (y, inset)) in rows.iter().enumerate() {
+    for (n, (y, inset, _)) in rows.iter().enumerate() {
         for i in 0..=cols {
-            let x = egui::lerp(r.left() + inset..=r.right() - inset, i as f32 / cols as f32);
+            let x = egui::lerp(solid.left() + inset..=solid.right() - inset, i as f32 / cols as f32);
             m.colored_vertex(pos2(x, *y), c((x - r.left()) / w, (y - r.top()) / h));
         }
         if n > 0 {
@@ -146,6 +156,21 @@ fn filled(r: Rect, round: f32, cols: usize, c: impl Fn(f32, f32) -> Color32) -> 
                 m.add_triangle(a + i, a + i + 1, b + i);
                 m.add_triangle(a + i + 1, b + i + 1, b + i);
             }
+        }
+    }
+    if soft > 0.0 {
+        // Its edge, all the way round from the left end of its top: each place on it, and that place again further out, where it's gone.
+        let (last, at) = (rows.len() - 1, |n: usize, i: usize| (n * (cols + 1) + i) as u32);
+        let mut edge: Vec<(u32, Vec2)> = (0..=cols).map(|i| (at(0, i), vec2(0.0, -1.0))).collect();
+        edge.extend((1..last).map(|n| (at(n, cols), vec2(-rows[n].2.x, rows[n].2.y))));
+        edge.extend((0..=cols).rev().map(|i| (at(last, i), vec2(0.0, 1.0))));
+        edge.extend((1..last).rev().map(|n| (at(n, 0), rows[n].2)));
+        let (first, all) = (m.vertices.len() as u32, edge.len() as u32);
+        for (i, (on, out)) in edge.iter().enumerate() {
+            m.colored_vertex(m.vertices[*on as usize].pos + *out * 2.0 * soft, Color32::TRANSPARENT);
+            let next = (i as u32 + 1) % all;
+            m.add_triangle(*on, first + i as u32, first + next);
+            m.add_triangle(*on, first + next, edge[next as usize].0);
         }
     }
     m
@@ -1440,7 +1465,7 @@ mod tests {
                 heard = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             });
             // (Its panel: the widest thing drawn that's all solid.)
-            let panel = full.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { m.vertices.iter().all(|v| v.color.a() == 255).then(|| m.calc_bounds()) } else { None }).fold(Rect::NOTHING, |a, b| if b.area() > a.area() || !a.is_positive() { b } else { a });
+            let panel = full.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { solid(m) } else { None }).fold(Rect::NOTHING, |a, b| if b.area() > a.area() || !a.is_positive() { b } else { a });
             (inside, panel, heard)
         };
         for wide in [260.0f32, 420.0] {
@@ -1518,7 +1543,7 @@ mod tests {
                 full.shapes.iter().for_each(|s| words(&s.shape, &mut all));
                 let button = all.iter().find(|w| w.0 == "Do it").map_or(Rect::NOTHING, |w| w.1);
                 // (Its panel: the biggest thing drawn that's all solid.)
-                let panel = full.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { m.vertices.iter().all(|v| v.color.a() == 255).then(|| m.calc_bounds()) } else { None }).fold(Rect::NOTHING, |a, b| if b.area() > a.area() || !a.is_positive() { b } else { a });
+                let panel = full.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { solid(m) } else { None }).fold(Rect::NOTHING, |a, b| if b.area() > a.area() || !a.is_positive() { b } else { a });
                 (panel, pressed, last, button)
             };
             let mut open = true;
@@ -1546,11 +1571,17 @@ mod tests {
         }
     }
 
+    /// How big a mesh is that's solid but for its soft edge.
+    fn solid(m: &egui::Mesh) -> Option<Rect> {
+        let there = |v: &&egui::epaint::Vertex| v.color != Color32::TRANSPARENT;
+        m.vertices.iter().filter(there).all(|v| v.color.a() == 255).then(|| m.vertices.iter().filter(there).fold(Rect::NOTHING, |b, v| b.union(Rect::from_min_max(v.pos, v.pos))))
+    }
+
     /// A panel's its own size, its corners cut, and every place in it solid.
     #[test]
     fn a_panel_is_filled_to_its_edge() {
         let r = Rect::from_min_size(pos2(20.0, 30.0), vec2(300.0, 120.0));
-        let m = filled(r, 16.0, 14, |_, _| Color32::WHITE);
+        let m = filled(r, 16.0, 14, 0.0, |_, _| Color32::WHITE);
         let b = m.calc_bounds();
         assert!((b.min - r.min).length() < 0.01 && (b.max - r.max).length() < 0.01, "{b:?}");
         assert!(m.vertices.iter().all(|v| v.color == Color32::WHITE));
@@ -1559,7 +1590,37 @@ mod tests {
         assert!(m.vertices.iter().filter(|v| v.pos.x < corner.x && v.pos.y < corner.y).all(|v| (v.pos - corner).length() < 16.1));
         // One too small for its corners is still what it's asked to be.
         let small = Rect::from_min_size(pos2(0.0, 0.0), vec2(8.0, 6.0));
-        assert!((filled(small, 16.0, 1, |_, _| Color32::WHITE).calc_bounds().size() - small.size()).length() < 0.01);
+        assert!((filled(small, 16.0, 1, 0.0, |_, _| Color32::WHITE).calc_bounds().size() - small.size()).length() < 0.01);
+    }
+
+    /// Its edge fades, half a pixel in to half a pixel out, all the way round and at its corners too: cut off hard it was a staircase at every one of them.
+    #[test]
+    fn a_panels_edge_is_let_go_softly() {
+        for (r, round, cols) in [
+            (Rect::from_min_size(pos2(20.0, 30.0), vec2(300.0, 120.0)), 16.0, 14),
+            (Rect::from_min_size(pos2(0.3, 0.7), vec2(110.0, 18.6)), 9.3, 1),
+            (Rect::from_min_size(pos2(5.0, 5.0), vec2(40.0, 40.0)), 0.0, 1),
+        ] {
+            let soft = 0.5;
+            let m = filled(r, round, cols, soft, |_, _| Color32::WHITE);
+            let (gone, solid): (Vec<_>, Vec<_>) = m.vertices.iter().partition(|v| v.color == Color32::TRANSPARENT);
+            let round_of = |all: &[&egui::epaint::Vertex]| all.iter().fold(Rect::NOTHING, |b, v| b.union(Rect::from_min_max(v.pos, v.pos)));
+            let (inner, outer) = (round_of(&solid), round_of(&gone));
+            assert!((inner.min - r.shrink(soft).min).length() < 0.01 && (inner.max - r.shrink(soft).max).length() < 0.01, "{r:?}: {inner:?}");
+            assert!((outer.min - r.expand(soft).min).length() < 0.01 && (outer.max - r.expand(soft).max).length() < 0.01, "{r:?}: {outer:?}");
+            // Whatever's solid at the very edge has a soft neighbour just past it: no edge of a triangle that only one has is between two solid places.
+            let mut sides: std::collections::HashMap<(u32, u32), u32> = Default::default();
+            for t in m.indices.chunks(3) {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    *sides.entry((a.min(b), a.max(b))).or_default() += 1;
+                }
+            }
+            for ((a, b), n) in sides {
+                let (a, b) = (m.vertices[a as usize], m.vertices[b as usize]);
+                let bare = n == 1 && a.color != Color32::TRANSPARENT && b.color != Color32::TRANSPARENT && (a.pos - b.pos).length() > 0.01;
+                assert!(!bare, "{r:?}: cut off hard from {:?} to {:?}", a.pos, b.pos);
+            }
+        }
     }
 
     /// The way round a panel comes back to where it began, and out is out.
