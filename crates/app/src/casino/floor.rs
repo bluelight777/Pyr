@@ -68,6 +68,12 @@ fn game_card(g: Game, art: &str, badges: Vec<(&'static str, Color32)>) -> Card {
     Card { opens: Opens::Game(g), key: g.id().to_string(), art: art.into(), badges, rtp: rtp_line(g.id(), g), pitch: g.pitch().into() }
 }
 
+/// That name on one line. (A word that's in two only because its tile is narrow is whole on it.)
+pub(super) fn named(art: &str) -> String {
+    let lines = lettering(art).0;
+    if art == "tile-frost" { lines.concat() } else { lines.join(" ") }
+}
+
 /// A game's name on its tile, as 0.13.28 letters it: its lines, its display font (by its
 /// picture's name), and the studio under it.
 pub(super) fn lettering(art: &str) -> (&'static [&'static str], &'static str, &'static str) {

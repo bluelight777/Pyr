@@ -259,7 +259,9 @@ impl PyrApp {
         let ball = (side.width() / 16.0).clamp(14.0, 22.0);
         let step = ball * 2.0 + 6.0;
         let per_row = (((side.width() + 6.0) / step).floor() as usize).max(4);
-        for (i, n) in hist.iter().take(per_row * 2).enumerate() {
+        // (Two rows of them, if there's room for the second above the layout.)
+        let rows = if y + 2.0 * step + 2.0 < side.bottom() { 2 } else { 1 };
+        for (i, n) in hist.iter().take(per_row * rows).enumerate() {
             let c = pos2(side.left() + ball + (i % per_row) as f32 * step, y + ball + 2.0 + (i / per_row) as f32 * step);
             p.circle_filled(c, if i == 0 { ball + 1.0 } else { ball }, number_color(*n));
             if i == 0 {
@@ -271,7 +273,7 @@ impl PyrApp {
             p.text(pos2(side.left(), y + 16.0), Align2::LEFT_CENTER, "None yet", theme::font(15.5), col::MUTED);
             y += 40.0;
         } else {
-            y += if hist.len() > per_row { step * 2.0 } else { step } + 8.0;
+            y += if hist.len() > per_row { step * rows as f32 } else { step } + 8.0;
         }
         if hist.len() >= 5 && y + 30.0 < side.bottom() {
             let reds = hist.iter().filter(|n| **n != 0 && rl::is_red(**n)).count() as f32;

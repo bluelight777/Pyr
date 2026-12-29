@@ -38,8 +38,7 @@ fn laid_out(w: f32, n: usize) -> (Rect, Vec<Rect>) {
 
 /// A game's name in its own lettering, as big as there's room for, at the foot of its picture.
 fn lettered(p: &egui::Painter, r: Rect, art: &str) {
-    let (lines, family, _) = floor::lettering(art);
-    let name = lines.join(" ");
+    let (name, family) = (floor::named(art), floor::lettering(art).1);
     let size = (r.height() * 0.25).clamp(20.0, 32.0);
     let wide = p.layout_no_wrap(name.clone(), theme::display_font(family, size), Color32::PLACEHOLDER).size().x;
     let size = size * ((r.width() - 24.0) / wide.max(1.0)).min(1.0);
@@ -104,7 +103,7 @@ impl PyrApp {
         }
         lettered(&p, r, art);
         lobby::play_mark(&p, r.center() - vec2(0.0, r.height() * 0.12), 0.8 * lift);
-        let name = floor::lettering(art).0.join(" ");
+        let name = floor::named(art);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
         if resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.floor_opens(s, opens);

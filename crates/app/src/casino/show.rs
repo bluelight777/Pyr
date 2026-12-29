@@ -1635,7 +1635,8 @@ mod tests {
             let art = format!("tile-{}", m.id);
             let poster = super::super::floor::poster(&art);
             assert!(poster != art && super::super::pics::there(&art) && super::super::pics::there(poster), "{}", m.name);
-            assert!(!super::super::floor::lettering(&art).0.is_empty(), "{}", m.name);
+            // (On one line it's written as it's called.)
+            assert_eq!(super::super::floor::named(&art), m.name.to_uppercase());
             assert!(reach(m).starts_with(&chips_text(m.most)), "{}: {}", m.name, reach(m));
             assert!(casino::slot_rtp_bp(&casino::reels_key(rules::FIRST + i as u8)).is_some());
         }

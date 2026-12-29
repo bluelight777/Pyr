@@ -990,14 +990,39 @@ pub(super) fn art_at(r: Rect, shape: f32) -> Rect {
     Rect::from_min_max(pos2((r.right() - r.height() * shape).max(r.left()), r.top()), r.max)
 }
 
-/// How a poster `r` big is cut from its picture. (A wide one's cut higher: what a poster's of stands in its upper part.)
-fn cut(r: Rect) -> (f32, f32) {
-    (0.5, if r.width() / r.height().max(1.0) / 0.75 > 1.02 { 0.37 } else { 0.5 })
+/// How far down its picture the face is, on the posters that have somebody on them.
+fn face(art: &str) -> Option<f32> {
+    Some(match art {
+        "poster-ronin" | "poster-frostbeard" => 0.14,
+        "poster-lives" | "poster-fish" => 0.17,
+        "poster-mole" => 0.24,
+        "poster-asgard" => 0.23,
+        "poster-sticky" => 0.28,
+        "poster-moon" | "poster-garden" => 0.29,
+        "poster-high" | "poster-grinder" => 0.31,
+        "poster-bluff" => 0.34,
+        "poster-light" | "poster-double" => 0.36,
+        "poster-ember" => 0.47,
+        "poster-candy" => 0.50,
+        "poster-zeus" => 0.58,
+        _ => return None,
+    })
+}
+
+/// How far down a wide tile a face is: its name's on the last third of it.
+const LOOKS: f32 = 0.36;
+
+/// How a poster `r` big is cut from its picture. (A wide one is cut to the face of whoever's on it, above its name; and if that's nobody, higher than the middle: what a poster's of stands in its upper part.)
+fn cut(r: Rect, art: &str) -> (f32, f32) {
+    // So much of the height of its picture there's room for.
+    let part = 0.75 * r.height() / r.width().max(1.0);
+    let y = if part > 0.98 { 0.5 } else { face(art).map_or(0.37, |f| ((f - LOOKS * part) / (1.0 - part)).clamp(0.0, 1.0)) };
+    (0.5, y)
 }
 
 /// Has its picture made, the size it'll be shown.
 pub fn poster_ready(p: &Painter, r: Rect, art: &str) {
-    sharp::ready(p, art, (0, 1), r, cut(r));
+    sharp::ready(p, art, (0, 1), r, cut(r, art));
 }
 
 /// A poster's frame: its shadow, lifted a little when it's pointed at, its picture, the dark at its foot, and its gold line.
@@ -1012,7 +1037,7 @@ pub fn poster(p: &Painter, ctx: &egui::Context, resp: &Response, r: Rect, art: &
     }
     // (Closer as it's pointed at.)
     let tint = Color32::from_gray((226.0 + 29.0 * lift) as u8);
-    match sharp::tex(p, art, (0, 1), r, cut(r)) {
+    match sharp::tex(p, art, (0, 1), r, cut(r, art)) {
         Some((t, at)) => {
             let near = 0.022 * lift;
             let uv = Rect::from_min_max(pos2(near, near), pos2(1.0 - near, 1.0 - near));
@@ -1062,6 +1087,20 @@ pub fn ticker(p: &Painter, r: Rect, tag: &str, t: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever's on a slot's poster looks out of its tile, however wide that is: their face is well on it, and above the name. (In split view's list of games Zeus was two hands, and the shark a bow tie.)
+    #[test]
+    fn a_wide_tile_shows_their_face() {
+        for m in pyr_poker::casino::show::MACHINES {
+            let art = super::super::floor::poster(&format!("tile-{}", m.id));
+            let face = face(art).unwrap_or_else(|| panic!("{art}: where's the face?"));
+            for (w, h) in [(277.0f32, 156.0f32), (410.0, 156.0), (178.0, 104.0), (240.0, 260.0)] {
+                let (part, y) = ((0.75 * h / w).min(1.0), cut(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h)), art).1);
+                let at = (face - y * (1.0 - part)) / part;
+                assert!((0.14..=0.60).contains(&at), "{art} at {w}x{h}: the face is {at:.2} down the tile");
+            }
+        }
+    }
 
     /// However narrow the card, what it costs to play is all on it, each with room for what it says.
     #[test]
