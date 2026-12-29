@@ -15,7 +15,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -262,6 +262,10 @@ pub struct High {
     counted: f64,
     /// How far we are from the hall into the moonlight.
     deep: f32,
+    /// She's sung in this spin already; what's behind the curtains will want her breath; and she's had her high C, and nobody's cheered yet.
+    sang: bool,
+    breath: bool,
+    proud: bool,
     /// What wins, and when.
     wins: Places,
     /// The glasses that are about to break, since then.
@@ -430,9 +434,7 @@ impl High {
             let (at, size) = (at + vec2(-side * 0.15, (hash(j as u64, 41) - 0.5) * side * 0.3), side * lerp(0.42, 0.60, hash(j as u64, 42)));
             self.flies.push(Fly { cell: NOTE, at, to: Some((lay.at(i), lerp(0.2, 1.3, hash(j as u64, 43)))), vel: Vec2::ZERO, fall: 0.0, since: k.clock + j as f64 * 0.028, long: 0.36, size, turn: 0.0, spin: lerp(-0.8, 0.8, hash(j as u64, 44)) });
         }
-        if !k.actor.busy() {
-            k.actor.does(SINGS, now + (0.40 / k.pace()) as f64);
-        }
+        self.sang = true;
     }
 
     /// Pieces of glass, anywhere.
@@ -1165,6 +1167,9 @@ impl Scene for High {
             gala: None,
             counted: -10.0,
             deep: 0.0,
+            sang: false,
+            breath: false,
+            proud: false,
             wins: 0,
             trembles: (0, -10.0),
             spots: Vec::new(),
@@ -1266,9 +1271,7 @@ impl Scene for High {
                 let shut = self.shuts(since, house);
                 self.later(shut, Due::Puts(Box::new(*grid)));
                 let by = self.opens(grid, open, shut + 0.05, !self.encore);
-                if sung {
-                    k.actor.does(SINGS, now + ((by - since) as f32 + 0.30) as f64 / k.pace() as f64);
-                }
+                (self.sang, self.breath) = (false, sung);
                 (by - since) as f32 + if self.whole() { 0.85 } else { 0.05 }
             }
             Beat::Sings { left, last, grid, open } => {
@@ -1290,9 +1293,7 @@ impl Scene for High {
                     from = shut + 1.20;
                 }
                 let by = self.opens(grid, open, from, false);
-                if sung {
-                    k.actor.does(SINGS, now + ((by - since) as f32 + 0.30) as f64 / k.pace() as f64);
-                }
+                (self.sang, self.breath) = (false, sung);
                 (by - since) as f32 + if self.whole() { 0.85 } else { 0.05 }
             }
             Beat::Wins { at, note, .. } => {
@@ -1311,7 +1312,7 @@ impl Scene for High {
                     k.say("HIGH C!", lay.reels.center(), 1.15, GOLD);
                     k.fx.flash(now, CREAM, 0.35, 0.4);
                     k.fx.shake(now, 9.0, 0.7);
-                    k.actor.does(CHEERS, now + (0.9 / k.pace()) as f64);
+                    self.proud = true;
                     house.sound(Sound { name: "highc", loud: 1.0, pan: 0.0, cents: 0 });
                     self.petals(k, on(lay, 300.0, 1719.0), side, 12, 7.0);
                     self.petals(k, on(lay, 1920.0, 1719.0), side, 12, 7.0);
@@ -1337,7 +1338,10 @@ impl Scene for High {
                     }
                 }
                 if !sung {
-                    // (That's all of it.)
+                    // (That's all of it. After her high C she'd like to hear them, once she's sung it to its end.)
+                    if std::mem::take(&mut self.proud) {
+                        k.actor.would(CHEERS, now + 1.0, 3.0, now);
+                    }
                     return long + 0.12;
                 }
                 long
@@ -1361,7 +1365,7 @@ impl Scene for High {
                 for n in 1..=*note {
                     self.later(since + 0.22 + 0.62 * n as f64 / *note as f64, Due::Note(n));
                 }
-                k.actor.does(SINGS, now + (1.15 / k.pace()) as f64);
+                self.breath = sung && !self.sang;
                 0.98
             }
             Beat::Encore { lamps, note } => {
@@ -1375,7 +1379,6 @@ impl Scene for High {
                 house.sound(Sound { name: "encore", loud: 1.0, pan: 0.0, cents: 0 });
                 k.fx.flash(now, CANDLE, 0.35, 0.5);
                 k.fx.shake(now, 6.0, 0.6);
-                k.actor.does(CHEERS, now + (0.70 / k.pace()) as f64);
                 for j in 0..9 {
                     self.later(since + 0.25 + j as f64 * 0.13, Due::Rose);
                 }
@@ -1395,7 +1398,6 @@ impl Scene for High {
                 k.say("THE GALA", lay.reels.center(), 1.2, GOLD);
                 house.sound(Sound { name: "gala", loud: 1.0, pan: 0.0, cents: 0 });
                 k.fx.flash(now, RED, 0.30, 0.5);
-                k.actor.does(CHEERS, now + (0.75 / k.pace()) as f64);
                 f32::INFINITY
             }
             Beat::Aria { spins, note, .. } => {
@@ -1429,7 +1431,7 @@ impl Scene for High {
                 banked(k);
                 self.chandelier = None;
                 if *won > 0 {
-                    k.actor.does(CHEERS, now + (0.6 / k.pace()) as f64);
+                    k.bows(CHEERS, 0.6, now);
                     house.sound(Sound { name: "bravo", loud: 0.9, pan: 0.0, cents: 0 });
                     for j in 0..7 {
                         self.later(since + 0.05 + j as f64 * 0.09, Due::Rose);
@@ -1446,6 +1448,33 @@ impl Scene for High {
         }
     }
 
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        match beat {
+            // (The first of them waits for her breath. From then on it's one long note, or as many as she has the time for.)
+            Beat::Wins { .. } | Beat::Breaks { .. } => Some(Cue { act: SINGS, after: 0.20, waited: !self.sang }),
+            Beat::Encore { .. } => Some(Cue { act: CHEERS, after: 0.70, waited: false }),
+            Beat::Gala { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: false }),
+            _ => None,
+        }
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Reels { .. } | Beat::Sings { .. } => 1.2,
+            Beat::Wins { .. } => 0.60,
+            Beat::Climbs { .. } => 0.45,
+            Beat::Breaks { .. } => 0.80,
+            Beat::Mood { .. } => 0.98,
+            Beat::Encore { .. } => 1.85,
+            Beat::Roses { at } => 0.45 + at.count_ones() as f32 * 0.26,
+            Beat::Gala { .. } => f32::INFINITY,
+            Beat::Aria { .. } => 1.75,
+            Beat::Thrown { at, .. } => 0.72 + at.count_ones() as f32 * 0.16,
+            Beat::Over { .. } => 0.85,
+            Beat::Most => 0.4,
+        }
+    }
+
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         let side = lay.side();
@@ -1459,8 +1488,10 @@ impl Scene for High {
                     k.fx.shake(now, 6.0, 0.5);
                     house.sound(Sound { name: "house", loud: 1.0, pan: 0.0, cents: 0 });
                 }
-                t >= d.long
+                // (She has her breath before the first note of it.)
+                t >= d.long && !(self.breath && k.waits(t - d.long, now))
             }
+            Beat::Mood { .. } => t >= d.long && !(self.breath && k.waits(t - d.long, now)),
             Beat::Wins { wins, at, note, paid } => {
                 let mid = middle(lay, *at);
                 // What her note makes of it comes down from the plaque.

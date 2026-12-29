@@ -15,6 +15,7 @@ use crate::art::Art;
 use crate::brush::out;
 use crate::files::kept;
 use crate::fx::{Bit, Fx, Layer, bit};
+use crate::kit::{AHEAD, Cue, PATIENCE, Told};
 use crate::num::{Glyphs, Letters, commas};
 use crate::{House, Is, Sound};
 
@@ -353,6 +354,8 @@ pub struct Zeus {
     actor: Actor,
     cells: [Cell; CELLS],
     beats: VecDeque<Beat>,
+    /// What he's been told of already.
+    cues: Told,
     /// When he threw the first of the bolts that are coming, and when the last of them came.
     threw: (f64, f64),
     doing: Option<Doing>,
@@ -460,6 +463,7 @@ impl Zeus {
             actor: Actor::new(&CAST),
             cells: [NOTHING; CELLS],
             beats: VecDeque::new(),
+            cues: Told::default(),
             threw: (-9.0, -9.0),
             doing: None,
             asked: false,
@@ -670,10 +674,80 @@ impl Zeus {
         self.cells.iter().filter(|c| c.sym == ORB && !c.gone && c.spent.is_none()).count()
     }
 
+    /// How long after its beginning he throws in that beat, if he does. (It waits for his hand.)
+    fn throws(beat: &Beat) -> Option<f32> {
+        match beat {
+            Beat::Fit { .. } => Some(0.75),
+            Beat::Storm { .. } => Some(0.95),
+            // (Just as it all lies there: a moment sooner, and he'd thrown at nothing.)
+            Beat::Bolts { .. } => Some(0.02),
+            _ => None,
+        }
+    }
+
+    /// About how long that beat takes, for that (`before`: the one it comes after): rather less than more.
+    fn lasts(beat: &Beat, before: &Beat) -> f32 {
+        match beat {
+            Beat::Drop { .. } => 0.9,
+            Beat::Fit { at, .. } => 1.1 + at.count_ones() as f32 * 0.055,
+            Beat::Burst { .. } => takes::BURST,
+            Beat::Fall { .. } => if let Beat::Burst { at, .. } = before { settles(*at) } else { 0.45 },
+            Beat::Bolts { hits } => hits.len() as f32 * takes::BOLT + 0.42,
+            Beat::Storm { .. } => 1.8,
+            Beat::Over { .. } => 0.10,
+            Beat::Thrones { .. } => 0.26,
+            Beat::Grudge { .. } => 0.02,
+            Beat::Seat { .. } => f32::INFINITY,
+            Beat::Sits { .. } => 1.6,
+            Beat::Spin { n, of } => if n == of { 1.0 } else { 0.16 },
+            Beat::Pile { .. } => 0.5,
+            Beat::More { .. } => 1.1,
+            Beat::Most => 0.4,
+        }
+    }
+
+    /// He's told of the next thing he throws, if it's near: it's so `long` till this beat's over. (He needs a second or two to wind up.)
+    fn calls(&mut self, beat: &Beat, long: f32, now: f64) {
+        let (mut before, mut t) = (beat, long);
+        let mut next = None;
+        for (i, beat) in self.beats.iter().enumerate() {
+            if t > AHEAD {
+                break;
+            }
+            if let Some(after) = Self::throws(beat) {
+                next = Some((self.cues.nth + 1 + i as u64, t + after));
+                break;
+            }
+            t += Self::lasts(beat, before);
+            before = beat;
+        }
+        if let Some((nth, long)) = next {
+            self.tells(nth, long, now);
+        }
+    }
+
+    fn tells(&mut self, nth: u64, long: f32, now: f64) {
+        let when = now + (long / self.pace()) as f64;
+        self.cues.of(nth, Cue { act: THROWS, after: 0.0, waited: true }, when, now, &mut self.actor);
+    }
+
+    /// What he's in the mood for, as angry as that. (He can feel it coming, if he's about to lose it.)
+    fn mood(&self, level: u8) -> usize {
+        if self.beats.iter().take(6).any(|b| matches!(b, Beat::Storm { .. })) { FURIOUS } else { mood_of(level) }
+    }
+
+    /// What's shown still waits for his hand, `t` after its beginning.
+    fn waits(&mut self, t: f32, now: f64) -> bool {
+        self.actor.waited(0.0, self.hurry || t > PATIENCE, now)
+    }
+
     /// The next beat begins.
     fn begins(&mut self, beat: Beat, now: f64, lay: &Lay, house: &mut dyn House) {
         let since = self.clock;
-        let pace = self.pace();
+        self.cues.nth += 1;
+        if let Some(after) = Self::throws(&beat) {
+            self.tells(self.cues.nth, after, now);
+        }
         let mut step = 0;
         let long = match &beat {
             Beat::Drop { grid } => {
@@ -683,39 +757,21 @@ impl Zeus {
                 let from = if left > 0.0 { (left + takes::LEAVE as f64 - 0.12).max(since) } else { since };
                 self.drops(grid, from) + (from - since) as f32
             }
-            Beat::Fit { .. } => {
-                self.actor.does(THROWS, now + (0.75 / pace) as f64);
-                f32::INFINITY
-            }
-            Beat::Burst { at, level, .. } => {
+            Beat::Fit { .. } | Beat::Bolts { .. } => f32::INFINITY,
+            Beat::Burst { at, .. } => {
                 for i in places(*at) {
                     self.cells[i].lit = Some(since);
                 }
                 self.chain += 1;
                 house.sound(Sound { name: "win", loud: 0.85, pan: 0.0, cents: CLIMB[(self.chain as usize - 1).min(CLIMB.len() - 1)] });
-                // He throws once the holes are filled: he winds up now.
-                let mut next = self.beats.iter();
-                let throws = matches!((next.next(), next.next()), (Some(Beat::Fall { .. }), Some(Beat::Bolts { .. })));
-                if throws {
-                    self.actor.feels(mood_of(*level));
-                    // (Just as it all lies there: a moment sooner, and he'd thrown at nothing and had to throw again.)
-                    self.actor.does(THROWS, now + ((takes::BURST + settles(*at) + 0.02) / pace) as f64);
-                }
                 takes::BURST
             }
             Beat::Storm { .. } => {
                 self.actor.feels(FURIOUS);
-                self.actor.does(THROWS, now + (0.95 / pace) as f64);
                 house.sound(Sound { name: "roar", loud: 1.0, pan: 0.4, cents: 0 });
                 f32::INFINITY
             }
             Beat::Fall { grid } => self.falls(grid, since),
-            Beat::Bolts { .. } => {
-                if !self.actor.busy() && self.actor.came_ago(now) > 0.5 {
-                    self.actor.does(THROWS, now + (0.5 / pace) as f64);
-                }
-                f32::INFINITY
-            }
             Beat::Over { won, mult, .. } => {
                 if *won == 0 {
                     0.10
@@ -744,7 +800,7 @@ impl Zeus {
                 self.sat = *way as usize;
                 self.seat = Some(Seat { n: 0, of: *spins, pile: *pile, grew: since });
                 self.calms(*level);
-                self.actor.feels(mood_of(*level));
+                self.actor.feels(self.mood(*level));
                 house.music(Some("storm"));
                 1.6
             }
@@ -778,6 +834,7 @@ impl Zeus {
                 0.4
             }
         };
+        self.calls(&beat, if long.is_finite() { long } else { Self::lasts(&beat, &beat) }, now);
         self.doing = Some(Doing { beat, since, long, step });
     }
 
@@ -790,7 +847,7 @@ impl Zeus {
                 if d.step == 0 && t >= takes::LIT {
                     d.step = 1;
                     self.calms(*level);
-                    self.actor.feels(mood_of(*level));
+                    self.actor.feels(self.mood(*level));
                     let mut mid = [(Vec2::ZERO, 0.0f32); 9];
                     for i in places(*at) {
                         let sym = (self.cells[i].sym as usize).min(8);
@@ -819,7 +876,7 @@ impl Zeus {
             }
             Beat::Fit { at, into } => {
                 if d.step == 0 {
-                    if self.actor.left(now) > 0.0 {
+                    if self.waits(t, now) {
                         return false;
                     }
                     (d.step, d.since) = (1, self.clock);
@@ -843,7 +900,7 @@ impl Zeus {
             }
             Beat::Bolts { hits } => {
                 if d.step == 0 {
-                    if self.actor.left(now) > 0.0 {
+                    if self.waits(t, now) {
                         return false;
                     }
                     (d.step, d.since) = (1, self.clock);
@@ -865,7 +922,7 @@ impl Zeus {
             }
             Beat::Storm { at } => {
                 if d.step == 0 {
-                    if self.actor.left(now) > 0.0 {
+                    if self.waits(t, now) {
                         return false;
                     }
                     (d.step, d.since) = (1, self.clock);

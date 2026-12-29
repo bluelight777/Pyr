@@ -16,7 +16,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cue, Cell, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{commas, short};
 use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
@@ -1313,13 +1313,6 @@ impl Moon {
         pic(p, s.id(), WHOLE, pos2(r.center().x, r.bottom() - tall / 2.0), vec2(r.width(), tall), 0.0, Color32::WHITE);
     }
 
-    /// She does that, if she isn't doing something already.
-    fn she(&self, k: &mut Kit, act: usize, when: f64) {
-        if !k.actor.busy() {
-            k.actor.does(act, when);
-        }
-    }
-
     /// Something's come down somewhere: dust, a ring of light, sparks.
     fn thud(&self, k: &mut Kit, at: Pos2, size: f32, c: Color32, now: f64) {
         k.fx.add(Bit { at, size: (size * 0.5, size * 2.8), born: now, life: 0.5, cell: bit::RING, c, a: 0.9, ..Default::default() });
@@ -1504,7 +1497,6 @@ impl Scene for Moon {
                 v.crafts.insert(0, Craft { red: true, from: None, since: off, comes: if waits { f64::INFINITY } else { off + GONE as f64 + if more { 0.5 } else { 0.0 } } });
                 v.carries(v.cargo.1 + aboard, off);
                 house.sound(Sound { name: "alarm", loud: 0.9, pan: -0.5, cents: 0 });
-                self.she(k, SEES, now + ((COUNTS + 0.55) / k.pace()) as f64);
                 COUNTS + if more { 0.55 } else { 1.35 }
             }
             Beat::Lifts { at, aboard } => {
@@ -1519,7 +1511,6 @@ impl Scene for Moon {
                     self.reels.cells[i].sym = EMPTY;
                 }
                 house.sound(Sound { name: "liftoff", loud: 1.0, pan: 0.0, cents: 0 });
-                self.she(k, SEES, now + (0.55 / k.pace()) as f64);
                 k.fx.shake(now, 8.0, 0.6);
                 1.35 + 0.12 * (at.count_ones() - 1) as f32
             }
@@ -1549,9 +1540,6 @@ impl Scene for Moon {
                     v.does(Does::Waits, since);
                 }
                 self.up = true;
-                if bought {
-                    self.she(k, SEES, now + (0.55 / k.pace()) as f64);
-                }
                 f32::INFINITY
             }
             Beat::There { stop, .. } | Beat::Lost { stop, .. } => {
@@ -1585,7 +1573,7 @@ impl Scene for Moon {
                 v.stop = *stop;
                 v.does(Does::Lands { long }, since + late.max(0.0));
                 house.sound(Sound { name: "lands", loud: 0.8, pan: 0.0, cents: 0 });
-                self.she(k, WAVES, now + ((late as f32 + long) / k.pace()) as f64);
+                k.bows(WAVES, late as f32 + long, now);
                 f32::INFINITY
             }
             Beat::Floats { hot, .. } => {
@@ -1666,7 +1654,7 @@ impl Scene for Moon {
                 let all = (f.reels.count_ones() + f.rows.count_ones()) as usize;
                 house.sound(Sound { name: "inline", loud: 1.0, pan: 0.0, cents: climb(all.saturating_sub(1)) });
                 k.fx.shake(now, 7.0, 0.35);
-                self.she(k, CHEER, now + (0.5 / k.pace()) as f64);
+                k.glad(CHEER, 0.5, now);
                 1.00 + 0.10 * n as f32
             }
             Beat::Full { sky } => {
@@ -1678,7 +1666,6 @@ impl Scene for Moon {
                 k.fx.flash(now, GOLD, 0.5, 0.6);
                 k.fx.shake(now, 12.0, 0.6);
                 house.sound(Sound { name: "full", loud: 1.0, pan: 0.0, cents: 0 });
-                self.she(k, CHEER, now + (0.5 / k.pace()) as f64);
                 1.9
             }
             Beat::Comet { at, .. } => {
@@ -1715,6 +1702,38 @@ impl Scene for Moon {
                 k.most(RULES.most);
                 0.4
             }
+        }
+    }
+
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        let does = |act, after| Some(Cue { act, after, waited: false });
+        match beat {
+            // She sees them off,
+            Beat::Red { .. } => does(SEES, COUNTS + 0.55),
+            Beat::Lifts { .. } => does(SEES, 0.55),
+            // (one that's been bought, too)
+            Beat::Where { .. } if self.voyage.as_ref().is_none_or(|v| v.over) => does(SEES, 0.55),
+            // and there's no holding her where all of the sky's full.
+            Beat::Full { .. } => does(CHEER, 0.5),
+            _ => None,
+        }
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Reels { .. } => 1.1,
+            Beat::Wins { .. } => 0.95,
+            Beat::Fuel { .. } => 0.25,
+            Beat::Red { .. } => COUNTS + 0.55,
+            Beat::Lifts { .. } | Beat::Sky { .. } => 1.35,
+            Beat::Moons { at, .. } => 0.55 + at.count_ones() as f32 * 0.24,
+            Beat::Where { .. } | Beat::Floats { .. } => f32::INFINITY,
+            Beat::There { .. } | Beat::Lost { .. } => 1.45,
+            Beat::Lands { .. } => 1.15,
+            Beat::Drift { .. } | Beat::Over { .. } => 0.9,
+            Beat::InLine { .. } | Beat::Comet { .. } => 1.0,
+            Beat::Full { .. } => 1.9,
+            Beat::Most => 0.4,
         }
     }
 
@@ -1761,7 +1780,7 @@ impl Scene for Moon {
                 self.lines.clear();
                 let won = k.won;
                 if won >= 1_000 {
-                    self.she(k, CHEER, now + (0.6 / k.pace()) as f64);
+                    k.glad(CHEER, 0.6, now);
                 }
                 k.banks(won, 0.2);
                 true
@@ -1881,7 +1900,8 @@ impl Scene for Moon {
                         k.fx.shake(now, 9.0, 0.4);
                         k.say(&format!("x{times}"), out_at(0.5, 0.40), 1.35, GOLD);
                         house.sound(Sound { name: "there", loud: 1.0, pan: -0.2, cents: climb((*stop as usize - 1).min(9)) });
-                        self.she(k, CHEER, now + (0.35 / k.pace()) as f64);
+                        // (Only now, and not a moment before: nobody's to read it off her whether it gets there.)
+                        k.bows(CHEER, 0.35, now);
                     } else {
                         v.does(Does::Falls { to: *stop }, clock);
                         k.fx.shake(now, 6.0, 0.4);
@@ -2041,7 +2061,7 @@ impl Scene for Moon {
                     k.say(&format!("x{times}"), lay.at(i) - vec2(0.0, side * 0.2), if *times >= 5 { 1.5 } else { 1.1 }, GOLD);
                     house.sound(Sound { name: "hit", loud: 1.0, pan: 0.0, cents: 0 });
                     if *times >= 5 {
-                        self.she(k, CHEER, now + (0.4 / k.pace()) as f64);
+                        k.bows(CHEER, 0.4, now);
                     }
                 }
                 if t >= hits + 1.05 {

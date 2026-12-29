@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, comes, ink, light, mix, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{commas, short};
 use crate::reels::{LEAP, Reels, Way};
 use crate::{House, Sound};
@@ -517,7 +517,6 @@ impl Scene for Fish {
                     self.reels.cells[i].struck = Some(since);
                     k.fx.add(Bit { at: lay.at(i), size: (lay.side() * 0.6, lay.side() * 2.8), born: now, life: 0.55, cell: bit::RING, c: SEA, layer: Layer::Over, ..Default::default() });
                 }
-                k.actor.does(0, now + (BITES / k.pace()) as f64);
                 house.sound(Sound { name: "gary", loud: 1.0, pan: 0.2, cents: 0 });
                 f32::INFINITY
             }
@@ -603,6 +602,24 @@ impl Scene for Fish {
         }
     }
 
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        matches!(beat, Beat::Eats { .. }).then_some(Cue { act: 0, after: BITES, waited: true })
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Stops { .. } => 1.2,
+            Beat::Wins { wins } => 0.95 + 0.15 * (wins.iter().map(|w| w.reels).max().unwrap_or(3) - 3) as f32,
+            Beat::Eats { .. } => BITES + 1.05,
+            Beat::Parcels { .. } => 0.9,
+            Beat::Tide { .. } => f32::INFINITY,
+            Beat::Out { .. } => 1.7,
+            Beat::Spin { .. } => 0.25,
+            Beat::More { .. } => 1.1,
+            _ => 0.05,
+        }
+    }
+
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         let side = lay.side();
@@ -631,13 +648,13 @@ impl Scene for Fish {
                 let to = self.mouth(lay, *from);
                 if d.step == 0 {
                     d.step = 1;
-                    // (All of them there in the last quarter of a second before he shuts it.)
+                    // (All of them there in the last quarter of a second before he shuts it: whenever that is.)
                     let all: Vec<usize> = each(*fish).collect();
-                    let there = d.since + (BITES - 0.04) as f64;
+                    let there = k.clock + ((k.actor.left(now) * k.pace()).max(BITES - t) - 0.04) as f64;
                     self.flies = all.iter().enumerate().map(|(n, i)| (lay.at(*i), which(self.reels.cells[*i].worth) as u8, self.reels.cells[*i].worth, there - 0.46 - 0.24 * (all.len() - 1 - n) as f64 / all.len() as f64)).collect();
                 }
                 if d.step == 1 {
-                    if k.actor.left(now) > 0.0 || t < BITES - 0.05 {
+                    if k.waits(t, now) || t < BITES - 0.05 {
                         return false;
                     }
                     (d.step, d.since) = (2, k.clock);

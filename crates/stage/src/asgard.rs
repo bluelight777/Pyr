@@ -16,7 +16,7 @@ use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, p
 use crate::crossing::Crossing;
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
+use crate::kit::{Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::Reels;
 use crate::{House, Sound};
@@ -218,6 +218,9 @@ pub struct Asgard {
     /// How many of the first reels are in step, and when that last changed; which reels are split, and when; and how many places from the second reel on are Freya's.
     steps: (usize, f64),
     split: (u8, [f64; REELS]),
+    /// When Thor struck last; and whether he does as soon as what's won has been seen.
+    struck: f64,
+    thunder: bool,
     trees: (usize, f64),
     /// The reels a third horn can still come on, and how many horns there are yet.
     waits: [bool; REELS],
@@ -1106,6 +1109,8 @@ impl Scene for Asgard {
             gem: None,
             steps: (0, -10.0),
             split: (0, [-10.0; REELS]),
+            struck: -10.0,
+            thunder: false,
             trees: (0, -10.0),
             waits: [false; REELS],
             horns: 0,
@@ -1216,14 +1221,10 @@ impl Scene for Asgard {
         let since = k.clock;
         self.settles(k, now, lay, house);
         let side = lay.side();
-        // (So long from now, by the clock on the wall.)
-        let pace = k.pace() as f64;
-        let real = |long: f32| now + long as f64 / pace;
         match beat {
             Beat::Steps { reels } => {
                 // He pulls his ribbon through them, and one after another they go as the first does.
                 let n = *reels as usize;
-                k.actor.does(POWER, real(0.55));
                 house.sound(Sound { name: "ribbon", loud: 0.85, pan: 0.3, cents: 0 });
                 for j in 2..=n {
                     self.later(since + 0.60 + 0.12 * (j - 2) as f64, Due::Steps(j));
@@ -1252,7 +1253,6 @@ impl Scene for Asgard {
                     self.reels.links(self.steps.0.min(linked));
                     if linked > self.steps.0 {
                         self.later(since + 0.20, Due::Steps(linked));
-                        k.actor.does(POWER, real(0.20));
                         long = 0.34;
                     }
                 }
@@ -1261,7 +1261,6 @@ impl Scene for Asgard {
                     for (j, i) in (ROWS + from..ROWS + wild).enumerate() {
                         self.later(since + 0.14 + j as f64 * GROWS, Due::Tree(i));
                     }
-                    k.actor.does(POWER, real(0.14));
                     long = 0.20 + (wild - from) as f32 * GROWS as f32;
                 }
                 if *last {
@@ -1283,11 +1282,7 @@ impl Scene for Asgard {
                 let of: [u32; CELLS] = std::array::from_fn(|i| of[i] as u32);
                 let quick = if self.feast.is_some() { 0.34 } else { 0.42 };
                 let long = self.reels.stops(grid, Some(&of), since, |c| quick + at[c]);
-                // Whoever's there winds up while they still run: a look at them tells that something's really coming.
-                if coming.strikes > 0 {
-                    k.actor.does(POWER, real(long + WINS));
-                } else if coming.rides && self.feast.is_none() {
-                    k.actor.does(POWER, real(long + 0.10));
+                if coming.strikes == 0 && coming.rides && self.feast.is_none() {
                     house.sound(Sound { name: "wings", loud: 0.7, pan: 0.3, cents: 0 });
                 }
                 long
@@ -1324,23 +1319,25 @@ impl Scene for Asgard {
                 for j in 0..reels {
                     self.later(since + j as f64 * 0.055, Due::Plays("win", 0.50, climb(j)));
                 }
+                self.thunder = matches!(next.front(), Some(Beat::Strikes { .. }));
                 let worth = *paid as f32 / 100.0;
                 if worth >= 5.0 || reels == REELS {
                     k.fx.flash(now, GOLD, 0.14, 0.25);
                     k.fx.shake(now, 2.5 + worth.sqrt().min(6.0) * 0.5, 0.26);
                     house.sound(Sound { name: "slam", loud: 0.7, pan: 0.0, cents: 0 });
                 }
-                if worth >= 8.0 && !matches!(next.front(), Some(Beat::Strikes { .. })) {
-                    k.actor.does(CHEERS, real(0.45));
+                if worth >= 8.0 && !self.thunder {
+                    k.glad(CHEERS, 0.45, now);
                 }
-                WINS + if matches!(next.front(), Some(Beat::Strikes { .. })) { 0.0 } else { 0.10 }
+                WINS + if self.thunder { 0.0 } else { 0.10 }
             }
             Beat::Strikes { reel, of, wins, paid } => {
                 let c = *reel as usize;
                 let x = lay.reels.left() + (c as f32 + 0.5) * lay.cell.x;
                 let top = pos2(x, lay.reels.top());
                 // Out of his hammer and down that reel; and if he's at it already, out of the sky.
-                let first = !matches!(self.split.1.iter().copied().fold(-10.0f64, f64::max), s if since - s < 1.4);
+                let first = since - self.struck > 1.4;
+                self.struck = since;
                 let from = match lay.him.filter(|_| first) {
                     Some(r) => r.min + r.size() * vec2(0.20, 0.235),
                     None => pos2(x + lay.cell.x * if c % 2 == 0 { 0.8 } else { -0.8 }, lay.area.top() - 20.0),
@@ -1382,7 +1379,6 @@ impl Scene for Asgard {
                 house.sound(Sound { name: "feast", loud: 1.0, pan: 0.0, cents: 0 });
                 k.fx.flash(now, FIRE, 0.30, 0.5);
                 k.fx.shake(now, 6.0, 0.6);
-                k.actor.does(CHEERS, real(0.75));
                 f32::INFINITY
             }
             Beat::Sits { god, golden, spins } => {
@@ -1411,7 +1407,6 @@ impl Scene for Asgard {
             Beat::Over { won } => {
                 banked(k);
                 if *won > 0 {
-                    k.actor.does(CHEERS, real(0.55));
                     house.sound(Sound { name: "skal", loud: 0.95, pan: 0.0, cents: 0 });
                 }
                 0.85
@@ -1453,10 +1448,43 @@ impl Scene for Asgard {
         }
     }
 
+    fn does(&self, k: &Kit, beat: &Beat) -> Option<Cue> {
+        // Whoever's there winds up while the reels still run: a look at them tells that something's really coming. (And the thunder waits for the hammer: `goes_on`.)
+        let power = |after| Some(Cue { act: POWER, after, waited: false });
+        let cheers = |after| Some(Cue { act: CHEERS, after, waited: false });
+        match beat {
+            Beat::Steps { .. } => power(0.55),
+            Beat::Turn { linked, .. } if *linked > 1 && *linked as usize > self.steps.0 => power(0.20),
+            Beat::Turn { wild, .. } if *wild as usize > self.trees.0 => power(0.14),
+            Beat::Rides { .. } if self.feast.is_none() => power(0.10),
+            Beat::Strikes { .. } if k.clock - self.struck > 1.4 => Some(Cue { act: POWER, after: 0.0, waited: true }),
+            Beat::Feast { .. } => cheers(0.75),
+            Beat::Over { won } if *won > 0 => cheers(0.55),
+            _ => None,
+        }
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Steps { .. } => 0.8,
+            Beat::Reels { .. } => 1.2,
+            Beat::Rides { .. } => if self.feast.is_some() { 0.02 } else { 0.6 },
+            Beat::Wins { .. } => WINS,
+            Beat::Strikes { .. } | Beat::Stone { .. } => STRIKES.0,
+            Beat::Horns { .. } => 1.24,
+            Beat::Sits { .. } => 1.30,
+            Beat::Toast { .. } | Beat::Over { .. } => 0.8,
+            Beat::Turn { .. } => 0.10,
+            Beat::Most => 0.4,
+            Beat::Feast { .. } | Beat::Bridge | Beat::Step { .. } | Beat::Falls { .. } | Beat::Takes { .. } => f32::INFINITY,
+        }
+    }
+
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         let side = lay.side();
         match &d.beat {
+            Beat::Wins { .. } if self.thunder => t >= d.long && !k.waits(t, now),
             Beat::Horns { at } => {
                 let n = (t / 0.28) as u32;
                 while d.step <= n && d.step < at.count_ones() {

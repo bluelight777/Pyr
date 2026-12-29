@@ -300,18 +300,15 @@ mod tests {
                 assert!(whole.contains(&num(&p[0])), "{n}: {name} begins at {}, and that isn't whole", p[0]);
             }
             for (name, h) in v["homes"].as_object().unwrap() {
-                for way in [&h[1], &h[2]] {
-                    let (first, long) = (num(&way[0]), way[1].as_array().unwrap().len() as u64);
-                    for i in (1..long).filter(|i| i % num(&h[0]) == 0) {
-                        assert!(whole.contains(&(first + long - 1 - i)), "{n}: {name}: {i} steps from home isn't whole");
-                    }
+                for way in h.as_array().unwrap().iter().filter(|w| w[2].is_u64()) {
+                    assert!(whole.contains(&num(&way[1])), "{n}: {name}: the way home from {} isn't whole", way[0]);
                 }
             }
         }
     }
 
-    /// Nobody's hand flies: on the way home from how they stand, from one picture to the next, the quickest of them goes no further than [`actor::GOES`] dots of their film, as its packer measured it; and
-    /// nothing they do is quicker than an arm can be seen to go. (Zeus went 94 on his way back from his fury, and 28 is what it's packed for.)
+    /// Nobody's hand flies: on the way home from how they stand, from one picture to the next, the quickest of them goes no further than [`actor::HOMEWARD`] dots of their film, as its packer measured it; and
+    /// nothing they do is quicker than an arm can be seen to go. (Zeus went 94 on his way back from his fury, once.)
     #[test]
     fn they_go_no_faster_than_can_be_seen() {
         let all = [
@@ -341,11 +338,11 @@ mod tests {
             let moves = v["moves"].as_object().unwrap_or_else(|| panic!("{n}: it doesn't say how far it goes (pack_cast.py writes that)"));
             for (name, far) in moves {
                 let far = far.as_f64().unwrap();
-                let most = if name.ends_with(" back") || name.ends_with(" on") { actor::GOES } else { 85.0 };
+                let most = if name.ends_with(" home") { actor::HOMEWARD } else { 85.0 };
                 assert!(far <= most, "{n}: {name} goes {far} dots from one picture to the next");
             }
-            for (name, _) in v["homes"].as_object().unwrap() {
-                assert!(moves.contains_key(&format!("{name} back")) && moves.contains_key(&format!("{name} on")), "{n}: {name}");
+            for (name, _) in v["homes"].as_object().unwrap().iter().filter(|(_, h)| h[0][2].is_u64()) {
+                assert!(moves.contains_key(&format!("{name} home")), "{n}: {name}");
             }
         }
     }
@@ -723,17 +720,17 @@ mod tests {
             let open = Open { bet, nonce: 0, commit: [0; 32], client_seed: [0; 32], seeds: (0..=said.len() as u32).map(|k| to_hex(&part_seed(&seed(9), k))).collect(), said, since: None };
             g.buys(way.price, &mut ears);
             open.told().unwrap().0.into_iter().for_each(|p| g.comes(p));
-            // (Some look at it a frame after they're home, as their bonus goes off the page. And Sticky Fingers' sack tears in its bonus, and hangs there torn for a moment more, till there's a new one.)
+            // (Some look at it as their bonus goes off the page: once they're home, and what was in the air has landed. And Sticky Fingers' sack tears in its bonus, and hangs there torn for a moment more, till there's a new one.)
             let (from, tears) = (now, n == STICKY);
             let (mut still, mut home) = (0.0, 0);
-            while still < if tears { 1.0 } else { 0.05 } || now - from < 0.5 {
+            while still < if tears { 1.0 } else { 0.35 } || now - from < 0.5 {
                 now += 1.0 / 60.0;
                 g.sets(100, is, 0, false);
                 g.steps(now, &lay, &mut ears);
                 still = if g.is() == Is::Still { still + 1.0 / 60.0 } else { 0.0 };
                 let there = seen(&g.scene);
                 home = if g.is_home() { home + 1 } else { 0 };
-                assert!(home < 3 || there == is || tears && there != was, "{}: {} s: what was there before the bonus is back ({there}, not {is})", m.name, now - from);
+                assert!(home < 20 || there == is || tears && there != was, "{}: {} s: what was there before the bonus is back ({there}, not {is})", m.name, now - from);
                 assert!(now - from < 1_500.0, "{}: it's never over", m.name);
             }
             assert!(g.is_home() && seen(&g.scene) == is, "{}", m.name);

@@ -15,7 +15,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -457,8 +457,8 @@ impl LastLight {
             house.sound(Sound { name: "slam", loud: 0.85, pan: 0.0, cents: 0 });
         }
         // Whoever stands there is glad of it too, if it's worth that.
-        if k.won >= 1_500 && k.actor.mood == 1 && !k.actor.busy() {
-            k.actor.does(CHEERS, now + 0.9);
+        if k.won >= 1_500 && k.actor.mood == 1 {
+            k.glad(CHEERS, 0.9, now);
         }
         gone
     }
@@ -916,13 +916,6 @@ impl LastLight {
         self.said = (lit(&self.lights), k.clock);
     }
 
-    /// What's coming is an empty spin: the lantern's on its way up already as the last of it lands (in so many seconds).
-    fn reaches(&self, k: &mut Kit, next: &VecDeque<Beat>, now: f64, long: f32) {
-        if matches!(next.front(), Some(Beat::Over { paid: 0 })) {
-            k.actor.does(LIGHTS, now + ((long + 0.16) / k.pace()) as f64);
-        }
-    }
-
     /// The night's wave of numbers, or of light: which niches, from the bottom up.
     fn rising() -> impl Iterator<Item = usize> {
         (0..SIDE).rev().flat_map(|r| (0..SIDE).map(move |c| c * SIDE + r))
@@ -1072,9 +1065,7 @@ impl Scene for LastLight {
                 self.glass = self.told && self.night.is_none();
                 (self.tallies, self.gathers) = (Vec::new(), Vec::new());
                 let from = if self.board.cells.iter().any(|c| c.out.is_some()) { self.board.left_by().max(since) } else { since };
-                let long = self.board.drops(grid, from, |_| 0.0) + (from - since) as f32;
-                self.reaches(k, next, now, long);
-                long
+                self.board.drops(grid, from, |_| 0.0) + (from - since) as f32
             }
             Beat::Burst { wins, .. } | Beat::Burn { wins, .. } => {
                 for i in wins.iter().flat_map(|w| each(w.at)) {
@@ -1109,7 +1100,6 @@ impl Scene for LastLight {
             }
             Beat::AllLit => {
                 k.actor.feels(1);
-                k.actor.does(CHEERS, now + (0.95 / k.pace()) as f64);
                 (self.awake, self.said) = (since + 3.0, (CELLS as u32, since));
                 k.say("ALL LIT!", lay.reels.center(), 1.2, GOLD);
                 k.fx.flash(now, GOLD, 0.35, 0.5);
@@ -1152,7 +1142,6 @@ impl Scene for LastLight {
             Beat::Dawn { .. } => {
                 // They all duck; and it's quiet.
                 self.ducked = since;
-                k.actor.does(CHEERS, now + (HUSH / k.pace()) as f64);
                 house.music(None);
                 house.sound(Sound { name: "dawn", loud: 1.0, pan: 0.0, cents: 0 });
                 f32::INFINITY
@@ -1172,6 +1161,33 @@ impl Scene for LastLight {
                 k.most(RULES.most);
                 0.4
             }
+        }
+    }
+
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        match beat {
+            // (The lantern's on its way up already as the last of an empty spin lands.)
+            Beat::Lit { .. } | Beat::Flares { .. } => Some(Cue { act: LIGHTS, after: 0.0, waited: true }),
+            Beat::AllLit => Some(Cue { act: CHEERS, after: 0.95, waited: false }),
+            Beat::Dawn { .. } => Some(Cue { act: CHEERS, after: HUSH, waited: false }),
+            _ => None,
+        }
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Glass | Beat::Over { .. } => 0.10,
+            Beat::Fresh { .. } | Beat::Lit { .. } | Beat::Flares { .. } => 0.9,
+            Beat::Burst { .. } | Beat::Burn { .. } => 0.6,
+            Beat::Fall { .. } => 0.5,
+            Beat::Wildfire { .. } => 2.05,
+            Beat::AllLit => 1.9,
+            Beat::Night { .. } | Beat::Bought { .. } => f32::INFINITY,
+            Beat::In { .. } => 2.0,
+            Beat::Spin { n, of } => if n == of { 1.0 } else { 0.16 },
+            Beat::Dawn { at, .. } => TURNS + at.count_ones() as f32 * NEXT + 0.24,
+            Beat::More { .. } => 1.2,
+            Beat::Most => 0.4,
         }
     }
 
@@ -1235,7 +1251,7 @@ impl Scene for LastLight {
             Beat::Lit { cells, higher, out: ran, lights } => {
                 if d.step == 0 {
                     // (As the lantern's held up.)
-                    if k.actor.left(now) > 0.0 {
+                    if k.waits(t, now) {
                         return false;
                     }
                     (d.step, d.since) = (1, k.clock);
@@ -1378,7 +1394,7 @@ impl Scene for LastLight {
             }
             Beat::Flares { cells, heat } => {
                 if d.step == 0 {
-                    if k.actor.left(now) > 0.0 {
+                    if k.waits(t, now) {
                         return false;
                     }
                     (d.step, d.since) = (1, k.clock);

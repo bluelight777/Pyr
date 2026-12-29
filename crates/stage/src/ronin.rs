@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, back, comes, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, crackle, uv};
-use crate::kit::{Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins, ray};
 use crate::{House, Sound};
@@ -82,6 +82,8 @@ const WAYS: [(&str, &str); 3] = [("The bamboo hall", "Plenty of fights, small bl
 /// A duel, from its beginning (seconds): the numbers are there, his is worth what it's worth, the cut, and it's over. The first of a spin takes its time.
 const SLOW: [f32; 4] = [0.52, 0.80, 1.22, 1.86];
 const FAST: [f32; 4] = [0.34, 0.52, 0.78, 1.32];
+/// And how long they face each other before the first of them.
+const FACES: f32 = 0.72;
 
 /// What runs past in the reels, about as often as it falls.
 fn strip(n: u64) -> (u8, u32) {
@@ -607,8 +609,7 @@ impl Scene for Ronin {
                 k.say("FIGHT!", lay.reels.center(), 1.0, GOLD);
                 k.fx.shake(now, 4.0, 0.3);
                 house.sound(Sound { name: "draw", loud: 1.0, pan: 0.1, cents: 0 });
-                k.actor.does(0, now + ((0.72 + SLOW[2]) / k.pace()) as f64);
-                0.72
+                FACES
             }
             Beat::Duel { reel, his, sharp, theirs, wins, .. } => {
                 let first = self.duel.is_none();
@@ -702,6 +703,27 @@ impl Scene for Ronin {
         }
     }
 
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        // (He draws as they face each other, and cuts in the first of the duels: that one waits for him.)
+        matches!(beat, Beat::Faces { .. }).then_some(Cue { act: 0, after: FACES + SLOW[2], waited: true })
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Stops { .. } => 1.0,
+            Beat::Faces { .. } => FACES,
+            Beat::Duel { .. } => FAST[3],
+            Beat::Wins { .. } => 1.0,
+            Beat::Bows { .. } => 0.30,
+            Beat::Gates { .. } => 1.0,
+            Beat::Dojo { .. } => f32::INFINITY,
+            Beat::In { .. } => 1.7,
+            Beat::Round { .. } => 0.25,
+            Beat::More { .. } => 1.1,
+            _ => 0.1,
+        }
+    }
+
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         let side = lay.side();
@@ -726,7 +748,7 @@ impl Scene for Ronin {
                 }
                 if d.step == 2 && t >= cut {
                     // (He cuts when he cuts: the numbers wait for him.)
-                    if k.actor.left(now) > 0.0 && t < cut + 1.2 {
+                    if k.waits(t, now) {
                         self.duel = Some(Duel { since: k.clock - cut as f64, ..duel });
                         return false;
                     }

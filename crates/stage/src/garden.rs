@@ -16,7 +16,7 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
+use crate::kit::{Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
 use crate::num::{Letters, commas};
 use crate::reels::{Reels, Seen};
 use crate::{House, Sound};
@@ -242,8 +242,6 @@ pub struct Garden {
     blooms: usize,
     doubled: bool,
     stamped: f64,
-    /// He's on it already: his foot comes down for the step that's next.
-    winds: bool,
     /// When it last rained, and where the green goes along the ground from his can, since when.
     rained: f64,
     ripple: f64,
@@ -1159,7 +1157,6 @@ impl Scene for Garden {
             blooms: 0,
             doubled: false,
             stamped: -10.0,
-            winds: false,
             rained: -10.0,
             ripple: -10.0,
             spring: None,
@@ -1228,7 +1225,7 @@ impl Scene for Garden {
             k.unsay(&s);
         }
         self.tags.clear();
-        (self.asked, self.waits, self.winds, self.walked, self.blooms, self.doubled) = (None, None, false, 0, 0, false);
+        (self.asked, self.waits, self.walked, self.blooms, self.doubled) = (None, None, 0, 0, false);
         self.wilts(k.clock);
         self.comes_up = [-10.0; CELLS];
         // (Whoever's still about is off, and out of the way.)
@@ -1251,15 +1248,16 @@ impl Scene for Garden {
     fn homes(&mut self, k: &mut Kit, _house: &mut dyn House) {
         // (And spring's over by itself, as soon as it's all still: `steps`.)
         self.light_at = Some(k.clock + SEEN);
+        // My wall's as it's kept by then, behind the last card. (The one that spring came out of itself is empty: that's seen as it's winter again.)
+        if !self.empties && self.due.is_empty() {
+            self.remembers(k);
+        }
     }
 
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         self.settles(k, now, lay, house);
         let side = lay.side();
-        // (So long from now, by the clock on the wall.)
-        let pace = k.pace() as f64;
-        let real = |long: f32| now + long as f64 / pace;
         match beat {
             Beat::Rain { at } => {
                 self.rained = since;
@@ -1301,20 +1299,9 @@ impl Scene for Garden {
                 if !new.is_empty() {
                     house.sound(Sound { name: "rumble", loud: 0.95, pan: 0.0, cents: 0 });
                 }
-                self.winds = false;
-                let pours = matches!(next.front(), Some(Beat::Waters { .. })) || matches!((next.front(), next.get(1)), (Some(Beat::Suns { .. }), Some(Beat::Waters { .. })));
-                if pours {
-                    k.actor.does(WATERS, real(long + 0.20));
-                } else if walks_on(next) {
-                    self.winds = true;
-                    k.actor.does(STAMPS, real(long + more + 0.10));
-                }
                 long + more
             }
             Beat::Waters { .. } => {
-                if !k.actor.busy() {
-                    k.actor.does(WATERS, real(0.25));
-                }
                 house.sound(Sound { name: "lifts", loud: 0.6, pan: 0.45, cents: 0 });
                 f32::INFINITY
             }
@@ -1356,21 +1343,15 @@ impl Scene for Garden {
                     house.sound(Sound { name: "slam", loud: 0.7, pan: 0.0, cents: 0 });
                 }
                 if walks_on(next) {
-                    self.winds = true;
-                    k.actor.does(STAMPS, real(WINS + 0.15));
                     return WINS;
                 }
                 if worth >= 8.0 {
-                    k.actor.does(CHEERS, real(0.45));
+                    k.glad(CHEERS, 0.45, now);
                 }
                 WINS + 0.10
             }
             Beat::Stamps { stones, .. } => {
                 banked(k);
-                if !self.winds {
-                    k.actor.does(STAMPS, real(0.30));
-                }
-                self.winds = false;
                 // His foot's on its way up, and everything grows anew: but where a stone's about to stand.
                 for c in &mut self.reels.cells {
                     c.lit = None;
@@ -1384,7 +1365,7 @@ impl Scene for Garden {
                 banked(k);
                 let walked = self.walked > 0;
                 if walked && *paid >= 5_00 && !matches!(next.front(), Some(Beat::Spring { .. })) {
-                    k.actor.does(CHEERS, real(0.50));
+                    k.glad(CHEERS, 0.50, now);
                     house.sound(Sound { name: "over", loud: 0.95, pan: 0.0, cents: 0 });
                     return 0.55;
                 }
@@ -1398,7 +1379,6 @@ impl Scene for Garden {
                 house.sound(Sound { name: "spring", loud: 1.0, pan: 0.0, cents: 0 });
                 k.fx.flash(now, SUNNY, 0.30, 0.6);
                 k.fx.shake(now, 6.0, 0.7);
-                k.actor.does(CHEERS, real(0.75));
                 f32::INFINITY
             }
             Beat::Begins { rich, stones, spins, .. } => {
@@ -1464,12 +1444,7 @@ impl Scene for Garden {
                 k.hush();
                 k.say(SIGNS[4], lay.reels.center_top() + vec2(0.0, lay.cell.y * 0.52), 0.85, GOLD);
                 self.later(since + 0.56, Due::Left(*left));
-                let long = 0.70 + at.count_ones() as f32 * 0.14;
-                if walks_on(next) {
-                    self.winds = true;
-                    k.actor.does(STAMPS, real(long + 0.10));
-                }
-                long
+                0.70 + at.count_ones() as f32 * 0.14
             }
             Beat::Most => {
                 banked(k);
@@ -1480,19 +1455,42 @@ impl Scene for Garden {
         }
     }
 
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        // (His foot's coming down as the step begins, and his can's over the beds as the watering does: what comes of it waits for that.)
+        match beat {
+            Beat::Stamps { .. } => Some(Cue { act: STAMPS, after: 0.20, waited: true }),
+            Beat::Waters { .. } => Some(Cue { act: WATERS, after: 0.25, waited: true }),
+            Beat::Spring { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: false }),
+            _ => None,
+        }
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Rain { .. } => 0.5,
+            Beat::Reels { .. } => 1.1,
+            Beat::Waters { .. } | Beat::Stamps { .. } => 1.2,
+            Beat::Wins { .. } => WINS,
+            Beat::Suns { .. } => 0.84,
+            Beat::Spring { .. } => f32::INFINITY,
+            Beat::Begins { .. } => 1.5,
+            _ => 0.05,
+        }
+    }
+
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         match &d.beat {
             // What comes of it comes as his foot does.
             Beat::Stamps { right, at, stay, home, wall, .. } => {
-                if d.step == 0 && k.actor.left(now) <= 0.0 && t >= 0.12 {
+                if d.step == 0 && !k.waits(t, now) && t >= 0.12 {
                     d.step = 1;
                     d.long = t + self.treads(k, *right, *at, stay, *home, *wall, now, lay, house);
                 }
                 t >= d.long
             }
             Beat::Waters { at, grid } => {
-                if d.step == 0 && k.actor.left(now) <= 0.0 && t >= 0.12 {
+                if d.step == 0 && !k.waits(t, now) && t >= 0.12 {
                     d.step = 1;
                     let clock = k.clock;
                     house.sound(Sound { name: "water", loud: 1.0, pan: 0.3, cents: 0 });

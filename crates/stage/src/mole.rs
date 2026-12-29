@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, along, back, comes, flares, ink, light, mix, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Doing, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Board, Cue, Doing, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -73,6 +73,8 @@ const SHUT: usize = 8;
 const OPEN: usize = 12;
 /// What he does when he's glad: laughs till his belly shakes, and the canary with it.
 const LAUGHS: usize = 1;
+/// And when it's something big: up go his arms.
+const CHEERS: usize = 0;
 
 /// The hatches, the blocks under them, and the chest.
 const ROWS: usize = HATCH + BLOCKS + 1;
@@ -221,6 +223,14 @@ impl Mole {
         all
     }
 
+    /// He sees it coming: he's told of the first of the big chests that are about to be opened, so that his arms are up as its lid is.
+    fn sees(&self, k: &mut Kit, now: f64) {
+        let big = |t: &&Then| matches!(t.what, What::Step(Step::Opens { kind, .. }) if kind >= 2);
+        if let Some(at) = self.work.iter().filter_map(|w| w.then.iter().find(big)).map(|t| t.at).min_by(f64::total_cmp) {
+            k.glad_of(CHEERS, at + 0.30, now);
+        }
+    }
+
     /// How far down the shaft the top of the ground is, in rows from the window's top.
     fn depth(&self, c: usize) -> f32 {
         HATCH as f32 + self.ground[c].top().0.unwrap_or(BLOCKS) as f32
@@ -305,7 +315,7 @@ impl Mole {
                 house.sound(Sound { name: ["chest0", "chest1", "chest2", "chest3"][kind], loud: 0.9, pan, cents: 0 });
                 if kind >= 2 {
                     k.fx.flash(now, SHINES[kind], 0.14 + 0.12 * (kind as f32 - 1.0), 0.35);
-                    k.actor.does(0, now + 0.55);
+                    k.glad(CHEERS, 0.55, now);
                 }
             }
             What::Step(Step::Goes { chest, sort }) => {
@@ -738,7 +748,8 @@ impl Scene for Mole {
             }
             Beat::Dig { steps } => {
                 self.till = self.works(steps, since + 0.05, 1.0, true);
-                f32::INFINITY
+                self.sees(k, now);
+                (self.till - since) as f32
             }
             Beat::Blast { from, .. } => {
                 let i = *from as usize;
@@ -750,8 +761,9 @@ impl Scene for Mole {
                 let mut all = vec![Vec::new(); COLS];
                 all[*from as usize / HATCH] = steps.clone();
                 self.till = self.works(&all, since + 0.35, 0.55, true);
+                self.sees(k, now);
                 house.sound(Sound { name: "drill", loud: 1.0, pan: 0.0, cents: 0 });
-                f32::INFINITY
+                (self.till - since) as f32
             }
             Beat::Over { won, .. } => {
                 if *won >= GLAD {
@@ -813,6 +825,23 @@ impl Scene for Mole {
         }
     }
 
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        // (As the last lamp's lit.)
+        matches!(beat, Beat::Lamps { .. }).then_some(Cue { act: CHEERS, after: 1.0, waited: false })
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Fresh { .. } | Beat::Dig { .. } => 0.9,
+            Beat::Blast { .. } | Beat::Drill { .. } => 1.2,
+            Beat::Lamps { .. } => 1.35,
+            Beat::Lift { .. } => f32::INFINITY,
+            Beat::Down { .. } => 1.6,
+            Beat::Again { .. } => 0.95,
+            _ => 0.1,
+        }
+    }
+
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         let side = lay.side();
@@ -850,6 +879,7 @@ impl Scene for Mole {
                     k.say("BOOM!", at - vec2(0.0, side * 1.2), 0.85, EMBER);
                     house.sound(Sound { name: "boom", loud: 1.0, pan: c as f32 / 5.0 * 0.6 - 0.3, cents: 0 });
                     self.till = self.works(steps, k.clock, 0.28, false);
+                    self.sees(k, now);
                     return false;
                 }
                 if k.clock >= self.till.max(d.since + 1.15) {
@@ -868,9 +898,6 @@ impl Scene for Mole {
                     k.fx.sparks(now, q, 20, side * 6.0, side * 0.18, GOLD, 0.7, Layer::Over);
                     house.sound(Sound { name: "lamp", loud: 1.0, pan: 0.0, cents: climb(d.step as usize) });
                     d.step += 1;
-                }
-                if d.step as usize == all.len() && t > 0.7 && !k.actor.busy() && k.actor.came_ago(now) > 2.0 {
-                    k.actor.does(0, now + 0.5);
                 }
                 t >= d.long
             }

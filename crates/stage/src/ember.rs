@@ -16,7 +16,7 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, on_card, says_on, sixteenth};
+use crate::kit::{Cue, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, on_card, says_on, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -302,6 +302,9 @@ pub struct Ember {
     deep: f32,
     fire: f32,
     baby: Actor,
+    /// He's been heard drawing breath for the next number; and after this hop there's another.
+    draws: bool,
+    hops: bool,
     /// Since when nothing's gone on.
     idle: f64,
     sums: Vec<String>,
@@ -1218,6 +1221,8 @@ impl Scene for Ember {
             deep: 0.0,
             fire: 0.0,
             baby: Actor::new(const { &BABY }),
+            draws: false,
+            hops: false,
             idle: 0.0,
             sums: Vec::new(),
             due: VecDeque::new(),
@@ -1305,6 +1310,8 @@ impl Scene for Ember {
             house.music(Some("day"));
             self.asked = None;
             self.remembers(k);
+        } else if (k.kept, k.play) != self.kept && self.due.is_empty() {
+            self.remembers(k);
         }
     }
 
@@ -1361,8 +1368,9 @@ impl Scene for Ember {
                 }
                 let long = (self.cells.iter().filter(|c| !c.gone).map(|c| c.lands()).fold(since, f64::max) - since) as f32 + 0.09;
                 // His number's among them: he can smell it already, and draws breath.
+                self.draws = false;
                 if let Some(more) = breathes_next(next) {
-                    k.actor.does(BLOWS, real(long + more + 0.05));
+                    self.draws = true;
                     self.later(since + (long + more - 0.50).max(0.0) as f64, Due::Plays("draws", 0.85, 0.45, 0));
                 }
                 if matches!(next.front(), Some(Beat::Hops { .. })) {
@@ -1374,9 +1382,8 @@ impl Scene for Ember {
                 for c in &mut self.cells {
                     c.lit = None;
                 }
-                // (Two in one breath, if the second's there as well.)
-                if !k.actor.busy() && k.actor.came_ago(now) > 0.75 {
-                    k.actor.does(BLOWS, real(0.30));
+                // (He hasn't drawn breath for this one yet. Two of them go in one, if the second's there as well.)
+                if k.actor.left(now) > 0.10 && !std::mem::take(&mut self.draws) {
                     house.sound(Sound { name: "draws", loud: 0.85, pan: 0.45, cents: 0 });
                 }
                 f32::INFINITY
@@ -1384,7 +1391,6 @@ impl Scene for Ember {
             Beat::Nine { .. } => {
                 self.has(0, since);
                 self.thrown = Some(RULES.burns[0]);
-                k.actor.does(ROARS, real(0.45));
                 f32::INFINITY
             }
             Beat::Wins { wins, times, paid } => {
@@ -1418,18 +1424,15 @@ impl Scene for Ember {
                     k.fx.shake(now, 2.5 + worth.sqrt().min(6.0) * 0.5, 0.26);
                     house.sound(Sound { name: "slam", loud: 0.7, pan: 0.0, cents: 0 });
                 }
-                if worth >= 8.0 && breathes_next(next).is_none() && !k.actor.busy() && self.meal.is_none() && !matches!(next.front(), Some(Beat::Counts { .. })) {
-                    k.actor.does(CHEERS, real(0.50));
+                if worth >= 8.0 && breathes_next(next).is_none() && self.meal.is_none() && !matches!(next.front(), Some(Beat::Counts { .. })) {
+                    k.glad(CHEERS, 0.50, now);
                 }
                 if self.meal.is_some() && !matches!(next.front(), Some(Beat::Hops { .. })) {
-                    self.baby.does(JOYS, real(0.40));
+                    self.baby.glad(JOYS, real(0.40), now);
                 }
                 // (Nothing but embers in all of the hearth, with him beside it: there's nothing more a spin can do.)
                 if self.meal.is_none() && wins.iter().any(|w| w.kind == EMBER) {
                     self.calls(k, 4, 1.15, lay);
-                    if !k.actor.busy() {
-                        k.actor.does(ROARS, real(0.45));
-                    }
                     k.fx.flash(now, HOT, 0.36, 0.7);
                     k.fx.shake(now, 12.0, 0.9);
                     k.fx.add(Bit { at: lay.reels.center(), size: (side * 2.0, side * 12.0), born: now, life: 0.7, cell: bit::RING, c: FIRE, a: 0.95, layer: Layer::Over, ..Default::default() });
@@ -1442,7 +1445,7 @@ impl Scene for Ember {
                 let counted = k.won > 0 && self.fell > 1;
                 banked(k);
                 if counted && *paid >= 5_00 && !matches!(next.front(), Some(Beat::Bells { .. })) {
-                    k.actor.does(CHEERS, real(0.50));
+                    k.glad(CHEERS, 0.50, now);
                     house.sound(Sound { name: "over", loud: 0.95, pan: 0.0, cents: 0 });
                     return 0.55;
                 }
@@ -1462,7 +1465,6 @@ impl Scene for Ember {
                 house.sound(if *night { Sound { name: "snack", loud: 1.0, pan: 0.0, cents: 0 } } else { Sound { name: "feeding", loud: 1.0, pan: 0.0, cents: 0 } });
                 k.fx.flash(now, if *night { MOON } else { GOLD }, 0.28, 0.6);
                 k.fx.shake(now, 6.0, 0.7);
-                k.actor.does(CHEERS, real(0.75));
                 f32::INFINITY
             }
             Beat::Begins { night, spins, counted, at, .. } => {
@@ -1517,6 +1519,7 @@ impl Scene for Ember {
                 0.16
             }
             Beat::Hops { .. } => {
+                self.hops = matches!(next.front(), Some(Beat::Hops { .. }));
                 if !self.baby.busy() {
                     self.baby.does(SNAPS, real(HOP + 0.06));
                 }
@@ -1527,7 +1530,7 @@ impl Scene for Ember {
                 if let Some(m) = &mut self.meal {
                     (m.fills, m.then, m.hop, m.grows) = (Some(since), *times, None, None);
                 }
-                self.baby.does(JOYS, real(0.40));
+                self.baby.bows(JOYS, real(0.40), now);
                 self.later(since + 0.10, Due::Pours);
                 // From him the fire goes over all of it.
                 for i in 0..CELLS {
@@ -1554,19 +1557,50 @@ impl Scene for Ember {
         }
     }
 
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        match beat {
+            // (He can smell it already as it comes down, and draws breath.)
+            Beat::Counts { .. } => Some(Cue { act: BLOWS, after: 0.10, waited: true }),
+            Beat::Nine { .. } => Some(Cue { act: ROARS, after: 0.20, waited: true }),
+            Beat::Wins { wins, .. } if self.meal.is_none() && wins.iter().any(|w| w.kind == EMBER) => Some(Cue { act: ROARS, after: 0.45, waited: false }),
+            Beat::Bells { .. } => Some(Cue { act: CHEERS, after: 0.75, waited: false }),
+            _ => None,
+        }
+    }
+
+    fn same(&self, before: &Beat, beat: &Beat) -> bool {
+        matches!((before, beat), (Beat::Counts { .. }, Beat::Counts { .. }))
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Laid { .. } => 0.5,
+            Beat::Reels { .. } | Beat::Counts { .. } => 0.9,
+            Beat::Nine { .. } => 2.0,
+            Beat::Wins { .. } => WINS + 0.10,
+            Beat::Over { .. } => 0.05,
+            Beat::Bells { .. } => f32::INFINITY,
+            Beat::Begins { .. } => 0.22 + CLIMB + 0.50,
+            Beat::Turn { .. } => 0.16,
+            Beat::Hops { .. } => 1.0,
+            Beat::Fills { .. } => FILLS + 0.40,
+            Beat::Most => 0.4,
+        }
+    }
+
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         match &d.beat {
-            // They come as he breathes out. (In the middle of a yawn he's too long about it: then they come all the same.)
+            // They come as he breathes out.
             Beat::Counts { n, embers } => {
-                if d.step == 0 && (t >= 0.10 && k.actor.left(now) <= 0.0 || t >= 0.95) {
+                if d.step == 0 && t >= 0.10 && !k.waits(t, now) {
                     d.step = 1;
                     d.long = t + self.breathes(k, *n, embers, lay, house);
                 }
                 t >= d.long
             }
             Beat::Nine { embers, .. } => {
-                if d.step == 0 && (t >= 0.20 && k.actor.left(now) <= 0.0 || t >= 1.4) {
+                if d.step == 0 && t >= 0.20 && !k.waits(t, now) {
                     d.step = 1;
                     house.sound(Sound { name: "roar", loud: 1.0, pan: 0.4, cents: 0 });
                     k.fx.shake(now, 10.0, 0.8);
@@ -1652,6 +1686,10 @@ impl Scene for Ember {
                     k.flights.push(Flight { from: mouth, to: self.written(lay), since: clock + 0.12, long: 0.46, arch: 0.9, what: Flies::Light(GOLD) });
                     self.later(clock + 0.58, Due::Left(*left));
                     d.long = t + if *n == NINE { 0.70 } else { 0.62 };
+                    // (And there's another one: he's his mouth open for that before he's off.)
+                    if self.hops {
+                        self.baby.does(SNAPS, now + ((0.62 + HOP + 0.06) / k.pace()) as f64);
+                    }
                 }
                 d.step == 2 && t >= d.long
             }

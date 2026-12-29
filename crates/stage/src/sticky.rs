@@ -15,7 +15,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas, short};
 use crate::{House, Sound};
 
@@ -943,8 +943,6 @@ impl Scene for Sticky {
     fn begins(&mut self, k: &mut Kit, beat: &Beat, next: &VecDeque<Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32 {
         let since = k.clock;
         let side = lay.side();
-        let pace = k.pace();
-        let long = |s: f32| (s / pace) as f64;
         match beat {
             Beat::Opens { at, boxes } => {
                 let night = self.night.is_some();
@@ -991,9 +989,6 @@ impl Scene for Sticky {
             Beat::Grabs { kind, at, .. } => {
                 self.kind = *kind;
                 let n = at.count_ones();
-                if (n >= 4 || self.n + n >= 7) && !k.actor.busy() {
-                    k.actor.does(GRABS, now + long(0.45));
-                }
                 GRAB + n as f32 * each_takes(n) + 0.20
             }
             Beat::Soup { at } => {
@@ -1004,7 +999,6 @@ impl Scene for Sticky {
                 k.fx.add(Bit { at: lay.at(i), size: (side * 0.6, side * 1.8), born: now, life: 0.4, cell: bit::RING, c: GLOWS[SOUP as usize][1], layer: Layer::Board, ..Default::default() });
                 let to = lay.him.map_or(lay.reels.center(), |r| pos2(r.left() + r.width() * 0.44, r.top() + r.height() * 0.40));
                 self.carries(k, 1 << i, to, 0.0, 0.55, lay);
-                k.actor.does(SOUPS, now + long(0.6));
                 0.90
             }
             Beat::Pays { kind, n, times, pays } => {
@@ -1019,9 +1013,7 @@ impl Scene for Sticky {
                 if *n >= 9 || *pays >= 1_500 {
                     house.sound(Sound { name: "slam", loud: 0.75, pan: 0.0, cents: 0 });
                     k.fx.shake(now, 5.0, 0.3);
-                    if !k.actor.busy() {
-                        k.actor.does(CHEERS, now + long(0.5));
-                    }
+                    k.glad(CHEERS, 0.5, now);
                 }
                 for at in &mine {
                     k.fx.sparks(now, *at, 4, side * 3.0, side * 0.12, GOLD, 0.5, Layer::Board);
@@ -1111,13 +1103,42 @@ impl Scene for Sticky {
                 house.sound(Sound { name: "clean", loud: 1.0, pan: 0.0, cents: 0 });
                 k.fx.flash(now, GOLD, 0.35, 0.45);
                 k.fx.shake(now, 12.0, 0.6);
-                k.actor.does(CHEERS, now + long(0.8));
                 f32::INFINITY
             }
             Beat::Most => {
                 k.most(RULES.most);
                 0.4
             }
+        }
+    }
+
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        let does = |act, after| Some(Cue { act, after, waited: false });
+        match beat {
+            // (Where it's worth having: his arms full of it at once, or a good deal by now.)
+            Beat::Grabs { at, n, .. } if at.count_ones() >= 4 || *n >= 7 => does(GRABS, 0.45),
+            Beat::Soup { .. } => does(SOUPS, 0.60),
+            Beat::Tears { .. } => does(CHEERS, TEARS + 0.80),
+            Beat::Cleaned { .. } => does(CHEERS, 0.80),
+            _ => None,
+        }
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Opens { .. } => 0.8,
+            Beat::Grabs { at, .. } => GRAB + at.count_ones() as f32 * each_takes(at.count_ones()) + 0.20,
+            Beat::Soup { .. } => 0.90,
+            Beat::Pays { .. } => 0.52,
+            Beat::Sack { .. } => 0.26,
+            Beat::Tears { at, .. } => TEARS + at.count_ones() as f32 * POURS.0 + POURS.1 + 0.30,
+            Beat::Over { .. } => 0.05,
+            Beat::Heist { .. } => f32::INFINITY,
+            Beat::Night { at, .. } => DUSK + at.count_ones() as f32 * FOUND + 0.45,
+            Beat::Turn { left } => if *left == 0 { 0.45 } else { 0.07 },
+            Beat::Keys { .. } => 0.95,
+            Beat::Cleaned { .. } => CLEANS + 1.0,
+            Beat::Most => 0.4,
         }
     }
 
@@ -1164,7 +1185,6 @@ impl Scene for Sticky {
                         let (to, s) = lies(lay, i, *kind);
                         k.flights.push(Flight { from, to, since: k.clock + (j as f32 * POURS.0) as f64, long: POURS.1, arch: 1.1, what: Flies::Symbol(*kind as usize - 1, s / side) });
                     }
-                    k.actor.does(CHEERS, now + (0.8 / k.pace()) as f64);
                 }
                 let all: Vec<usize> = each(*at).collect();
                 while d.step > 0 && (d.step as usize) <= all.len() && t >= TEARS + (d.step - 1) as f32 * POURS.0 + POURS.1 {

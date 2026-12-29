@@ -13,7 +13,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, back, comes, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Doing, Flies, Flight, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Board, Cell, Cue, Doing, Flies, Flight, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
@@ -64,8 +64,9 @@ const GLOWS: [[Color32; 2]; 8] = [
 
 /// The chocolate tiles in the sheet, from whole to all but molten.
 const TILE: usize = 8;
-/// What he does when he's glad: up with the pick.
+/// What he does when he's glad: up with the pick. And how long after a quake's beginning it hits.
 const CHEERS: usize = 1;
+const STRIKES: f32 = 0.62;
 
 include!("../assets/candy/plate.rs");
 
@@ -548,10 +549,7 @@ impl Scene for Candy {
                 let first = (0..SIDE).find(|c| machines(*c) >= 2).unwrap_or(SIDE);
                 self.board.drops(grid, from, |c| c.saturating_sub(first.saturating_sub(1)) as f64 * 0.55) + (from - since) as f32
             }
-            Beat::Strike { .. } => {
-                k.actor.does(0, now + (0.62 / k.pace()) as f64);
-                f32::INFINITY
-            }
+            Beat::Strike { .. } => f32::INFINITY,
             Beat::Burst { wins, .. } => {
                 for i in wins.iter().flat_map(|w| each(w.at)) {
                     self.board.cells[i].lit = Some(since);
@@ -617,6 +615,22 @@ impl Scene for Candy {
         }
     }
 
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        matches!(beat, Beat::Strike { .. }).then_some(Cue { act: 0, after: STRIKES, waited: true })
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Tips { .. } => 1.95,
+            Beat::Fresh { .. } => 1.2,
+            Beat::Strike { .. } => 1.6,
+            Beat::Burst { .. } | Beat::Fall { .. } => 0.6,
+            Beat::Down { .. } => 1.7,
+            Beat::Mine { .. } => f32::INFINITY,
+            _ => 0.1,
+        }
+    }
+
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         let side = lay.side();
@@ -647,7 +661,7 @@ impl Scene for Candy {
             }
             Beat::Strike { at, into } => {
                 if d.step == 0 {
-                    if k.actor.left(now) > 0.0 {
+                    if k.waits(t, now) {
                         return false;
                     }
                     (d.step, d.since) = (1, k.clock);

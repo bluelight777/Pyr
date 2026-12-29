@@ -302,7 +302,7 @@ impl Crossing {
         self.extra = k.chips(grown(k.pots)[jackpot]) * 100 / k.at.max(1);
         self.is(What::Takes { jackpot, paid }, k.clock);
         k.crowned = Some((1 + jackpot, [2, 4, 5][jackpot]));
-        k.actor.does(CHEERS, now + 0.8 / k.pace() as f64);
+        k.glad(CHEERS, 0.8, now);
         k.fx.flash(now, GOLD, 0.40, 0.7);
         k.fx.shake(now, 7.0, 0.6);
         house.sound(Sound { name: "takes", loud: 1.0, pan: 0.0, cents: jackpot as i32 * 200 });
@@ -437,7 +437,7 @@ impl Crossing {
                 // (Through the Major's gate, or the Grand's.)
                 k.fx.flash(now, METALS[jackpot(self.step)][0], 0.45, 0.8);
                 k.fx.shake(now, 6.0, 0.5);
-                k.actor.does(CHEERS, now + 0.5);
+                k.glad(CHEERS, 0.5, now);
                 house.sound(Sound { name: "gate", loud: 1.0, pan: 0.0, cents: 0 });
             }
         }

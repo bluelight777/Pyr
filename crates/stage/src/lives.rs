@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, along, back, comes, flares, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Cell, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cell, Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
@@ -629,7 +629,6 @@ impl Scene for Lives {
                 }
             }
             Beat::Wakes { .. } => {
-                k.actor.does(0, now + (STRIKES / k.pace()) as f64);
                 house.sound(Sound { name: "growl", loud: 1.0, pan: 0.4, cents: 0 });
                 f32::INFINITY
             }
@@ -708,6 +707,25 @@ impl Scene for Lives {
         }
     }
 
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        matches!(beat, Beat::Wakes { .. }).then_some(Cue { act: 0, after: STRIKES, waited: true })
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Stops { .. } => 1.1,
+            Beat::Wins { .. } => 0.95,
+            Beat::Spreads { .. } => 1.6,
+            Beat::Loses { .. } | Beat::Spin { .. } => 0.22,
+            Beat::Wakes { .. } => 2.2,
+            Beat::Books { .. } => 1.0,
+            Beat::Tomb { .. } => f32::INFINITY,
+            Beat::In { .. } | Beat::Chosen { .. } => 1.6,
+            Beat::More { .. } => 1.1,
+            _ => 0.06,
+        }
+    }
+
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool {
         let t = (k.clock - d.since) as f32;
         let side = lay.side();
@@ -768,7 +786,7 @@ impl Scene for Lives {
             Beat::Wakes { kind, reels, pays } => {
                 let all: Vec<usize> = (0..COLS).filter(|c| reels & 1 << c != 0).collect();
                 if d.step == 0 {
-                    if k.actor.left(now) > 0.0 && t < STRIKES + 1.4 || t < STRIKES {
+                    if k.waits(t, now) || t < STRIKES {
                         return false;
                     }
                     // Now.

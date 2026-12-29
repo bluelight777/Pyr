@@ -18,7 +18,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, on_card, says_on, sixteenth};
+use crate::kit::{Cue, Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, on_card, says_on, sixteenth};
 use crate::num::{Letters, commas};
 use crate::{House, Sound};
 
@@ -2018,6 +2018,8 @@ impl Scene for Bluff {
         if self.party.is_some() {
             self.goes_home(k, house);
             self.remembers(k);
+        } else if (k.kept, k.play) != self.kept && self.due.is_empty() {
+            self.remembers(k);
         }
     }
 
@@ -2026,9 +2028,7 @@ impl Scene for Bluff {
         self.settles(k, now, lay, house);
         let room = self.room(lay.area);
         let (side, u) = (lay.side(), room.u);
-        // (So long from now, by the clock on the wall.)
         let pace = k.pace() as f64;
-        let real = |long: f32| now + long as f64 / pace;
         match beat {
             Beat::Reels { stops } => {
                 (self.arrived, self.lit, self.held) = (0, None, [None; REELS]);
@@ -2107,7 +2107,6 @@ impl Scene for Bluff {
                     k.crowned = Some((7, 5));
                     k.hush();
                     k.say(SIGNS[7], lay.reels.center(), 1.2, GOLD);
-                    k.actor.does(SPREADS, real(0.55));
                     k.fx.flash(now, EMBER, 0.28, 0.9);
                     k.fx.shake(now, 12.0, 1.0);
                     house.sound(Sound { name: "phoenix", loud: 1.0, pan: 0.4, cents: 0 });
@@ -2170,7 +2169,6 @@ impl Scene for Bluff {
                 house.sound(Sound { name: "party", loud: 1.0, pan: 0.0, cents: 0 });
                 self.later(since + 1.40, Due::Says("birthday", 1.0, 0));
                 self.happens(k, Due::Laughs(1.3), now, lay, house);
-                k.actor.does(SPREADS, real(0.70));
                 k.fx.flash(now, GOLD, 0.15, 0.6);
                 k.fx.shake(now, 6.0, 0.7);
                 for x in [0.02, 0.98] {
@@ -2292,7 +2290,6 @@ impl Scene for Bluff {
                 2.05 + 0.50
             }
             Beat::Again { candles } => {
-                k.actor.does(SPREADS, real(0.62));
                 k.hush();
                 k.say(SIGNS[8], lay.reels.center(), 1.1, GOLD);
                 house.sound(Sound { name: "phoenix", loud: 1.0, pan: 0.4, cents: 0 });
@@ -2328,6 +2325,36 @@ impl Scene for Bluff {
                 k.counts(k.paid, 0.1);
                 0.4
             }
+        }
+    }
+
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        let spreads = |after| Some(Cue { act: SPREADS, after, waited: false });
+        match beat {
+            Beat::Pays { line, .. } if line.kind == PHOENIX => spreads(0.55),
+            Beat::Party { .. } => spreads(0.70),
+            Beat::Again { .. } => spreads(0.62),
+            _ => None,
+        }
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Reels { .. } => 1.2,
+            Beat::Nudge { .. } => HITS as f32 + 0.44,
+            Beat::Hold { .. } => 1.35,
+            Beat::Bluff { .. } => 1.52,
+            Beat::Pays { .. } => 0.85,
+            Beat::Comes { .. } => 0.28,
+            Beat::Over { .. } => 0.05,
+            Beat::Party { .. } => f32::INFINITY,
+            Beat::Begins { .. } => 1.85,
+            Beat::Pull { .. } => 1.3,
+            Beat::Folds { .. } => 0.62,
+            Beat::Whole { .. } => 2.55,
+            Beat::Again { .. } => 2.35,
+            Beat::Out => 1.95,
+            Beat::Most => 0.4,
         }
     }
 

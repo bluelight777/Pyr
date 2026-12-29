@@ -15,7 +15,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{Letters, commas};
 use crate::slab::caps;
 use crate::{House, Sound};
@@ -886,6 +886,22 @@ const RINGS: f32 = 1.05;
 /// When the first cup's paid on a payday.
 const FIRST: f32 = 0.78;
 
+/// How long it takes till all of those are filled; and how long one that's made is looked at: the bigger, the longer, and the longer it goes on, the quicker it goes.
+fn pours(at: Places) -> f32 {
+    LIFT + at.count_ones() as f32 * FILL
+}
+
+fn looked(size: u8, chain: usize) -> f32 {
+    match size {
+        0..=2 => MEET + 0.17,
+        3..=6 => MEET + (0.34 - 0.02 * chain as f32).max(0.22) + 0.02 * size as f32,
+        7 => MEET + 0.62,
+        8 => MEET + 0.95,
+        9 => MEET + 1.30,
+        _ => MEET + 0.12,
+    }
+}
+
 impl Scene for Grind {
     type Beat = Beat;
     const LOOK: Look = Look {
@@ -1021,13 +1037,9 @@ impl Scene for Grind {
             Beat::Pours { from, at, .. } => {
                 self.cups.retain(|c| c.place != *from as usize || c.goes.is_some());
                 let to: Vec<usize> = each(*at).collect();
-                let long = LIFT + to.len() as f32 * FILL;
                 self.pour = Some(Pour { from: *from as usize, to, since });
                 house.sound(Sound { name: "lift", loud: 0.7, pan: 0.0, cents: 0 });
-                if k.actor.left(now) <= 0.0 {
-                    k.actor.does(GULPS, now + ((long + 0.55) / k.pace()) as f64);
-                }
-                long.max(0.45)
+                pours(*at)
             }
             Beat::Makes { at, to, size, .. } => {
                 // (What was called out for the one before goes, or this one's sum would lie on it.)
@@ -1040,15 +1052,7 @@ impl Scene for Grind {
                     }
                 }
                 house.sound(Sound { name: "slide", loud: 0.55, pan: 0.0, cents: climb(k.chain) / 2 });
-                // (The bigger, the longer it's looked at; and the longer it goes on, the quicker it goes.)
-                match size {
-                    0..=2 => MEET + 0.17,
-                    3..=6 => MEET + (0.34 - 0.02 * k.chain as f32).max(0.22) + 0.02 * *size as f32,
-                    7 => MEET + 0.62,
-                    8 => MEET + 0.95,
-                    9 => MEET + 1.30,
-                    _ => MEET + 0.12,
-                }
+                looked(*size, k.chain)
             }
             Beat::Golden { at, .. } => {
                 self.cups.retain(|c| c.place != *at as usize || c.goes.is_some());
@@ -1057,7 +1061,6 @@ impl Scene for Grind {
                 house.sound(Sound { name: "golden", loud: 1.0, pan: 0.0, cents: 0 });
                 k.fx.flash(now, GOLD, 0.45, 0.5);
                 k.fx.shake(now, 10.0, 0.6);
-                k.actor.does(CHEERS, now + (0.7 / k.pace()) as f64);
                 2.45
             }
             Beat::Calls { .. } => {
@@ -1065,7 +1068,6 @@ impl Scene for Grind {
                 let last = self.night.is_some();
                 k.say(if last { "LAST CALL!" } else { "MOM'S CALLING!" }, lay.reels.center() - vec2(0.0, lay.cell.y * 0.4), 1.05, GOLD);
                 house.sound(Sound { name: "phone", loud: 0.95, pan: 0.3, cents: 0 });
-                k.actor.does(PHONES, now + (0.65 / k.pace()) as f64);
                 RINGS + 0.52
             }
             Beat::Payday { pays, day, .. } => {
@@ -1080,7 +1082,6 @@ impl Scene for Grind {
                 house.sound(Sound { name: "payday", loud: 1.0, pan: 0.0, cents: 0 });
                 k.fx.flash(now, GOLD, 0.25, 0.35);
                 k.fx.shake(now, 6.0, 0.4);
-                k.actor.does(CHEERS, now + (0.85 / k.pace()) as f64);
                 f32::INFINITY
             }
             Beat::Over { paid } => {
@@ -1119,6 +1120,33 @@ impl Scene for Grind {
                 k.most(RULES.most);
                 0.4
             }
+        }
+    }
+
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        let does = |act, after| Some(Cue { act, after, waited: false });
+        match beat {
+            // (What's left in the flask is his.)
+            Beat::Pours { at, .. } => does(GULPS, pours(*at) + 0.55),
+            Beat::Makes { size: 8..=9, .. } => does(CHEERS, MEET + 0.5),
+            Beat::Golden { .. } => does(CHEERS, 0.7),
+            Beat::Calls { .. } => does(PHONES, 0.65),
+            Beat::Payday { pays, day, .. } if *pays > 0 || *day > 0 => does(CHEERS, 0.85),
+            _ => None,
+        }
+    }
+
+    fn takes(&self, k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Serves { .. } => 0.55,
+            Beat::Pours { at, .. } => pours(*at),
+            Beat::Makes { size, .. } => looked(*size, k.chain),
+            Beat::Golden { .. } => 2.45,
+            Beat::Calls { .. } => RINGS + 0.52,
+            Beat::Payday { .. } => 1.5,
+            Beat::Friday { .. } => f32::INFINITY,
+            Beat::Night { .. } => 1.75,
+            _ => 0.06,
         }
     }
 
@@ -1193,8 +1221,8 @@ impl Scene for Grind {
                         k.hush();
                         k.say(["TRIPLE SHOT!", "QUAD SHOT!", "BOTTOMLESS!"][(n as usize - 3).min(2)], lay.reels.center() + vec2(0.0, y * lay.cell.y), 1.0, GOLD);
                     }
-                    if k.chain == 4 && *size < 8 && !k.actor.busy() {
-                        k.actor.does(CHEERS, now + (0.5 / k.pace()) as f64);
+                    if k.chain == 4 && *size < 8 {
+                        k.glad(CHEERS, 0.5, now);
                     }
                     match size {
                         7 => {
@@ -1207,7 +1235,6 @@ impl Scene for Grind {
                             k.fx.shake(now, 9.0, 0.45);
                             k.fx.flash(now, GLOWS[8][1], 0.22, 0.3);
                             self.steam(k, lay.at(to), side * 1.6, 12, now);
-                            k.actor.does(CHEERS, now + (0.5 / k.pace()) as f64);
                         }
                         9 => {
                             house.sound(Sound { name: "slam", loud: 1.0, pan: 0.0, cents: -200 });
@@ -1215,7 +1242,6 @@ impl Scene for Grind {
                             k.fx.shake(now, 14.0, 0.6);
                             k.fx.flash(now, GOLD, 0.35, 0.4);
                             k.fx.sparks(now, lay.at(to), 50, side * 8.0, side * 0.2, GOLD, 1.0, Layer::Over);
-                            k.actor.does(CHEERS, now + (0.6 / k.pace()) as f64);
                         }
                         _ => k.fx.shake(now, 1.0 + 0.5 * *size as f32, 0.18),
                     }

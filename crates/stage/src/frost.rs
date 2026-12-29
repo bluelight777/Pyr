@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{Sky, WHOLE, back, comes, ink, light, mix, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, on_card, sixteenth};
+use crate::kit::{Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, on_card, sixteenth};
 use crate::num::commas;
 use crate::reels::{LEAP, Pays, Reels, Way, joins, ray};
 use crate::{House, Sound};
@@ -57,6 +57,8 @@ const NIGHT: Color32 = Color32::from_rgb(8, 16, 38);
 const BLOCK: usize = 10;
 /// What he does when he's glad: he roars, both fists up.
 const ROARS: usize = 1;
+/// And when it's something to drink to: out of the horn, all of it.
+const DRINKS: usize = 0;
 /// How big the small crystals on a block are, that count its spins (in blocks).
 const SMALL: f32 = 0.185;
 const BRIDGE: usize = 12;
@@ -592,19 +594,14 @@ impl Scene for Frost {
                 if *won > 0 {
                     k.banks(*won, 0.25);
                     // (Something to drink to.)
-                    if *won >= 2_000 && !k.actor.busy() {
-                        k.actor.does(0, now + 0.65);
-                    } else if *won >= GLAD {
-                        k.glad(ROARS, 0.8, now);
+                    if *won >= GLAD {
+                        k.glad(if *won >= 2_000 { DRINKS } else { ROARS }, 0.8, now);
                     }
                 }
                 if *won > 0 || *melts != 0 { 0.30 } else { 0.06 }
             }
             Beat::Bridge => {
                 self.bridge = Some(since);
-                if self.night.is_none() {
-                    k.actor.does(0, now + 1.1 / k.pace() as f64);
-                }
                 1.95
             }
             Beat::Night { frozen } => {
@@ -661,6 +658,26 @@ impl Scene for Frost {
                 k.most(RULES.most);
                 0.4
             }
+        }
+    }
+
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        // (He drinks to it as it's lit.)
+        (matches!(beat, Beat::Bridge) && self.night.is_none()).then_some(Cue { act: DRINKS, after: LIT + 0.15, waited: false })
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Stops { .. } => 1.1,
+            Beat::Freezes { .. } => 0.45,
+            Beat::Wins { .. } => 0.95,
+            Beat::Grows { .. } => 0.36,
+            Beat::Bridge => 1.95,
+            Beat::Night { .. } => f32::INFINITY,
+            Beat::In { .. } => 1.6,
+            Beat::Spin { .. } => 0.22,
+            Beat::More { .. } => 1.1,
+            _ => 0.06,
         }
     }
 

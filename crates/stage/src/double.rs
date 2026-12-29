@@ -14,7 +14,7 @@ use crate::art::How;
 use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::kit::{Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -176,6 +176,8 @@ pub struct Double {
     deep: f32,
     /// When what's being shown is over, where that hangs on what falls.
     until: f64,
+    /// What she's to throw waits for her hand, since then.
+    held: Option<f64>,
 }
 
 /// How much of her picture's width she takes up at midnight, with her arms out: from there, to there; how far down it her hat begins; and how far off the page's foot it is as she floats.
@@ -819,6 +821,7 @@ impl Scene for Double {
             asked: None,
             deep: 0.0,
             until: 0.0,
+            held: None,
         }
     }
 
@@ -918,7 +921,7 @@ impl Scene for Double {
                 let (j, fast) = (*potion as usize, if self.night.is_some() { FASTER } else { 1.0 });
                 self.pours.retain(|x| x.jar != j);
                 self.pours.push(Pours { jar: j, since, fast, full: (self.level[j] / self.holds(k) as f32).clamp(0.12, 1.0) });
-                k.actor.does(SPELL, now + (THROWN / fast / k.pace()) as f64);
+                self.held = None;
                 house.sound(Sound { name: "jarfull", loud: 0.95, pan: -0.5 + 0.3 * j as f32, cents: 0 });
                 f32::INFINITY
             }
@@ -926,7 +929,7 @@ impl Scene for Double {
                 self.settles(since);
                 if *paid >= 500 {
                     // (She likes that.)
-                    k.actor.does(CACKLE, now + (0.75 / k.pace()) as f64);
+                    k.glad(CACKLE, 0.75, now);
                     if *paid < 1_500 {
                         house.sound(Sound { name: "cackle", loud: 0.7, pan: 0.5, cents: 0 });
                     }
@@ -938,10 +941,7 @@ impl Scene for Double {
                     0.30
                 }
             }
-            Beat::Pots { at, .. } => {
-                k.actor.does(CACKLE, now + (0.95 / k.pace()) as f64);
-                0.70 + at.count_ones() as f32 * 0.26
-            }
+            Beat::Pots { at, .. } => 0.70 + at.count_ones() as f32 * 0.26,
             Beat::Midnight { boiling } => {
                 self.asked = Some(*boiling);
                 house.sound(Sound { name: "midnight", loud: 1.0, pan: 0.0, cents: 0 });
@@ -981,6 +981,30 @@ impl Scene for Double {
                 k.most(RULES.most);
                 0.4
             }
+        }
+    }
+
+    fn does(&self, _k: &Kit, beat: &Beat) -> Option<Cue> {
+        match beat {
+            Beat::Pour { .. } => Some(Cue { act: SPELL, after: THROWN / if self.night.is_some() { FASTER } else { 1.0 }, waited: true }),
+            Beat::Pots { .. } => Some(Cue { act: CACKLE, after: 0.95, waited: false }),
+            _ => None,
+        }
+    }
+
+    fn takes(&self, _k: &Kit, beat: &Beat) -> f32 {
+        match beat {
+            Beat::Fresh { .. } => 1.0,
+            Beat::Burst { .. } => 0.68,
+            Beat::Fall { .. } => 0.5,
+            Beat::Pour { .. } => (THROWN + 0.7) / if self.night.is_some() { FASTER } else { 1.0 },
+            Beat::Over { .. } => 0.10,
+            Beat::Pots { at, .. } => 0.70 + at.count_ones() as f32 * 0.26,
+            Beat::Midnight { .. } => f32::INFINITY,
+            Beat::Strikes { .. } => 2.2,
+            Beat::Spin { n, of } => if n == of { 1.0 } else { 0.16 },
+            Beat::More { .. } => 1.15,
+            Beat::Most => 0.4,
         }
     }
 
@@ -1064,6 +1088,12 @@ impl Scene for Double {
                     self.level[j] = jars[j] as f32;
                 }
                 if d.step == 4 && u >= THROWN - 0.20 {
+                    // (Her hand isn't there yet: it all stands still for that moment.)
+                    let held = (k.clock - *self.held.get_or_insert(k.clock)) as f32;
+                    if k.waits_for(0.22 / fast, held, now) {
+                        d.since = k.clock - ((THROWN - 0.20) / fast) as f64;
+                        return false;
+                    }
                     d.step = 5;
                     // (What comes now is to be seen.)
                     if j != RED {

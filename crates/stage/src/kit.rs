@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use egui::{Align2, Color32, Context, CornerRadius, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
 use pyr_poker::casino::show::Beats;
 
-use crate::actor::{Actor, Cast};
+use crate::actor::{Actor, BRISK, Cast, LATE};
 use crate::art::{Art, How};
 use crate::brush::{WHOLE, back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::fx::{Fx, Layer, bit, uv};
@@ -517,6 +517,44 @@ pub struct Doing<B> {
     pub step: u32,
 }
 
+/// Something whoever stands there does in a beat: which of theirs, and how long after its beginning (by the clock) they come to what that's about; and whether the beat waits for them ([`Kit::waits`]). If it doesn't, they
+/// do it only if they can be there in time: what's shown goes on without them, and nobody's hammer comes down a second after its thunder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cue {
+    pub act: usize,
+    pub after: f32,
+    pub waited: bool,
+}
+
+/// How much later than what's shown somebody may come to it who isn't waited for.
+const MISSED: f64 = 0.30;
+
+/// How long, by the clock, something of whoever stands there is waited for; and how far ahead they're told of it.
+pub(crate) const PATIENCE: f32 = 2.2;
+pub(crate) const AHEAD: f32 = 4.0;
+
+/// Which beat this is, of all there've been; and of which whoever stands there has been told.
+#[derive(Default)]
+pub(crate) struct Told {
+    pub nth: u64,
+    called: u64,
+}
+
+impl Told {
+    /// They're told of what they do in the `nth` beat, that's to come to what it's about `when`; or, if they know it, that it's then now.
+    pub(crate) fn of(&mut self, nth: u64, cue: Cue, when: f64, now: f64, actor: &mut Actor) {
+        if self.called == nth {
+            actor.moves(when);
+        } else if !actor.told() {
+            if cue.waited { actor.does(cue.act, when) } else { actor.would(cue.act, when, MISSED, now) }
+            // (Who couldn't be in time is asked again as it's nearer: it may come later than it seemed.)
+            if actor.busy() {
+                self.called = nth;
+            }
+        }
+    }
+}
+
 /// A spin that's come to so many hundredths of the bet is something to be glad of, for whoever stands there ([`Kit::glad`]).
 pub(crate) const GLAD: u64 = 500;
 
@@ -662,9 +700,29 @@ impl Kit {
 
     /// Whoever stands there is glad of it (something of theirs that's nothing to the game: it comes to what it's about in `after`), if they've nothing else to do and haven't only just done something.
     pub(crate) fn glad(&mut self, act: usize, after: f32, now: f64) {
-        if !self.actor.busy() && self.actor.came_ago(now) > 2.5 {
-            self.actor.does(act, now + (after / self.pace()) as f64);
-        }
+        self.glad_of(act, self.clock + after as f64, now);
+    }
+
+    /// The same, of what's to come `at` then, by the clock.
+    pub(crate) fn glad_of(&mut self, act: usize, at: f64, now: f64) {
+        let when = now + (at - self.clock).max(0.0) / self.pace() as f64;
+        self.actor.glad(act, when, now);
+    }
+
+    /// And at the end of it all, whatever they've just done.
+    pub(crate) fn bows(&mut self, act: usize, after: f32, now: f64) {
+        let when = now + (after / self.pace()) as f64;
+        self.actor.bows(act, when, now);
+    }
+
+    /// What's shown, `t` after its beginning, still waits for whoever stands there to come to what they're about. (Not for long, and not at all where it's hurried on: it goes on without them, then.)
+    pub(crate) fn waits(&mut self, t: f32, now: f64) -> bool {
+        self.waits_for(0.0, t, now)
+    }
+
+    /// The same, of something that takes so `long` itself till it's where they come to it (what's thrown is on its way for a moment).
+    pub(crate) fn waits_for(&mut self, long: f32, t: f32, now: f64) -> bool {
+        self.actor.waited(long / self.pace(), self.hurry || t > PATIENCE, now)
     }
 
     /// Nothing's won yet in this spin.
@@ -794,6 +852,7 @@ impl Kit {
         let dt = (now - self.last.unwrap_or(now)).clamp(0.0, 0.1) as f32;
         self.last = Some(now);
         self.clock += (dt * self.pace()) as f64;
+        self.actor.brisk = if self.quick { BRISK } else { 1.0 };
         self.fx.step(now);
         let want = if self.party.is_some() || (self.choice.is_some() && !self.open) { 1.0 } else { 0.0 };
         self.dark += (want - self.dark) * (1.0 - (-7.0 * dt).exp());
@@ -1291,6 +1350,18 @@ pub trait Scene: Sized + 'static {
     fn begins(&mut self, k: &mut Kit, beat: &Self::Beat, next: &VecDeque<Self::Beat>, now: f64, lay: &Lay, house: &mut dyn House) -> f32;
     /// Goes on with what's being shown. Whether it's over. (`more`: what comes after it is here.)
     fn goes_on(&mut self, k: &mut Kit, d: &mut Doing<Self::Beat>, more: bool, now: f64, lay: &Lay, house: &mut dyn House) -> bool;
+    /// What whoever stands there does in that beat, if it's about something of theirs. They're told of it as the beats before it go by, because they need a second or two for it; and once more as it begins.
+    fn does(&self, _k: &Kit, _beat: &Self::Beat) -> Option<Cue> {
+        None
+    }
+    /// What they did in the beat before this one goes for this one as well (two in one breath).
+    fn same(&self, _before: &Self::Beat, _beat: &Self::Beat) -> bool {
+        false
+    }
+    /// About how long that beat takes, for that: rather less than more.
+    fn takes(&self, _k: &Kit, _beat: &Self::Beat) -> f32 {
+        0.4
+    }
     /// What goes by itself.
     fn steps(&mut self, k: &mut Kit, dt: f32, now: f64, lay: &Lay, house: &mut dyn House);
     /// All of it, back to front, but what's won and what's asked. (`hall`: how far what's behind it all is shaken.)
@@ -1357,6 +1428,7 @@ pub struct Show<S: Scene> {
     doing: Option<Doing<S::Beat>>,
     /// It's been told to go home since the last beats came.
     homed: bool,
+    told: Told,
 }
 
 /// How long the last card's stood there, with all of it told, before the machine goes home behind it. (The card itself goes from the second on.)
@@ -1372,7 +1444,7 @@ impl<S: Scene> Default for Show<S> {
 
 impl<S: Scene> Show<S> {
     pub fn new() -> Show<S> {
-        Show { kit: Kit::new(const { &S::LOOK }, const { &S::CAST }), scene: S::new(), beats: VecDeque::new(), doing: None, homed: true }
+        Show { kit: Kit::new(const { &S::LOOK }, const { &S::CAST }), scene: S::new(), beats: VecDeque::new(), doing: None, homed: true, told: Told::default() }
     }
 
     /// (For the lab, which has beats of its own.)
@@ -1403,6 +1475,27 @@ impl<S: Scene> Show<S> {
         house.sound(Sound { name: "pick", loud: 1.0, pan: 0.0, cents: way as i32 * 200 });
     }
 
+    /// Whoever stands there is told of the next thing that's theirs to do, if it's near: it's so `long` till the beat after this one is over.
+    fn calls(&mut self, beat: &S::Beat, long: f32, now: f64) {
+        let (mut before, mut t) = (beat, long);
+        for (i, beat) in self.beats.iter().enumerate() {
+            if t > AHEAD {
+                return;
+            }
+            if let Some(cue) = self.scene.does(&self.kit, beat).filter(|_| !self.scene.same(before, beat)) {
+                return self.tells(self.told.nth + 1 + i as u64, cue, t, now);
+            }
+            t += self.scene.takes(&self.kit, beat);
+            before = beat;
+        }
+    }
+
+    /// They're told of what they do in the `nth` beat, that begins in so `long`; or, if they know it, of when that is now.
+    fn tells(&mut self, nth: u64, cue: Cue, long: f32, now: f64) {
+        let when = now + ((long + cue.after) / self.kit.pace()) as f64;
+        self.told.of(nth, cue, when, now, &mut self.kit.actor);
+    }
+
     /// (For the tests.) It's all over, and what stood as it did in a bonus has gone home.
     #[cfg(test)]
     pub(crate) fn is_home(&self) -> bool {
@@ -1421,6 +1514,7 @@ impl<S: Scene> Show<S> {
         self.kit.actor.steps(now);
         self.scene.steps(&mut self.kit, dt, now, lay, house);
         // (Several may be over between one frame and the next.)
+        let mut before: Option<S::Beat> = None;
         for _ in 0..8 {
             if let Some(mut d) = self.doing.take() {
                 self.kit.more = !self.beats.is_empty();
@@ -1429,10 +1523,16 @@ impl<S: Scene> Show<S> {
                     break;
                 }
                 self.kit.hurry = false;
+                before = Some(d.beat);
             }
             let Some(beat) = self.beats.pop_front() else { break };
             let since = self.kit.clock;
+            self.told.nth += 1;
+            if let Some(cue) = self.scene.does(&self.kit, &beat).filter(|_| !before.as_ref().is_some_and(|b| self.scene.same(b, &beat))) {
+                self.tells(self.told.nth, cue, 0.0, now);
+            }
             let long = self.scene.begins(&mut self.kit, &beat, &self.beats, now, lay, house);
+            self.calls(&beat, if long.is_finite() { long } else { self.scene.takes(&self.kit, &beat) }, now);
             self.doing = Some(Doing { beat, since, long, step: 0 });
         }
         if self.doing.is_none() && self.beats.is_empty() && !self.kit.asked {
