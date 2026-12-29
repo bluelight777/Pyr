@@ -28,23 +28,31 @@ struct Rest {
     /// The next time after those.
     next: Instant,
     in_call: bool,
+    /// Something big was let go of when this was last looked at.
+    asked: bool,
 }
 
 impl Rest {
     fn new(now: Instant) -> Rest {
-        Rest { opened: now, settled: 0, next: now + OPENED[1] + EVERY, in_call: false }
+        Rest { opened: now, settled: 0, next: now + OPENED[1] + EVERY, in_call: false, asked: false }
     }
 
-    /// Whether it's time.
-    fn due(&mut self, in_call: bool, now: Instant) -> bool {
+    /// Whether it's time. (`soon`: something big's just been let go of. It has really gone the next time this is looked at.)
+    fn due(&mut self, in_call: bool, soon: bool, now: Instant) -> bool {
+        let asked = std::mem::replace(&mut self.asked, soon);
         if in_call {
             self.in_call = true;
             return false;
         }
         if std::mem::take(&mut self.in_call) {
             self.next = now + AFTER_A_CALL;
-            // (Whatever the opening left is part of that.)
+            // (Whatever the opening left is part of that, and whatever was let go of in it.)
             self.settled = OPENED.len();
+            return false;
+        }
+        if asked {
+            self.next = now + EVERY;
+            return true;
         }
         if let Some(after) = OPENED.get(self.settled) {
             if now.duration_since(self.opened) < *after {
@@ -63,6 +71,7 @@ impl Rest {
 
 /// Only once Pyr's up (its tests, and the programs that are an engine alone, keep what they have).
 static ON: AtomicBool = AtomicBool::new(false);
+static SOON: AtomicBool = AtomicBool::new(false);
 
 /// Does it from now on. (`in_call`: whether we're in one, or joining one.)
 pub fn start(in_call: impl Fn() -> bool + Send + 'static) {
@@ -71,11 +80,16 @@ pub fn start(in_call: impl Fn() -> bool + Send + 'static) {
         let mut rest = Rest::new(Instant::now());
         loop {
             std::thread::sleep(Duration::from_secs(4));
-            if rest.due(in_call(), Instant::now()) {
+            if rest.due(in_call(), SOON.swap(false, Ordering::Relaxed), Instant::now()) {
                 hand_back();
             }
         }
     });
+}
+
+/// Something big's been let go of (a slot with its pictures: 85 MB more of the PC's memory was Pyr's for up to five minutes after one was left): it's handed back in a moment, or once the call's over.
+pub fn soon() {
+    SOON.store(true, Ordering::Relaxed);
 }
 
 /// A call's about to be joined: now, while there's no sound yet.
@@ -108,9 +122,14 @@ mod tests {
 
     /// When it's done in `secs` seconds, looked at every four, in calls from and to these.
     fn times(secs: u64, calls: &[(u64, u64)]) -> Vec<u64> {
+        times_and(secs, calls, &[])
+    }
+
+    /// And with something big let go of at these.
+    fn times_and(secs: u64, calls: &[(u64, u64)], gone: &[u64]) -> Vec<u64> {
         let t0 = Instant::now();
         let mut r = Rest::new(t0);
-        (0..=secs / 4).map(|k| k * 4).filter(|s| r.due(calls.iter().any(|(a, b)| (*a..*b).contains(s)), t0 + Duration::from_secs(*s))).collect()
+        (0..=secs / 4).map(|k| k * 4).filter(|s| r.due(calls.iter().any(|(a, b)| (*a..*b).contains(s)), gone.contains(s), t0 + Duration::from_secs(*s))).collect()
     }
 
     #[test]
@@ -124,6 +143,14 @@ mod tests {
         let when = times(2000, &calls);
         assert!(when.iter().all(|s| !calls.iter().any(|(a, b)| (a..b).contains(&s))), "{when:?}");
         assert_eq!(when, [8, 108, 1508, 1808]);
+    }
+
+    /// (Dec 29) A slot that's been left, with its pictures, is off Pyr's hands a moment later and not in five minutes. In a call it waits for its end, as everything does.
+    #[test]
+    fn something_big_thats_gone_is_handed_back_in_a_moment() {
+        assert_eq!(times_and(1000, &[], &[400]), [8, 32, 332, 404, 704]);
+        assert_eq!(times_and(1000, &[], &[20, 600, 604]), [8, 24, 32, 324, 604, 608, 908]);
+        assert_eq!(times_and(1300, &[(396, 900)], &[500, 896]), [8, 32, 332, 908, 1208]);
     }
 
     #[test]

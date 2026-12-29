@@ -277,6 +277,7 @@ impl ShowUi {
         if self.on.is_some() && left > if self.is() == Is::Still { LEFT } else { WAITS } {
             let (bet, play) = self.set.unwrap_or((self.bet, self.play));
             *self = ShowUi { machine: self.machine, bet, play, quick: self.quick, turn: self.turn, ..ShowUi::default() };
+            pyr_engine::rest::soon();
         }
     }
 
