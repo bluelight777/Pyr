@@ -65,12 +65,13 @@ mod tests {
                 turn.takes(|| taken.lock().push((i, said))).await;
             }));
         }
+        // (With a breath between them, as answers come; and no more than that in all, whatever a millisecond is on a PC that has its hands full: whoever isn't let in for two seconds gives up.)
         while let Some(answer) = answers.pop() {
             match answers.len() as u32 {
                 17 => drop(answer),
                 i => answer.send(i).unwrap(),
             }
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
         }
         for t in all {
             t.await.unwrap();
