@@ -216,6 +216,12 @@ fn read_in(n: &News) -> f32 {
 }
 
 impl Desk {
+    /// Whether there's nothing up and nothing to come.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.waiting.is_empty() && self.up.is_empty()
+    }
+
     /// Something to say, `after` so long.
     pub fn tell(&mut self, news: News, after: Duration) {
         // (A setting turned one way and then the other: the last word on it takes the place of the one before.)

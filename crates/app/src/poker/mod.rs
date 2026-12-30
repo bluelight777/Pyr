@@ -90,6 +90,25 @@ impl PokerUi {
         }
         seen
     }
+
+    /// The casino of the server at `key` opens. What was told, owed, asked for and followed in another's stays there (0.18.1): its news came up here, with chips
+    /// nobody here had given me, and a tournament's page was asked for by the number it had there. (Tables, hands and tournaments are numbered by each server for
+    /// itself.) What's mine wherever I am, how I like the cards and its sounds, stays with me.
+    fn comes_to(&mut self, key: &str) {
+        if self.whose == key {
+            return;
+        }
+        if !self.whose.is_empty() {
+            (self.news, self.burst, self.casino.owed, self.banner) = Default::default();
+            (self.tourney, self.new_tourney, self.tourneys_asked, self.table_tourney) = Default::default();
+            (self.my_tables, self.my_place, self.knockouts, self.bomb_fx) = Default::default();
+            (self.new_table, self.seat_picker, self.buy_in, self.top_up, self.opening, self.awaiting_new, self.sit_soon) = Default::default();
+            (self.close_ask, self.lobby_close, self.auto_topped, self.rabbit_asked, self.muck_sent) = Default::default();
+            (self.pre_hand, self.raise_for, self.fold_armed, self.heard, self.hurried, self.clock_heard) = Default::default();
+            (self.giving, self.staff_pick, self.prize_for) = Default::default();
+        }
+        self.whose = key.to_string();
+    }
 }
 
 impl Default for NewTable {
@@ -115,6 +134,8 @@ pub enum PreAction {
 pub struct PokerUi {
     /// The poker room open, on this server (and the table, when one's open).
     pub open: Option<String>,
+    /// The server whose casino what's kept here is of, open or not (see [`PokerUi::comes_to`]).
+    pub whose: String,
     pub table: Option<TableId>,
     pub tab: Tab,
     pub new_table: Option<NewTable>,
@@ -277,6 +298,7 @@ impl PyrApp {
         if self.poker.open.as_deref().is_some_and(|open| open != key) {
             self.close_poker();
         }
+        self.poker.comes_to(key);
         self.poker.open = Some(key.to_string());
         self.poker.table = None;
         self.poker.lobby_asked = None;
@@ -1161,6 +1183,29 @@ mod tests {
         // In the lobby it's one picture later. And another server's are another count.
         assert!(!u.may_tell("home", 3, false) && u.may_tell("home", 3, false));
         assert!(!u.may_tell("away", 3, false) && u.may_tell("away", 3, false));
+    }
+
+    /// What's told in one server's casino is told there: another's opens with none of its news, its level, its chips to come or its tournament, and coming back to
+    /// the same one loses none of them.
+    #[test]
+    fn what_one_casino_tells_stays_in_it() {
+        let now = Instant::now();
+        let mut u = PokerUi { four_color: true, hide_odds: true, ..Default::default() };
+        u.comes_to("home");
+        u.news.tell(News::new(Kind::Mission, "Mission done", "+1,800 chips"), std::time::Duration::ZERO);
+        u.burst = Some(crate::casino::levels::Burst { level: 12, tier_up: false, chips: 500, since: now, heard: false });
+        u.casino.owed = Some((1800, now + std::time::Duration::from_secs(5)));
+        (u.tourney, u.table_tourney, u.banner) = (Some(3), Some(3), Some(("You finished 2nd".into(), now)));
+        u.my_place.insert(3, Some(2));
+        u.my_tables.insert(3, Some(7));
+        u.muck_sent.insert(7, true);
+        u.casino.mute = true;
+        u.comes_to("home");
+        assert!(!u.news.is_empty() && u.burst.is_some() && u.casino.owed.is_some() && u.tourney == Some(3) && u.muck_sent.len() == 1, "it's the same one");
+        u.comes_to("away");
+        assert!(u.news.is_empty() && u.burst.is_none() && u.casino.owed.is_none() && u.banner.is_none(), "home's news is told away");
+        assert!(u.tourney.is_none() && u.table_tourney.is_none() && u.my_place.is_empty() && u.my_tables.is_empty() && u.muck_sent.is_empty(), "home's number is asked for away");
+        assert!(u.four_color && u.hide_odds && u.casino.mute, "how I like it goes with me");
     }
 
     /// (0.16.31) Of my tables beside each other, which is which.

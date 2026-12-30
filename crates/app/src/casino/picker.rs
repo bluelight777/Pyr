@@ -112,6 +112,18 @@ struct Along {
     wheel: f32,
 }
 
+impl Along {
+    /// `seen` of `tables` are shown: the one I'm `at` among them as I come to it, and after that it's as I've moved it. (0.18.1: as I come to it is once its card's
+    /// there. One I've had set up is mine before the list has it, and when that came the strip took it for one I'd long been at: YOU'RE HERE was off its end.)
+    fn follow(&mut self, tables: &[Card], seen: usize, at: Option<u64>) {
+        let place = tables.iter().position(|t| Some(t.id) == at);
+        self.first = first_shown(self.first, seen, tables.len(), place.filter(|_| self.at != at));
+        if at.is_none() || place.is_some() {
+            self.at = at;
+        }
+    }
+}
+
 /// The first card to show of `n`, `seen` at once, from `first` on: moved no further than it takes for the `i`th to be among them.
 fn first_shown(first: usize, seen: usize, n: usize, i: Option<usize>) -> usize {
     let first = match i {
@@ -157,9 +169,7 @@ pub fn row(ui: &mut egui::Ui, strip: Rect, tables: &[Card], seats: usize, at: Op
     // Which of them are seen: the one I'm at among them when I come to it.
     let id = ui.id().with((salt, "along"));
     let mut along: Along = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    let mine = tables.iter().position(|t| Some(t.id) == at).filter(|_| along.at != at);
-    along.first = first_shown(along.first, seen, tables.len(), mine);
-    along.at = at;
+    along.follow(tables, seen, at);
     let cards = Rect::from_min_size(pos2(strip.left() + from, strip.top()), vec2(seen as f32 * (w + GAP) - GAP, STRIP_H));
     if more {
         let last = tables.len() - seen;
@@ -318,5 +328,28 @@ mod tests {
         }
         // His own window as it is on this PC: dominó's five and the strip's word, as ever.
         assert!(laid(1290.0, 160.0, 5).word && laid(1290.0, 174.0, 3).word);
+    }
+
+    /// A table of my own is on the strip as I'm sat at it, though the list has it only a moment later; and looking along the strip after that is left alone.
+    #[test]
+    fn my_own_new_table_is_on_the_strip() {
+        let some = |ids: &[u64]| ids.iter().map(|id| Card { id: *id, name: format!("Table {id}"), says: vec!["20 to 200".into()], seated: 1 }).collect::<Vec<_>>();
+        let (five, six) = (some(&[1, 2, 3, 4, 5]), some(&[1, 2, 3, 4, 5, 9]));
+        let mut along = Along::default();
+        along.follow(&five, 5, Some(2));
+        assert_eq!((along.first, along.at), (0, Some(2)));
+        // (mine's asked for and there, and the list hasn't got it yet)
+        along.follow(&five, 5, Some(9));
+        along.follow(&five, 5, Some(9));
+        along.follow(&six, 5, Some(9));
+        assert_eq!(along.first, 1, "it's off the strip's end");
+        // (a look back along the strip isn't pulled away)
+        along.first = 0;
+        along.follow(&six, 5, Some(9));
+        assert_eq!(along.first, 0);
+        // Up from it and down again: it's come to again.
+        along.follow(&six, 5, None);
+        along.follow(&six, 5, Some(9));
+        assert_eq!(along.first, 1);
     }
 }
