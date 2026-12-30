@@ -678,6 +678,20 @@ fn under_the_title(whole: Rect, left: f32, w: f32) -> Rect {
     Rect::from_min_max(pos2(left, whole.top() + 72.0), pos2(left + w + 14.0, whole.bottom()))
 }
 
+/// What goes up past the top of `list` fades out there; it was cut straight across. (From the very top of what's seen of it: egui shows a list's things
+/// `past` points over its edge, and with the fade beginning at the edge a bright thread was left along the tops of their heads.)
+fn fades_out(p: &egui::Painter, list: Rect, past: f32, scrolled: f32) {
+    let up = (scrolled / 20.0).clamp(0.0, 1.0);
+    if up <= 0.0 {
+        return;
+    }
+    let dark = Color32::from_rgba_unmultiplied(HOUSE[0], HOUSE[1], HOUSE[2], (255.0 * up) as u8);
+    // (Beside the scroll bar, not over it.)
+    let (left, right) = (list.left() - past, list.right() - 14.0);
+    crate::casino::vgrad(p, Rect::from_min_max(pos2(left, list.top() - past), pos2(right, list.top())), dark, dark);
+    crate::casino::vgrad(p, Rect::from_min_max(pos2(left, list.top()), pos2(right, list.top() + 20.0)), dark, Color32::TRANSPARENT);
+}
+
 /// Why nobody can be played as here yet: the server's on an older Pyr, and on which, if it says (since 0.16.25). `heard`: it's told me of myself.
 fn not_yet(server: &str, version: &str, heard: bool) -> String {
     if !heard {
@@ -809,12 +823,7 @@ impl PyrApp {
                 everybody_ready(ctx);
                 self.ui.glide.here(ui, "cast");
             });
-            // (What goes up under the title fades out there; it was cut straight across.)
-            let up = (out.state.offset.y / 20.0).clamp(0.0, 1.0);
-            if up > 0.0 {
-                let edge = Rect::from_min_size(list.min - vec2(2.0, 1.0), vec2(list.width() - 12.0, 20.0));
-                crate::casino::vgrad(&p, edge, Color32::from_rgba_unmultiplied(HOUSE[0], HOUSE[1], HOUSE[2], (255.0 * up) as u8), Color32::TRANSPARENT);
-            }
+            fades_out(&p, list, ui2.visuals().clip_rect_margin, out.state.offset.y);
         });
     }
 
@@ -1120,6 +1129,40 @@ mod tests {
             // (and under the title, which is 36 high from 26 down)
             assert!(list.top() > whole.top() + 26.0 + 36.0, "{page:?}");
         }
+    }
+
+    /// What goes up under the title is faded from the very top of what's seen of it. (A bright thread was left there, along the tops of their heads.)
+    #[test]
+    fn they_fade_out_under_the_title() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let whole = Rect::from_min_size(pos2(312.0, 24.0), vec2(648.0, 576.0));
+        let list = under_the_title(whole, 342.0, 588.0);
+        let mut shapes = vec![];
+        for i in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 600.0))), time: Some(i as f64 / 60.0), max_texture_side: Some(8192), ..Default::default() };
+            shapes = ctx
+                .run(input, |ctx| {
+                    egui::Area::new("page".into()).fixed_pos(whole.min).constrain(false).fade_in(false).show(ctx, |ui| {
+                        ui.set_clip_rect(whole);
+                        let p = ui.painter().clone();
+                        let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(list));
+                        let out = egui::ScrollArea::vertical().vertical_scroll_offset(400.0).auto_shrink([false, false]).show(&mut ui2, |ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(574.0, 3000.0), Sense::hover());
+                            ui.painter().rect_filled(r, 0, Color32::WHITE);
+                        });
+                        fades_out(&p, list, ui2.visuals().clip_rect_margin, out.state.offset.y);
+                    });
+                })
+                .shapes;
+        }
+        let seen = shapes.iter().find_map(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == Color32::WHITE).then(|| c.clip_rect.top())).unwrap();
+        let dark: Vec<_> = shapes.iter().filter_map(|c| if let egui::Shape::Mesh(m) = &c.shape { Some(m) } else { None }).collect();
+        let top = dark.iter().map(|m| m.calc_bounds().top()).fold(f32::MAX, f32::min);
+        assert!(seen < list.top() && top <= seen, "{seen} is where they're seen from, {top} where the fade begins (the list's own top is {})", list.top());
+        // (all of it there, and none of it a little further down)
+        assert!(dark.iter().flat_map(|m| &m.vertices).filter(|v| v.pos.y <= list.top()).all(|v| v.color.a() == 255));
+        assert!(dark.iter().flat_map(|m| &m.vertices).filter(|v| v.pos.y > list.top()).all(|v| v.color.a() == 0));
     }
 
     /// "Who are you tonight?" (and somebody being looked at) gives way to a table that's come by itself; at the table I'm at, or with none, it stays.
