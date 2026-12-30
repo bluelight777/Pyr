@@ -34,8 +34,6 @@ const PLAYER_AT: (f32, f32) = (520.0, 252.0);
 const BANKER_AT: (f32, f32) = (856.0, 252.0);
 const SHOE_AT: (f32, f32) = (1068.0, 282.0);
 const BOARD: Rect = Rect { min: pos2(508.0, 356.0), max: pos2(868.0, 470.0) };
-/// The winner's called over the middle of the felt.
-const CALL_AT: (f32, f32) = (688.0, 404.0);
 const CARD: Vec2 = vec2(66.0, 92.0);
 /// Two cards side by side, from one's middle to the other's.
 const APART: f32 = 76.0;

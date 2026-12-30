@@ -314,7 +314,7 @@ impl PyrApp {
         if let Some(spot) = &hovered {
             board.light(&p, spot);
             let on = self.poker.casino.roulette.on(spot);
-            board.tip(&p, spot, on);
+            board.tip(&p, spot, &if on > 0 { vec![("on it".to_string(), on)] } else { Vec::new() });
         }
         // Clicks: put a chip down; right-click takes that bet off.
         let resp = ui.interact(board.felt, ui.id().with("roulette-layout"), Sense::click());
@@ -402,6 +402,9 @@ impl PyrApp {
 
 /// The outside bets along the bottom of the layout, left to right.
 const OUTS: [(&str, Spot); 6] = [("1-18", Spot::Low), ("EVEN", Spot::Even), ("", Spot::Red), ("", Spot::Black), ("ODD", Spot::Odd), ("19-36", Spot::High)];
+
+/// Half of how high a number is on the layout, of how wide its box is.
+const DIGIT: f32 = 0.16;
 
 /// The layout's shape on the screen: the zero, twelve columns of three numbers, the "2 to 1"
 /// column, then the dozens and the outside bets under them. Shared by the single-player wheel
@@ -604,14 +607,81 @@ impl Board {
         }
     }
 
-    /// Where its chips are at a table: there, but beside the word on what has room for both ("1ST 12" was under them).
+    /// How big the chips are at a table: mine two thirds of a number's height, so what's on them can be read; the others' less than half of that, so what's printed can.
+    pub fn chip_r(&self, mine: bool) -> f32 {
+        (self.cw * 0.26).clamp(8.0, 30.0) * if mine { 1.0 } else { 0.48 }
+    }
+
+    /// Where my chips are at a table: on the spot, but beside the word on what has room for both ("1ST 12" was under them). (On the outside bets to the side that's
+    /// away from the dozens' words, which are over the line between two of them.)
     pub fn chips_at(&self, spot: &Spot) -> Pos2 {
         let beside = match spot {
             Spot::Straight { .. } | Spot::Split { .. } | Spot::Street { .. } | Spot::Line { .. } | Spot::Corner { .. } | Spot::Column { .. } => 0.0,
             Spot::Dozen { .. } => 1.1,
-            _ => 0.66,
+            _ => 0.66 * self.outward(spot),
         };
         self.spot_pos(spot) + vec2(beside * self.cw, 0.0)
+    }
+
+    /// Which way out from under a dozen's word it is on an outside bet: left on the first of each two of them, right on the second.
+    fn outward(&self, spot: &Spot) -> f32 {
+        if OUTS.iter().position(|(_, s)| s == spot).unwrap_or(0) % 2 == 0 { -1.0 } else { 1.0 }
+    }
+
+    /// Where the others' chips are on it, each at a place of their own (`chips_place`: 1 to 4; 0 is mine, or for whoever only watches, the first seat's): in the corners of a
+    /// number's box, clear of the number; over and under the words where the box is no wider than they are, and beside them where it is. On a line they're round the
+    /// spot; or on it, where they're the only ones there (`alone`).
+    pub fn theirs_at(&self, spot: &Spot, place: usize, alone: bool) -> Pos2 {
+        let (cw, chh, s) = (self.cw, self.chh, self.chip_r(false));
+        // How far a stack and its ring reach: to either side, and over and under the middle of its lowest chip.
+        let (wide, up, down) = (1.22 * s, 1.21 * s, 1.13 * s);
+        let (side, upper) = (if place % 2 == 1 { 1.0 } else { -1.0 }, place < 3);
+        let corner = if place == 0 { 0.0 } else { side * (cw / 2.0 - wide - 0.5) };
+        // Over what's printed or under it, `half` of that being so high.
+        let past = |half: f32| if upper { -(half + down) } else { half + up };
+        let by = match spot {
+            Spot::Straight { n: 0 } => vec2(corner, past(0.5 * chh + 2.0)),
+            Spot::Straight { .. } if place == 0 => vec2(0.0, past(DIGIT * cw + 1.0)),
+            Spot::Straight { .. } => vec2(corner, if upper { up + 1.0 - chh / 2.0 } else { chh / 2.0 - down - 1.0 }),
+            Spot::Column { .. } => vec2(corner, past(0.115 * cw + 1.0)),
+            Spot::Dozen { .. } if place > 0 => vec2(-(0.39 * cw + 4.0 + wide + (place - 1) as f32 * (2.0 * wide + 2.0)), super::chips::STEP * s),
+            Spot::Split { .. } | Spot::Corner { .. } if !alone && place > 0 => vec2(side * 1.75 * s, if upper { -s } else { 1.2 * s }),
+            // (Under a street's line is a dozen's word.)
+            Spot::Street { .. } | Spot::Line { .. } if !alone && place > 0 => vec2(side * 1.75 * s, if upper { -s } else { 0.5 * s }),
+            Spot::Dozen { .. } | Spot::Split { .. } | Spot::Corner { .. } | Spot::Street { .. } | Spot::Line { .. } => return self.chips_at(spot),
+            _ if place == 0 => return self.chips_at(spot),
+            _ => {
+                let out = cw - wide - 1.0 - if place % 2 == 1 { 2.0 * wide + 0.5 } else { 0.0 };
+                let half = self.outside.height() / 2.0 - 0.008 * cw;
+                vec2(-self.outward(spot) * out, if upper { up - half } else { half - down })
+            }
+        };
+        self.spot_pos(spot) + by
+    }
+
+    /// Where what my chips on it come to is said, on a tag `wide` across; they're `shown` high, at `c`: over them, and under the number that's over those; or on the line beside
+    /// them, where there's a number straight above it.
+    fn tag_at(&self, spot: &Spot, c: Pos2, shown: usize, wide: f32) -> Pos2 {
+        let r = self.chip_r(true);
+        let over = shown as f32 * r * super::chips::STEP + r + 9.0;
+        // (Half of a number's height, half of the tag's, and a little.)
+        let clear = DIGIT * self.cw + 10.5;
+        match spot {
+            Spot::Split { a, b } if b - a == 1 && *a > 0 => c + vec2(1.26 * r + 3.0 + wide / 2.0, 0.0),
+            Spot::Corner { .. } | Spot::Street { .. } | Spot::Line { .. } => c + vec2(1.26 * r + 3.0 + wide / 2.0, 0.0),
+            Spot::Straight { .. } | Spot::Split { .. } | Spot::Column { .. } => c - vec2(0.0, over.min(self.chh - clear)),
+            Spot::Dozen { .. } => c - vec2(0.0, over.min(0.9 * self.chh - clear)),
+            _ => c - vec2(0.0, over),
+        }
+    }
+
+    /// My chips on a spot at a table (at `c`: they may be on their way off it), and what they come to.
+    pub fn my_chips(&self, p: &egui::Painter, spot: &Spot, c: Pos2, amount: u64) {
+        let them = super::stack_of(amount);
+        super::chips::stack(p, c, self.chip_r(true), &them, super::chips::STEP, "");
+        if them.len() > 1 || amount != them[0] {
+            super::chips_tag(p, self.tag_at(spot, c, them.len(), super::tag_wide(p, amount)), amount);
+        }
     }
 
     /// The numbers a bet covers, lit.
@@ -623,15 +693,29 @@ impl Board {
         }
     }
 
-    /// What a bet is and pays (and what's on it), over the layout's top right corner.
-    pub fn tip(&self, p: &egui::Painter, spot: &Spot, on: u64) {
-        let tip = if on > 0 { format!("{}  ·  pays {} to 1  ·  on it {}", spot.name(), spot.pays(), chips_text(on)) } else { format!("{}  ·  pays {} to 1", spot.name(), spot.pays()) };
-        let galley = p.layout_no_wrap(tip, theme::bold_font(13.0), col::GOLD2);
+    /// What a bet is and pays, and whose chips are on it, over the layout's top right corner.
+    pub fn tip(&self, p: &egui::Painter, spot: &Spot, on: &[(String, u64)]) {
+        let galley = |words: String| p.layout_no_wrap(words, theme::bold_font(15.0), col::GOLD2);
+        let words = tip_words(spot, on, |words| galley(words.to_string()).size().x + 20.0 <= self.felt.width());
+        let galley = galley(words);
         let size = galley.size() + vec2(20.0, 8.0);
         let tr = Rect::from_min_size(pos2(self.felt.right() - size.x, self.felt.top() - size.y - 10.0), size);
-        p.rect_filled(tr, theme::r(8), Color32::from_black_alpha(190));
+        p.rect_filled(tr, theme::r(8), Color32::from_black_alpha(200));
         p.galley(tr.min + vec2(10.0, 4.0), galley, col::GOLD2);
     }
+}
+
+/// What a bet is, what it pays, and whose chips are on it: as many of them as there's room for on a line (`fits`), and how many more.
+fn tip_words(spot: &Spot, on: &[(String, u64)], fits: impl Fn(&str) -> bool) -> String {
+    let with = |named: usize| {
+        let mut parts = vec![spot.name(), format!("pays {} to 1", spot.pays())];
+        parts.extend(on[..named].iter().map(|(who, chips)| format!("{who} {}", chips_text(*chips))));
+        if named < on.len() {
+            parts.push(format!("and {} more", on.len() - named));
+        }
+        parts.join("  ·  ")
+    };
+    (1..=on.len()).rev().map(with).find(|words| fits(words)).unwrap_or_else(|| with(0))
 }
 
 /// A number's color on the wheel and the layout.
@@ -722,6 +806,105 @@ mod tests {
     /// The angle between two directions, -π to π.
     fn diff(a: f32, b: f32) -> f32 {
         (a - b + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI
+    }
+
+    /// How far a stack at `c` and its ring reach, of the others' on a board.
+    fn reach(board: &Board, c: Pos2) -> Rect {
+        let s = board.chip_r(false);
+        Rect::from_min_max(c - vec2(1.21 * s, 1.21 * s), c + vec2(1.21 * s, 1.12 * s))
+    }
+
+    /// With chips of everybody's on it, what's printed on the layout can be read: the others' are round the number or beside the word, each stack in the bet's own box and clear
+    /// of the next, and to be seen beside mine. (They were in a ring round mine: over the number, and over the tags of each other's.)
+    #[test]
+    fn the_others_chips_are_clear_of_whats_printed() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for w in [736.0f32, 860.0, 1006.0, 1144.0, 1330.0, 1700.0] {
+            let board = Board::new(Rect::from_min_size(pos2(20.0, 30.0), vec2(w, w * 0.3)));
+            let out = ctx.run(Default::default(), |ctx| board.draw(&ctx.layer_painter(egui::LayerId::background()), None, false));
+            let words: Vec<(String, Rect)> = out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
+            assert_eq!(words.len(), 37 + 3 + 3 + 4, "{words:?}");
+            let half = |r: Rect, n: usize, of: usize| Rect::from_min_size(pos2(r.left() + r.width() * n as f32 / of as f32, r.top()), vec2(r.width() / of as f32, r.height()));
+            let mut boxes: Vec<(Spot, Rect)> = (0..=36).map(|n| (Spot::Straight { n }, board.cell(n))).collect();
+            boxes.extend((0..3).map(|c| (Spot::Column { c: c as u8 }, Rect::from_min_size(board.cols.left_top() + vec2(0.0, (2 - c) as f32 * board.chh), vec2(board.cw, board.chh)).expand2(vec2(0.0, 2.5)))));
+            boxes.extend((0..3).map(|d| (Spot::Dozen { d: d as u8 }, half(board.dozens, d, 3))));
+            boxes.extend(OUTS.iter().enumerate().map(|(k, (_, spot))| (*spot, half(board.outside, k, 6))));
+            for (spot, own) in &boxes {
+                let them: Vec<Rect> = (1..=4).map(|place| reach(&board, board.theirs_at(spot, place, false))).collect();
+                let mine = board.chips_at(spot);
+                assert!(own.contains(mine), "{spot:?} at {w}");
+                for (n, r) in them.iter().enumerate() {
+                    let what = format!("{spot:?} at {w}, place {}: {r:?}", n + 1);
+                    assert!(own.expand(0.5).contains_rect(*r), "{what} is out of its box {own:?}");
+                    for (word, at) in &words {
+                        assert!(!r.shrink(0.3).intersects(*at), "{what} is on {word:?} {at:?}");
+                    }
+                    assert!(them[..n].iter().all(|other| !r.shrink(0.3).intersects(*other)), "{what} is on another's");
+                    // (Mine is drawn over them: half of each is clear of it.)
+                    let (big, seen) = (board.chip_r(true) * vec2(1.26, 1.05), 24);
+                    let clear = (0..seen * seen).filter(|i| {
+                        let q = r.min + r.size() * vec2((i % seen) as f32 + 0.5, (i / seen) as f32 + 0.5) / seen as f32 - mine;
+                        (q.x / big.x).powi(2) + (q.y / big.y).powi(2) > 1.0
+                    });
+                    assert!(clear.count() * 2 >= seen * seen, "{what} is under mine");
+                }
+            }
+            // On a line, whoever's alone there is on the very spot; with more of them they're round it, and none's under another.
+            for spot in [Spot::Split { a: 17, b: 18 }, Spot::Split { a: 17, b: 20 }, Spot::Split { a: 0, b: 2 }, Spot::Corner { a: 16 }, Spot::Street { row: 4 }, Spot::Line { row: 4 }] {
+                let at = board.spot_pos(&spot);
+                assert!((0..=4).all(|place| board.theirs_at(&spot, place, true) == at), "{spot:?}");
+                let them: Vec<Pos2> = (1..=4).map(|place| board.theirs_at(&spot, place, false)).collect();
+                for (n, q) in them.iter().enumerate() {
+                    assert!((*q - at).length() < 2.4 * board.chip_r(false) && them[..n].iter().all(|o| (*o - *q).length() > 1.45 * board.chip_r(false)), "{spot:?} at {w}: {them:?}");
+                }
+            }
+        }
+    }
+
+    /// What my chips come to is on a tag that's clear of every other bet's number or word, however high they're stacked.
+    #[test]
+    fn my_tag_is_clear_of_the_numbers() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for w in [900.0f32, 1144.0, 1330.0] {
+            let board = Board::new(Rect::from_min_size(pos2(20.0, 80.0), vec2(w, w * 0.3)));
+            let mut wide = Vec::new();
+            let out = ctx.run(Default::default(), |ctx| {
+                let p = ctx.layer_painter(egui::LayerId::background());
+                board.draw(&p, None, false);
+                wide = [75u64, 625, 1_895].map(|n| (super::super::stack_of(n).len(), super::super::tag_wide(&p, n))).to_vec();
+            });
+            let words: Vec<(String, Rect)> = out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
+            let mut spots: Vec<Spot> = (0..=36).map(|n| Spot::Straight { n }).collect();
+            spots.extend([Spot::Split { a: 17, b: 18 }, Spot::Split { a: 17, b: 20 }, Spot::Split { a: 35, b: 36 }, Spot::Corner { a: 16 }, Spot::Street { row: 4 }, Spot::Line { row: 3 }]);
+            spots.extend((0..3).flat_map(|n| [Spot::Column { c: n }, Spot::Dozen { d: n }]));
+            spots.extend(OUTS.iter().map(|x| x.1));
+            for spot in &spots {
+                let c = board.chips_at(spot);
+                for (shown, wide) in &wide {
+                    let tag = Rect::from_center_size(board.tag_at(spot, c, *shown, *wide), vec2(*wide, 19.0));
+                    for (word, at) in &words {
+                        // (The bet's own is under the chips.)
+                        let own = at.center().distance(board.spot_pos(spot)) < 2.0;
+                        assert!(own || !tag.shrink(0.5).intersects(*at), "{spot:?} at {w}, {shown} high: its tag {tag:?} is on {word:?} {at:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The tip says whose chips are on a bet: everybody's, or as many as there's room for and how many more.
+    #[test]
+    fn the_tip_says_whose_chips_they_are() {
+        let on: Vec<(String, u64)> = [("you", 125u64), ("Bongo", 10), ("Flint", 1_000_000)].map(|(who, n)| (who.to_string(), n)).to_vec();
+        let spot = Spot::Straight { n: 17 };
+        let all = tip_words(&spot, &on, |_| true);
+        assert!(all.ends_with("pays 35 to 1  ·  you 125  ·  Bongo 10  ·  Flint 1,000,000"), "{all}");
+        let some = tip_words(&spot, &on, |words| words.chars().count() < all.chars().count() - 3);
+        assert!(some.ends_with("you 125  ·  Bongo 10  ·  and 1 more"), "{some}");
+        assert!(tip_words(&spot, &on, |_| false).ends_with("pays 35 to 1  ·  and 3 more"));
+        assert!(tip_words(&spot, &[], |_| true).ends_with("pays 35 to 1"));
     }
 
     /// The ball's always between its pocket and its track, further out the higher it is; at the diamond it's over the diamonds.

@@ -772,6 +772,50 @@ pub fn chip_colors(value: u64) -> (Color32, Color32) {
     }
 }
 
+/// Draws something `by` times as big round `at`: its shapes and its letters at a size of their own, then all of it scaled. What pops up or pulses goes through
+/// here: letters asked for at another size on every picture are drawn anew each time, and fill the one sheet that all of Pyr's letters are kept on.
+pub(crate) fn scaled<R>(p: &egui::Painter, at: Pos2, by: f32, draw: impl FnOnce(&egui::Painter) -> R) -> R {
+    let layer = p.layer_id();
+    let from = p.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let out = draw(p);
+    if by != 1.0 {
+        let how = egui::emath::TSTransform::new(at.to_vec2() * (1.0 - by), by);
+        p.ctx().graphics_mut(|g| {
+            let them = g.entry(layer);
+            them.transform_range(from, them.next_idx(), how);
+        });
+    }
+    out
+}
+
+/// How long a round's result stays, called out over the page.
+const CALLED: f32 = 2.9;
+
+/// A round's result, called out over the page (`area`), `t` seconds in: it pops up, stays, and fades.
+fn called_out(p: &egui::Painter, area: Rect, a: &Announcement, t: f32) {
+    let pop = ease_back((t / 0.32).min(1.0));
+    let fade = ((CALLED - t) / 0.45).clamp(0.0, 1.0);
+    let title_size = (area.width() / 26.0).clamp(30.0, 52.0);
+    let sub_size = title_size * 0.45;
+    let title = p.layout_no_wrap(a.title.clone(), theme::bold_font(title_size), a.color);
+    let sub = (!a.sub.is_empty()).then(|| p.layout_no_wrap(a.sub.clone(), theme::bold_font(sub_size), col::TEXT));
+    let w = title.size().x.max(sub.as_ref().map(|g| g.size().x).unwrap_or(0.0)) + title_size * 1.4;
+    let h = title.size().y + sub.as_ref().map(|g| g.size().y + 6.0).unwrap_or(0.0) + title_size * 0.6;
+    let c = pos2(area.left() + area.width() * a.at.0, area.top() + area.height() * a.at.1);
+    let r = Rect::from_center_size(c, vec2(w, h));
+    scaled(p, c, 0.6 + 0.4 * pop, |p| {
+        p.rect_filled(r.translate(vec2(0.0, 6.0)), theme::r(22), Color32::from_black_alpha((110.0 * fade) as u8));
+        p.rect_filled(r, theme::r(22), Color32::from_rgba_unmultiplied(0x0c, 0x0a, 0x12, (232.0 * fade) as u8));
+        p.rect_stroke(r, theme::r(22), Stroke::new(2.5f32, a.color.gamma_multiply(fade)), StrokeKind::Inside);
+        radial(p, c, w * 0.6, a.color.gamma_multiply(0.18 * fade), Color32::TRANSPARENT);
+        let ty = if sub.is_some() { r.top() + h * 0.42 } else { c.y };
+        glow_text(p, pos2(c.x, ty), Align2::CENTER_CENTER, &a.title, theme::bold_font(title_size), a.color.gamma_multiply(fade), Color32::from_black_alpha((160.0 * fade) as u8));
+        if sub.is_some() {
+            p.text(pos2(c.x, r.bottom() - h * 0.24), Align2::CENTER_CENTER, &a.sub, theme::bold_font(sub_size), col::TEXT.gamma_multiply(fade));
+        }
+    });
+}
+
 /// The chips a stack of `amount` shows, biggest first (six at most).
 fn stack_of(amount: u64) -> Vec<u64> {
     let mut left = amount;
@@ -800,12 +844,25 @@ pub fn chip_stack(p: &egui::Painter, c: Pos2, r: f32, amount: u64) {
     }
 }
 
+/// How wide the tag is that says so many chips.
+fn tag_wide(p: &egui::Painter, amount: u64) -> f32 {
+    p.layout_no_wrap(chips_text(amount), theme::bold_font(13.0), col::GOLD2).size().x + 14.0
+}
+
 /// What a stack or a pile comes to, on a tag over it.
 fn chips_tag(p: &egui::Painter, at: Pos2, amount: u64) {
     let g = p.layout_no_wrap(chips_text(amount), theme::bold_font(13.0), col::GOLD2);
     let tag = Rect::from_center_size(at, vec2(g.size().x + 14.0, 19.0));
     p.rect_filled(tag, CornerRadius::same(9), Color32::from_black_alpha(200));
     p.galley(tag.center() - g.size() / 2.0, g, col::GOLD2);
+}
+
+/// Somebody else's chips on a place that's everybody's: the biggest three, small, and no tag on them. (What they come to is said when the place is pointed at. Tags on
+/// everybody's lay over the numbers and the words.)
+pub(super) fn their_chips(p: &egui::Painter, c: Pos2, r: f32, amount: u64) {
+    let mut them = stack_of(amount);
+    them.truncate(3);
+    chips::stack(p, c, r, &them, chips::STEP, "");
 }
 
 /// Whose chips they are, where everybody's are on the same places: a ring in their colour on the cloth, round the foot of the stack (`c` and `r` as the stack's).
@@ -834,12 +891,12 @@ const PILE_STEP: f32 = chips::STEP;
 
 /// A pile of chips as they were put down (0.13.24's, measured off 0.13.28's screen): the first
 /// at the bottom, each chip its own (a stack of 25s stays a stack of 25s), the last twelve drawn
-/// when there are more, and what they all come to on a tag once there's more than one.
-pub fn chip_pile(p: &egui::Painter, c: Pos2, r: f32, chips: &[u64]) {
-    let shown = &chips[chips.len().saturating_sub(PILE_SHOWN)..];
-    self::chips::stack(p, c, r, shown, PILE_STEP, "");
-    if chips.len() > 1 {
-        chips_tag(p, c + vec2(0.0, -(shown.len() as f32) * r * PILE_STEP - r - 9.0), chips.iter().sum());
+/// when there are more, and what they all come to (`amount`) on a tag, its middle at `tag`, once
+/// it isn't on the one chip there is.
+pub fn chip_pile(p: &egui::Painter, c: Pos2, r: f32, chips: &[u64], amount: u64, tag: Pos2) {
+    self::chips::stack(p, c, r, &chips[chips.len().saturating_sub(PILE_SHOWN)..], PILE_STEP, "");
+    if chips != [amount] {
+        chips_tag(p, tag, amount);
     }
 }
 
@@ -1366,14 +1423,14 @@ impl PyrApp {
             let hit = Rect::from_center_size(c, vec2(r * 2.0, r * 2.0));
             let resp = ui.interact(hit, ui.id().with(("chip", v)), Sense::click());
             let on = self.poker.casino.chip == v;
-            let lift = if on { -6.0 } else if resp.hovered() { -3.0 } else { 0.0 };
+            let lift = if on { -5.0 } else if resp.hovered() { -3.0 } else { 0.0 };
             if on {
                 // (Light round it. It was a disc behind it, one flat colour, the green of an olive on the tray's dark.)
                 shed_round(ui.painter(), c + vec2(0.0, lift), r, (0.5 * r).min(cell - 2.0 * r), col::GOLD.gamma_multiply(0.75));
             }
             flat_chip(ui.painter(), c + vec2(0.0, lift), r, v, true);
             if on {
-                look::ring(ui.painter(), c + vec2(0.0, lift), r + 2.5, 2.5, col::GOLD);
+                look::ring(ui.painter(), c + vec2(0.0, lift), r + 2.25, 2.25, col::GOLD);
             }
             if resp.on_hover_text(format!("Bet {} at a click (right-click a bet to take chips off)", chips_text(v))).clicked() {
                 self.poker.casino.chip = v;
@@ -1448,33 +1505,12 @@ impl PyrApp {
             return;
         }
         let t = (now - a.since).as_secs_f32();
-        const LIFE: f32 = 2.9;
         let celebrating = self.poker.casino.celebration.as_ref().is_some_and(|c| now >= c.since);
-        if t > LIFE || celebrating {
+        if t > CALLED || celebrating {
             self.poker.casino.announcement = None;
             return;
         }
-        let p = ui.painter().clone();
-        let pop = ease_back((t / 0.32).min(1.0));
-        let fade = ((LIFE - t) / 0.45).clamp(0.0, 1.0);
-        let title_size = (area.width() / 26.0).clamp(30.0, 52.0);
-        let sub_size = title_size * 0.45;
-        let title = p.layout_no_wrap(a.title.clone(), theme::bold_font(title_size), a.color);
-        let sub = (!a.sub.is_empty()).then(|| p.layout_no_wrap(a.sub.clone(), theme::bold_font(sub_size), col::TEXT));
-        let w = title.size().x.max(sub.as_ref().map(|g| g.size().x).unwrap_or(0.0)) + title_size * 1.4;
-        let h = title.size().y + sub.as_ref().map(|g| g.size().y + 6.0).unwrap_or(0.0) + title_size * 0.6;
-        let c = pos2(area.left() + area.width() * a.at.0, area.top() + area.height() * a.at.1);
-        let scale = 0.6 + 0.4 * pop;
-        let r = Rect::from_center_size(c, vec2(w, h) * scale);
-        p.rect_filled(r.translate(vec2(0.0, 6.0)), theme::r(22), Color32::from_black_alpha((110.0 * fade) as u8));
-        p.rect_filled(r, theme::r(22), Color32::from_rgba_unmultiplied(0x0c, 0x0a, 0x12, (232.0 * fade) as u8));
-        p.rect_stroke(r, theme::r(22), Stroke::new(2.5f32, a.color.gamma_multiply(fade)), StrokeKind::Inside);
-        radial(&p, c, w * 0.6 * scale, a.color.gamma_multiply(0.18 * fade), Color32::TRANSPARENT);
-        let ty = if sub.is_some() { r.top() + h * scale * 0.42 } else { c.y };
-        glow_text(&p, pos2(c.x, ty), Align2::CENTER_CENTER, &a.title, theme::bold_font(title_size * scale), a.color.gamma_multiply(fade), Color32::from_black_alpha((160.0 * fade) as u8));
-        if sub.is_some() {
-            p.text(pos2(c.x, r.bottom() - h * scale * 0.24), Align2::CENTER_CENTER, &a.sub, theme::bold_font(sub_size * scale), col::TEXT.gamma_multiply(fade));
-        }
+        called_out(ui.painter(), area, a, t);
     }
 
     /// How the rounds are checked, and any that didn't check out: on whichever of the casino's pages I ask from. (0.16.29: it was
@@ -1721,6 +1757,33 @@ mod open_tests {
         assert_eq!(to_open(Some(&at("one", 1)), "one", 1), None);
         assert_eq!(to_open(Some(&at("one", 1)), "one", 2), Some(None));
         assert_eq!(to_open(Some(&at("one", 1)), "another", 1), Some(Some("one".into())));
+    }
+}
+
+#[cfg(test)]
+mod pop_tests {
+    use super::*;
+
+    /// A result that's called out pops up out of one set of letters: the sheet that letters are kept on is as full once it has come in as when it was first drawn. (They were
+    /// drawn anew at another size on every picture, sixty sets of them a second.)
+    #[test]
+    fn a_call_pops_up_in_one_set_of_letters() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1290.0, 920.0));
+        let a = Announcement { title: "YOU WIN 1,250".into(), sub: "17 black".into(), color: col::WIN, at: (0.5, 0.42), since: Instant::now() };
+        let (mut wide, mut full) = (Vec::new(), None);
+        for n in 0..=40 {
+            let input = egui::RawInput { screen_rect: Some(area), max_texture_side: Some(8192), ..Default::default() };
+            let out = ctx.run(input, |ctx| called_out(&ctx.layer_painter(egui::LayerId::background()), area, &a, 0.01 * n as f32));
+            wide.push(out.shapes.iter().map(|x| x.shape.visual_bounding_rect()).fold(Rect::NOTHING, |all, r| all.union(r)));
+            let now = ctx.fonts(|f| f.font_atlas_fill_ratio());
+            assert_eq!(*full.get_or_insert(now), now, "more letters at {n}");
+        }
+        let (first, last) = (wide[0], wide[40]);
+        assert!((first.width() / last.width() - 0.6).abs() < 0.03 && first.center().distance(last.center()) < 8.0, "{first:?}, then {last:?}");
+        // (It goes a little too far, and comes back.)
+        assert!(wide.iter().any(|r| r.width() > 1.01 * last.width()));
     }
 }
 

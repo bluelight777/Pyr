@@ -426,7 +426,8 @@ impl PyrApp {
                 name_reel(p, c, &names, &w.name, u / reel_s, 1.0, Tier::Blaze, t);
                 if u >= reel_s {
                     let pop = ease_back(((u - reel_s) / 0.3).min(1.0));
-                    glow_text(p, c + vec2(0.0, 48.0), Align2::CENTER_CENTER, &format!("A BLAZE: +{}", chips_text(w.chips)), theme::bold_font(22.0 * pop.max(0.1)), tier_color(Tier::Blaze), Color32::from_black_alpha(170));
+                    let at = c + vec2(0.0, 48.0);
+                    super::scaled(p, at, pop.max(0.1), |p| glow_text(p, at, Align2::CENTER_CENTER, &format!("A BLAZE: +{}", chips_text(w.chips)), theme::bold_font(22.0), tier_color(Tier::Blaze), Color32::from_black_alpha(170)));
                 }
             } else {
                 winner_row(p, col_r + vec2(0.0, n as f32 * row_h), w.tier, &w.name, w.chips, w.uid == me, false);
@@ -502,8 +503,9 @@ impl PyrApp {
         crown(p, c - vec2(0.0, ring + 26.0 * pop), 48.0 * pop);
         let mine = g.uid == me;
         let who = if mine { "YOU WIN THE GRAND EMBER!".to_string() } else { format!("{} WINS THE GRAND EMBER!", g.name.to_uppercase()) };
-        glow_text(p, c + vec2(0.0, ring + 46.0), Align2::CENTER_CENTER, &who, theme::bold_font(40.0 * pop.max(0.1)), col::GOLD2, EMBER.gamma_multiply(0.8));
-        glow_text(p, c + vec2(0.0, ring + 92.0), Align2::CENTER_CENTER, &format!("{} chips", chips_text(g.chips)), theme::bold_font(34.0 * pop.max(0.1)), Color32::WHITE, Color32::from_black_alpha(170));
+        let (at, won) = (c + vec2(0.0, ring + 46.0), c + vec2(0.0, ring + 92.0));
+        super::scaled(p, at, pop.max(0.1), |p| glow_text(p, at, Align2::CENTER_CENTER, &who, theme::bold_font(40.0), col::GOLD2, EMBER.gamma_multiply(0.8)));
+        super::scaled(p, won, pop.max(0.1), |p| glow_text(p, won, Align2::CENTER_CENTER, &format!("{} chips", chips_text(g.chips)), theme::bold_font(34.0), Color32::WHITE, Color32::from_black_alpha(170)));
         // Mine, if I won anything else.
         if !mine && let Some(w) = d.winners.iter().find(|w| w.uid == me) {
             p.text(c + vec2(0.0, ring + 132.0), Align2::CENTER_CENTER, format!("And you won a {}: +{} chips!", w.tier.name(), chips_text(w.chips)), theme::bold_font(18.0), tier_color(w.tier));

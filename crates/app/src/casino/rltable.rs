@@ -17,7 +17,7 @@ use pyr_poker::net::{RlReveal, RlSeatView, RlStage, RlView, TableGame, ToServer}
 use pyr_poker::rlroom::{self, BET_MS, SEATS, SHOW_MS};
 
 use super::roulette::{Board, ball, ball_at, draw_wheel, hops_by, number_color, wheel_turn};
-use super::{chip_stack, chips_now, col, ease_out, glow_text, radial, vgrad};
+use super::{chips_now, col, ease_out, glow_text, radial, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
 use crate::theme;
@@ -59,14 +59,6 @@ pub struct RlTableUi {
 /// A button on the controls; true when it's clicked.
 fn button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, sub: Option<String>, fill: Color32, enabled: bool) -> bool {
     super::look::action(ui, r, ("rlt", id), text, sub.as_deref(), fill, enabled)
-}
-
-/// Where each seat's chips sit on a spot shared with others: mine in the middle, the others
-/// round it, so every stack shows.
-fn seat_offset(slot: usize, r: f32) -> egui::Vec2 {
-    const AT: [(f32, f32); 5] = [(0.0, 0.0), (0.75, -0.45), (-0.75, -0.45), (0.75, 0.55), (-0.75, 0.55)];
-    let (x, y) = AT[slot.min(4)];
-    vec2(x, y) * r
 }
 
 impl PyrApp {
@@ -317,19 +309,14 @@ impl PyrApp {
             let unsent = !riding && me == Some(i) && desired.as_ref().is_some_and(|d| *d != x.chips);
             by_seat.push((i, chips, unsent));
         }
-        // Where the pointer is (sitting): which bet, its numbers lit.
+        // Where the pointer is: which bet, its numbers lit.
         let mine_seat = me.and_then(|m| v.seats.get(m as usize).cloned().flatten());
-        let hovered = if mine_seat.is_some() { ui.ctx().pointer_hover_pos().and_then(|q| board.spot_at(q)) } else { None };
+        let hovered = ui.ctx().pointer_hover_pos().and_then(|q| board.spot_at(q));
         let next = desired.clone().or_else(|| mine_seat.as_ref().map(|x| x.chips.clone())).unwrap_or_default();
         if let Some(spot) = &hovered {
             board.light(&p, spot);
-            let on = next.iter().find(|c| c.spot == *spot).map(|c| c.chips).unwrap_or(0);
-            board.tip(&p, spot, on);
         }
         // On each spot, mine in the middle and the others round it.
-        // (Two thirds of a number's height: what's on them can be read. They were 15 at the most, however big the table.)
-        let r = (board.cw * 0.26).clamp(8.0, 30.0);
-        let small = r * 0.72;
         let called = shown.zip(since).filter(|(_, t)| *t >= rt::RESULT_S);
         let mut spots: Vec<Spot> = Vec::new();
         for (_, chips, _) in &by_seat {
@@ -341,14 +328,19 @@ impl PyrApp {
         }
         for spot in spots {
             let at = board.chips_at(&spot);
-            let mut here: Vec<(u8, u64, bool)> = by_seat.iter().filter_map(|(i, chips, unsent)| chips.iter().find(|c| c.spot == spot).map(|c| (*i, c.chips, *unsent))).collect();
-            here.sort_by_key(|(i, _, _)| (Some(*i) != me, *i));
-            // (Mine last, over the others' edges.)
-            for (i, amount, unsent) in here.iter().rev() {
-                let slot = super::chips_place(*i as usize, me.map(usize::from));
-                let mine = Some(*i) == me;
-                let rr = if mine { r } else { small };
-                let mut q = at + seat_offset(slot, r * 1.3);
+            let here: Vec<(u8, u64, bool)> = by_seat.iter().filter_map(|(i, chips, unsent)| chips.iter().find(|c| c.spot == spot).map(|c| (*i, c.chips, *unsent))).collect();
+            let alone = here.len() == 1;
+            let mut here: Vec<(bool, egui::Pos2, u8, u64, bool)> = here
+                .into_iter()
+                .map(|(i, amount, unsent)| {
+                    let mine = Some(i) == me;
+                    (mine, if mine { at } else { board.theirs_at(&spot, super::chips_place(i as usize, me.map(usize::from)), alone) }, i, amount, unsent)
+                })
+                .collect();
+            // (From the back: a stack goes up over the foot of the one behind it. Mine last, over the others' edges.)
+            here.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.y.total_cmp(&b.1.y)));
+            for (mine, q, i, amount, unsent) in &here {
+                let (mine, mut q, rr) = (*mine, *q, board.chip_r(*mine));
                 let mut painter = p.clone();
                 if *unsent {
                     painter.set_opacity(0.6);
@@ -365,8 +357,26 @@ impl PyrApp {
                     }
                 }
                 super::chip_ring(&painter, q, rr, SEAT_COLORS[*i as usize % SEATS], mine);
-                chip_stack(&painter, q, rr, *amount);
+                if mine {
+                    board.my_chips(&painter, &spot, q, *amount);
+                } else {
+                    super::their_chips(&painter, q, rr, *amount);
+                }
             }
+        }
+        // What's pointed at, and whose chips are on it. (After them: a tag of mine in the top row reaches up there.)
+        if let Some(spot) = &hovered {
+            let mut on: Vec<(bool, String, u64)> = by_seat
+                .iter()
+                .filter_map(|(i, chips, _)| {
+                    let here = chips.iter().find(|c| c.spot == *spot)?;
+                    let mine = Some(*i) == me;
+                    let name = v.seats.get(*i as usize)?.as_ref()?.name.clone();
+                    Some((mine, if mine { "you".to_string() } else { name }, here.chips))
+                })
+                .collect();
+            on.sort_by_key(|x| !x.0);
+            board.tip(&p, spot, &on.into_iter().map(|(_, who, chips)| (who, chips)).collect::<Vec<_>>());
         }
         // My clicks: the chip picked goes down (right-click takes the place off).
         let Some(mine) = mine_seat else { return };

@@ -1555,7 +1555,7 @@ impl PyrApp {
                 if who.is_some() {
                     p.circle_stroke(c, r, Stroke::new(2.0 * k, col));
                 }
-                p.text(c, Align2::CENTER_CENTER, format!("{}", left.ceil() as u64), theme::bold_font(size * pulse.max(0.9)), col);
+                crate::casino::scaled(&p, c, pulse.max(0.9), |p| p.text(c, Align2::CENTER_CENTER, format!("{}", left.ceil() as u64), theme::bold_font(size), col));
             }
             if t.in_bank {
                 let r = under_the_bar(lay, Rect::from_center_size(at + vec2(0.0, -r0 - over - 4.0 * k - 12.0 * w), vec2(104.0, 24.0) * w));
@@ -1609,12 +1609,19 @@ impl PyrApp {
         // (All of it, on the plate.)
         let name = crate::casino::lobby::fitted(&p, &name, theme::bold_font(16.5 * w), Color32::from_rgb(0xf6, 0xf0, 0xe6).gamma_multiply(fade.max(0.7)), plate.width() - 16.0 * w, 1);
         p.galley(plate.center() + vec2(0.0, -10.0 * w) - name.size() / 2.0, name, Color32::WHITE);
+        // (What they've just won joins it once its chips have flown there: the number had gone up before the pot had moved.)
+        let won: Vec<(f32, u64)> = if t.theirs(i) {
+            t.events.iter().filter_map(|(at, e)| if let Event::Won { seats, amounts, .. } = e { Some((ago(*at), seats.iter().zip(amounts).filter(|x| *x.0 == i).map(|x| *x.1).sum())) } else { None }).collect()
+        } else {
+            Vec::new()
+        };
+        let has = stack_shown(seat.stack, &won);
         let (stack, stack_col) = if seat.sitting_out {
             ("Sitting out".to_string(), theme::MUTED())
-        } else if seat.all_in && seat.stack == 0 {
+        } else if seat.all_in && has == 0 {
             ("ALL IN".to_string(), Color32::from_rgb(0xff, 0x7a, 0x4a))
         } else {
-            (chips_text(seat.stack), Color32::from_rgb(0xff, 0xd2, 0x5e))
+            (chips_text(has), Color32::from_rgb(0xff, 0xd2, 0x5e))
         };
         let line = plate.center() + vec2(0.0, 12.0 * w);
         if let Some((_, share)) = self.poker.shares_now.iter().find(|x| x.0 == i) {
@@ -1664,7 +1671,7 @@ impl PyrApp {
         }
         if let Some(level) = seat.bot {
             let (label, col) = level_tag(level);
-            let words = p.layout_no_wrap(label.to_string(), theme::bold_font(11.0 * w), Color32::WHITE);
+            let words = p.layout_no_wrap(label.to_string(), theme::bold_font(11.0 * w), Color32::WHITE.gamma_multiply(fade.max(0.6)));
             let tag = Rect::from_center_size(plate.center_top() + vec2(0.0, -2.0 * w), words.size() + vec2(16.0, 4.0) * w);
             let col = col.gamma_multiply(fade.max(0.6));
             look::fill(&p, tag, tag.height() / 2.0, 1, |_, y| mix(mix(col, Color32::WHITE, 0.16), mix(col, Color32::BLACK, 0.18), y));
@@ -2333,11 +2340,12 @@ impl PyrApp {
         if let Some((cs, deadline, _, bank)) = t.clock
             && cs == me
         {
-            let left = deadline.saturating_duration_since(Instant::now()).as_secs();
+            // (As it's counted beside my head: that was a second ahead of this.)
+            let left = deadline.saturating_duration_since(Instant::now()).as_secs_f32().ceil() as u64;
             let txt = if bank > 0 { format!("{left}s · time bank {}s", bank / 1000) } else { format!("{left}s") };
             let lx = right - span - 24.0;
-            p.text(pos2(lx, y + h / 2.0), Align2::RIGHT_CENTER, txt, theme::bold_font(16.0 * z), if left < 6 { Color32::from_rgb(0xff, 0x8a, 0x6a) } else { col::TEXT });
-            if bank > 0 && left < 6 {
+            p.text(pos2(lx, y + h / 2.0), Align2::RIGHT_CENTER, txt, theme::bold_font(16.0 * z), if left <= 6 { Color32::from_rgb(0xff, 0x8a, 0x6a) } else { col::TEXT });
+            if bank > 0 && left <= 6 {
                 let r = Rect::from_min_size(pos2(lx - 146.0 * z, y + h / 2.0 - 54.0 * z), vec2(146.0, 38.0) * z);
                 if look::gold_button(ui, r, "time-bank", "Use time bank", 15.0 * z).clicked() {
                     self.engine.poker(&s.key, ToServer::TimeBank { table: v.id });
@@ -2764,6 +2772,15 @@ const RABBIT_GONE: f32 = 14.0;
 /// long the slide takes, to a near seat or a far one alike (0.13.28's, filmed).
 const WIN_HOLD: f32 = 0.65;
 const WIN_FLY: f32 = 1.2;
+/// And how long it takes to count them into the stack.
+const WIN_COUNT: f32 = 0.6;
+
+/// What a stack's shown as while what it has won is on its way: without those chips till they've got there, then counted up to all of it. `won`: how long ago
+/// each win of the hand's was, and what came of it.
+fn stack_shown(stack: u64, won: &[(f32, u64)]) -> u64 {
+    let to_come: f64 = won.iter().map(|(ago, chips)| *chips as f64 * (1.0 - crate::casino::ease_out((ago - WIN_HOLD - WIN_FLY) / WIN_COUNT)) as f64).sum();
+    stack.saturating_sub(to_come.round() as u64)
+}
 
 /// A card of a hunted rabbit's board, never dealt: turning over (`k` 0 to 1, as `flip`), then
 /// light blue with a blue rim (0.13.28's, measured).
@@ -3360,6 +3377,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What's been won is in a stack once its chips have flown there, counted in: it only ever goes up for it, and comes to all of it. (It was there whole while the pot
+    /// was still in the middle of the table.)
+    #[test]
+    fn a_win_counts_when_its_chips_get_there() {
+        // (Two pots, the second won a moment after the first.)
+        let at = |t: f32| stack_shown(1_750, &[(t, 1_250), (t - 0.2, 500)]);
+        assert!(at(0.0) == 0 && at(WIN_HOLD + WIN_FLY - 0.01) == 0 && at(WIN_HOLD + WIN_FLY + 0.1) > 0);
+        let all: Vec<u64> = (0..400).map(|n| at(n as f32 / 100.0)).collect();
+        assert!(all.windows(2).all(|x| x[1] >= x[0]), "{all:?}");
+        assert_eq!(at(WIN_HOLD + WIN_FLY + WIN_COUNT + 0.2), 1_750);
+        assert!(stack_shown(900, &[]) == 900 && stack_shown(900, &[(1.0, 1_000)]) == 0);
     }
 
     /// A hand's over and two of them show what they had, everybody else out of it: what the winner says is on none of what it was won with, the board's corners

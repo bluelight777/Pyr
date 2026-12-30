@@ -403,40 +403,100 @@ fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Option<Card>,
     }
 }
 
-/// A hand's total in a pill.
-fn total_pill(p: &egui::Painter, at: Pos2, k: f32, cards: &[Card]) {
-    let (v, soft) = bj::value(cards);
-    let blackjack = bj::is_blackjack(cards);
-    let text = if blackjack {
-        "BLACKJACK".to_string()
-    } else if v > 21 {
-        format!("{v} BUST")
-    } else if soft && v < 21 {
-        format!("{} / {v}", v - 10)
-    } else {
-        v.to_string()
+/// How big a card is where there are so many hands of so many cards, and how far each hand's middle is from the next one's: as much as the longest of them takes.
+/// (Each card steps far enough right that the one under it shows its rank and suit, a "10" too, closing up a little past four cards.)
+fn hands_laid(size: Vec2, cards: impl ExactSizeIterator<Item = usize>) -> (Vec2, f32) {
+    let hs = size * match cards.len() {
+        0 | 1 => 1.0,
+        2 => 0.86,
+        _ => 0.72,
     };
-    let f = (15.0 * k).clamp(13.0, 20.0);
-    let w = f * 1.4 + text.len() as f32 * f * 0.62;
-    let r = Rect::from_center_size(at, vec2(w, f * 1.75));
-    let color = if blackjack { col::GOLD } else if v > 21 { col::RED } else { Color32::from_rgba_unmultiplied(0x16, 0x16, 0x1c, 235) };
-    p.rect_filled(r, theme::r(((f * 0.9) as u8).max(6)), color);
-    p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(f), if blackjack { Color32::BLACK } else { Color32::WHITE });
+    let widest = cards.map(|m| 1.0 + fan(m) * m.saturating_sub(1) as f32).fold(1.0f32, f32::max);
+    (hs, hs.x * (widest + 0.22))
 }
 
-/// A hand's result in a pill.
-fn result_pill(p: &egui::Painter, at: Pos2, k: f32, hand: &bj::Hand) {
-    let Some(res) = hand.result else { return };
-    let (text, color) = match res {
-        bj::Result::Blackjack => (format!("BLACKJACK +{}", chips_text(hand.paid.saturating_sub(hand.bet))), col::GOLD2),
-        bj::Result::Win => (format!("WIN +{}", chips_text(hand.paid.saturating_sub(hand.bet))), col::WIN),
+/// The dealer's rule, as it's written on the felt.
+fn rule_at(p: &egui::Painter, fit: Fit) -> Rect {
+    let words = p.layout_no_wrap(RULE.to_string(), theme::bold_font((15.0 * fit.k).max(12.0)), Color32::WHITE);
+    // (The letters, not the air over and under them.)
+    Rect::from_center_size(fit.at(RULE_AT), words.size() * vec2(1.0, 0.75))
+}
+
+/// A plate that would lie on the rule's words, moved clear of them: down where it only just touches them (`little`: any further, and it's on what the card under it is), or aside,
+/// to the side it's mostly on.
+fn clear_of_the_rule(r: Rect, rule: Rect, little: f32) -> Rect {
+    let rule = rule.expand2(vec2(5.0, 1.0));
+    if !r.intersects(rule) {
+        return r;
+    }
+    let down = rule.bottom() - r.top();
+    if down <= little {
+        return r.translate(vec2(0.0, down));
+    }
+    r.translate(vec2(if r.center().x < rule.center().x { rule.left() - r.right() } else { rule.right() - r.left() }, 0.0))
+}
+
+/// The plates over the hands: how big their letters are (to the art's unit, and the least and the most), and in those how wide they are at their ends, for each
+/// letter, and how high.
+struct Plate {
+    letters: (f32, f32, f32),
+    ends: f32,
+    each: f32,
+    high: f32,
+}
+
+/// What a hand comes to, and how it ended.
+const TOTAL: Plate = Plate { letters: (15.0, 13.0, 20.0), ends: 1.4, each: 0.62, high: 1.75 };
+const RESULT: Plate = Plate { letters: (15.5, 13.5, 21.0), ends: 1.6, each: 0.64, high: 1.9 };
+
+impl Plate {
+    /// How big its letters are, and where it lies: its middle at `at`, unless the rule's words are there; and in no more than the `room` there is to the next hand's.
+    fn laid(&self, at: Pos2, k: f32, letters: usize, room: f32, rule: Rect) -> (f32, Rect) {
+        let wide = self.ends + self.each * letters as f32;
+        let f = (self.letters.0 * k).clamp(self.letters.1, self.letters.2).min(((room - 3.0) / wide).max(10.0));
+        (f, clear_of_the_rule(Rect::from_center_size(at, vec2(f * wide, f * self.high)), rule, 5.0 * k))
+    }
+}
+
+/// What a hand comes to, in words, and the plate's colour and theirs. (Shorter on one of a `split`'s, which are close together.)
+fn comes_to(cards: &[Card], split: bool) -> (String, Color32, Color32) {
+    let (v, soft) = bj::value(cards);
+    let dark = Color32::from_rgba_unmultiplied(0x16, 0x16, 0x1c, 235);
+    if bj::is_blackjack(cards) {
+        ("BLACKJACK".to_string(), col::GOLD, Color32::BLACK)
+    } else if v > 21 {
+        (if split { "BUST".to_string() } else { format!("{v} BUST") }, col::RED, Color32::WHITE)
+    } else if soft && v < 21 {
+        (if split { format!("{}/{v}", v - 10) } else { format!("{} / {v}", v - 10) }, dark, Color32::WHITE)
+    } else {
+        (v.to_string(), dark, Color32::WHITE)
+    }
+}
+
+/// How a hand ended, in words, and in what colour. (One of a split's says what it won and no more: another's plate is next to it.)
+fn ended(hand: &bj::Hand, split: bool) -> Option<(String, Color32)> {
+    let won = hand.paid.saturating_sub(hand.bet);
+    Some(match hand.result? {
+        bj::Result::Blackjack => (format!("BLACKJACK +{}", chips_text(won)), col::GOLD2),
+        bj::Result::Win if split => (format!("+{}", cards::chips_short(won)), col::WIN),
+        bj::Result::Win => (format!("WIN +{}", chips_text(won)), col::WIN),
         bj::Result::Push => ("PUSH".to_string(), Color32::from_rgb(0xd0, 0xd0, 0xd8)),
         bj::Result::Lose => ("LOSE".to_string(), col::LOSE),
         bj::Result::Bust => ("BUST".to_string(), col::LOSE),
-    };
-    let f = (15.5 * k).clamp(13.5, 21.0);
-    let w = f * 1.6 + text.len() as f32 * f * 0.64;
-    let r = Rect::from_center_size(at, vec2(w, f * 1.9));
+    })
+}
+
+/// A hand's total on a plate (see `Plate::laid`).
+fn total_pill(p: &egui::Painter, at: Pos2, k: f32, cards: &[Card], room: f32, rule: Rect) {
+    let (text, fill, ink) = comes_to(cards, room.is_finite());
+    let (f, r) = TOTAL.laid(at, k, text.chars().count(), room, rule);
+    p.rect_filled(r, theme::r(((f * 0.9) as u8).max(6)), fill);
+    p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(f), ink);
+}
+
+/// How a hand ended, on a plate.
+fn result_pill(p: &egui::Painter, at: Pos2, k: f32, (text, color): (String, Color32), room: f32, rule: Rect) {
+    let (f, r) = RESULT.laid(at, k, text.chars().count(), room, rule);
     p.rect_filled(r, theme::r(((f * 0.95) as u8).max(6)), Color32::from_black_alpha(215));
     p.rect_stroke(r, theme::r(((f * 0.95) as u8).max(6)), Stroke::new(1.5f32, color), StrokeKind::Inside);
     p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(f), color);
@@ -528,10 +588,12 @@ impl PyrApp {
             let (line, size, ink) = said.map_or((RULE, 15.0, Color32::from_white_alpha(180)), |s| (s, 17.0, col::GOLD2));
             p.text(fit.at(RULE_AT), Align2::CENTER_CENTER, line, theme::bold_font((size * k).max(12.0)), ink);
         };
-        // Where the dealer's cards go.
-        let place = Rect::from_center_size(fit.at(DEALER_AT), (CARD * vec2(1.0 + APART, 1.0) + vec2(12.0, 12.0)) * k);
-        p.rect_stroke(place, theme::r((9.0 * k) as u8), Stroke::new((1.2 * k).max(1.0), col::GOLD.gamma_multiply(0.42)), StrokeKind::Inside);
-        p.text(place.center(), Align2::CENTER_CENTER, "DEALER", theme::display_font("cinzel", (15.0 * k).max(11.0)), col::GOLD.gamma_multiply(0.5));
+        // Where the dealer's cards go, till they've some. (Its outline and its word lay under them, and showed at their edges.)
+        let place = || {
+            let r = Rect::from_center_size(fit.at(DEALER_AT), (CARD * vec2(1.0 + APART, 1.0) + vec2(12.0, 12.0)) * k);
+            p.rect_stroke(r, theme::r((9.0 * k) as u8), Stroke::new((1.2 * k).max(1.0), col::GOLD.gamma_multiply(0.42)), StrokeKind::Inside);
+            p.text(r.center(), Align2::CENTER_CENTER, "DEALER", theme::display_font("cinzel", (15.0 * k).max(11.0)), col::GOLD.gamma_multiply(0.5));
+        };
         // The shoe.
         let shoe = fit.at(SHOE_AT);
         super::art::shoe(&p, shoe, 42.0 * k);
@@ -539,6 +601,7 @@ impl PyrApp {
         self.bj_tables_strip(ui, s, strip, &tables, at);
         let Some(live) = live else {
             rule(None);
+            place();
             p.text(fit.at((688.0, 470.0)), Align2::CENTER_CENTER, if s.poker.bj_tables.is_none() { "Setting out the tables…" } else { "Sitting you at the table…" }, theme::bold_font(16.0), col::MUTED);
             return;
         };
@@ -579,6 +642,10 @@ impl PyrApp {
         let insured = rv.as_ref().filter(|rv| (0.0..2.0).contains(&over) && rv.seats.iter().any(|sp| sp.insurance > 0));
         rule(insured.map(|rv| if rv.dealer_blackjack { "Insurance pays 2 to 1" } else { "Insurance lost" }));
         // The dealer's cards, and their total as they turn up.
+        let first = rv.as_ref().and_then(|_| self.poker.casino.bjt.appear.get(&(DEALER, 0, 0))).map(|x| x.0 + Duration::from_secs_f32(SLIDE));
+        if first.is_none_or(|there| now < there) {
+            place();
+        }
         if let Some(rv) = &rv {
             let n = rv.dealer.len().max(if rv.hole_hidden { 2 } else { 0 });
             let c = fit.at(DEALER_AT);
@@ -598,7 +665,7 @@ impl PyrApp {
                 }
             }
             if !seen.is_empty() {
-                total_pill(&p, c + vec2(0.0, size.y / 2.0 + 16.0 * k), k, &seen);
+                total_pill(&p, c + vec2(0.0, size.y / 2.0 + 16.0 * k), k, &seen, f32::INFINITY, Rect::NOTHING);
             }
         }
         // The seats: each person or bot, their bet, their cards.
@@ -788,12 +855,8 @@ impl PyrApp {
         // results once the dealer's done.
         let Some(sp) = sp else { return };
         let n = sp.hands.len().max(1) as f32;
-        let scale = if n > 2.0 { 0.72 } else if n > 1.0 { 0.86 } else { 1.0 };
-        let hs = size * scale;
-        // Each card steps far enough right that the one under it shows its rank and suit (a
-        // "10" too), closing up a little past four cards.
-        let widest = sp.hands.iter().map(|h| 1.0 + fan(h.cards.len()) * h.cards.len().saturating_sub(1) as f32).fold(1.0f32, f32::max);
-        let spread = hs.x * (widest + 0.22);
+        let (hs, spread) = hands_laid(size, sp.hands.iter().map(|h| h.cards.len()));
+        let (room, rule) = (if sp.hands.len() > 1 { spread } else { f32::INFINITY }, rule_at(&p, fit));
         let playing_hand = turn && v.stage == BjStage::Playing;
         for (h, hand) in sp.hands.iter().enumerate() {
             let m = hand.cards.len() as f32;
@@ -812,10 +875,10 @@ impl PyrApp {
                 }
             }
             let top = first + step * (m - 1.0).max(0.0) - vec2(0.0, hs.y / 2.0);
-            if over >= 0.0 && hand.result.is_some() {
-                result_pill(&p, top - vec2(0.0, 14.0 * k), k, hand);
-            } else if !seen.is_empty() {
-                total_pill(&p, top - vec2(0.0, 12.0 * k), k, &seen);
+            match ended(hand, sp.hands.len() > 1).filter(|_| over >= 0.0) {
+                Some(how) => result_pill(&p, top - vec2(0.0, 14.0 * k), k, how, room, rule),
+                None if !seen.is_empty() => total_pill(&p, top - vec2(0.0, 12.0 * k), k, &seen, room, rule),
+                None => {}
             }
         }
         if sp.insurance > 0 {
@@ -1115,6 +1178,51 @@ mod tests {
             for (n, a) in print.iter().enumerate() {
                 assert!(print[..n].iter().all(|b| !a.1.intersects(b.1)), "{} is on another line", a.0);
             }
+        });
+    }
+
+    /// What a hand comes to and how it ended are clear of the rule's words, whoever's it is and however many cards are in it; and of what's over the hand next to
+    /// it, once it's been split.
+    #[test]
+    fn a_hands_plate_is_clear_of_the_rule_and_of_the_next_ones() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            let mut aside = 0;
+            // (The least there is: a page 860 wide and 670 high.)
+            for k in [0.8f32, 1.0, 1.23, 1.8] {
+                let fit = Fit { k, origin: pos2(0.0, 0.0) };
+                let rule = rule_at(&p, fit);
+                for (i, ring) in RINGS.iter().enumerate() {
+                    for hands in 1..=4usize {
+                        for m in 2..=if hands == 1 { 8 } else { 5usize } {
+                            let (hs, spread) = hands_laid(CARD * k, vec![m; hands].into_iter());
+                            let room = if hands > 1 { spread } else { f32::INFINITY };
+                            let over = |h: usize, up: f32| {
+                                let (first, step) = laid(fit.at(ring.at), CIRCLE_R * k, k, hs, (h as f32 - (hands as f32 - 1.0) / 2.0) * spread, m);
+                                first + step * (m - 1) as f32 - vec2(0.0, hs.y / 2.0 + up * k)
+                            };
+                            let said: &[(&Plate, f32, &str)] = &if hands > 1 {
+                                [(&TOTAL, 12.0, "BUST"), (&TOTAL, 12.0, "9/19"), (&RESULT, 14.0, "+12.5K"), (&RESULT, 14.0, "+2,500"), (&RESULT, 14.0, "LOSE")]
+                            } else {
+                                [(&TOTAL, 12.0, "22 BUST"), (&TOTAL, 12.0, "BLACKJACK"), (&RESULT, 14.0, "BLACKJACK +150,000"), (&RESULT, 14.0, "WIN +1,250"), (&RESULT, 14.0, "BUST")]
+                            };
+                            for (plate, up, text) in said {
+                                let them: Vec<(f32, Rect)> = (0..hands).map(|h| plate.laid(over(h, *up), k, text.len(), room, rule)).collect();
+                                let what = format!("{text}: seat {i}'s {hands} of {m} at {k}: {them:?}, the rule {rule:?}");
+                                assert!(them.iter().all(|x| x.0 >= 10.0 && !x.1.shrink(0.5).intersects(rule)), "{what}");
+                                assert!(them.windows(2).all(|x| x[0].1.right() <= x[1].1.left() + 0.5), "{what}");
+                                aside += them.iter().enumerate().filter(|(h, x)| (x.1.center().x - over(*h, *up).x).abs() > 1.0).count();
+                                // (Its words fit in it.)
+                                let wide = p.layout_no_wrap(text.to_string(), theme::bold_font(them[0].0), Color32::WHITE).size().x;
+                                assert!(wide < them[0].1.width() - 0.5 * them[0].0, "{what}: {wide} across");
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(aside > 0, "none of them was ever in the rule's way");
         });
     }
 

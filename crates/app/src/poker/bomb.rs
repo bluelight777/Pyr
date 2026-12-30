@@ -946,7 +946,8 @@ impl PyrApp {
             let ty = c.y + fr_full + unit * 1.3;
             let big = fitting(&p, &title, unit * 0.82, area.width() - 40.0);
             if since >= 2.1 {
-                glow_text(&p, pos2(c.x, ty), Align2::CENTER_CENTER, &title, theme::bold_font(big * tpop.max(0.05)), col::GOLD2.gamma_multiply(fade), col::EMBER.gamma_multiply(0.8 * fade));
+                let at = pos2(c.x, ty);
+                crate::casino::scaled(&p, at, tpop.max(0.05), |p| glow_text(p, at, Align2::CENTER_CENTER, &title, theme::bold_font(big), col::GOLD2.gamma_multiply(fade), col::EMBER.gamma_multiply(0.8 * fade)));
             }
             let k = ((since - 2.34) / 3.0).clamp(0.0, 1.0);
             let shown = (prize as f64 * ease_out(k) as f64).round() as u64;
@@ -958,7 +959,8 @@ impl PyrApp {
             if since >= 2.3 {
                 let count = format!("{} chips", chips_text(shown));
                 let swell = if k >= 1.0 { 1.0 + 0.06 * ((since - 5.34) * 6.0).sin().max(0.0) } else { 1.0 };
-                glow_text(&p, pos2(c.x, cy), Align2::CENTER_CENTER, &count, theme::bold_font(unit * 0.62 * swell), Color32::WHITE.gamma_multiply(fade), col::GOLD.gamma_multiply(0.7 * fade));
+                let at = pos2(c.x, cy);
+                crate::casino::scaled(&p, at, swell, |p| glow_text(p, at, Align2::CENTER_CENTER, &count, theme::bold_font(unit * 0.62), Color32::WHITE.gamma_multiply(fade), col::GOLD.gamma_multiply(0.7 * fade)));
             }
             let m = v.bomb.and_then(|b| b.multiplier).unwrap_or(0);
             let sub = format!("Bomb Pot · {} buy-in · {}× the buy-in", chips_text(v.rules.buy_in), m);

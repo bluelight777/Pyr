@@ -344,7 +344,7 @@ impl PyrApp {
                 let c = b.peg(row, j);
                 let glow = self.poker.casino.plinko.lit.get(&(row as u8, j as u8)).map(|t| (1.0 - (now - *t).as_secs_f32() / LIT_S).max(0.0)).unwrap_or(0.0);
                 if glow > 0.0 {
-                    super::radial(&p, c, b.dx * 0.72 * (0.6 + 0.4 * glow), Color32::from_rgba_unmultiplied(0xff, 0xc4, 0x5e, (190.0 * glow) as u8), Color32::TRANSPARENT);
+                    super::radial(&p, c, b.dx * 0.72 * (0.6 + 0.4 * glow), Color32::from_rgba_unmultiplied(0xff, 0xb4, 0x48, (190.0 * glow) as u8), Color32::TRANSPARENT);
                 }
                 // (0.13.28's, at 6x: a shadow a third of the peg under it, the shine white at 170.)
                 p.circle_filled(c + vec2(0.0, b.peg_r * 0.35), b.peg_r, Color32::from_black_alpha(135));

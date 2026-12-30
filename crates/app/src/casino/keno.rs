@@ -39,6 +39,17 @@ impl Default for KenoUi {
 const WIN_COUNT_S: f32 = 1.05;
 /// The controls, from the page's foot up.
 const CONTROLS: f32 = 84.0;
+/// Light on the board. (Gold's own colour, at part of its strength on what's dark brown, is an olive.)
+const LIGHT: Color32 = Color32::from_rgb(255, 168, 56);
+/// Brass, from the top of something round to its foot.
+const BRASS: [(f32, Color32); 6] = [
+    (0.0, Color32::from_rgb(0xff, 0xe6, 0xa8)),
+    (0.28, Color32::from_rgb(0xe8, 0xb0, 0x50)),
+    (0.55, Color32::from_rgb(0xb0, 0x70, 0x1c)),
+    (0.60, Color32::from_rgb(0x8a, 0x50, 0x10)),
+    (0.85, Color32::from_rgb(0xd0, 0x92, 0x38)),
+    (1.0, Color32::from_rgb(0xf2, 0xc8, 0x78)),
+];
 /// How far into its roll a ball's as good as in its place: its number lights then.
 const THERE: f32 = 0.75;
 
@@ -78,11 +89,16 @@ impl Fit {
         let board = Rect::from_min_size(area.left_top() + vec2(30.0, 24.0), vec2(wide, 0.8 * wide));
         let frame = board.expand(12.0);
         let step = (frame.width() - 36.0) / DRAWN as f32;
-        let tray = Rect::from_min_size(frame.left_bottom() + vec2(10.0, 20.0), vec2(frame.width() - 28.0, 0.9 * step + 8.0));
+        let tray = Rect::from_min_size(frame.left_bottom() + vec2(10.0, 22.0), vec2(frame.width() - 28.0, 0.9 * step + 8.0));
         let foot = (area.bottom() - CONTROLS - 12.0).min(tray.bottom() + 112.0);
         let under = Rect::from_min_max(pos2(frame.left(), frame.bottom() + 12.0), pos2(frame.right(), foot));
         let said = Rect::from_min_max(pos2(under.left() + 14.0, tray.bottom() + 4.0), under.right_bottom() - vec2(14.0, 7.0));
         Fit { board, cell: wide / 10.0, under, tray, step, said }
+    }
+
+    /// The cap at the tray's right end, which its balls come out from under.
+    fn cap(&self) -> Rect {
+        Rect::from_min_max(pos2(self.tray.right() - 4.0, self.tray.top() - 2.0), pos2(self.tray.right() + 9.0, self.tray.bottom() + 2.0))
     }
 
     /// How big a ball is, across the half.
@@ -297,7 +313,7 @@ impl PyrApp {
             let fresh = 1.0 - (k - there(i, gap)) / 0.8;
             if fresh > 0.0 {
                 let half = place(*n).size() / 2.0;
-                super::shed(&p, place(*n).center(), half, half * 2.1, col::GOLD.gamma_multiply(0.85 * fresh));
+                super::shed(&p, place(*n).center(), half, half * 2.1, LIGHT.gamma_multiply(0.85 * fresh));
                 number(*n, true, true, false);
             }
         }
@@ -325,10 +341,10 @@ impl PyrApp {
                 art::ball(&inside, at, ball, *n, picks.contains(n), left / ball);
             }
         }
-        let gate = Rect::from_min_max(pos2(tray.right() - 3.0, tray.top() - 4.0), pos2(tray.right() + 9.0, tray.bottom() + 4.0));
-        look::shadow(&p, gate, 5.0, 0.6);
-        look::fill(&p, gate, 5.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y));
-        look::gold_rim(&p, gate, 5.0, 1.25, 0.5);
+        // (Of brass, round as the tray is. It was a dark block with a rim of its own, up in the panel's corner.)
+        let cap = fit.cap();
+        look::shadow(&p, cap, 4.0, 0.6);
+        look::fill(&p, cap, 4.0, 1, |_, y| look::along(&BRASS, y));
         // And under that, how many are caught, live, with what that comes to. (It was called out over the board, on the numbers I'd look at.)
         let gold = |yes: bool| if yes { col::GOLD2 } else { Color32::WHITE };
         let (first, colour, second) = match round {
@@ -360,7 +376,7 @@ impl PyrApp {
             let g = lay(16.0);
             if g.size().y + 66.0 > foot - board.top() + 12.0 { lay(14.5) } else { g }
         });
-        let high = how.as_ref().map_or(68.0 + 34.0 * paid as f32, |g| g.size().y + 66.0);
+        let high = how.as_ref().map_or(48.0 + 34.0 * paid as f32, |g| g.size().y + 66.0);
         let side = Rect::from_min_max(pos2(from, (foot - high).max(board.top() - 12.0)), pos2(to, foot));
         look::shadow(&p, side, 16.0, 0.7);
         look::fill(&p, side, 16.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
@@ -554,6 +570,7 @@ mod tests {
                 let what = format!("a page of {:?}: board {:?}, under it {:?}", page.size(), fit.board, fit.under);
                 assert!(fit.board.expand(12.0).bottom() + 11.9 <= fit.under.top() && fit.under.bottom() <= page.bottom() - CONTROLS - 11.9, "{what}");
                 assert!(fit.under.contains_rect(fit.tray) && fit.under.contains_rect(fit.said) && fit.tray.bottom() < fit.said.top(), "{what}");
+                assert!(fit.under.shrink(7.0).contains_rect(fit.cap()) && fit.cap().bottom() < fit.said.top(), "{what}: the cap's at {:?}", fit.cap());
                 assert!(fit.board.width() >= 520.0 && (fit.cell - fit.board.height() / 8.0).abs() < 0.01 && page.right() - fit.board.right() > 270.0, "{what}");
                 // (A ball's number is 0.84 of its half: 12 across it on the smallest page there is.)
                 assert!(fit.ball() >= 11.4 && (page.width() < 1290.0 || page.height() < 900.0 || 0.84 * fit.ball() >= 14.5), "{what}: balls of {}", fit.ball());
