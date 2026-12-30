@@ -29,7 +29,7 @@ pub const WAYS: [usize; 3] = [1, 2, 4];
 /// The most there are.
 pub const MOST: usize = eframe::inner::MOST;
 /// The least room a page is any use in beside others: with less, what's on it is too small to read.
-const LEAST: Vec2 = vec2(600.0, 420.0);
+pub(super) const LEAST: Vec2 = vec2(600.0, 420.0);
 /// The dark between them.
 const GAP: f32 = 6.0;
 /// How long an answer to a round that's been asked for is waited for, by whoever's next.

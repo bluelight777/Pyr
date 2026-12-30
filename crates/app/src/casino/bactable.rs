@@ -513,9 +513,7 @@ impl PyrApp {
                 let sizes = call_lines(&p, plate.size() - vec2(30.0, 10.0) * k, (30.0 * k).clamp(16.0, 40.0), &lines.iter().map(|l| (l.0.as_str(), l.1)).collect::<Vec<_>>());
                 let mut top = plate.center().y - sizes.iter().map(|x| x.1.y).sum::<f32>() / 2.0;
                 for (n, ((words, _, colour, after), (size, room))) in lines.iter().zip(sizes).enumerate() {
-                    let b = up(*after);
-                    let (size, glow) = if n == 0 { (size * (0.6 + 0.4 * ease_back(b)), color.gamma_multiply(0.7 * b)) } else { (size, Color32::from_black_alpha((160.0 * b) as u8)) };
-                    glow_text(&p, pos2(plate.center().x, top + room.y / 2.0), Align2::CENTER_CENTER, words, theme::bold_font(size), colour.gamma_multiply(b), glow);
+                    call_line(&p, pos2(plate.center().x, top + room.y / 2.0), words, size, up(*after), *colour, (n == 0).then_some(color));
                     top += room.y;
                 }
             }
@@ -957,9 +955,39 @@ impl PyrApp {
     }
 }
 
+/// A line of what's called over the scoreboard, `b` of the way there: the first of them, with the `side` that's won behind it in its colour, pops up; the others come in. (Its letters are at one
+/// size all the way: see `scaled`.)
+fn call_line(p: &egui::Painter, at: Pos2, words: &str, size: f32, b: f32, colour: Color32, side: Option<Color32>) {
+    let (by, glow) = match side {
+        Some(side) => (0.6 + 0.4 * ease_back(b), side.gamma_multiply(0.7 * b)),
+        None => (1.0, Color32::from_black_alpha((160.0 * b) as u8)),
+    };
+    super::scaled(p, at, by, |p| glow_text(p, at, Align2::CENTER_CENTER, words, theme::bold_font(size), colour.gamma_multiply(b), glow));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Who's won pops up out of one set of letters (it was drawn anew at another size on every picture, and each size there's been is kept).
+    #[test]
+    fn a_call_pops_up_in_one_set_of_letters() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let page = Rect::from_min_size(Pos2::ZERO, vec2(1290.0, 920.0));
+        let (mut wide, mut full) = (Vec::new(), None);
+        for n in 0..=30 {
+            let input = egui::RawInput { screen_rect: Some(page), max_texture_side: Some(8192), ..Default::default() };
+            let out = ctx.run(input, |ctx| call_line(&ctx.layer_painter(egui::LayerId::background()), page.center(), "BANKER WINS 7 TO 4", 34.0, n as f32 / 30.0, Color32::WHITE, Some(BANKER_RED)));
+            wide.push(out.shapes.iter().map(|x| x.shape.visual_bounding_rect()).fold(Rect::NOTHING, |all, r| all.union(r)).width());
+            // (On the first of them there's none of it to see yet.)
+            if n > 0 {
+                let now = ctx.fonts(|f| f.font_atlas_fill_ratio());
+                assert_eq!(*full.get_or_insert(now), now, "more letters at {n}");
+            }
+        }
+        assert!((wide[1] / wide[30] - 0.65).abs() < 0.08 && wide.iter().any(|w| *w > 1.01 * wide[30]), "{wide:?}");
+    }
 
     /// On a page of any size what's in a circle is all inside it, and as big as there's room for.
     #[test]

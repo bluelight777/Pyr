@@ -844,9 +844,9 @@ impl PyrApp {
             let r = to_screen(*at).shrink(0.09 * unit);
             p.rect_filled(r, 0.12 * unit, Color32::from_black_alpha(70));
             p.rect_stroke(r, 0.12 * unit, Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.45)), StrokeKind::Inside);
-            let f = (0.72 * unit).max(11.0);
-            p.text(r.center() + vec2(0.0, 0.05 * f), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(f), Color32::from_black_alpha(190));
-            p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(f), col::GOLD2);
+            // (Their letters are of the size they come to, however far off it's looked at from on the way there: each size there's been is kept on the sheet all of Pyr's are on.)
+            let f = (0.72 * small * to.near).round().max(11.0);
+            end_number(&p, r.center(), n, f, look.near / to.near);
         }
     }
 
@@ -1331,11 +1331,12 @@ impl PyrApp {
         let deal = Rect::from_min_size(pos2(x0 - 220.0, bar.center().y - 23.0), vec2(220.0, 46.0));
         let settled = v.stage == DomStage::Settled || (v.stage == DomStage::Playing && h.is_some());
         // What's said at the left (shorter where the covers would run over it: 0.13.28's did).
-        let room = x0 - 220.0 - 10.0 - 4.0 * 76.0 + 10.0 - (bar.left() + 22.0) - 8.0;
+        let covers = if ready { 0.0 } else { 4.0 * 76.0 - 10.0 };
+        let room = x0 - 220.0 - 10.0 - covers - (bar.left() + 22.0) - 8.0;
         let words = if settled {
             "Next hand in a moment".to_string()
         } else {
-            [format!("Ante {} · cover doubles up to:", chips_text(v.ante)), "Cover doubles up to:".to_string(), "Cover:".to_string()]
+            before_the_deal(v.ante, mine.as_ref().filter(|x| x.ready).map(|x| x.escrow))
                 .into_iter()
                 .find(|w| p.layout_no_wrap(w.clone(), theme::bold_font(17.0), col::TEXT).size().x <= room)
                 .unwrap_or_default()
@@ -1395,9 +1396,57 @@ fn arc(p: &egui::Painter, c: Pos2, r: f32, frac: f32, stroke: Stroke) {
     p.add(Shape::line(pts, stroke));
 }
 
+/// What's said on the bar between hands, in fewer and fewer words: what a hand takes, and the question how far I'd cover its doubles; or, once I'm in (`up` is what I've put up), how far I have.
+/// (It went on asking, with nothing there to answer by.)
+fn before_the_deal(ante: u64, up: Option<u64>) -> Vec<String> {
+    let it_takes = format!("Ante {}", chips_text(ante));
+    match up.map(|up| up / ante.max(1)) {
+        None => vec![format!("{it_takes} · cover doubles up to:"), "Cover doubles up to:".to_string(), "Cover:".to_string()],
+        Some(n @ 2..) => vec![format!("{it_takes} · doubles covered up to ×{n}"), format!("Covered up to ×{n}")],
+        Some(_) => vec![it_takes],
+    }
+}
+
+/// The number at one of the line's ends, `size` big and drawn `by` times that.
+fn end_number(p: &egui::Painter, at: Pos2, n: u8, size: f32, by: f32) {
+    super::scaled(p, at, by, |p| {
+        for (down, ink) in [(0.05 * size, Color32::from_black_alpha(190)), (0.0, col::GOLD2)] {
+            p.text(at + vec2(0.0, down), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(size), ink);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How far the doubles are covered is asked till I'm in, and told from then on.
+    #[test]
+    fn whats_been_answered_isnt_asked_again() {
+        assert_eq!(before_the_deal(1_000, None)[0], "Ante 1,000 · cover doubles up to:");
+        for (up, told) in [(100, "Ante 100"), (200, "Ante 100 · doubles covered up to ×2"), (800, "Ante 100 · doubles covered up to ×8")] {
+            let said = before_the_deal(100, Some(up));
+            assert!(said[0] == told && said.iter().all(|x| !x.ends_with(':')) && said.windows(2).all(|x| x[1].len() < x[0].len()), "{said:?}");
+        }
+        assert_eq!(before_the_deal(0, Some(0)), ["Ante 0"]);
+    }
+
+    /// The numbers at the line's ends step back with it in one set of letters, however many pictures that takes.
+    #[test]
+    fn an_ends_number_keeps_its_letters() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let page = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+        let (mut high, mut full) = (Vec::new(), None);
+        for n in 0..=40 {
+            let input = egui::RawInput { screen_rect: Some(page), max_texture_side: Some(8192), ..Default::default() };
+            let out = ctx.run(input, |ctx| end_number(&ctx.layer_painter(egui::LayerId::background()), page.center(), 5, 30.0, 1.5 - 0.0125 * n as f32));
+            high.push(out.shapes.iter().map(|x| x.shape.visual_bounding_rect()).fold(Rect::NOTHING, |all, r| all.union(r)).height());
+            let now = ctx.fonts(|f| f.font_atlas_fill_ratio());
+            assert_eq!(*full.get_or_insert(now), now, "more letters at {n}");
+        }
+        assert!((high[0] / high[40] - 1.5).abs() < 0.05, "{high:?}");
+    }
 
     /// What's said at the ends of my tiles is beside them and not under them, however many I have and however narrow the page; and as many as I'm dealt are clear of
     /// each other.
@@ -1623,7 +1672,7 @@ mod tests {
                     assert!(on.contains_rect(seen.expand(0.5 * AIR)), "{} tiles: {seen:?} of {on:?}", chain.len());
                 }
                 for (i, a) in l.tiles.iter().enumerate() {
-                    assert!(l.tiles[..i].iter().map(|t| t.rect).chain(l.next).all(|b| !a.rect.shrink(0.01).intersects(b.shrink(0.01)) || chain.len() > 1 && l.next.contains(&b)), "{chain:?}: {a:?} is on another");
+                    assert!(l.tiles[..i].iter().map(|t| t.rect).chain(l.next).all(|b| !a.rect.shrink(0.01).intersects(b.shrink(0.01))), "{chain:?}: {a:?} is on another, or where the next one goes");
                 }
                 assert!(look.near > 1.15, "{} tiles: {}", chain.len(), look.near);
                 near += look.near;

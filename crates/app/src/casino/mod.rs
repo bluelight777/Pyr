@@ -826,16 +826,20 @@ pub(crate) fn scaled<R>(p: &egui::Painter, at: Pos2, by: f32, draw: impl FnOnce(
 /// How long a round's result stays, called out over the page.
 const CALLED: f32 = 2.9;
 
+/// How big a round's result is as it's called out over the page (`area`): its title's letters, and the plate it's on.
+fn called_size(p: &egui::Painter, area: Rect, title: &str, sub: &str) -> (f32, egui::Vec2) {
+    let size = (area.width() / 26.0).clamp(30.0, 52.0);
+    let said = |words: &str, size: f32| p.layout_no_wrap(words.to_string(), theme::bold_font(size), Color32::WHITE).size();
+    let (title, sub) = (said(title, size), if sub.is_empty() { egui::Vec2::ZERO } else { said(sub, size * 0.45) + vec2(0.0, 6.0) });
+    (size, vec2(title.x.max(sub.x) + size * 1.4, title.y + sub.y + size * 0.6))
+}
+
 /// A round's result, called out over the page (`area`), `t` seconds in: it pops up, stays, and fades.
 fn called_out(p: &egui::Painter, area: Rect, a: &Announcement, t: f32) {
     let pop = ease_back((t / 0.32).min(1.0));
     let fade = ((CALLED - t) / 0.45).clamp(0.0, 1.0);
-    let title_size = (area.width() / 26.0).clamp(30.0, 52.0);
-    let sub_size = title_size * 0.45;
-    let title = p.layout_no_wrap(a.title.clone(), theme::bold_font(title_size), a.color);
-    let sub = (!a.sub.is_empty()).then(|| p.layout_no_wrap(a.sub.clone(), theme::bold_font(sub_size), col::TEXT));
-    let w = title.size().x.max(sub.as_ref().map(|g| g.size().x).unwrap_or(0.0)) + title_size * 1.4;
-    let h = title.size().y + sub.as_ref().map(|g| g.size().y + 6.0).unwrap_or(0.0) + title_size * 0.6;
+    let (title_size, size) = called_size(p, area, &a.title, &a.sub);
+    let (w, h, sub) = (size.x, size.y, !a.sub.is_empty());
     let c = pos2(area.left() + area.width() * a.at.0, area.top() + area.height() * a.at.1);
     let r = Rect::from_center_size(c, vec2(w, h));
     scaled(p, c, 0.6 + 0.4 * pop, |p| {
@@ -843,10 +847,10 @@ fn called_out(p: &egui::Painter, area: Rect, a: &Announcement, t: f32) {
         p.rect_filled(r, theme::r(22), Color32::from_rgba_unmultiplied(0x0c, 0x0a, 0x12, (232.0 * fade) as u8));
         p.rect_stroke(r, theme::r(22), Stroke::new(2.5f32, a.color.gamma_multiply(fade)), StrokeKind::Inside);
         radial(p, c, w * 0.6, a.color.gamma_multiply(0.18 * fade), Color32::TRANSPARENT);
-        let ty = if sub.is_some() { r.top() + h * 0.42 } else { c.y };
+        let ty = if sub { r.top() + h * 0.42 } else { c.y };
         glow_text(p, pos2(c.x, ty), Align2::CENTER_CENTER, &a.title, theme::bold_font(title_size), a.color.gamma_multiply(fade), Color32::from_black_alpha((160.0 * fade) as u8));
-        if sub.is_some() {
-            p.text(pos2(c.x, r.bottom() - h * 0.24), Align2::CENTER_CENTER, &a.sub, theme::bold_font(sub_size), col::TEXT.gamma_multiply(fade));
+        if sub {
+            p.text(pos2(c.x, r.bottom() - h * 0.24), Align2::CENTER_CENTER, &a.sub, theme::bold_font(title_size * 0.45), col::TEXT.gamma_multiply(fade));
         }
     });
 }

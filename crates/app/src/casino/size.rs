@@ -19,8 +19,9 @@ use crate::theme;
 pub const SIZES: [u16; 6] = [100, 115, 130, 150, 175, 200];
 /// The least room the lobby and its pages need, in their own points: the smallest Pyr's window has always given them.
 const LEAST: Vec2 = vec2(640.0, 500.0);
-/// How much smaller than its own size a game's drawn, at the most.
-const SMALLEST: f32 = 0.65;
+/// How much smaller than its own size a game's drawn, at the most: as small as it takes for the highest of them to have all the room it needs on the smallest page there is beside
+/// others (split.rs). (At .65, one of four craps tables in a window of the usual size was laid out on less than that, and in a smaller one keno and roulette were too.)
+const SMALLEST: f32 = 0.54;
 
 /// The least room a game needs, for all of it to be there and nothing over anything else: found by looking at each on smaller and smaller pages. (A
 /// poker table's too: none.) Made bigger by more than that leaves, or in a small window, buttons ran off the page and over each other; now it's drawn as
@@ -446,6 +447,13 @@ mod tests {
                 }
             }
             assert_eq!(drawn_by(vec2(968.0, 776.0), 100, least, SMALLEST), 1.0, "{game:?}");
+        }
+        // (And on a page beside others: the smallest there is, and one of four in a window of the usual size.)
+        for game in [None, Some(Game::Roulette), Some(Game::Craps), Some(Game::Blackjack), Some(Game::Baccarat), Some(Game::Domino), Some(Game::Keno), Some(Game::Dice), Some(Game::Plinko), Some(Game::Slots), Some(Game::Reels)] {
+            for at in [super::super::split::LEAST, vec2(641.0, 485.0)] {
+                let (least, by) = (room_for(game), drawn_by(at, 100, room_for(game), SMALLEST));
+                assert!(at.x / by >= least.x - 0.1 && at.y / by >= least.y - 0.1, "{game:?} on {at:?}: {by}");
+            }
         }
         assert!(SIZES.is_sorted() && SIZES[0] == 100);
     }

@@ -244,11 +244,12 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
             p.rect_filled(line, CornerRadius::same(1), if lit { col::GOLD2 } else { ORANGE });
         }
         let ink = if lit || hot { LIT } else { IDLE };
-        let at = if wide { pos2(r.left() + NAMED_ICON + named_nudge(item), r.center().y) } else { r.center() };
+        let tight = if wide { squeezed(item, r.width(), named(item).size().x) } else { 0.0 };
+        let at = if wide { pos2(r.left() + NAMED_ICON - tight + named_nudge(item), r.center().y) } else { r.center() };
         icon(&p, item, at, ink);
         if wide {
             let name = named(item);
-            let x = r.left() + NAMED_TEXT;
+            let x = r.left() + NAMED_TEXT - tight;
             let end = x + name.size().x;
             p.galley(pos2(x, t + 29.0 - name.size().y / 2.0), name, ink);
             if item == Item::Games {
@@ -286,6 +287,19 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What's on a button with its name by it is in the button's middle, on a bar with room to spare and on a tighter one.
+    #[test]
+    fn whats_on_a_button_is_in_its_middle() {
+        for (item, pad) in [Item::Lobby, Item::Games, Item::Profile].into_iter().flat_map(|i| [NAMED_PAD, NAMED_TIGHT].map(|p| (i, p))) {
+            let (name, arrow) = (44.0, if item == Item::Games { ARROW_W } else { 0.0 });
+            let width = name + pad + arrow;
+            let tight = squeezed(item, width, name);
+            // (A house and the four tiles begin 11 left of an icon's middle.)
+            let (left, right) = (NAMED_ICON - tight - 11.0, width - arrow - (NAMED_TEXT - tight + name));
+            assert!((left - right).abs() < 1.5 && right > 6.0, "{item:?}, {pad}: {left} and {right}");
+        }
+    }
 
     /// At every width a bar can be, for a player, for staff and for who runs it: every button's on it, none over another, over the casino's name or off
     /// its end; and where the names go, they go as they should: the pages' last.
@@ -345,6 +359,11 @@ mod tests {
         }
         assert!(room_for(owner.len() + fewest.len()) <= 600.0, "whoever runs the casino has a page it doesn't fit on");
     }
+}
+
+/// How much further left what's on a named button goes where the button's a little narrower: half of what it's less, so that it stays in its middle. (Its name was all but at its end.)
+fn squeezed(item: Item, width: f32, name: f32) -> f32 {
+    (NAMED_PAD - (width - name - if item == Item::Games { ARROW_W } else { 0.0 })) / 2.0
 }
 
 /// How far right (left, if less than nothing) of where it'd be on its own an icon sits in a named

@@ -329,6 +329,40 @@ fn net(d: &[Decided]) -> i64 {
         .sum()
 }
 
+/// The table as the dice left the shooter's hand: what everybody had down, and what's still working there of mine from when I stood up; whose dice they were; and how many points
+/// they'd made in a row. (The point they were thrown on comes with the roll.)
+#[derive(Clone)]
+struct Thrown {
+    roll: u64,
+    bets: Vec<Option<Bets>>,
+    left: Bets,
+    shooter: Option<u8>,
+    streak: u32,
+}
+
+impl Thrown {
+    fn of(v: &CrapsView) -> Thrown {
+        Thrown { roll: v.roll_no, bets: v.seats.iter().map(|x| x.as_ref().map(|x| x.bets.clone())).collect(), left: v.left.clone(), shooter: v.shooter, streak: v.streak }
+    }
+}
+
+/// The table as it's seen while the dice are in the air: as it was when they were thrown. The server has settled it by then, and what went by that gave the roll away a second before the
+/// dice came down: the shooter's points, what's on a bet as the pointer tells it, the buttons. (`was`: not for somebody who's only just come to the table. They're told whose dice they are, and
+/// on what point.)
+fn in_the_air(v: &CrapsView, r: &CrapsReveal, was: Option<&Thrown>) -> CrapsView {
+    let mut v = v.clone();
+    (v.point, v.shooter, v.streak) = (r.point_before, r.shooter, 0);
+    if let Some(was) = was {
+        (v.shooter, v.streak, v.left) = (was.shooter, was.streak, was.left.clone());
+        for (x, had) in v.seats.iter_mut().zip(&was.bets) {
+            if let (Some(x), Some(had)) = (x, had) {
+                x.bets = had.clone();
+            }
+        }
+    }
+    v
+}
+
 #[derive(Default)]
 pub struct CrapsTableUi {
     /// The table I'm at (watching, or sitting): its server and id.
@@ -339,10 +373,9 @@ pub struct CrapsTableUi {
     desired: Option<(u64, Bets)>,
     /// The table and the roll I've last sent a seed of mine for.
     seeded: Option<(u64, u64)>,
-    /// The roll on the table and when the dice flew; everyone's bets as the dice flew (shown
-    /// till they land: nothing gives the roll away early), with the shooter then.
+    /// The roll on the table and when the dice flew; and the table as they did.
     rolled: Option<(u64, Instant)>,
-    flying: Option<(u64, Vec<Option<Bets>>, Option<u8>)>,
+    thrown: Option<Thrown>,
     /// My chips while my bets are riding (the balance waits for the dice), and the last roll
     /// whose result was called for me.
     playing_chips: Option<u64>,
@@ -518,6 +551,56 @@ fn tip_at(of: Rect, x: f32, size: Vec2, screen: Rect) -> Pos2 {
     pos2((x + 10.0).min(screen.right() - size.x).max(screen.left()), y.min(screen.bottom() - size.y).max(screen.top()))
 }
 
+/// The puck on a number's box that's `wide`, with the widest of the numbers' words (NINE) `word` wide in the middle of it: half of how big it is, `most` at the most, and how far in from the
+/// box's corner its middle is. As a real one it may lie on the line there. (Dec 30: it stood on the E of NINE, in a window as Pyr first opens too.)
+fn puck_in(wide: f32, word: f32, most: f32) -> (f32, f32) {
+    let room = (wide - word) / 2.0 - 2.5;
+    let r = most.min((room + 2.0) / 2.0);
+    (r, (room - r).min(19.0 / 15.0 * most).max(r - 2.0))
+}
+
+/// How wide a roll is on the plate of the last ones, and how many of them there are at the most.
+const ROLL_W: f32 = 31.0;
+const ROLLS: usize = 12;
+
+/// The plate of the last `n` rolls, on the table's far wall over the felt, at its right; and where the shooter's points end, to the left of it.
+fn rolls_plate(p: &egui::Painter, felt: Rect, n: usize) -> (Option<Rect>, f32) {
+    let right = felt.right() - 14.0;
+    if n == 0 {
+        return (None, right - 6.0);
+    }
+    let words = p.layout_no_wrap("LAST ROLLS".into(), theme::bold_font(13.0), col::GOLD2).size().x;
+    let plate = Rect::from_min_max(pos2(right - ROLL_W * n as f32 - words - 22.0, felt.top() - 34.0), pos2(right + 6.0, felt.top() - 6.0));
+    (Some(plate), plate.left() - 10.0)
+}
+
+/// The shooter's points in a row, as they're said beside it.
+fn points_said(p: &egui::Painter, streak: u32) -> Arc<egui::Galley> {
+    p.layout_no_wrap(format!("Shooter's points: {streak}"), theme::bold_font(15.0), col::GOLD2)
+}
+
+/// How many of the last rolls are up there: a dozen, or as many as there's room for beside the shooter's points and a win of mine being called.
+fn rolls_up(p: &egui::Painter, page: Rect, felt: Rect) -> usize {
+    let taken = points_said(p, 8).size().x + 10.0 + super::called_size(p, page, "YOU WIN 125,000", "").1.x;
+    let room = rolls_plate(p, felt, 1).1 + ROLL_W - taken - (felt.left() - 8.0);
+    ((room / ROLL_W).max(0.0) as usize).clamp(5, ROLLS)
+}
+
+/// What's called when I've won `won`, and where on the page (`n` rolls and the shooter's points being up there): on the far wall over the numbers, or as far to the left of that as those leave it;
+/// and no lower than where the numbers begin, as what a lay has just won lies there. Shorter, where there isn't room for all of it. (It lay over the last roll and the points for as long as it
+/// was up, just when they'd changed.)
+fn win_called(p: &egui::Painter, page: Rect, felt: Rect, n: usize, streak: u32, won: u64) -> (String, (f32, f32)) {
+    let to = rolls_plate(p, felt, n).1 - if streak > 0 { points_said(p, streak).size().x } else { 0.0 } - 10.0;
+    let from = felt.left() - 8.0;
+    let size = |words: &str| super::called_size(p, page, words, "").1;
+    let whole = format!("YOU WIN {}", chips_text(won));
+    let words = if size(&whole).x <= to - from { whole } else { format!("YOU WIN {}", chips_short(won)) };
+    let (size, main) = (size(&words), numbers_of(felt));
+    let x = main.center().x.min(to - size.x / 2.0).max(from + size.x / 2.0);
+    let at = (pos2(x, main.top() - 2.0 - size.y / 2.0) - page.min) / page.size();
+    (words, (at.x, at.y))
+}
+
 /// The layout, with the puck on the `point`: each bet's spot. `strips`: with LAY and BUY
 /// along each number's box; `lay_odds`: with LAY ODDS beside don't pass, open on a point.
 fn layout(p: &egui::Painter, felt: Rect, table: u64, point: Option<u8>, strips: bool, lay_odds: bool) -> Vec<(Spot, Rect)> {
@@ -531,9 +614,6 @@ fn layout(p: &egui::Painter, felt: Rect, table: u64, point: Option<u8>, strips: 
     let place_h = main.height() * number_high(strips);
     let chip = chip_size(main.size(), strips);
     let mut puck = None;
-    // (A little smaller in a small box: it stood on the X of SIX.)
-    let puck_r = (15.0 * g).min(0.16 * bw);
-    let puck_in = if puck_r < 15.0 * g { puck_r + 1.5 } else { 19.0 * g };
     for (i, n) in PLACE_NUMBERS.iter().enumerate() {
         // A number's box: LAY along its top, the number (its place bet), BUY along its bottom.
         let r = Rect::from_min_size(pos2(main.left() + i as f32 * bw, main.top()), vec2(bw, place_h));
@@ -544,7 +624,7 @@ fn layout(p: &egui::Painter, felt: Rect, table: u64, point: Option<u8>, strips: 
         let pays = ["9:5", "7:5", "7:6", "7:6", "7:5", "9:5"][i];
         let pays_size = (bw * 0.13).clamp(12.5, 17.0 * g);
         let pays_font = theme::bold_font(pays_size);
-        let num = if strips {
+        let (num, size) = if strips {
             let lay = Rect::from_min_max(r.min, pos2(r.right(), r.top() + place_h * 0.2));
             let buy = Rect::from_min_max(pos2(r.left(), r.top() + place_h * 0.78), r.max);
             let num = Rect::from_min_max(lay.left_bottom(), buy.right_top());
@@ -561,17 +641,18 @@ fn layout(p: &egui::Painter, felt: Rect, table: u64, point: Option<u8>, strips: 
             let (size, at, pays_at) = number_in(num.height(), (0.24, 0.44), size * 1.2, pays_size, chip);
             p.text(num.center_top() + vec2(0.0, at), Align2::CENTER_CENTER, label, theme::display_font("anton", size), ink);
             p.text(num.center_top() + vec2(0.0, pays_at), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
-            num
+            (num, size)
         } else {
             // (A table without buys and lays: the box is all the number's, as 0.13.0's.)
             let (size, at, pays_at) = number_in(place_h, (0.2, 0.38), size * 1.2, pays_size, chip);
             p.text(r.center_top() + vec2(0.0, at), Align2::CENTER_CENTER, label, theme::display_font("anton", size), ink);
             p.text(r.center_top() + vec2(0.0, pays_at), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
-            r
+            (r, size)
         };
         spots.push((Spot::Place(i), num));
         if point == Some(*n) {
-            puck = Some(num.right_top() + vec2(-puck_in, puck_in));
+            let (r, inside) = puck_in(bw, p.layout_no_wrap("NINE".into(), theme::display_font("anton", size), ink).size().x, 15.0 * g);
+            puck = Some((num.right_top() + vec2(-inside, inside), r));
         }
     }
     let (field, dont, pass) = lines_of(main, strips);
@@ -614,14 +695,14 @@ fn layout(p: &egui::Painter, felt: Rect, table: u64, point: Option<u8>, strips: 
     // The puck: ON the point, or OFF at the field's far end; it slides from the one to the other.
     {
         let on = puck.is_some();
-        let to = puck.unwrap_or(field.right_top() + vec2(-24.0, 24.0) * g);
+        let (to, r) = puck.unwrap_or((field.right_top() + vec2(-24.0, 24.0) * g, (15.0 * g).min(0.16 * bw)));
         let slide = |k: &str, to: f32| p.ctx().animate_value_with_time(egui::Id::new(("crt-puck", table, k)), to, 0.35);
-        let (c, r) = (pos2(slide("x", to.x), slide("y", to.y)), puck_r);
+        let c = pos2(slide("x", to.x), slide("y", to.y));
         super::chips::shade(p, c + vec2(0.1, 0.25) * r, 1.3 * r, 1.2 * r, 120);
         let (face, ink) = if on { (Color32::WHITE, Color32::BLACK) } else { (Color32::from_rgb(0x18, 0x18, 0x1c), Color32::WHITE) };
         p.circle_filled(c, r, face);
         p.circle_stroke(c, r, Stroke::new(2.0f32, ink));
-        p.text(c, Align2::CENTER_CENTER, if on { "ON" } else { "OFF" }, theme::bold_font(if on { 13.0 } else { 11.5 } * r / 15.0), ink);
+        p.text(c, Align2::CENTER_CENTER, if on { "ON" } else { "OFF" }, theme::bold_font(if on { (0.87 * r).max(10.5) } else { 0.77 * r }), ink);
     }
     let props = Rect::from_min_max(pos2(main.right() + 18.0, main.top()), pos2(felt.right() - 18.0, felt.bottom() - 16.0));
     p.rect_stroke(props, theme::r(10), line, StrokeKind::Inside);
@@ -697,9 +778,8 @@ impl PyrApp {
         if !super::pics::nine(&p.with_clip_rect(area.intersect(p.clip_rect())), "table-craps", outer, [341.0, 292.0, 338.0, 285.0], WALL) {
             vgrad(&p, felt, Color32::from_rgb(0x0f, 0x60, 0x3e), Color32::from_rgb(0x08, 0x42, 0x2a));
         }
-        // (Over the table's far side, which goes up under it.)
-        self.crt_tables_strip(ui, s, strip, &tables, at);
         let Some(live) = live else {
+            self.crt_tables_strip(ui, s, strip, &tables, at, None);
             p.text(felt.center(), Align2::CENTER_CENTER, if s.poker.craps_tables.is_none() { "Setting out the tables…" } else { "Sitting you at the table…" }, theme::bold_font(16.0), col::MUTED);
             return;
         };
@@ -731,30 +811,31 @@ impl PyrApp {
                 self.poker.casino.sound_in(0.0, Cue::DiceRoll, 0.3, 0.8);
             }
             // (Over the far wall: it was called out across the numbers, on what had just won.)
-            let over = (pos2(numbers_of(felt).center().x, felt.top() - 21.0) - area.min) / area.size();
-            self.crt_result_for_me(&v, r, rolled, now, (over.x, over.y));
+            let up = live.rolls.len().min(rolls_up(&p, area, felt));
+            self.crt_result_for_me(&v, r, rolled, now, |won| win_called(&p, area, felt, up, v.streak, won));
         }
         let since = self.poker.casino.crt.rolled.filter(|(n, _)| shown.as_ref().is_some_and(|r| r.roll == *n)).map(|(_, d)| now.duration_since(d).as_secs_f32());
         let landed = since.is_some_and(|k| k >= ROLL_SECS);
         if v.stage == CrapsStage::Betting {
-            self.poker.casino.crt.flying = Some((v.roll_no, v.seats.iter().map(|x| x.as_ref().map(|x| x.bets.clone())).collect(), v.shooter));
+            self.poker.casino.crt.thrown = Some(Thrown::of(&v));
         }
-        // (While the dice fly: the bets and the shooter as they were when they were thrown.)
-        let as_thrown = self.poker.casino.crt.flying.clone().filter(|(n, ..)| shown.as_ref().is_some_and(|r| r.roll == *n));
-        let before = as_thrown.clone().filter(|_| !landed);
-        // (And the point: the puck was on it before the dice had come down.)
-        let point = match &shown {
-            Some(r) if !landed => r.point_before,
-            _ => v.point,
+        let thrown = self.poker.casino.crt.thrown.clone().filter(|t| shown.as_ref().is_some_and(|r| r.roll == t.roll));
+        // (While the dice are in the air all of the page goes by the table as it was when they were thrown.)
+        let flying = shown.is_some() && !landed;
+        let seen = match &shown {
+            Some(r) if flying => in_the_air(&v, r, thrown.as_ref()),
+            _ => v.clone(),
         };
-        let spots = layout(&p, felt, v.id, point, strips, lay_odds);
+        // (The tables, over this one's far side, which goes up under them.)
+        self.crt_tables_strip(ui, s, strip, &tables, at, Some(seen.point));
+        let spots = layout(&p, felt, v.id, seen.point, strips, lay_odds);
         // My chips while my bets ride.
         let mine_in = v.my_seat.and_then(|m| v.seats.get(m as usize).cloned().flatten()).is_some_and(|x| x.bets.total() > 0);
         if mine_in && v.stage == CrapsStage::Betting {
             self.poker.casino.crt.playing_chips = Some(chips_now(s));
         }
         // Everyone's chips on the layout (mine as I put them down, till the table has them), the others' first.
-        let desired = self.poker.casino.crt.desired.clone().filter(|(n, _)| *n == v.roll_no).map(|(_, b)| b);
+        let desired = self.poker.casino.crt.desired.clone().filter(|(n, _)| *n == v.roll_no && !flying).map(|(_, b)| b);
         let size = chip_size(numbers_of(felt).size(), strips);
         let mine_at = v.my_seat.map(usize::from);
         let where_at = |spot: Spot, r: Rect, i: usize| {
@@ -763,13 +844,10 @@ impl PyrApp {
         let mut order: Vec<usize> = (0..v.seats.len()).collect();
         order.sort_by_key(|i| Some(*i) == mine_at);
         for i in order {
-            let Some(x) = &v.seats[i] else { continue };
+            let Some(x) = &seen.seats[i] else { continue };
             let me = mine_at == Some(i);
-            let mut bets = if me { desired.clone().unwrap_or_else(|| x.bets.clone()) } else { x.bets.clone() };
-            if let Some((_, was, _)) = &before {
-                bets = was.get(i).cloned().flatten().unwrap_or_default();
-            }
-            let ghost = me && before.is_none() && desired.as_ref().is_some_and(|d| *d != x.bets);
+            let bets = if me { desired.clone().unwrap_or_else(|| x.bets.clone()) } else { x.bets.clone() };
+            let ghost = me && desired.as_ref().is_some_and(|d| *d != x.bets);
             for (spot, r) in &spots {
                 let a = amount(&bets, *spot);
                 if a == 0 {
@@ -790,7 +868,7 @@ impl PyrApp {
             }
         }
         // What the roll did with each bet: swept up to the stickman, or paid where it lies and pushed across to whose it is.
-        if let (Some((_, was, _)), Some(t)) = (&as_thrown, since.map(|k| k - ROLL_SECS).filter(|t| (0.0..SEEN_TO).contains(t))) {
+        if let (Some(was), Some(t)) = (&thrown, since.map(|k| k - ROLL_SECS).filter(|t| (0.0..SEEN_TO).contains(t))) {
             let sweep = ease_out(((t - 0.35) / 0.6).clamp(0.0, 1.0));
             let push = ease_out(((t - 1.35) / 0.6).clamp(0.0, 1.0));
             for (i, x) in v.seats.iter().enumerate().filter_map(|(i, x)| Some((i, x.as_ref()?))) {
@@ -798,13 +876,18 @@ impl PyrApp {
                     let Some((spot, r)) = place_of(&d.bet).and_then(|at| spots.iter().find(|(s, _)| *s == at).copied().or_else(|| Some((at, odds_at(felt, strips, at)?)))) else { continue };
                     let (c, cr_) = where_at(spot, r, i);
                     let mut g = p.clone();
-                    // (What the others' come to isn't on them.)
-                    let stacked = if mine_at == Some(i) { chip_stack } else { their_chips };
+                    // (Mine as I piled them, what they come to at their foot as while they lay there: it jumped up over them as they went. What the others' come to isn't on them.)
+                    let foot = tag_on(r, c, cr_) - c;
+                    let mine = (mine_at == Some(i)).then(|| self.poker.casino.crt.pile(spot, d.stake).cloned());
+                    let stacked = |g: &egui::Painter, at: Pos2, a: u64| match &mine {
+                        None => their_chips(g, at, cr_, a),
+                        Some(piled) => chip_pile(g, at, cr_, &piled.clone().filter(|_| a == d.stake).unwrap_or_else(|| super::stack_of(a)), a, at + foot),
+                    };
                     if !d.won {
-                        let stake = was.get(i).and_then(|b| b.as_ref()).map_or(d.stake, |b| amount(b, spot));
+                        let stake = was.bets.get(i).and_then(|b| b.as_ref()).map_or(d.stake, |b| amount(b, spot));
                         let to = pos2(felt.center().x, felt.top() - 30.0);
                         g.set_opacity(1.0 - sweep);
-                        stacked(&g, c + (to - c) * sweep, cr_, stake);
+                        stacked(&g, c + (to - c) * sweep, stake);
                         continue;
                     }
                     // (What stays up is there already, and what it's won is beside it.)
@@ -818,12 +901,17 @@ impl PyrApp {
                     if !up {
                         chip_ring(&g, at, cr_, SEAT_COLORS[i], mine_at == Some(i));
                     }
-                    stacked(&g, at + (to - at) * push, cr_, d.returned);
+                    // (Beside what stays up it's a stack of its own, with what it comes to over it.)
+                    if up && mine.is_some() {
+                        chip_stack(&g, at + (to - at) * push, cr_, d.returned);
+                    } else {
+                        stacked(&g, at + (to - at) * push, d.returned);
+                    }
                 }
             }
         }
         // Clicks on the layout: my bets.
-        self.crt_clicks(ui, s, &v, &spots, desired.clone(), landed || v.stage != CrapsStage::Shown);
+        self.crt_clicks(ui, s, &seen, &spots, desired.clone(), !flying);
         // The dice, thrown from the shooter's seat; the call; each seat's result.
         if let (Some(r), Some(k)) = (&shown, since) {
             let g = print(numbers_of(felt).size());
@@ -859,49 +947,34 @@ impl PyrApp {
                 }
             }
         }
-        // The seats (the shooter's the one who threw, till the dice land).
-        let mut seats_view = v.clone();
-        // (And what everybody has on the layout: "no bets", it said, with the dice in the air and forty riding on them.)
-        if let Some((_, was, shooter)) = &before {
-            seats_view.shooter = *shooter;
-            for (x, was) in seats_view.seats.iter_mut().zip(was) {
-                if let (Some(x), Some(was)) = (x, was) {
-                    x.bets = was.clone();
-                }
-            }
-        }
+        // The seats (the shooter's the one who threw, till the dice land; and what everybody has on the layout is what they'd put there: "no bets", it said, with the dice in the air and
+        // forty riding on them).
         for i in 0..SEATS {
-            let seat = seats_view.seats.get(i).cloned().flatten();
+            let seat = seen.seats.get(i).cloned().flatten();
             let result = if landed { seat.as_ref().filter(|x| !x.decided.is_empty()).map(|x| net(&x.decided)) } else { None };
-            self.crt_seat(ui, s, &seats_view, i as u8, seat.as_ref(), plates, result, time);
+            self.crt_seat(ui, s, &seen, i as u8, seat.as_ref(), plates, result, time);
         }
         // The rolls lately, the last of them at the right, on a plate of their own on the rail. (They were bare numbers on the wood, with no saying of what.)
-        if let Some(c) = &s.poker.craps {
-            let mut x = felt.right() - 14.0;
-            let rolls: Vec<u8> = c.rolls.iter().take(12).skip(if since.is_some_and(|k| k < ROLL_SECS) { 1 } else { 0 }).map(|(a, b)| a + b).collect();
-            if !rolls.is_empty() {
-                let words = p.layout_no_wrap("LAST ROLLS".into(), theme::bold_font(13.0), col::GOLD2);
-                let plate = Rect::from_min_max(pos2(x - 31.0 * rolls.len() as f32 - words.size().x - 22.0, felt.top() - 34.0), pos2(x + 6.0, felt.top() - 6.0));
-                super::look::shadow(&p, plate, 9.0, 0.5);
-                super::look::fill(&p, plate, 9.0, 1, |_, y| theme::mix(Color32::from_rgb(38, 20, 17), Color32::from_rgb(18, 9, 9), y));
-                super::look::gold_rim(&p, plate, 9.0, 1.0, 0.0);
-                p.galley(pos2(plate.left() + 12.0, plate.center().y - words.size().y / 2.0), words, Color32::WHITE);
-                for (i, n) in rolls.iter().enumerate() {
-                    let r = Rect::from_center_size(pos2(x - 14.0, plate.center().y), vec2(27.0, 21.0));
-                    if *n == 7 {
-                        p.rect_filled(r, theme::r(6), col::RED);
-                    }
-                    p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(15.0), if *n == 7 { Color32::WHITE } else { col::TEXT.gamma_multiply(1.0 - 0.045 * i as f32) });
-                    x -= 31.0;
+        let rolls: Vec<u8> = live.rolls.iter().skip(usize::from(flying)).take(rolls_up(&p, area, felt)).map(|(a, b)| a + b).collect();
+        let (plate, to) = rolls_plate(&p, felt, rolls.len());
+        if let Some(plate) = plate {
+            super::look::shadow(&p, plate, 9.0, 0.5);
+            super::look::fill(&p, plate, 9.0, 1, |_, y| theme::mix(Color32::from_rgb(38, 20, 17), Color32::from_rgb(18, 9, 9), y));
+            super::look::gold_rim(&p, plate, 9.0, 1.0, 0.0);
+            p.text(plate.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "LAST ROLLS", theme::bold_font(13.0), col::GOLD2);
+            for (i, n) in rolls.iter().enumerate() {
+                let r = Rect::from_center_size(pos2(plate.right() - 20.0 - ROLL_W * i as f32, plate.center().y), vec2(27.0, 21.0));
+                if *n == 7 {
+                    p.rect_filled(r, theme::r(6), col::RED);
                 }
-                x = plate.left() - 4.0;
-            }
-            if v.streak > 0 {
-                p.text(pos2(x - 6.0, felt.top() - 20.0), Align2::RIGHT_CENTER, format!("Shooter's points: {}", v.streak), theme::bold_font(15.0), col::GOLD2);
+                p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(15.0), if *n == 7 { Color32::WHITE } else { col::TEXT.gamma_multiply(1.0 - 0.045 * i as f32) });
             }
         }
-        let riding = before.as_ref().and_then(|(_, was, _)| was.get(v.my_seat? as usize)?.as_ref()).map(Bets::total);
-        self.crt_controls(ui, s, &live, bar, (riding, before.is_some()));
+        if seen.streak > 0 {
+            let said = points_said(&p, seen.streak);
+            p.galley(pos2(to - said.size().x, felt.top() - 20.0 - said.size().y / 2.0), said, col::GOLD2);
+        }
+        self.crt_controls(ui, s, &seen, live.at, bar, flying);
         // Emotes, big over the plate of whoever sent them.
         super::emotes::pops(&p, ui.ctx(), &s.poker.game_emotes, TableGame::Craps, v.id, 112.0, |seat| self.crt_plate_at(plates, (seat as usize).min(SEATS - 1)) - vec2(0.0, 58.0));
     }
@@ -1091,7 +1164,7 @@ impl PyrApp {
     }
 
     /// A roll's result for me, called out big once the dice land, the balance with it.
-    fn crt_result_for_me(&mut self, v: &CrapsView, r: &CrapsReveal, rolled: Instant, now: Instant, over: (f32, f32)) {
+    fn crt_result_for_me(&mut self, v: &CrapsView, r: &CrapsReveal, rolled: Instant, now: Instant, called: impl Fn(u64) -> (String, (f32, f32))) {
         if self.poker.casino.crt.told == Some(r.roll) {
             return;
         }
@@ -1108,7 +1181,8 @@ impl PyrApp {
         let n = net(&me.decided);
         let wagered: u64 = me.decided.iter().map(|d| d.stake).sum();
         if n > 0 {
-            self.poker.casino.announce(format!("YOU WIN {}", chips_text(n as u64)), "", col::WIN, over, back);
+            let (words, at) = called(n as u64);
+            self.poker.casino.announce(words, "", col::WIN, at, back);
             self.poker.casino.sound_in(back, Cue::WinSmall, 0.0, 0.8);
             self.poker.casino.sound_in(back + 0.2, Cue::Chips, 0.0, 0.7);
         }
@@ -1116,11 +1190,11 @@ impl PyrApp {
     }
 
     /// The tables, along the top: a card each (as 0.13.28's, see `picker`); click one to go to it
-    /// (standing up from this one).
-    fn crt_tables_strip(&mut self, ui: &mut egui::Ui, s: &ServerView, strip: Rect, tables: &[pyr_poker::net::CrapsSummary], at: Option<u64>) {
+    /// (standing up from this one). `here`: the point at the one I'm at, as it's seen there.
+    fn crt_tables_strip(&mut self, ui: &mut egui::Ui, s: &ServerView, strip: Rect, tables: &[pyr_poker::net::CrapsSummary], at: Option<u64>, here: Option<Option<u8>>) {
         let p = ui.painter().clone();
         vgrad(&p, strip, Color32::from_rgb(0x0c, 0x14, 0x10), Color32::from_rgb(0x05, 0x08, 0x06));
-        let picks: Vec<super::picker::Pick> = tables.iter().map(|t| super::picker::Pick { id: t.id, name: t.name.clone(), min: t.min_bet, max: t.max_bet, seated: t.people + t.bots, note: t.point.map(|n| format!("point {n}")) }).collect();
+        let picks: Vec<super::picker::Pick> = tables.iter().map(|t| super::picker::Pick { id: t.id, name: t.name.clone(), min: t.min_bet, max: t.max_bet, seated: t.people + t.bots, note: here.filter(|_| at == Some(t.id)).unwrap_or(t.point).map(|n| format!("point {n}")) }).collect();
         if let Some(id) = super::picker::cards(ui, strip, &picks, SEATS, at, "crt-table", 12.0) {
             self.craps_table_leave();
             self.poker.casino.crt.at = Some((s.key.clone(), id));
@@ -1132,12 +1206,11 @@ impl PyrApp {
     /// The controls along the bottom: the rack, Clear, Ready, and the shooter's Throw; or,
     /// watching, a seat to sit in.
     ///
-    /// While the dice are out (`out`'s second), what I've riding on them is `out`'s first: how much is left of it isn't told before they've come down.
-    fn crt_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, live: &pyr_engine::poker::SharedLive<CrapsView>, bar: Rect, out: (Option<u64>, bool)) {
+    /// While the dice are out (`flying`), `v` is the table as it was when they were thrown: how much is left of what I've riding on them isn't told before they've come down.
+    fn crt_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &CrapsView, came: Instant, bar: Rect, flying: bool) {
         let p = ui.painter().clone();
-        let v = &live.view;
         super::look::tray(&p, bar);
-        let left = v.ms_left.saturating_sub(live.at.elapsed().as_millis() as u64);
+        let left = v.ms_left.saturating_sub(came.elapsed().as_millis() as u64);
         let secs = left.div_ceil(1000);
         let say = |text: String, color: Color32| {
             p.text(pos2(bar.left() + 22.0, bar.center().y), Align2::LEFT_CENTER, text, theme::bold_font(17.0), color);
@@ -1216,7 +1289,9 @@ impl PyrApp {
             }
         }
         let r = place(104.0);
-        if button(ui, r, "clear", "Clear", None, Color32::from_white_alpha(30), on.total() > 0) || (clear_key && on.total() > 0) {
+        // (Not while the dice are out: what's left on the layout then isn't known yet.)
+        let can = on.total() > 0 && !flying;
+        if button(ui, r, "clear", "Clear", None, Color32::from_white_alpha(30), can) || (clear_key && can) {
             // Down comes what may (the pass line stays once there's a point).
             let mut want = Bets::default();
             if v.point.is_some() {
@@ -1224,17 +1299,18 @@ impl PyrApp {
             }
             self.crt_send(s, v, want, false);
         }
-        let chips = chips_now(s);
+        // (What I had before a win that isn't told yet: a bigger chip on the rack told it.)
+        let chips = self.poker.casino.hold.filter(|_| flying).map_or(chips_now(s), |(had, _)| had);
         let color = if on.total() > chips + mine.as_ref().map(|x| x.bets.total()).unwrap_or(0) { col::LOSE } else { col::GOLD2 };
         // The rack: the table's chips I can put down (0.13.24: a chip bigger than the chips I
         // had left could be picked, and every bet with it was refused), its smallest always.
         let (lo, hi) = super::table_chips(v.min_bet, v.max_bet);
         let chips_left = (chips + mine.as_ref().map(|x| x.bets.total()).unwrap_or(0)).saturating_sub(on.total());
         let hi = super::CHIPS.iter().copied().filter(|c| *c >= lo && *c <= chips_left).last().unwrap_or(lo).min(hi);
-        self.rack_and_bet_from(ui, bar, x, (lo, hi), format!("On the layout {}", chips_text(out.0.unwrap_or(on.total()))), color);
+        self.rack_and_bet_from(ui, bar, x, (lo, hi), format!("On the layout {}", chips_text(on.total())), color);
         let shooter_name = v.shooter.and_then(|i| v.seats.get(i as usize).cloned().flatten()).map(|x| x.name);
         let hint = if !betting {
-            if out.1 { "The dice are out!".to_string() } else { String::new() }
+            if flying { "The dice are out!".to_string() } else { String::new() }
         } else if on.total() == 0 {
             format!("Pick a chip, then click a bet on the layout ({} to {} each)", chips_text(v.min_bet), chips_text(v.max_bet))
         } else if !shooter && let Some(n) = shooter_name {
@@ -1301,8 +1377,114 @@ mod tests {
         Rect::from_min_max(c - vec2(RING * k, up * k), c + vec2(RING * k, 1.17 * k))
     }
 
+    /// While the dice are in the air the page has the table as it was when they were thrown, whatever they come to: the point, whose dice they are and their points in a row, what everybody has on
+    /// every bet, what's said about it, and what's still working of mine. (Dec 30: the shooter's points were gone from the wall as the dice left the hand, on a seven-out.)
+    #[test]
+    fn nothing_tells_a_roll_before_its_down() {
+        let mut all = Bets { pass: 10, pass_odds: 10, dont_pass: 10, dont_odds: 10, field: 10, any_seven: 10, any_craps: 10, place: [10; 6], hard: [10; 4], ..Default::default() };
+        (all.buy, all.lay, all.buys_working) = ([20; 6], [40; 6], true);
+        let seat = |name: &str| CrapsSeatView {
+            player: name.into(),
+            name: name.into(),
+            bot: false,
+            level: 1,
+            frame: String::new(),
+            bets: all.clone(),
+            ready: true,
+            decided: Vec::new(),
+            paid: 0,
+            style: String::new(),
+        };
+        let every: Vec<Spot> = [Spot::Pass, Spot::Odds, Spot::DontPass, Spot::DontOdds, Spot::Field, Spot::AnySeven, Spot::AnyCraps]
+            .into_iter()
+            .chain((0..6).flat_map(|i| [Spot::Place(i), Spot::Buy(i), Spot::Lay(i)]))
+            .chain((0..4).map(Spot::Hard))
+            .collect();
+        let mut told = 0;
+        for point in [None].into_iter().chain(PLACE_NUMBERS.map(Some)) {
+            let before = CrapsView {
+                id: 1,
+                name: "Lucky Sevens".into(),
+                min_bet: 10,
+                max_bet: 1_000,
+                seats: vec![Some(seat("Mara")), None, Some(seat("Theo"))],
+                stage: CrapsStage::Betting,
+                ms_left: 900,
+                roll_no: 7,
+                commit: [1; 32],
+                point,
+                streak: 2,
+                shooter: Some(2),
+                last: None,
+                my_seat: Some(0),
+                left: Bets { pass: 50, ..Default::default() },
+            };
+            let says = |v: &CrapsView| every.iter().map(|s| (whose(v, *s, &v.seats[0].as_ref().unwrap().bets), words(*s, v.point, 10, 25))).collect::<Vec<_>>();
+            for dice in (1..=6).flat_map(|a| (1..=6).map(move |b| (a, b))) {
+                // (As the server has it the moment they're thrown.)
+                let settled = |bets: &Bets| cr::settle(&Table { point, bets: bets.clone(), streak: 2 }, dice);
+                let on = settled(&Bets::default()).0;
+                let r = CrapsReveal { roll: 7, commit: [1; 32], house: [2; 32], seeds: Vec::new(), dice, point_before: point, point_after: on.point, shooter: Some(2) };
+                let mut after = before.clone();
+                (after.point, after.streak, after.stage, after.roll_no, after.left, after.last) = (on.point, on.streak, CrapsStage::Shown, 8, settled(&before.left).0.bets, Some(r.clone()));
+                if point.is_some() && dice.0 + dice.1 == 7 {
+                    after.shooter = Some(0);
+                }
+                for x in after.seats.iter_mut().flatten() {
+                    let (t, o) = settled(&x.bets);
+                    (x.bets, x.decided, x.paid, x.ready) = (t.bets, o.decided, o.paid, false);
+                }
+                let seen = in_the_air(&after, &r, Some(&Thrown::of(&before)));
+                assert_eq!((seen.point, seen.streak, seen.shooter, &seen.left), (point, 2, Some(2), &before.left), "{point:?}, {dice:?}");
+                assert_eq!(says(&seen), says(&before), "{point:?}, {dice:?}");
+                assert_eq!((seen.roll_no, seen.stage), (8, CrapsStage::Shown));
+                told += usize::from(says(&after) != says(&before) && (after.point, after.streak) != (point, 2));
+                // Come to the table with them in the air: whose they are, and the point they're thrown on.
+                let late = in_the_air(&after, &r, None);
+                assert_eq!((late.point, late.shooter, late.streak), (point, Some(2), 0));
+            }
+        }
+        // (There was something to tell on most of them: every come-out that sets a point, and every point made or lost.)
+        assert!(told > 60, "{told}");
+        // And what's on the page goes by that.
+        let page = include_str!("crapstable.rs").split("pub(super) fn craps_table_page(").nth(1).and_then(|s| s.split("\n    }\n").next()).unwrap();
+        let shown = page.split("self.crt_tables_strip(ui, s, strip, &tables, at, Some(seen.point));").nth(1).expect("the tables' cards go by it");
+        for own in ["v.point", "v.streak", "v.shooter", "v.left", "&v,", "live.view"] {
+            assert!(!shown.contains(own), "the page goes by {own}");
+        }
+    }
+
+    /// However many rolls are up on the far wall, and however many points the shooter's made, a win of mine is called clear of both, in all of its words or in fewer; on the page, and off the
+    /// numbers. In a window of the usual size a dozen rolls are there, and a win of a hundred thousand is said in full.
+    #[test]
+    fn a_wins_called_clear_of_whats_on_the_wall() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.debug_painter();
+            for page in pages() {
+                let felt = set_out(page)[0];
+                let up = rolls_up(&p, page, felt);
+                let usual = page.width() >= 1290.0;
+                assert!(up >= 5 && (!usual || up == ROLLS), "{page:?}: {up} rolls");
+                for (n, streak) in [0, 1, up].into_iter().flat_map(|n| [0, 1, 12].map(|s| (n, s))) {
+                    let (plate, to) = rolls_plate(&p, felt, n);
+                    let points = (streak > 0).then(|| points_said(&p, streak).size()).map(|g| Rect::from_min_size(pos2(to - g.x, felt.top() - 20.0 - g.y / 2.0), g));
+                    for won in [29, 1_250, 125_000, 2_500_000, 100_000_000] {
+                        let (words, (x, y)) = win_called(&p, page, felt, n, streak, won);
+                        let call = Rect::from_center_size(page.min + page.size() * vec2(x, y), super::super::called_size(&p, page, &words, "").1);
+                        let what = format!("{page:?}, {n} rolls, {streak} points: {words:?} at {call:?}");
+                        assert!(plate.into_iter().chain(points).all(|r| !call.expand(3.0).intersects(r) && r.left() > felt.left()), "{what}, by {plate:?} and {points:?}");
+                        assert!(page.contains_rect(call) && call.bottom() < numbers_of(felt).top(), "{what}");
+                        assert!(words.starts_with("YOU WIN ") && (won > if usual { 125_000 } else { 1_250 } || words.ends_with(&chips_text(won))), "{what}");
+                    }
+                }
+            }
+        });
+    }
+
     /// (Dec 29, a small window: "2 double · 12 triple" ran into the field's 2.) No two things that are written on the layout touch, on any felt there is, and none
-    /// of them is outside it.
+    /// of them is outside it. And the puck lies on none of it.
     #[test]
     fn whats_printed_keeps_apart() {
         let ctx = egui::Context::default();
@@ -1313,9 +1495,28 @@ mod tests {
                 assert!(words.len() > 20);
                 for (i, (a, at)) in words.iter().enumerate() {
                     assert!(felt.contains_rect(*at), "{felt:?}: {a:?} is at {at:?}");
-                    // (The puck stands in the corner of its number's box, over the end of nothing.)
                     for (b, there) in &words[i + 1..] {
                         assert!(!at.expand2(vec2(2.0, 0.5)).intersects(*there), "{felt:?}, {strips}, {lay_odds}: {a:?} {at:?} and {b:?} {there:?}");
+                    }
+                }
+                // And the puck's off all of them, all round, whichever number it's on, and big enough to find.
+                for point in [None].into_iter().chain(PLACE_NUMBERS.map(Some)) {
+                    let (spots, words, _, (c, r)) = laid_on(&ctx, felt, strips, lay_odds, point);
+                    let mut own = 0;
+                    for (a, at) in &words {
+                        if a == "ON" || a == "OFF" {
+                            own += 1;
+                            assert!(at.center().distance(c) < 2.0 && at.size().length() / 2.0 < r - 0.5, "{felt:?}: {a:?} {at:?} on a puck of {r}");
+                            continue;
+                        }
+                        let off = c.distance(pos2(c.x.clamp(at.left(), at.right()), c.y.clamp(at.top(), at.bottom())));
+                        assert!(off > r + 1.0, "{felt:?}, {strips}, {point:?}: the puck, {r} big at {c:?}, is {off} from {a:?} {at:?}");
+                    }
+                    assert_eq!(own, 1);
+                    assert!(r > 11.0 && (felt.width() < 990.0 || r >= 14.5), "{felt:?}: a puck of {r}");
+                    if let Some(i) = point.and_then(|n| PLACE_NUMBERS.iter().position(|x| *x == n)) {
+                        let at = spots.iter().find(|(s, _)| *s == Spot::Place(i)).unwrap().1;
+                        assert!(at.expand(2.5).contains_rect(Rect::from_center_size(c, Vec2::splat(2.0 * r))), "{felt:?}, {point:?}: at {c:?}, in {at:?}");
                     }
                 }
             }
@@ -1369,15 +1570,25 @@ mod tests {
 
     /// Every place there is on a layout, its box and how it's written on.
     fn laid(ctx: &egui::Context, felt: Rect, strips: bool, lay_odds: bool) -> (Vec<(Spot, Rect)>, Vec<(String, Rect)>, [Rect; 2]) {
+        let (spots, words, free, _) = laid_on(ctx, felt, strips, lay_odds, Some(6));
+        (spots, words, free)
+    }
+
+    /// The same with the puck on another point or on none; and where it is, and half of how big.
+    #[allow(clippy::type_complexity)]
+    fn laid_on(ctx: &egui::Context, felt: Rect, strips: bool, lay_odds: bool, point: Option<u8>) -> (Vec<(Spot, Rect)>, Vec<(String, Rect)>, [Rect; 2], (Pos2, f32)) {
         let (mut spots, mut free) = (Vec::new(), [Rect::NOTHING; 2]);
         let out = ctx.run(Default::default(), |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
             // (Each at a table of its own: the puck slides from where a table last had it.)
-            spots = layout(&p, felt, felt.width() as u64 * 4 + u64::from(strips) * 2 + u64::from(lay_odds), Some(6), strips, lay_odds);
+            let table = (felt.width() as u64 * 4_096 + felt.height() as u64) * 64 + u64::from(point.unwrap_or(0)) * 4 + u64::from(strips) * 2 + u64::from(lay_odds);
+            spots = layout(&p, felt, table, point, strips, lay_odds);
             free = ends(&p, felt, strips, lay_odds);
         });
         let words = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
-        (spots, words, free)
+        let face = if point.is_some() { Color32::WHITE } else { Color32::from_rgb(0x18, 0x18, 0x1c) };
+        let puck = out.shapes.iter().find_map(|s| if let egui::Shape::Circle(c) = &s.shape { (c.fill == face).then_some((c.center, c.radius)) } else { None });
+        (spots, words, free, puck.expect("the puck's there"))
     }
 
     /// Everybody's chips are on their own places, off everything that's written there, and to be told from each other: no other's stack is more than half under

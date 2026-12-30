@@ -512,7 +512,8 @@ impl Plate {
 fn comes_to(cards: &[Card], split: bool) -> (String, Color32, Color32) {
     let (v, soft) = bj::value(cards);
     let dark = Color32::from_rgba_unmultiplied(0x16, 0x16, 0x1c, 235);
-    if bj::is_blackjack(cards) {
+    // (An ace and a ten on one of a split's hands are twenty-one, and paid as that. It said BLACKJACK, in gold, and then that it had won even money.)
+    if !split && bj::is_blackjack(cards) {
         ("BLACKJACK".to_string(), col::GOLD, Color32::BLACK)
     } else if v > 21 {
         (if split { "BUST".to_string() } else { format!("{v} BUST") }, col::RED, Color32::WHITE)
@@ -1271,6 +1272,20 @@ impl PyrApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An ace and a ten on one of a split's hands are twenty-one, as the rules have it and pay it, and never called a blackjack.
+    #[test]
+    fn twenty_one_on_a_split_hand_is_no_blackjack() {
+        for ten in [32u8, 36, 40, 44] {
+            let cards = vec![Card::from_index(48), Card::from_index(ten)];
+            assert_eq!((bj::value(&cards), bj::is_blackjack(&cards)), ((21, true), true));
+            for from_split in [false, true] {
+                let hand = bj::Hand { cards: cards.clone(), bet: 50, doubled: false, from_split, split_aces: from_split, done: true, result: None, paid: 0 };
+                let (words, plate, _) = comes_to(&cards, from_split);
+                assert_eq!((words.as_str(), plate == col::GOLD), if hand.is_blackjack() { ("BLACKJACK", true) } else { ("21", false) });
+            }
+        }
+    }
 
     fn hand(cards: usize, bet: u64, paid: u64) -> bj::Hand {
         let cards = (0..cards).map(|i| Card::from_index(4 * i as u8)).collect();
