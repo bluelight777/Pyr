@@ -258,13 +258,9 @@ impl PyrApp {
         ui.add_space(22.0);
         self.chapter(ui, s, w, Chapter::Originals, "Quick games: pick your odds", &originals, None);
         ui.add_space(20.0);
-        ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            ui.label(RichText::new(format!("{} Every round is checked by your own Pyr.", super::store::only_play(self.poker.casino.store.here))).color(col::MUTED).size(14.5));
-            if ui.link(RichText::new("How?").color(col::GOLD).size(14.5)).clicked() {
-                self.poker.casino.fairness_open = true;
-            }
-        });
+        if foot(ui, w, self.poker.casino.store.here) {
+            self.poker.casino.fairness_open = true;
+        }
     }
 
     /// Wins as they happen, scrolling by (smoothly: see `text_exact`).
@@ -444,6 +440,24 @@ fn grand(p: &egui::Painter, r: Rect, foot: f32, much: u64) {
     look::metal(p, pos2(x + a + gap, plate.center().y), Align2::LEFT_CENTER, &text, big, &look::GOLD, 0.0, None);
 }
 
+/// The lobby's last words, `w` wide and on as many lines as that takes: what its chips are, and that every round's checked. Whether how it is gets asked.
+/// (In a small window they ran off the page.)
+fn foot(ui: &mut egui::Ui, w: f32, store: bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        ui.vertical(|ui| {
+            ui.set_max_width(w);
+            let said = |ui: &mut egui::Ui| {
+                ui.label(RichText::new(format!("{} Every round is checked by your own Pyr.", super::store::only_play(store))).color(col::MUTED).size(14.5));
+                ui.link(RichText::new("How?").color(col::GOLD).size(14.5)).clicked()
+            };
+            ui.horizontal_wrapped(said).inner
+        })
+        .inner
+    })
+    .inner
+}
+
 /// How many are playing a game now, at its poster's right: beside what else is on it, that ends at `at`, or under that.
 pub(super) fn playing(p: &egui::Painter, r: Rect, at: egui::Pos2, n: u32) {
     let g = p.layout_no_wrap(format!("{n} playing"), theme::bold_font(12.5), Color32::WHITE);
@@ -531,6 +545,34 @@ pub(super) fn top_words(s: &ServerView, machine: u8) -> String {
                 crate::poker::cards::chips_text(pool),
                 crate::poker::cards::chips_text(odds)
             )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Shape, vec2};
+
+    /// The lobby's last words are all on its page, however narrow that is.
+    #[test]
+    fn its_last_words_stay_on_the_page() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        for wide in [380.0f32, 600.0, 648.0, 760.0, 1290.0, 1900.0] {
+            for store in [false, true] {
+                let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(wide, 400.0))), max_texture_side: Some(8192), ..Default::default() };
+                let draw = |ctx: &egui::Context| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| foot(ui, wide - 56.0, store));
+                };
+                let _ = ctx.run(input(), draw);
+                let out = ctx.run(input(), draw);
+                let said: Vec<_> = out.shapes.iter().filter_map(|c| if let Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
+                assert!(said.iter().any(|(t, _)| t.contains("your own Pyr")) && said.iter().any(|(t, _)| t == "How?"), "{said:?}");
+                for (t, r) in &said {
+                    assert!(r.left() >= 27.0 && r.right() <= wide - 27.0, "{wide}: {t:?} at {r:?}");
+                }
+            }
         }
     }
 }

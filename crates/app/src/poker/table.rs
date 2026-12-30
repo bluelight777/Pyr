@@ -1038,7 +1038,6 @@ impl PyrApp {
             self.invite_list(&resp, s, pyr_poker::net::TableRef::Poker(v.id));
             left_end = at.right();
         }
-        let name_g = p.layout_no_wrap(v.name.clone(), theme::bold_font(17.5), col::GOLD2);
         let hand = v.hand.map(|h| format!(" · hand #{h}")).unwrap_or_default();
         let sub = match v.tourney.and_then(|tid| s.poker.tourney.get(&tid)) {
             Some(tv) => {
@@ -1049,7 +1048,6 @@ impl PyrApp {
             }
             None => format!("{}{hand}", v.rules.name()),
         };
-        let sub_g = p.layout_no_wrap(sub, theme::font(14.0), col::MUTED);
         // On the right, as 0.13.22 has it: Sit out and + Add chips while I'm sitting, then icons for
         // the hand log and the last hand, the sound and fullscreen, and a menu with the rest
         // (measured off 0.13.28: 32 high, the icons 38 wide and 6 apart, the words' buttons 8
@@ -1276,7 +1274,8 @@ impl PyrApp {
             }
             _ => {}
         }
-        // The table's name and what it is, cut short where the buttons start.
+        // The table's name and what it is, in the words there's room for before the buttons. (They were cut off there: "No Limit Hold'em 10/20 · hand".)
+        let (name_g, sub_g) = titled(&p, &v.name, &sub, x - 4.0 - (left_end + 16.0));
         let words = p.with_clip_rect(Rect::from_min_max(pos2(left_end + 8.0, r.top()), pos2(x - 4.0, r.bottom())).intersect(p.clip_rect()));
         let name_at = pos2(left_end + 16.0, r.center().y - 10.0 - name_g.size().y / 2.0);
         let sub_at = pos2(left_end + 16.0, r.center().y + 11.5 - sub_g.size().y / 2.0);
@@ -2856,6 +2855,12 @@ fn shown_by(t: &TableLive, seat: usize, now: Instant) -> f32 {
     shown.map_or(1.0, |at| now.saturating_duration_since(at).as_secs_f32() / 0.3)
 }
 
+/// A table's name over its page and what it is under that, in `room` across.
+fn titled(p: &egui::Painter, name: &str, sub: &str, room: f32) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
+    use crate::casino::lobby;
+    (lobby::fitted(p, name, theme::bold_font(17.5), col::GOLD2, room, 1), lobby::whole(p, &lobby::clauses(sub), theme::font(14.0), col::MUTED, room, 1))
+}
+
 /// How much there is to see of what somebody did `age` seconds ago: it's gone by the time what they've `won` since comes in, which is told at the same place
 /// ("Check" was still there under a "+1,179", Dec 29).
 fn done_still(age: f32, won: Option<f32>) -> f32 {
@@ -3444,6 +3449,24 @@ mod tests {
         assert!(all.windows(2).all(|x| x[1] >= x[0]), "{all:?}");
         assert_eq!(at(WIN_HOLD + WIN_FLY + WIN_COUNT + 0.2), 1_750);
         assert!(stack_shown(900, &[]) == 900 && stack_shown(900, &[(1.0, 1_000)]) == 0);
+    }
+
+    /// A table's name and what it is have all their words or fewer of them, never half of one.
+    #[test]
+    fn a_tables_title_is_in_whole_words() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(egui::RawInput { max_texture_side: Some(8192), ..Default::default() }, |ctx| {
+            let p = ctx.debug_painter();
+            let sub = |room: f32| titled(&p, "Blue's table", "No Limit Hold'em 10/20 · hand #128", room).1.text().to_string();
+            assert_eq!((sub(400.0).as_str(), sub(200.0).as_str()), ("No Limit Hold'em 10/20 · hand #128", "No Limit Hold'em 10/20"));
+            let tourney = |room: f32| titled(&p, "Friday Night", "Level 3 · 50/100 ante 10 · 5 left · next 2:13", room).1.text().to_string();
+            assert_eq!((tourney(400.0).as_str(), tourney(180.0).as_str()), ("Level 3 · 50/100 ante 10 · 5 left · next 2:13", "Level 3 · 50/100 ante 10"));
+            for room in (60..400).step_by(10) {
+                let (name, sub) = titled(&p, "Somebody's very own table", "No Limit Hold'em 10/20 · hand #128", room as f32);
+                assert!(name.size().x <= room as f32 + 0.5 && sub.size().x <= room as f32 + 0.5);
+            }
+        });
     }
 
     /// What somebody did is gone by the time what they've won is told at the same place; till then, and with nothing won since, it's there as long as ever.

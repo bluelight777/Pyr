@@ -92,6 +92,19 @@ fn vip_high(w: f32) -> (f32, bool) {
     (if beside { 240.0 } else { 318.0 }, beside)
 }
 
+/// Where the `k`th of the two is on it.
+fn to_take(r: Rect, beside: bool, k: usize) -> Rect {
+    let wide = if beside { ((r.width() - 60.0) / 2.0).min(410.0) } else { (r.width() - 48.0).min(440.0) };
+    let first = pos2(r.left() + 24.0, r.bottom() - 20.0 - 70.0);
+    Rect::from_min_size(if beside { first + vec2(k as f32 * (wide + 12.0), 0.0) } else { first - vec2(0.0, (1 - k) as f32 * 80.0) }, vec2(wide, 70.0))
+}
+
+/// What's said of it there, on a head `w` wide: on the three lines there's room for over what there is to take. (In a small window its last word was under that.)
+fn vip_words(p: &egui::Painter, w: f32, beside: bool) -> std::sync::Arc<egui::Galley> {
+    let ways = lobby::clauses("Play anything here and you level up. Every ten levels there's a new tier, and each one gives you more back.");
+    lobby::whole(p, &ways, theme::font(16.5), col::TEXT, (w * if beside { 0.46 } else { 0.5 }).clamp(250.0, 460.0), 3)
+}
+
 /// How many of the ten medals are in a row of the road, `w` wide.
 fn on_the_road(w: f32) -> usize {
     if w >= 920.0 { levels::TIERS.len() } else { 5 }
@@ -125,13 +138,8 @@ impl PyrApp {
         let (high, beside) = vip_high(ui.available_width() - 2.0 * SIDE);
         room(ui, high, |ui, r| {
             let p = ui.painter().clone();
-            let about = p.layout("Play anything here and you level up. Every ten levels there's a new tier, and each one gives you more back.".into(), theme::font(16.5), col::TEXT, (r.width() * 0.46).clamp(250.0, 460.0));
-            self.feature(&p, r, VIP.0, VIP.1, "EARNED BY PLAYING", "PYR VIP CLUB", about, colour, 0.2);
-            let wide = if beside { ((r.width() - 60.0) / 2.0).min(410.0) } else { (r.width() - 48.0).min(440.0) };
-            let at = |k: usize| {
-                let first = pos2(r.left() + 24.0, r.bottom() - 20.0 - 70.0);
-                Rect::from_min_size(if beside { first + vec2(k as f32 * (wide + 12.0), 0.0) } else { first - vec2(0.0, (1 - k) as f32 * 80.0) }, vec2(wide, 70.0))
-            };
+            self.feature(&p, r, VIP.0, VIP.1, "EARNED BY PLAYING", "PYR VIP CLUB", vip_words(&p, r.width(), beside), colour, 0.2);
+            let at = |k: usize| to_take(r, beside, k);
             let head = format!("EMBER BACK · {}", percent(me.ember_bp));
             let about = "A share of the house's edge on everything you play, win or lose: the higher your tier, the bigger your share. Claim it any time.";
             if claim(ui, at(0), "ember", &head, Some(me.ember_back), "chips back from every bet", about, col::EMBER) {
@@ -471,7 +479,8 @@ impl PyrApp {
             rank::emblem(&p, pos2(middle - wide / 2.0 - 20.0, y + 30.0), 12.0, tier);
         }
         look::metal(&p, pos2(middle, y + 30.0), Align2::CENTER_CENTER, &who.much, theme::display_font("anton", 26.0), &look::GOLD, 0.5, if place == 0 { look::gleam(t, 6.0, 2.0) } else { None });
-        let under = fitted(&p, &who.under, theme::font(13.5), col::MUTED, c.width() - 20.0, 1);
+        // (As much of it as there's room for in whole parts: a trapper's number of hands was cut off in the middle.)
+        let under = lobby::whole(&p, &lobby::clauses(&who.under), theme::font(13.5), col::MUTED, c.width() - 20.0, 1);
         p.galley(pos2(c.center().x - under.size().x / 2.0, y + 57.0 - under.size().y / 2.0), under, col::MUTED);
     }
 
@@ -500,7 +509,7 @@ impl PyrApp {
         {
             look::tag(&p, pos2(x + nw + 10.0, r.center().y - 22.5), words, colour, Color32::WHITE);
         }
-        let under = fitted(&p, &who.under, theme::font(14.5), col::MUTED, room, 1);
+        let under = lobby::whole(&p, &lobby::clauses(&who.under), theme::font(14.5), col::MUTED, room, 1);
         p.galley(pos2(x, r.center().y + 13.0 - under.size().y / 2.0), under, col::MUTED);
     }
 }
@@ -972,6 +981,25 @@ fn its_words(p: &egui::Painter, a: &Achievement, colour: Color32, wide: f32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What's said on the VIP Club's head is over what there is to take on it, on the narrowest page there is and on every other. (Its last word was under that.)
+    #[test]
+    fn the_clubs_words_are_over_what_there_is_to_take() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let _ = ctx.run(egui::RawInput { max_texture_side: Some(8192), ..Default::default() }, |ctx| {
+            let p = ctx.debug_painter();
+            for w in (54..=200).map(|w| w as f32 * 10.0) {
+                let (high, beside) = vip_high(w);
+                let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, high));
+                let words = vip_words(&p, w, beside);
+                // (They begin 86 under its top: `feature`.)
+                assert!(86.0 + words.size().y <= to_take(r, beside, 0).top() + 1.0, "{w}: {} lines, {} high", words.rows.len(), words.size().y);
+                assert!(!words.text().contains('…') && words.text().ends_with('.'), "{w}: {}", words.text());
+                assert!((0..2).all(|k| r.contains_rect(to_take(r, beside, k))), "{w}");
+            }
+        });
+    }
 
     /// Every tier gives at least what the one before it does, and something more.
     #[test]
