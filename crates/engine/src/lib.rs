@@ -2159,7 +2159,12 @@ impl Engine {
         cfg.last_read.remove(key);
         self.shared.save_config_locked(&cfg);
         drop(cfg);
-        self.shared.state.write().servers.retain(|s| s.key != key);
+        let mut st = self.shared.state.write();
+        st.servers.retain(|s| s.key != key);
+        // (And what was said of its backups with it.)
+        st.over(&backup::about(key));
+        st.backups.remove(key);
+        drop(st);
         (self.shared.repaint)();
     }
 
@@ -4075,9 +4080,20 @@ impl Engine {
                     };
                     shared.state.write().toast(format!("Backed up {}{files}.", i.name), false);
                 }
+                // (One's being made: it says how it goes.)
+                Err(e) if e.is::<backup::Already>() => {}
                 Err(e) => backup::say(&shared, &key, e).await,
             }
             (shared.repaint)();
+        });
+    }
+
+    /// Looks at what there is of a server's backups; what's found is in `AppState::backups`. (The drive takes its time, some more
+    /// than others: it's not waited for here.)
+    pub fn look_at_backup(&self, key: &str) {
+        let (shared, key) = (self.shared.clone(), key.to_string());
+        self.shared.rt.spawn(async move {
+            backup::look_again(&shared, &key).await;
         });
     }
 
@@ -4393,6 +4409,14 @@ impl Engine {
         let mut cfg = self.shared.config.lock();
         cfg.backup_dir = dir;
         self.shared.save_config_locked(&cfg);
+        drop(cfg);
+        // (What there is now is what's in the new one.)
+        let keys: Vec<String> = {
+            let mut st = self.shared.state.write();
+            st.backups.values_mut().for_each(|b| b.kept = None);
+            st.backups.keys().cloned().collect()
+        };
+        keys.iter().for_each(|k| self.look_at_backup(k));
     }
 
     pub fn can_back_up(&self, key: &str) -> bool {

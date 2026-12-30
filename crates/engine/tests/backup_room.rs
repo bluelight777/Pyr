@@ -68,11 +68,23 @@ async fn a_drive_that_fills_up() {
     let info = pyr_engine::backup::info(&folder).unwrap();
     assert!(info.takes >= was.iter().filter(|f| f.0.starts_with("database/")).map(|f| f.1.len() as u64).sum::<u64>(), "{}", info.takes);
     assert!(up().is_empty());
+    let kept = || status().kept.unwrap_or_default();
+    assert_eq!((kept().folder, kept().last, kept().takes), (folder.clone(), Some(info.last_backup), info.takes), "what the Backups tab says");
+
+    // Another folder has none in it yet, and that's what's said of it, though one's been made since Pyr started; and back in the first one it's there.
+    let other = temp_dir("other");
+    e.set_backup_dir(Some(other.clone()));
+    wait_for("a look at the other folder", 10, || kept().folder.starts_with(&other)).await;
+    assert_eq!((kept().last, status().last_ok), (None, Some(info.last_backup)));
+    e.set_backup_dir(Some(backups.clone()));
+    wait_for("a look at the first folder", 10, || kept().folder == folder && kept().last == Some(info.last_backup)).await;
 
     // The drive's full: nothing in the folder is any different after, and it's said once, in words.
     ROOM_LEFT.store(90 << 20, Ordering::Relaxed);
     says("the second evening").await;
     for _ in 0..2 {
+        // (The last try's word put away: what's waited for is this one's.)
+        e.shared.state.write().backups.get_mut(&key).unwrap().error = None;
         e.backup_now(&key);
         wait_for("that it went wrong", 30, || !status().running && status().error.is_some() && !up().is_empty()).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -107,6 +119,15 @@ async fn a_drive_that_fills_up() {
     let kept: Vec<_> = std::fs::read_dir(folder.join("database")).unwrap().flatten().filter(|e| e.file_name() != "latest.db").collect();
     assert!(kept.iter().any(|e| std::fs::read(e.path()).unwrap() == newest), "the newest is kept by its time");
     assert!(kept.iter().all(|e| e.path().extension().is_some_and(|x| x == "db")), "nothing's left over");
+
+    // It's gone wrong again, and then I leave that server: what was said of its backups goes with it.
+    ROOM_LEFT.store(90 << 20, Ordering::Relaxed);
+    e.backup_now(&key);
+    wait_for("that it went wrong again", 30, || !status().running && up().len() == 1).await;
+    e.remove_server(&key);
+    assert!(up().is_empty() && !e.state().backups.contains_key(&key), "it outlived its server");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(up().is_empty() && !e.state().backups.contains_key(&key), "it came back");
     ROOM_LEFT.store(u64::MAX, Ordering::Relaxed);
     e.shutdown();
     server.shutdown().await;

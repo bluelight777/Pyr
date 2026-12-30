@@ -1629,10 +1629,13 @@ impl PyrApp {
     }
 
     fn backups_tab(&mut self, ui: &mut egui::Ui, st: &AppState, key: &str) {
-        let folder = self.engine.backup_folder(key);
         let status = st.backups.get(key).cloned().unwrap_or_default();
-        let info = pyr_engine::backup::info(&folder);
-        let last = status.last_ok.or_else(|| info.as_ref().map(|i| i.last_backup));
+        // (What's there is looked at as the tab's opened, and never waited for here, 0.18.1: a drive that's asleep, or gone, takes
+        // seconds to say so, and this window stood still meanwhile.)
+        let (id, now) = (egui::Id::new(("backups-tab", key)), ui.ctx().cumulative_frame_nr());
+        if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0u64), now)) + 1 < now.max(2) {
+            self.engine.look_at_backup(key);
+        }
         field_label(ui, "Backups on this PC");
         ui.label(
             RichText::new(
@@ -1644,35 +1647,20 @@ impl PyrApp {
             .color(theme::MUTED()),
         );
         ui.add_space(8.0);
-        let when = |ms: i64| {
-            chrono::DateTime::from_timestamp_millis(ms)
-                .map(|t| t.with_timezone(&chrono::Local).format("%b %-d, %Y at %-I:%M %p").to_string())
-                .unwrap_or_default()
-        };
-        let line = if status.running {
-            "Backing up now…".to_string()
-        } else {
-            match last {
-                // (How much room they take, 0.18.1: once one's been made that says so.)
-                Some(t) => match info.map_or(0, |i| i.takes) {
-                    0 => format!("Last backed up {}", when(t)),
-                    n => format!("Last backed up {}. All its backups take {}.", when(t), pyr_engine::backup::size(n)),
-                },
-                None => "Not backed up yet".to_string(),
-            }
-        };
-        ui.label(RichText::new(line).color(theme::TEXT()));
+        ui.label(RichText::new(kept_words(&status)).color(theme::TEXT()));
         if let Some(e) = &status.error {
             ui.label(RichText::new(format!("The last try failed: {}.", e.trim_end_matches('.'))).color(theme::LIVE()));
         }
         ui.add_space(4.0);
-        ui.label(RichText::new(folder.display().to_string()).size(12.0).color(theme::DIM()));
+        let folder = status.kept.as_ref().map_or_else(|| "…".to_string(), |k| k.folder.display().to_string());
+        ui.label(RichText::new(folder).size(12.0).color(theme::DIM()));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.add_enabled(!status.running, theme::primary_button("Back up now")).clicked() {
                 self.engine.backup_now(key);
             }
             if ui.button("Open folder").clicked() {
+                let folder = self.engine.backup_folder(key);
                 let _ = std::fs::create_dir_all(&folder);
                 crate::create::open_folder(&folder);
             }
@@ -1689,9 +1677,38 @@ impl PyrApp {
     }
 }
 
+/// How a server's backups are, in the Backups tab.
+fn kept_words(s: &pyr_engine::state::BackupStatus) -> String {
+    if s.running {
+        return "Backing up now…".into();
+    }
+    let Some(k) = &s.kept else { return "Looking at what's there…".into() };
+    let Some(t) = k.last.and_then(chrono::DateTime::from_timestamp_millis) else { return "Not backed up yet".into() };
+    let when = t.with_timezone(&chrono::Local).format("%b %-d, %Y at %-I:%M %p");
+    // (How much room they take, 0.18.1: once one's been made that says so.)
+    let takes = if k.takes == 0 { String::new() } else { format!(" All its backups take {}.", pyr_engine::backup::size(k.takes)) };
+    let alone = if k.alone { " There's no room on that drive for copies of earlier hours: only the last one is kept." } else { "" };
+    format!("Last backed up {when}.{takes}{alone}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (0.18.1) What the Backups tab says is what's in the folder: with none there, after a change of folder say, it isn't "backed up".
+    #[test]
+    fn the_backups_tab_says_whats_there() {
+        use pyr_engine::{backup::Kept, state::BackupStatus};
+        let at = chrono::DateTime::from_timestamp_millis(1_767_000_000_000).unwrap().with_timezone(&chrono::Local).format("%b %-d, %Y at %-I:%M %p");
+        let kept = |last, takes, alone| BackupStatus { last_ok: Some(1_767_000_000_000), kept: Some(Kept { last, takes, alone, ..Default::default() }), ..Default::default() };
+        let t = Some(1_767_000_000_000);
+        assert_eq!(kept_words(&BackupStatus::default()), "Looking at what's there…");
+        assert_eq!(kept_words(&BackupStatus { running: true, ..kept(t, 1, false) }), "Backing up now…");
+        assert_eq!(kept_words(&kept(None, 0, false)), "Not backed up yet");
+        assert_eq!(kept_words(&kept(t, 0, false)), format!("Last backed up {at}."));
+        assert_eq!(kept_words(&kept(t, 400 << 20, false)), format!("Last backed up {at}. All its backups take 400 MB."));
+        assert!(kept_words(&kept(t, 400 << 20, true)).ends_with("All its backups take 400 MB. There's no room on that drive for copies of earlier hours: only the last one is kept."));
+    }
 
     /// (0.16.23) Done is at Server settings' right edge, whichever tabs someone has and whichever's
     /// open, and the tabs never go past it.
