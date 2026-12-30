@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, Rect, Sense, Shape, Stroke, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::casino::dice::{self as dc, MAX_CHANCE, MIN_CHANCE};
@@ -17,6 +17,40 @@ use crate::poker::cards::chips_text;
 use crate::theme;
 
 const ROLL_SECS: f32 = 0.7;
+/// The controls, from the page's foot up.
+const CONTROLS: f32 = 84.0;
+/// How big the roll is.
+const ROLL: f32 = 104.0;
+/// How high a past roll's tag is, and the four boxes along the panel's foot.
+const TAG: f32 = 30.0;
+const BOX: f32 = 72.0;
+
+/// Where a page's things are, all of them on the one panel: the roll, what's said under it, the groove it's rolled along, the last rolls, and the four boxes.
+struct Fit {
+    panel: Rect,
+    roll: Pos2,
+    words: Pos2,
+    bar: Rect,
+    /// The middle of the last rolls' row, and the top of the boxes.
+    past: f32,
+    boxes: f32,
+}
+
+impl Fit {
+    /// (The last rolls were under the panel, on the big red die of the picture. On a small page the panel's as high as it needs to be for all that's on it, and on
+    /// a bigger one as much of the dice in the picture is seen under it as there was.)
+    fn new(area: Rect) -> Fit {
+        let high = (0.62 * area.height()).min(560.0).max((area.height() - CONTROLS - 36.0).min(430.0));
+        let top = area.top() + (0.345 * area.height() - high / 2.0).max(18.0);
+        let wide = (area.width() - 80.0).min(1020.0);
+        let panel = Rect::from_min_size(pos2(area.center().x - wide / 2.0, top), vec2(wide, high));
+        let roll = pos2(panel.center().x, top + 0.21 * high);
+        let bar = Rect::from_center_size(pos2(panel.center().x, top + 0.54 * high), vec2(wide - 110.0, 26.0));
+        let boxes = panel.bottom() - 24.0 - BOX;
+        // (From under the groove's numbers.)
+        Fit { panel, roll, words: roll + vec2(0.0, (0.136 * high).clamp(62.0, 76.0)), bar, past: (bar.bottom() + 32.0 + boxes) / 2.0, boxes }
+    }
+}
 
 pub struct DiceUi {
     pub chips: u64,
@@ -62,7 +96,8 @@ impl PyrApp {
         vgrad(&p, area, Color32::from_rgb(0x16, 0x0a, 0x0a), Color32::from_rgb(0x08, 0x05, 0x06));
         super::sharp::draw(&p, "back-dice", (0, 1), area, (0.5, 0.62), 0.0, Color32::WHITE);
         // (Over the marble, so the dice on it can be seen.)
-        let panel = Rect::from_center_size(pos2(area.center().x, area.top() + area.height() * 0.345), vec2((area.width() - 80.0).min(1020.0), (area.height() * 0.62).min(560.0)));
+        let fit = Fit::new(area);
+        let panel = fit.panel;
         look::shadow(&p, panel, 20.0, 0.7);
         look::fill(&p, panel, 20.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.86));
         look::gold_rim(&p, panel, 20.0, 1.5, 0.2);
@@ -85,19 +120,20 @@ impl PyrApp {
             },
             None => (5_000, None),
         };
-        let big = pos2(panel.center().x, panel.top() + panel.height() * 0.21);
         let (color, metal) = match won {
             Some(true) => (col::WIN, &look::GOLD),
             Some(false) => (col::LOSE, &look::ASH),
             None => (col::GOLD2, &look::PEARL),
         };
-        look::metal(&p, big, Align2::CENTER_CENTER, &dc::show(shown), theme::display_font("anton", 104.0), metal, if won == Some(true) { 1.0 } else { 0.0 }, None);
-        if let Some(won) = won
-            && let Some((r, _, _)) = &show
-        {
-            let words = if won { format!("You won {}", chips_text(r.outcome.paid())) } else { "Not this time".to_string() };
-            p.text(big + vec2(0.0, 76.0), Align2::CENTER_CENTER, words, theme::bold_font(if won { 26.0 } else { 18.0 }), if won { col::WIN } else { col::MUTED });
-        }
+        look::metal(&p, fit.roll, Align2::CENTER_CENTER, &dc::show(shown), theme::display_font("anton", ROLL), metal, if won == Some(true) { 1.0 } else { 0.0 }, None);
+        // What it came to, or what wins. (After a roll that didn't win it said so, and never what would.)
+        let to_beat = dc::show(if over { 10_000 - chance } else { chance });
+        let (words, size, ink) = match (won, &show) {
+            (Some(true), Some((r, _, _))) => (format!("You won {}", chips_text(r.outcome.paid())), 26.0, col::WIN),
+            (Some(false), _) => (format!("{} {to_beat} wins", if over { "Over" } else { "Under" }), 19.0, col::TEXT),
+            _ => (format!("Roll {} {to_beat} to win", if over { "over" } else { "under" }), 19.0, col::TEXT),
+        };
+        p.text(fit.words, Align2::CENTER_CENTER, words, theme::bold_font(size), ink);
         // Settle once the roll's shown.
         if k >= ROLL_SECS
             && let Some((r, _, settled)) = &show
@@ -128,7 +164,7 @@ impl PyrApp {
             self.dice_roll(s);
         }
         // The slider.
-        let bar = Rect::from_center_size(pos2(panel.center().x, panel.top() + panel.height() * 0.54), vec2(panel.width() - 110.0, 26.0));
+        let bar = fit.bar;
         let split = if over { 1.0 - chance as f32 / 10_000.0 } else { chance as f32 / 10_000.0 };
         let sx = bar.left() + bar.width() * split;
         // (Won and lost, enamelled, in one groove.)
@@ -168,7 +204,6 @@ impl PyrApp {
             p.text(lr.center(), Align2::CENTER_CENTER, dc::show(shown), theme::bold_font(16.5), Color32::BLACK);
         }
         // Chance, multiplier, win.
-        let stats_y = panel.bottom() - 62.0;
         let mult = dc::multiplier_x100(chance);
         let bet = self.poker.casino.dice.chips;
         let fields = [
@@ -179,7 +214,7 @@ impl PyrApp {
         ];
         let fw = (panel.width() - 56.0 + 12.0) / 4.0;
         for (i, (label, value)) in fields.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(panel.left() + 28.0 + i as f32 * fw, stats_y - 34.0), vec2(fw - 12.0, 72.0));
+            let r = Rect::from_min_size(pos2(panel.left() + 28.0 + i as f32 * fw, fit.boxes), vec2(fw - 12.0, BOX));
             let resp = ui.interact(r, ui.id().with(("dice-f", i)), Sense::click());
             let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), i == 2 && resp.hovered(), 0.12);
             look::fill(&p, r, 12.0, 1, |_, y| super::mix(super::mix(Color32::from_rgb(12, 7, 8), Color32::from_rgb(40, 26, 22), y), col::GOLD, 0.12 * hot));
@@ -193,20 +228,22 @@ impl PyrApp {
                 }
             }
         }
-        // History.
-        let hist = self.poker.casino.dice.history.clone();
-        let mut x = panel.left() + 6.0;
-        for (roll, won) in hist.iter().take(14) {
-            let t = dc::show(*roll);
-            let w = 20.0 + t.len() as f32 * 8.6;
-            let r = Rect::from_min_size(pos2(x, panel.bottom() + 14.0), vec2(w, 29.0));
-            if r.right() > panel.right() - 6.0 {
-                break;
+        // The last rolls, the newest first.
+        let past = &self.poker.casino.dice.history;
+        if !past.is_empty() {
+            let name = p.text(pos2(panel.left() + 28.0, fit.past), Align2::LEFT_CENTER, "LAST ROLLS", theme::display_font("bebas", 18.0), col::MUTED);
+            let mut x = name.right() + 14.0;
+            for (roll, won) in past.iter().take(14) {
+                let words = p.layout_no_wrap(dc::show(*roll), theme::bold_font(16.0), Color32::WHITE);
+                let r = Rect::from_min_size(pos2(x, fit.past - TAG / 2.0), vec2(words.size().x + 24.0, TAG));
+                if r.right() > panel.right() - 28.0 {
+                    break;
+                }
+                let c = if *won { Color32::from_rgb(0x17, 0x5c, 0x38) } else { Color32::from_rgb(0x66, 0x1c, 0x22) };
+                look::fill(&p, r, TAG / 2.0, 1, |_, y| super::mix(super::mix(c, Color32::WHITE, 0.14), super::mix(c, Color32::BLACK, 0.25), y));
+                p.galley(r.center() - words.size() / 2.0, words, Color32::WHITE);
+                x = r.right() + 8.0;
             }
-            let c = if *won { Color32::from_rgb(0x17, 0x5c, 0x38) } else { Color32::from_rgb(0x66, 0x1c, 0x22) };
-            look::fill(&p, r, 14.5, 1, |_, y| super::mix(super::mix(c, Color32::WHITE, 0.14), super::mix(c, Color32::BLACK, 0.25), y));
-            p.text(r.center(), Align2::CENTER_CENTER, t, theme::bold_font(14.5), Color32::WHITE);
-            x += w + 7.0;
         }
         // The controls.
         let cb = Rect::from_min_max(pos2(area.left() + 20.0, area.bottom() - 84.0), pos2(area.right() - 20.0, area.bottom() - 14.0));
@@ -242,9 +279,6 @@ impl PyrApp {
         if button(ui, "2×", 56.0, false, !busy) {
             self.poker.casino.dice.chips = (bet * 2).clamp(1, 100_000);
         }
-        if button(ui, "½", 56.0, false, !busy) {
-            self.poker.casino.dice.chips = (bet / 2).max(1);
-        }
         if button(ui, &format!("+{}", chips_text(picked)), 90.0, false, !busy) {
             self.poker.casino.dice.chips = (bet + picked).min(100_000);
         }
@@ -252,9 +286,51 @@ impl PyrApp {
         if button(ui, &format!("−{}", chips_text(picked)), 90.0, false, !busy) {
             self.poker.casino.dice.chips = bet.saturating_sub(picked).max(1);
         }
+        // (Half on the far side of them, as at Keno: it was between twice and a chip more.)
+        if button(ui, "½", 56.0, false, !busy) {
+            self.poker.casino.dice.chips = (bet / 2).max(1);
+        }
         let color = if bet > super::chips_now(s) { col::LOSE } else { col::GOLD2 };
         // (The 100K chip where the house takes 100,000 a round, 0.13.6.)
         let top_chip = if s.has(pyr_proto::control::CASINO_100K_FEATURE) { 100_000 } else { 25_000 };
         self.rack_and_bet(ui, cb, x, top_chip, format!("Bet {}", chips_text(bet)), color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (Dec 29) On every page Dice is given, the roll, what's said under it, the tag over the groove, the groove's numbers, the last rolls and the boxes each have their
+    /// own room on the panel, and the panel ends over the controls.
+    #[test]
+    fn everything_has_its_own_room() {
+        let least = super::super::size::room_for(Some(pyr_poker::casino::Game::Dice));
+        for size in [least, vec2(860.0, 640.0), vec2(1032.0, 736.0), vec2(1290.0, 920.0), vec2(1000.0, 1000.0), vec2(1500.0, 700.0), vec2(2300.0, 1300.0)] {
+            let page = Rect::from_min_size(pos2(310.0, 80.0), size);
+            let fit = Fit::new(page);
+            // (Its figures are 0.87 of its size high; a win's words are 26 high at the most, their letters 20.)
+            let rows = [
+                ("the roll", fit.roll.y - 0.435 * ROLL, fit.roll.y + 0.435 * ROLL),
+                ("its words", fit.words.y - 10.0, fit.words.y + 10.0),
+                ("the tag over the groove", fit.bar.top() - 40.0 - 14.5, fit.bar.top() - 8.0),
+                ("the groove", fit.bar.top() - 5.0, fit.bar.bottom() + 5.0),
+                ("its numbers", fit.bar.bottom() + 17.0, fit.bar.bottom() + 31.0),
+                ("the last rolls", fit.past - TAG / 2.0, fit.past + TAG / 2.0),
+                ("the boxes", fit.boxes, fit.boxes + BOX),
+            ];
+            assert!(rows[0].1 > fit.panel.top() + 8.0 && fit.boxes + BOX < fit.panel.bottom() - 16.0, "{size:?}: {:?}", fit.panel);
+            for two in rows.windows(2) {
+                assert!(two[1].1 > two[0].2 + 1.0, "{size:?}: {:?} and {:?}", two[0], two[1]);
+            }
+            assert!(fit.panel.top() >= page.top() + 17.9 && fit.panel.bottom() <= page.bottom() - CONTROLS - 17.9, "{size:?}: {:?}", fit.panel);
+        }
+        let page = include_str!("dice.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!page.contains("Not this time"));
+        // (The bet's buttons go as Keno's do.)
+        for code in [page, include_str!("keno.rs").split("#[cfg(test)]").next().unwrap()] {
+            let at = |words: &str| code.find(words).unwrap_or_else(|| panic!("{words}"));
+            assert!(at("ui, \"2×\"") < at("format!(\"+{}\"") && at("format!(\"+{}\"") < at("format!(\"−{}\"") && at("format!(\"−{}\"") < at("ui, \"½\""));
+        }
     }
 }

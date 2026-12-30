@@ -106,15 +106,18 @@ fn number_high(strips: bool) -> f32 {
 /// were off at one end of an empty line.)
 fn chips_on(r: Rect, s: Spot, place: usize, size: f32) -> Pos2 {
     let (x, y) = match s {
-        Spot::Buy(_) | Spot::Lay(_) => (0.62, 0.46),
+        Spot::Buy(_) | Spot::Lay(_) => (0.60, 0.46),
         Spot::Field => (0.83, 0.56),
         Spot::Pass | Spot::DontPass => (0.80, 0.54),
         Spot::Odds | Spot::DontOdds => (0.72, 0.54),
         Spot::Place(_) | Spot::Hard(_) => (0.5, 0.75),
         Spot::AnySeven | Spot::AnyCraps => (0.5, 0.68),
     };
-    let out = if matches!(s, Spot::Buy(_) | Spot::Lay(_)) { vec2(1.55, 0.45) } else { vec2(1.72, 0.80) } * size;
-    let (a, b) = [(0.0, 0.0), (-1.0, -0.85), (1.0, -0.85), (-1.0, 1.0), (1.0, 1.0)][place.min(4)];
+    let out = if matches!(s, Spot::Buy(_) | Spot::Lay(_)) { vec2(1.40, 0.45) } else { vec2(1.72, 0.80) } * size;
+    // (All in a row under these two's words, one of which how much was on them covered: the box is wide and not high.)
+    let row = [(0.0, 0.0), (-1.12, 0.25), (1.12, 0.25), (-2.1, 0.25), (2.1, 0.25)];
+    let round = [(0.0, 0.0), (-1.0, -0.85), (1.0, -0.85), (-1.0, 1.0), (1.0, 1.0)];
+    let (a, b) = if matches!(s, Spot::AnySeven | Spot::AnyCraps) { row } else { round }[place.min(4)];
     r.min + r.size() * vec2(x, y) + vec2(a, b) * out
 }
 
@@ -658,29 +661,47 @@ impl PyrApp {
         }
         // The seats (the shooter's the one who threw, till the dice land).
         let mut seats_view = v.clone();
-        if let Some((_, _, shooter)) = &before {
+        // (And what everybody has on the layout: "no bets", it said, with the dice in the air and forty riding on them.)
+        if let Some((_, was, shooter)) = &before {
             seats_view.shooter = *shooter;
+            for (x, was) in seats_view.seats.iter_mut().zip(was) {
+                if let (Some(x), Some(was)) = (x, was) {
+                    x.bets = was.clone();
+                }
+            }
         }
         for i in 0..SEATS {
-            let seat = v.seats.get(i).cloned().flatten();
+            let seat = seats_view.seats.get(i).cloned().flatten();
             let result = if landed { seat.as_ref().filter(|x| !x.decided.is_empty()).map(|x| net(&x.decided)) } else { None };
             self.crt_seat(ui, s, &seats_view, i as u8, seat.as_ref(), plates, result, time);
         }
-        // The rolls lately, along the top of the felt.
+        // The rolls lately, the last of them at the right, on a plate of their own on the rail. (They were bare numbers on the wood, with no saying of what.)
         if let Some(c) = &s.poker.craps {
-            let mut x = felt.right() - 10.0;
-            for (a, b) in c.rolls.iter().take(12).skip(if since.is_some_and(|k| k < ROLL_SECS) { 1 } else { 0 }) {
-                let t = format!("{}", a + b);
-                let r = Rect::from_min_size(pos2(x - 32.0, felt.top() - 32.0), vec2(32.0, 24.0));
-                p.rect_filled(r, theme::r(6), if a + b == 7 { col::RED } else { Color32::from_black_alpha(140) });
-                p.text(r.center(), Align2::CENTER_CENTER, t, theme::bold_font(15.0), Color32::WHITE);
-                x -= 36.0;
+            let mut x = felt.right() - 14.0;
+            let rolls: Vec<u8> = c.rolls.iter().take(12).skip(if since.is_some_and(|k| k < ROLL_SECS) { 1 } else { 0 }).map(|(a, b)| a + b).collect();
+            if !rolls.is_empty() {
+                let words = p.layout_no_wrap("LAST ROLLS".into(), theme::bold_font(13.0), col::GOLD2);
+                let plate = Rect::from_min_max(pos2(x - 31.0 * rolls.len() as f32 - words.size().x - 22.0, felt.top() - 34.0), pos2(x + 6.0, felt.top() - 6.0));
+                super::look::shadow(&p, plate, 9.0, 0.5);
+                super::look::fill(&p, plate, 9.0, 1, |_, y| theme::mix(Color32::from_rgb(38, 20, 17), Color32::from_rgb(18, 9, 9), y));
+                super::look::gold_rim(&p, plate, 9.0, 1.0, 0.0);
+                p.galley(pos2(plate.left() + 12.0, plate.center().y - words.size().y / 2.0), words, Color32::WHITE);
+                for (i, n) in rolls.iter().enumerate() {
+                    let r = Rect::from_center_size(pos2(x - 14.0, plate.center().y), vec2(27.0, 21.0));
+                    if *n == 7 {
+                        p.rect_filled(r, theme::r(6), col::RED);
+                    }
+                    p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(15.0), if *n == 7 { Color32::WHITE } else { col::TEXT.gamma_multiply(1.0 - 0.045 * i as f32) });
+                    x -= 31.0;
+                }
+                x = plate.left() - 4.0;
             }
             if v.streak > 0 {
                 p.text(pos2(x - 6.0, felt.top() - 20.0), Align2::RIGHT_CENTER, format!("Shooter's points: {}", v.streak), theme::bold_font(15.0), col::GOLD2);
             }
         }
-        self.crt_controls(ui, s, &live, bar, now);
+        let riding = before.as_ref().and_then(|(_, was, _)| was.get(v.my_seat? as usize)?.as_ref()).map(Bets::total);
+        self.crt_controls(ui, s, &live, bar, (riding, before.is_some()));
         // Emotes, big over the plate of whoever sent them.
         super::emotes::pops(&p, ui.ctx(), &s.poker.game_emotes, TableGame::Craps, v.id, 112.0, |seat| self.crt_plate_at(plates, (seat as usize).min(SEATS - 1)) - vec2(0.0, 58.0));
     }
@@ -730,7 +751,7 @@ impl PyrApp {
                     continue;
                 }
                 if let Err(e) = cr::check_change(&table, &want) {
-                    self.toast(format!("Can't: {e}"), false);
+                    self.toast(refused(&e), false);
                 } else if more > left {
                     // (0.13.24: a bet that's more than I have says so and stays off the table.
                     // Better than 0.13.28: it said to pick a smaller chip when the rack had none.)
@@ -748,7 +769,7 @@ impl PyrApp {
                 *slot(&mut want, *spot) = 0;
                 match cr::check_change(&table, &want) {
                     Ok(()) => self.crt_send(s, v, want, false),
-                    Err(e) => self.toast(format!("Can't: {e}"), false),
+                    Err(e) => self.toast(refused(&e), false),
                 }
             }
         }
@@ -909,7 +930,9 @@ impl PyrApp {
 
     /// The controls along the bottom: the rack, Clear, Ready, and the shooter's Throw; or,
     /// watching, a seat to sit in.
-    fn crt_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, live: &pyr_engine::poker::SharedLive<CrapsView>, bar: Rect, now: Instant) {
+    ///
+    /// While the dice are out (`out`'s second), what I've riding on them is `out`'s first: how much is left of it isn't told before they've come down.
+    fn crt_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, live: &pyr_engine::poker::SharedLive<CrapsView>, bar: Rect, out: (Option<u64>, bool)) {
         let p = ui.painter().clone();
         let v = &live.view;
         super::look::tray(&p, bar);
@@ -1007,9 +1030,11 @@ impl PyrApp {
         let (lo, hi) = super::table_chips(v.min_bet, v.max_bet);
         let chips_left = (chips + mine.as_ref().map(|x| x.bets.total()).unwrap_or(0)).saturating_sub(on.total());
         let hi = super::CHIPS.iter().copied().filter(|c| *c >= lo && *c <= chips_left).last().unwrap_or(lo).min(hi);
-        self.rack_and_bet_from(ui, bar, x, (lo, hi), format!("On the layout {}", chips_text(on.total())), color);
+        self.rack_and_bet_from(ui, bar, x, (lo, hi), format!("On the layout {}", chips_text(out.0.unwrap_or(on.total()))), color);
         let shooter_name = v.shooter.and_then(|i| v.seats.get(i as usize).cloned().flatten()).map(|x| x.name);
-        let hint = if on.total() == 0 {
+        let hint = if !betting {
+            if out.1 { "The dice are out!".to_string() } else { String::new() }
+        } else if on.total() == 0 {
             format!("Pick a chip, then click a bet on the layout ({} to {} each)", chips_text(v.min_bet), chips_text(v.max_bet))
         } else if !shooter && let Some(n) = shooter_name {
             format!("{n} has the dice")
@@ -1030,8 +1055,13 @@ impl PyrApp {
         {
             self.poker.casino.crt.desired = None;
         }
-        let _ = now;
     }
+}
+
+/// Why the rules won't have a bet, as a sentence: theirs begin small, to go on from other words.
+fn refused(why: &str) -> String {
+    let mut c = why.chars();
+    c.next().map(|first| first.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1077,7 +1107,8 @@ mod tests {
                 let number = Rect::from_min_size(main.min + vec2(0.0, if strips { 0.2 * high } else { 0.0 }), vec2(bw, if strips { 0.58 * high } else { high }));
                 let bar = |r: Rect| Rect::from_min_max(r.min, pos2(r.left() + ODDS_FROM * r.width(), r.bottom()));
                 let odds = |r: Rect| Rect::from_min_max(pos2(r.left() + ODDS_FROM * r.width(), r.top()), r.max);
-                for (spot, r) in [(Spot::Field, field), (Spot::DontPass, bar(dont)), (Spot::Pass, bar(pass)), (Spot::Odds, odds(pass)), (Spot::DontOdds, odds(dont)), (Spot::Place(0), number)] {
+                let seven = Rect::from_min_size(pos2(main.right() + 18.0, main.top()), vec2(felt.right() - main.right() - 36.0, 0.225 * (felt.bottom() - 16.0 - main.top())));
+                for (spot, r) in [(Spot::Field, field), (Spot::DontPass, bar(dont)), (Spot::Pass, bar(pass)), (Spot::Odds, odds(pass)), (Spot::DontOdds, odds(dont)), (Spot::Place(0), number), (Spot::AnySeven, seven)] {
                     let on = |place: usize| {
                         let (c, k) = (chips_on(r, spot, place, size), if place == 0 { size } else { 0.72 * size });
                         // (Its face, and the thickness of it under that.)

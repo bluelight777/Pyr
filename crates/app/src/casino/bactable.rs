@@ -37,8 +37,15 @@ const BOARD: Rect = Rect { min: pos2(508.0, 356.0), max: pos2(868.0, 470.0) };
 /// The winner's called over the middle of the felt.
 const CALL_AT: (f32, f32) = (688.0, 404.0);
 const CARD: Vec2 = vec2(66.0, 92.0);
+/// Two cards side by side, from one's middle to the other's.
+const APART: f32 = 76.0;
 /// A card's slide out of the shoe.
 const SLIDE: f32 = 0.34;
+/// Once a coup's called: how long the lost chips take to go, and the won ones to come; how long those stand there (and then there's betting on the next); and
+/// how long they take to whoever's they are.
+const PAY: f32 = 0.6;
+const STAND: f32 = 1.2;
+const HOME: f32 = 0.4;
 const BAR_H: f32 = 96.0;
 use super::picker::STRIP_H;
 const PLAYER_BLUE: Color32 = Color32::from_rgb(0x3d, 0x8b, 0xff);
@@ -105,6 +112,15 @@ impl Spot {
     /// The room there is for words in its circle, `sr` round: inside the thin ring there's in the bigger ones, and a little air.
     fn inside(self, sr: f32) -> f32 {
         if self.ringed() { sr - 0.17 * sr } else { sr - 2.2 }
+    }
+
+    /// How big the chips on it are, and how far under its middle (of how far round it is) the lowest one lies.
+    fn chips(self, sr: f32) -> f32 {
+        (sr * if self.ringed() { 0.62 } else { 0.8 }).max(7.0)
+    }
+
+    fn foot(self) -> f32 {
+        if self.ringed() { 0.06 } else { 0.2 }
     }
 
     /// Whether there's a thin gold ring inside its own.
@@ -218,6 +234,79 @@ fn times(r: &BacReveal) -> Times {
     Times { player, banker, result: t + 0.7 }
 }
 
+/// Where a side's card `i` lies across, from the middle of its box, with its third `out` of the way there (0 with two of them): the row's in the middle whether
+/// there are two in it or three. (The third was put out at its end, and the three of them lay over to one side.)
+fn lies(side: Side, i: usize, out: f32) -> f32 {
+    // (The Player's third goes to the left end, the Banker's to the right: away from each other.)
+    let (third, room) = if side == Side::Player { (-1.5, 0.5) } else { (1.5, -0.5) };
+    let at = match i {
+        0 => -0.5,
+        1 => 0.5,
+        _ => third,
+    };
+    APART * (at + room * out)
+}
+
+/// How much of its word a circle shows: all of it while it's empty, none of it under chips. `coup`: what was on it for the coup that's shown, what that paid, and
+/// how long ago it was called; `next`: what's on it for the next one.
+fn word_there(coup: Option<(u64, u64, f32)>, next: u64) -> f32 {
+    match coup {
+        Some((stake, paid, t)) if t < STAND => match (stake, paid) {
+            (0, _) => 1.0,
+            // (It comes back as they're taken. It was gone till the next coup's betting.)
+            (_, 0) => ((t - 0.15) / (PAY - 0.15)).clamp(0.0, 1.0),
+            _ => 0.0,
+        },
+        _ if next > 0 => 0.0,
+        Some((_, 1.., t)) => ((t - STAND) / HOME).clamp(0.0, 1.0),
+        _ => 1.0,
+    }
+}
+
+/// Somebody's bet on `spot`, its circle `sr` round `c`: what it comes to is on a tag at the foot of the bigger circles, no lower than `floor`, and over the stack
+/// on the small ones. (It was over all of them: on the words, and the chips, of the small circles above.)
+fn bet_on(p: &egui::Painter, spot: Spot, c: Pos2, sr: f32, floor: f32, amount: u64) {
+    let (at, r) = (c + vec2(0.0, spot.foot() * sr), spot.chips(sr));
+    if !spot.ringed() {
+        return chip_stack(p, at, r, amount);
+    }
+    let them = super::stack_of(amount);
+    super::chips::stack(p, at, r, &them, super::chips::STEP, "");
+    if them.len() > 1 || amount != them[0] {
+        super::chips_tag(p, pos2(c.x, tag_at(c.y, sr, floor)), amount);
+    }
+}
+
+/// How far down that tag's middle is.
+fn tag_at(y: f32, sr: f32, floor: f32) -> f32 {
+    (y + sr - 9.0).min(floor - 10.0)
+}
+
+/// The lines of a call, one under the other, each as big beside the first as it's given (but never too small to read): as big as they go in `room`, the first no
+/// more than `most`. The size of each one's letters, and the room it takes.
+fn call_lines(p: &egui::Painter, room: Vec2, most: f32, lines: &[(&str, f32)]) -> Vec<(f32, Vec2)> {
+    let at = |f: f32| -> Vec<(f32, Vec2)> {
+        let one = |&(s, of): &(&str, f32)| {
+            let size = (of * f).max(12.5);
+            (size, p.layout_no_wrap(s.to_string(), super::said_font(s, theme::bold_font(size)), Color32::WHITE).size())
+        };
+        lines.iter().map(one).collect()
+    };
+    let mut f = most;
+    let mut them = at(f);
+    // (Letters aren't quite as much smaller as they're asked to be.)
+    for _ in 0..4 {
+        let (w, h) = them.iter().fold((0.0f32, 0.0), |(w, h), (_, s)| (w.max(s.x), h + s.y));
+        let over = (room.x / w).min(room.y / h);
+        if over >= 1.0 {
+            break;
+        }
+        f *= 0.985 * over;
+        them = at(f);
+    }
+    them
+}
+
 /// Where the art is on the screen.
 #[derive(Clone, Copy)]
 struct Fit {
@@ -264,12 +353,19 @@ fn button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, sub: Option<String>,
 /// The winner, called: "BANKER WINS", "PLAYER WINS", "TIE".
 fn call(r: &BacReveal) -> (String, Color32) {
     let (p, b) = (bc::total(&r.player), bc::total(&r.banker));
-    let natural = r.player.len() == 2 && r.banker.len() == 2 && (p >= 8 || b >= 8);
     match r.winner {
-        Side::Player => (format!("PLAYER WINS {p} TO {b}{}", if natural { " · NATURAL" } else { "" }), PLAYER_BLUE),
-        Side::Banker => (format!("BANKER WINS {b} TO {p}{}", if natural { " · NATURAL" } else { "" }), BANKER_RED),
+        Side::Player => (format!("PLAYER WINS {p} TO {b}"), PLAYER_BLUE),
+        Side::Banker => (format!("BANKER WINS {b} TO {p}"), BANKER_RED),
         Side::Tie => (format!("TIE · {p} ALL"), TIE_GREEN),
     }
+}
+
+/// What else there was to it, in smaller letters under that.
+fn besides(r: &BacReveal) -> String {
+    let natural = r.player.len() == 2 && r.banker.len() == 2 && bc::total(&r.player).max(bc::total(&r.banker)) >= 8;
+    let both = r.player_pair && r.banker_pair;
+    let them = [(natural, "NATURAL"), (r.player_pair && !both, "PLAYER PAIR"), (r.banker_pair && !both, "BANKER PAIR"), (both, "BOTH PAIRS")];
+    them.iter().filter(|x| x.0).map(|x| x.1).collect::<Vec<_>>().join("  ·  ")
 }
 
 /// What a coup came to for me, with `paid` back of what I `wagered`: said under who won it. (Where I've lost, who won says so.)
@@ -376,16 +472,12 @@ impl PyrApp {
             for (side, cards_, at, ts) in [(Side::Player, &r.player, PLAYER_AT, &t.player), (Side::Banker, &r.banker, BANKER_AT, &t.banker)] {
                 let c = fit.at(at);
                 let mut seen = Vec::new();
+                // (The two make room as a third comes.)
+                let third = ts.get(2).map_or(0.0, |(appear, _)| ease_out((since - appear) / SLIDE));
                 for (i, cd) in cards_.iter().enumerate() {
                     let (appear, flip) = ts[i];
-                    // The two side by side; the third out on the outside, a little lower.
-                    let off = match (i, side) {
-                        (0, _) => vec2(-38.0, 0.0),
-                        (1, _) => vec2(38.0, 0.0),
-                        (_, Side::Player) => vec2(-108.0, 8.0),
-                        _ => vec2(108.0, 8.0),
-                    };
-                    card(&p, shoe, c + off * k, size, *cd, appear, flip, since);
+                    let off = lies(side, i, if i < 2 { third } else { 1.0 });
+                    card(&p, shoe, c + vec2(off * k, 0.0), size, *cd, appear, flip, since);
                     if since >= flip + 0.2 {
                         seen.push(*cd);
                     }
@@ -407,28 +499,26 @@ impl PyrApp {
             }
             // The winner, called; the winning box lit. And what that comes to for me, under it. (That was called on a plate of its own, over the cards it had
             // just been won with.)
+            // (It has the scoreboard's whole frame while it stands. On a plate of its own it lay across the board's first line.)
             if since >= t.result {
-                let a = ((since - t.result) / 0.3).clamp(0.0, 1.0);
+                let up = |after: f32| ((since - t.result - after) / 0.3).clamp(0.0, 1.0);
+                let a = up(0.0);
                 let (text, color) = call(r);
-                let pop = ease_back(a);
-                let f = (30.0 * k).clamp(16.0, 40.0) * (0.6 + 0.4 * pop);
                 let mine = v.my_seat.and_then(|m| v.seats.get(m as usize)?.as_ref()).and_then(|x| for_me(x.paid, x.last_bets.total()));
-                let said = |s: &str, f: f32| p.layout_no_wrap(s.to_string(), super::said_font(s, theme::bold_font(f)), Color32::WHITE).size();
-                let (one, two) = (said(&text, f), mine.as_ref().map_or(Vec2::ZERO, |m| said(&m.0, 0.86 * f)));
-                let gap = if mine.is_some() { 0.10 * f } else { 0.0 };
-                let plate = Rect::from_center_size(fit.at(CALL_AT), vec2(one.x.max(two.x), one.y + gap + two.y) + vec2(44.0, 14.0) * k.max(0.7));
-                p.rect_filled(plate, theme::r(16), Color32::from_black_alpha((228.0 * a) as u8));
-                p.rect_stroke(plate, theme::r(16), Stroke::new(1.5f32, color.gamma_multiply(a)), StrokeKind::Inside);
-                let top = plate.center().y - (one.y + gap + two.y) / 2.0;
-                glow_text(&p, pos2(plate.center().x, top + one.y / 2.0), Align2::CENTER_CENTER, &text, theme::bold_font(f), Color32::WHITE.gamma_multiply(a), color.gamma_multiply(0.7 * a));
-                if let Some((words, colour)) = &mine {
-                    // (A moment after it: first who's won, then that it's me.)
-                    let b = ((since - t.result - 0.35) / 0.3).clamp(0.0, 1.0);
-                    glow_text(&p, pos2(plate.center().x, top + one.y + gap + two.y / 2.0), Align2::CENTER_CENTER, words, theme::bold_font(0.86 * f), colour.gamma_multiply(b), Color32::from_black_alpha((160.0 * b) as u8));
-                }
-                let pairs: Vec<&str> = [(r.player_pair, "PLAYER PAIR"), (r.banker_pair, "BANKER PAIR")].iter().filter(|x| x.0).map(|x| x.1).collect();
-                if !pairs.is_empty() {
-                    p.text(plate.center_bottom() + vec2(0.0, 13.0 * k.max(0.8)), Align2::CENTER_CENTER, pairs.join("  ·  "), theme::bold_font((16.0 * k).max(13.0)), col::GOLD2.gamma_multiply(a));
+                // (First who's won, then a moment after it that it's me.)
+                let mut lines = vec![(text, 1.0, Color32::WHITE, 0.0)];
+                lines.extend(mine.map(|(words, colour)| (words, 0.86, colour, 0.35)));
+                lines.extend(Some(besides(r)).filter(|s| !s.is_empty()).map(|s| (s, 0.46, col::GOLD2, 0.15)));
+                let plate = Rect::from_min_max(fit.at((BOARD.min.x, BOARD.min.y)), fit.at((BOARD.max.x, BOARD.max.y)));
+                super::look::fill(&p, plate, 12.0, 1, |_, y| super::mix(super::mix(Color32::from_rgb(0x1c, 0x0a, 0x0e), color, 0.24), Color32::from_rgb(0x12, 0x06, 0x09), y).gamma_multiply(a));
+                super::look::rim(&p, plate, 12.0, 2.0, |_, _, _| color.gamma_multiply(a));
+                let sizes = call_lines(&p, plate.size() - vec2(30.0, 10.0) * k, (30.0 * k).clamp(16.0, 40.0), &lines.iter().map(|l| (l.0.as_str(), l.1)).collect::<Vec<_>>());
+                let mut top = plate.center().y - sizes.iter().map(|x| x.1.y).sum::<f32>() / 2.0;
+                for (n, ((words, _, colour, after), (size, room))) in lines.iter().zip(sizes).enumerate() {
+                    let b = up(*after);
+                    let (size, glow) = if n == 0 { (size * (0.6 + 0.4 * ease_back(b)), color.gamma_multiply(0.7 * b)) } else { (size, Color32::from_black_alpha((160.0 * b) as u8)) };
+                    glow_text(&p, pos2(plate.center().x, top + room.y / 2.0), Align2::CENTER_CENTER, words, theme::bold_font(size), colour.gamma_multiply(b), glow);
+                    top += room.y;
                 }
             }
         }
@@ -584,25 +674,36 @@ impl PyrApp {
         let k = fit.k;
         let c = fit.at(SEAT_AT[i as usize]);
         let me = v.my_seat == Some(i);
-        let betting = matches!(v.stage, BacStage::Waiting | BacStage::Betting) || (v.stage == BacStage::Shown && shown.is_some_and(|r| since.is_some_and(|t| t >= times(r).result + 0.9)));
+        // How long ago the coup that's on the table was called (less than none: it hasn't been).
+        let coup = shown.zip(since).map(|(r, t)| (r, t - times(r).result));
+        let betting = matches!(v.stage, BacStage::Waiting | BacStage::Betting) || (v.stage == BacStage::Shown && coup.is_some_and(|(_, t)| t >= STAND));
         if me {
             radial(&p, c, 120.0 * k, col::GOLD.gamma_multiply(0.10 + 0.03 * (time * 2.0).sin()), Color32::TRANSPARENT);
         }
         // What's on each circle: the coup being turned over (its bets, then what came of them),
         // or the bets for the next one (mine as I put them down, till the table has them).
-        let result_t = shown.zip(since).map(|(r, t)| (r, t, times(r).result));
-        let revealing = result_t.is_some_and(|(_, t, res)| t < res + 1.4);
         let desired = self.poker.casino.bact.desired.clone().filter(|(coup, _)| *coup == v.coup_no && me).map(|(_, b)| b);
         let next = desired.clone().or_else(|| seat.map(|x| x.bets.clone())).unwrap_or_default();
         let last = seat.map(|x| x.last_bets.clone()).unwrap_or_default();
-        for spot in SPOTS {
+        let on = |spot: Spot| coup.map(|(r, t)| (spot.of(&last), spot.paid(&last, r), t));
+        let circle = |spot: Spot| {
             let ((dx, dy), rad) = spot.place();
-            let sc = c + vec2(dx, dy) * k;
-            let sr = rad * k;
+            (c + vec2(dx, dy) * k, rad * k)
+        };
+        let won = |spot: Spot| on(spot).is_some_and(|(stake, paid, t)| (0.0..STAND).contains(&t) && paid > stake);
+        // Light under what's won; then all the circles, and what's written in them; then the chips. (One circle at a time, its chips and what they'd won were under
+        // the next one's word.)
+        for spot in SPOTS.into_iter().filter(|x| won(*x)) {
+            let ((sc, sr), t) = (circle(spot), coup.map_or(0.0, |x| x.1));
+            radial(&p, sc, sr * 2.2, col::GOLD.gamma_multiply(0.5 * (1.0 - 0.4 * (t / PAY).min(1.0))), Color32::TRANSPARENT);
+        }
+        for spot in SPOTS {
+            let (sc, sr) = circle(spot);
             let color = spot.color();
             // The circle: a ring in its color, its name inside.
             p.circle_filled(sc, sr, Color32::from_rgba_unmultiplied(0x0c, 0x02, 0x05, 110));
-            p.circle_stroke(sc, sr, Stroke::new(if spot == Spot::Player || spot == Spot::Banker { 2.0f32 } else { 1.4 }, color.gamma_multiply(0.85)));
+            let edge = if won(spot) { Stroke::new(2.5f32, col::GOLD2) } else { Stroke::new(if spot.ringed() { 2.0f32 } else { 1.4 }, color.gamma_multiply(0.85)) };
+            p.circle_stroke(sc, sr, edge);
             if spot.ringed() {
                 p.circle_stroke(sc, sr - 0.11 * sr, Stroke::new(0.8f32, col::GOLD.gamma_multiply(0.35)));
             }
@@ -611,59 +712,10 @@ impl PyrApp {
                 p.circle_filled(sc, sr, Color32::from_white_alpha(22));
             }
             let hit = hit.on_hover_text(spot.tip());
-            let chips_r = (sr * if rad > 20.0 { 0.62 } else { 0.8 }).max(7.0);
-            let (word, letters) = spot.said(&p, sr);
-            match (revealing, result_t) {
-                (true, Some((r, t, res))) => {
-                    let stake = spot.of(&last);
-                    let paid = spot.paid(&last, r);
-                    if stake == 0 {
-                        p.text(sc, Align2::CENTER_CENTER, word, letters, written(color));
-                    } else if t < res {
-                        chip_stack(&p, sc + vec2(0.0, sr * 0.2), chips_r, stake);
-                    } else {
-                        let u = ((t - res) / 0.6).clamp(0.0, 1.0);
-                        if paid == 0 {
-                            // Lost: swept to the dealer.
-                            let to = fit.at((688.0, 120.0));
-                            let q = sc + (to - sc) * ease_out(u);
-                            let mut faded = p.clone();
-                            faded.set_opacity(1.0 - u);
-                            chip_stack(&faded, q, chips_r, stake);
-                        } else {
-                            // Won (or back on a push): the stake, the win beside it, a glow.
-                            let won = paid > stake;
-                            if won {
-                                radial(&p, sc, sr * 2.2, col::GOLD.gamma_multiply(0.5 * (1.0 - u * 0.4)), Color32::TRANSPARENT);
-                            }
-                            chip_stack(&p, sc + vec2(-sr * 0.25, sr * 0.2), chips_r, stake);
-                            if won {
-                                let from = fit.at((688.0, 120.0));
-                                let to = sc + vec2(sr * 0.45, sr * 0.2);
-                                chip_stack(&p, from + (to - from) * ease_out(u), chips_r, paid - stake);
-                                let lift = 10.0 * k * ease_out(u);
-                                glow_text(&p, sc - vec2(0.0, sr + 14.0 * k + lift), Align2::CENTER_CENTER, &format!("+{}", chips_text(paid - stake)), theme::bold_font((17.0 * k).max(14.0)), col::GOLD2, Color32::from_black_alpha(160));
-                            } else {
-                                p.text(sc - vec2(0.0, sr + 10.0 * k), Align2::CENTER_CENTER, "PUSH", theme::bold_font((13.0 * k).max(12.0)), Color32::from_white_alpha(200));
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    let amount = spot.of(&next);
-                    if amount > 0 {
-                        let mine_unsent = me && desired.as_ref().is_some_and(|d| seat.is_none_or(|x| x.bets != *d));
-                        if mine_unsent {
-                            let mut ghost = p.clone();
-                            ghost.set_opacity(0.65);
-                            chip_stack(&ghost, sc + vec2(0.0, sr * 0.2), chips_r, amount);
-                        } else {
-                            chip_stack(&p, sc + vec2(0.0, sr * 0.2), chips_r, amount);
-                        }
-                    } else {
-                        p.text(sc, Align2::CENTER_CENTER, word, letters, written(color));
-                    }
-                }
+            let there = word_there(on(spot), spot.of(&next));
+            if there > 0.0 {
+                let (word, letters) = spot.said(&p, sr);
+                p.text(sc, Align2::CENTER_CENTER, word, letters, written(color).gamma_multiply(there));
             }
             // My circles take the chip picked (right-click clears one).
             if me && betting && seat.is_some() {
@@ -682,16 +734,65 @@ impl PyrApp {
                 }
             }
         }
-        // Who's sitting: a plate under the circles (or an open seat).
         let plate_c = c + vec2(0.0, if i == 2 { 58.0 } else { 62.0 } * k);
+        let f = (14.0 * k).clamp(13.0, 18.0);
+        let floor = plate_c.y - f;
+        for spot in SPOTS {
+            let (sc, sr) = circle(spot);
+            let (foot, r) = (sc + vec2(0.0, spot.foot() * sr), spot.chips(sr));
+            let pile = |p: &egui::Painter, at: Pos2, n: u64| super::chips::stack(p, at, r, &super::stack_of(n), super::chips::STEP, "");
+            let dealer = fit.at((688.0, 120.0));
+            if let Some((stake, paid, t)) = on(spot).filter(|x| x.0 > 0 && x.2 < STAND + HOME) {
+                let u = ease_out(t / PAY);
+                if t < 0.0 {
+                    bet_on(&p, spot, sc, sr, floor, stake);
+                } else if paid == 0 {
+                    // Lost: swept to the dealer.
+                    let mut faded = p.clone();
+                    faded.set_opacity(1.0 - u);
+                    pile(&faded, foot + (dealer - foot) * u, stake);
+                } else {
+                    // Won (or back on a push): what it's won comes to stand beside the stake; and in a while they go to whoever's they are.
+                    let go = ((t - STAND) / HOME).clamp(0.0, 1.0);
+                    let go = go * go * (3.0 - 2.0 * go);
+                    let mut p = p.clone();
+                    p.set_opacity(1.0 - go.powi(3));
+                    let home = |q: Pos2| q + (plate_c - q) * go;
+                    pile(&p, home(foot - vec2(if paid > stake { 0.25 * sr * u } else { 0.0 }, 0.0)), stake);
+                    if paid > stake {
+                        pile(&p, home(dealer + (foot + vec2(0.45 * sr, 0.0) - dealer) * u), paid - stake);
+                    }
+                }
+            }
+            // The next one's, once there's betting on it.
+            let amount = spot.of(&next);
+            if amount > 0 && coup.is_none_or(|(_, t)| t >= STAND) {
+                let mut p = p.clone();
+                if me && desired.as_ref().is_some_and(|d| seat.is_none_or(|x| x.bets != *d)) {
+                    p.set_opacity(0.65);
+                }
+                bet_on(&p, spot, sc, sr, floor, amount);
+            }
+        }
+        // Who's sitting: a plate under the circles (or an open seat).
         let sitting = v.my_seat.is_some();
         match seat {
             Some(x) => {
                 let name = if x.name.chars().count() > 12 { format!("{}…", x.name.chars().take(11).collect::<String>()) } else { x.name.clone() };
-                let f = (14.0 * k).clamp(13.0, 18.0);
-                let w = f * 2.6 + name.chars().count() as f32 * f * 0.6 + if x.bot { f * 2.6 } else { 0.0 };
+                let name = p.layout_no_wrap(name, theme::bold_font(f), if me { col::GOLD2 } else { col::TEXT });
+                // At its right end what they've won on the coup, once it's called; or that they're ready; or that they're a bot. (What was won was over the circles,
+                // on the pairs' words; "READY" was under the plate, the middle seat's on the rail.)
+                let won = coup.filter(|(_, t)| *t >= 0.35).map_or(0, |_| x.paid.saturating_sub(x.last_bets.total()));
+                let said = if won > 0 {
+                    Some(format!("+{}", cards::chips_short(won)))
+                } else {
+                    (x.ready && v.stage == BacStage::Betting).then(|| "READY".to_string())
+                };
+                let said = said.map(|s| p.layout_no_wrap(s, theme::bold_font(f), col::WIN));
+                let mark = said.as_ref().map_or(if x.bot { 2.2 * f } else { 0.0 }, |g| g.size().x);
+                let w = 1.67 * f + 5.0 + name.size().x + if mark > 0.0 { 0.55 * f + mark } else { 0.0 } + if said.is_none() && x.bot { 0.4 * f } else { 0.75 * f };
+                let w = ui.ctx().animate_value_with_time(ui.id().with(("bac-plate", i)), w, 0.16);
                 let plate = Rect::from_center_size(plate_c, vec2(w, f * 2.0));
-                let ready = x.ready && v.stage == BacStage::Betting;
                 super::look::name_plate(&p, plate, me);
                 let face_c = plate.left_center() + vec2(f * 0.95, 0.0);
                 let fr = f * 0.72;
@@ -701,11 +802,15 @@ impl PyrApp {
                     let face = self.face(ui.ctx(), s, &x.player);
                     crate::app::avatar(&p, face_c, fr, &x.player, &x.name, false, Color32::BLACK, face);
                 }
-                p.text(face_c + vec2(fr + 5.0, 0.0), Align2::LEFT_CENTER, &name, theme::bold_font(f), if me { col::GOLD2 } else { col::TEXT });
-                if x.bot {
+                p.galley(pos2(face_c.x + fr + 5.0, plate.center().y - name.size().y / 2.0), name, col::TEXT);
+                if let Some(g) = &said {
+                    p.galley(pos2(plate.right() - 0.75 * f - g.size().x, plate.center().y - g.size().y / 2.0), g.clone(), col::WIN);
+                } else if x.bot {
                     let tag = Rect::from_min_size(pos2(plate.right() - f * 2.6, plate.center().y - f * 0.62), vec2(f * 2.2, f * 1.24));
                     p.rect_filled(tag, theme::r(5), Color32::from_rgb(0x3d, 0x5f, 0xc4));
                     p.text(tag.center(), Align2::CENTER_CENTER, "BOT", theme::bold_font(f * 0.72), Color32::WHITE);
+                }
+                if x.bot {
                     let bot_resp = ui.interact(plate, ui.id().with(("bac-bot", i)), Sense::click()).on_hover_text(format!("{}: a bot that bets {}. It plays with the house's chips.", x.name, x.style));
                     super::menus::right_click(&bot_resp, |ui| {
                         if super::menus::row(ui, crate::icons::leave, &format!("Ask {} to leave", x.name)).clicked() {
@@ -713,9 +818,6 @@ impl PyrApp {
                             ui.close();
                         }
                     });
-                }
-                if ready {
-                    p.text(plate.center_bottom() + vec2(0.0, 10.0 * k.max(0.8)), Align2::CENTER_CENTER, "READY", theme::bold_font((12.0 * k).max(12.0)), col::WIN);
                 }
             }
             None => {
@@ -798,8 +900,9 @@ impl PyrApp {
             self.engine.poker(&s.key, ToServer::GameEmote { game: TableGame::Baccarat, table: v.id, emote: e });
         }
         let chips = chips_now(s);
-        let seen = v.last.as_ref().zip(self.poker.casino.bact.dealt).is_some_and(|(r, (c, d))| r.coup == c && now.duration_since(d).as_secs_f32() >= times(r).result + 0.9);
-        let open = matches!(v.stage, BacStage::Waiting | BacStage::Betting) || (v.stage == BacStage::Shown && seen);
+        // (How long ago the coup on the table was called; less than none, it hasn't been.)
+        let called = v.last.as_ref().zip(self.poker.casino.bact.dealt).filter(|(r, (c, _))| r.coup == *c).map(|(r, (_, d))| now.duration_since(d).as_secs_f32() - times(r).result);
+        let open = matches!(v.stage, BacStage::Waiting | BacStage::Betting) || (v.stage == BacStage::Shown && called.is_some_and(|t| t >= STAND));
         let enter = super::keys::pressed(ui.ctx(), super::keys::Move::BacDeal);
         let (rebet_key, clear_key) = (super::keys::pressed(ui.ctx(), super::keys::Move::BacRebet), super::keys::pressed(ui.ctx(), super::keys::Move::BacClear));
         // (" · Enter": the deal's key, as it is now.)
@@ -827,9 +930,11 @@ impl PyrApp {
         }
         let color = if on.total() > chips + mine.as_ref().map(|x| x.bets.total()).unwrap_or(0) { col::LOSE } else { col::GOLD2 };
         let chips_from_to = super::table_chips(v.min_bet, v.max_bet);
-        self.rack_and_bet_from(ui, bar, x, chips_from_to, format!("Bets {}", chips_text(on.total())), color);
+        // (While a coup's on the table, what I've on it. It said none, with my chips lying there.)
+        let down = if open { on.total() } else { mine.as_ref().map_or(0, |x| x.last_bets.total()) };
+        self.rack_and_bet_from(ui, bar, x, chips_from_to, format!("Bets {}", chips_text(down)), color);
         let hint = if v.stage == BacStage::Shown && !open {
-            "The cards are being turned over".to_string()
+            if called.is_none_or(|t| t < 0.0) { "The cards are being turned over".to_string() } else { String::new() }
         } else if on.total() == 0 {
             format!("Pick a chip, then click Player, Banker, Tie or a pair at your seat ({} to {})", chips_text(v.min_bet), chips_text(v.max_bet))
         } else {
@@ -898,6 +1003,80 @@ mod tests {
         assert!(cloth.contains_rect(BOARD));
         for (x, y) in SEAT_AT {
             assert!(cloth.contains_rect(Rect::from_center_size(pos2(x, y), vec2(130.0, 96.0))), "{x}, {y}");
+        }
+    }
+
+    /// Two cards or three, a side's lie in the middle of its box, side by side, and inside it.
+    #[test]
+    fn a_sides_cards_lie_in_the_middle() {
+        for side in [Side::Player, Side::Banker] {
+            let (two, three) = ([0, 1].map(|i| lies(side, i, 0.0)), [0, 1, 2].map(|i| lies(side, i, 1.0)));
+            assert!(two.iter().sum::<f32>().abs() < 0.01 && three.iter().sum::<f32>().abs() < 0.01, "{two:?}, {three:?}");
+            let mut across = three.to_vec();
+            across.sort_by(f32::total_cmp);
+            assert!(across.windows(2).all(|x| (x[1] - x[0] - APART).abs() < 0.01), "{across:?}");
+            // (The box is 290 wide, with a line 5 inside its edge.)
+            assert!(across[2] + CARD.x / 2.0 < 140.0 && APART > CARD.x + 6.0);
+            // (The third goes in at the outer end, and the two keep side by side as they make room for it.)
+            assert_eq!(three[2] < 0.0, side == Side::Player);
+            for n in 0..=20 {
+                let out = n as f32 / 20.0;
+                assert!((lies(side, 1, out) - lies(side, 0, out) - APART).abs() < 0.01);
+            }
+        }
+    }
+
+    /// All of a call's inside the board's frame, on a page of any size, and to be read.
+    #[test]
+    fn a_call_is_in_its_frame() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            for k in [0.55f32, 0.62, 0.75, 0.9, 1.08, 1.6, 2.2] {
+                for mine in [None, Some("YOU WIN +95"), Some("YOU WIN +120,000,000"), Some("YOUR BETS COME BACK")] {
+                    for small in [None, Some("NATURAL"), Some("NATURAL  ·  BANKER PAIR"), Some("NATURAL  ·  BOTH PAIRS")] {
+                        let mut lines = vec![("PLAYER WINS 9 TO 8", 1.0)];
+                        lines.extend(mine.map(|s| (s, 0.86)));
+                        lines.extend(small.map(|s| (s, 0.46)));
+                        let room = BOARD.size() * k - vec2(30.0, 10.0) * k;
+                        let them = call_lines(&p, room, (30.0 * k).clamp(16.0, 40.0), &lines);
+                        let (w, h) = them.iter().fold((0.0f32, 0.0), |(w, h), (_, s)| (w.max(s.x), h + s.y));
+                        assert!(w <= room.x + 0.1 && h <= room.y + 0.1, "{k}, {lines:?}: {w} by {h} in {room:?}");
+                        assert!(them.iter().all(|x| x.0 >= 12.5) && (k < 1.0 || them[0].0 >= 22.0), "{k}, {lines:?}: {them:?}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// A circle's word is there while it's empty: never under chips, never missing, and it comes and goes, it doesn't jump.
+    #[test]
+    fn a_circles_word_is_there_when_its_empty() {
+        assert_eq!((word_there(None, 0), word_there(None, 25)), (1.0, 0.0));
+        // (A lost bet's, a won one's, one with nothing on it: with none on it for the next.)
+        for (stake, paid) in [(10, 0), (10, 20), (10, 10), (0, 0)] {
+            let at = |t: f32| word_there(Some((stake, paid, t)), 0);
+            assert_eq!(at(-2.0), if stake == 0 { 1.0 } else { 0.0 });
+            assert!(at(STAND + HOME) > 0.9999);
+            for n in 0..200 {
+                let t = -0.2 + n as f32 / 100.0;
+                assert!((at(t + 0.01) - at(t)).abs() < 0.05, "{stake} for {paid} at {t}");
+            }
+            // (Somebody's bet on the next one's shown as soon as there's betting on it.)
+            assert_eq!(word_there(Some((stake, paid, STAND)), 5), 0.0);
+        }
+    }
+
+    /// What a bet comes to is on its own circle: clear of the small ones over it, and of the name under it.
+    #[test]
+    fn a_bets_tag_is_on_its_own_circle() {
+        for k in [0.62f32, 0.75, 0.9, 1.08, 1.6, 2.2] {
+            let f = (14.0 * k).clamp(13.0, 18.0);
+            let ((_, y), rad) = Spot::Player.place();
+            let at = tag_at(y * k, rad * k, 58.0 * k - f);
+            let over = [Spot::Tie, Spot::PlayerPair, Spot::BankerPair].map(|x| (x.place().0.1 + x.place().1) * k).into_iter().fold(f32::MIN, f32::max);
+            assert!(at - 9.5 > over && at + 9.5 <= 58.0 * k - f, "{k}: {at}, from {over}");
         }
     }
 

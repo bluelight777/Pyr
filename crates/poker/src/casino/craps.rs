@@ -196,7 +196,7 @@ pub fn check_change(t: &Table, new: &Bets) -> Result<(), String> {
         }
         Some(p) => {
             if new.pass != t.bets.pass {
-                return Err("the pass line can't be changed once there's a point".into());
+                return Err("the pass line is set once there's a point: put odds behind it".into());
             }
             if new.pass_odds > new.pass * max_odds(p) {
                 return Err(format!("odds on {p} go up to {} times the pass line", max_odds(p)));

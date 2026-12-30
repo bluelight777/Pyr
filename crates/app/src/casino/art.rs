@@ -414,16 +414,59 @@ pub fn die(p: &egui::Painter, c: Pos2, size: f32, n: u8, angle: f32, color: Colo
     }
 }
 
-/// A keno ball with its number.
-pub fn ball(p: &egui::Painter, c: Pos2, r: f32, n: u8, hit: bool) {
-    // (0.16.29: polished: gold for one of mine, ivory for the rest; lit from its upper left, its foot in its own shadow.)
-    let (light, body, dark) = if hit { (Color32::from_rgb(0xff, 0xf2, 0xc2), Color32::from_rgb(0xf0, 0xb0, 0x3a), Color32::from_rgb(0x8a, 0x52, 0x10)) } else { (Color32::WHITE, Color32::from_rgb(0xe6, 0xdf, 0xd2), Color32::from_rgb(0x8c, 0x80, 0x72)) };
-    p.circle_filled(c + vec2(0.0, r * 0.14), r * 1.03, Color32::from_black_alpha(110));
-    p.circle_filled(c, r, dark);
-    super::radial(p, c - vec2(r * 0.05, r * 0.07), r * 0.94, body, dark);
-    super::radial(p, c - vec2(r * 0.26, r * 0.32), r * 0.62, light, Color32::from_rgba_unmultiplied(body.r(), body.g(), body.b(), 0));
-    p.circle_filled(c, r * 0.60, Color32::from_rgb(0xff, 0xfd, 0xf8));
-    p.circle_stroke(c, r * 0.60, Stroke::new((r * 0.09).max(1.25), if hit { col::RED } else { Color32::from_rgb(0x9a, 0x7a, 0x4a) }));
-    p.text(c, Align2::CENTER_CENTER, n.to_string(), theme::bold_font(r * 0.74), Color32::from_rgb(0x1a, 0x16, 0x14));
+/// A keno ball with its number: gold for one of mine, ivory for the rest. It's lit from over its left shoulder, as everything here is, and `turn` is how far round
+/// it still is from having its number upright (it rolls to its place). (It was three flat rings one in another, on the small ones hardly bigger than the number.)
+pub fn ball(p: &egui::Painter, c: Pos2, r: f32, n: u8, hit: bool, turn: f32) {
+    use super::look;
+    if look::off(p, Rect::from_center_size(c, egui::Vec2::splat(2.0 * r)), 0.5 * r) {
+        return;
+    }
+    const N: u32 = 48;
+    /// How far out its number's own white goes.
+    const SPOT: f32 = 0.62;
+    let rgb = Color32::from_rgb;
+    // From the side away from the light to where that falls on it.
+    let body = if hit {
+        [(0.0, rgb(0x52, 0x28, 0x04)), (0.34, rgb(0xa8, 0x62, 0x10)), (0.60, rgb(0xea, 0xa6, 0x30)), (0.84, rgb(0xff, 0xde, 0x86)), (1.0, rgb(0xff, 0xf7, 0xd8))]
+    } else {
+        [(0.0, rgb(0x50, 0x44, 0x3e)), (0.34, rgb(0x9a, 0x8d, 0x80)), (0.60, rgb(0xd9, 0xcf, 0xbf)), (0.84, rgb(0xf9, 0xf4, 0xe8)), (1.0, Color32::WHITE)]
+    };
+    let lit = |x: f32, y: f32| {
+        let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+        0.5 + 0.5 * (-0.42 * x - 0.58 * y + 0.70 * z)
+    };
+    // Its shadow, on what it stands on.
+    super::radial(p, c + vec2(0.05, 0.26) * r, 1.2 * r, Color32::from_black_alpha(200), Color32::TRANSPARENT);
+    let soft = look::soft(p) / r;
+    let mut m = egui::Mesh::default();
+    let white = |k: f32| super::mix(rgb(0xc9, 0xbf, 0xb2), rgb(0xff, 0xfe, 0xfa), ((k - 0.42) / 0.40).clamp(0.0, 1.0));
+    m.colored_vertex(c, white(lit(0.0, 0.0)));
+    // (Each ring: how far out, and whether it's of the white; the last is past its edge, where it's gone.)
+    let rings = [(0.31, true), (SPOT, true), (SPOT, false), (0.76, false), (0.87, false), (0.95, false), (1.0 - soft, false), (1.0 + soft, false)];
+    for (k, (far, of_white)) in rings.into_iter().enumerate() {
+        for i in 0..N {
+            let (y, x) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+            let at = lit(x * far, y * far);
+            let colour = if k + 1 == rings.len() { Color32::TRANSPARENT } else if of_white { white(at) } else { look::along(&body, at) };
+            m.colored_vertex(c + vec2(x, y) * far * r, colour);
+        }
+        let b = 1 + k as u32 * N;
+        for i in 0..N {
+            let j = (i + 1) % N;
+            if k == 0 {
+                m.add_triangle(0, b + i, b + j);
+            } else {
+                m.add_triangle(b - N + i, b + i, b + j);
+                m.add_triangle(b - N + i, b + j, b - N + j);
+            }
+        }
+    }
+    p.add(Shape::mesh(m));
+    p.circle_stroke(c, SPOT * r, Stroke::new((0.075 * r).max(1.1), if hit { col::RED } else { rgb(0x9a, 0x7a, 0x4a) }));
+    let ink = rgb(0x1a, 0x14, 0x12);
+    let g = p.layout_no_wrap(n.to_string(), theme::bold_font(0.84 * r), ink);
+    p.add(egui::epaint::TextShape::new(c - g.size() / 2.0, g, ink).with_angle_and_anchor(turn, Align2::CENTER_CENTER));
+    // The light on it.
+    super::radial(p, c - vec2(0.42, 0.52) * r, 0.30 * r, Color32::from_white_alpha(225), Color32::TRANSPARENT);
 }
 

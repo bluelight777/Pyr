@@ -3,10 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
-use pyr_poker::casino::keno::{self as kn, MAX_PICKS, PAYS};
+use pyr_poker::casino::keno::{self as kn, DRAWN, MAX_PICKS, PAYS};
 use pyr_poker::casino::{Bet, Outcome};
 use pyr_poker::net::RoundView;
 
@@ -20,6 +20,8 @@ pub struct KenoUi {
     pub picks: Vec<u8>,
     pub chips: u64,
     show: Option<(RoundView, Instant, bool)>,
+    /// How far apart its balls come, in the round that's shown.
+    apart: f32,
     pub turbo: bool,
     /// Playing by itself: how many rounds, or until stopped (see `auto`).
     pub auto: super::auto::Auto,
@@ -29,12 +31,129 @@ pub struct KenoUi {
 
 impl Default for KenoUi {
     fn default() -> Self {
-        KenoUi { picks: Vec::new(), chips: 10, show: None, turbo: false, auto: Default::default(), next_at: None, seed: 0x9e37_79b9 }
+        KenoUi { picks: Vec::new(), chips: 10, show: None, apart: 0.14, turbo: false, auto: Default::default(), next_at: None, seed: 0x9e37_79b9 }
     }
 }
 
 /// A win's count up to its total (0.13.7).
 const WIN_COUNT_S: f32 = 1.05;
+/// The controls, from the page's foot up.
+const CONTROLS: f32 = 84.0;
+/// How far into its roll a ball's as good as in its place: its number lights then.
+const THERE: f32 = 0.75;
+
+/// How long a ball rolls, where they get to their places `gap` apart.
+fn roll(gap: f32) -> f32 {
+    (3.6 * gap).min(0.5)
+}
+
+/// When ball `i` is let go. (So the last of them is there when it always was: a round's as long as it has been.)
+fn lets(i: usize, gap: f32) -> f32 {
+    let last = (DRAWN - 1) as f32;
+    i as f32 / last * (last * gap - THERE * roll(gap))
+}
+
+/// And when it's there.
+fn there(i: usize, gap: f32) -> f32 {
+    lets(i, gap) + THERE * roll(gap)
+}
+
+/// Where a page's things are: the board's numbers, each `cell` big; under it a tray its balls roll into, a place for one every `step`; and under that, what's come
+/// of them.
+struct Fit {
+    board: Rect,
+    cell: f32,
+    under: Rect,
+    tray: Rect,
+    step: f32,
+    said: Rect,
+}
+
+impl Fit {
+    /// (The balls were on the bare picture under the board, 16 across the half, with their numbers 12 high; and what came of them was over the board's numbers,
+    /// just when I'd look which were caught.)
+    fn new(area: Rect) -> Fit {
+        // (As big as leaves the tray, and two lines of words, their room under it.)
+        let wide = (0.62 * area.width()).min(1.183 * (area.height() - 212.0));
+        let board = Rect::from_min_size(area.left_top() + vec2(30.0, 24.0), vec2(wide, 0.8 * wide));
+        let frame = board.expand(12.0);
+        let step = (frame.width() - 36.0) / DRAWN as f32;
+        let tray = Rect::from_min_size(frame.left_bottom() + vec2(10.0, 20.0), vec2(frame.width() - 28.0, 0.9 * step + 8.0));
+        let foot = (area.bottom() - CONTROLS - 12.0).min(tray.bottom() + 112.0);
+        let under = Rect::from_min_max(pos2(frame.left(), frame.bottom() + 12.0), pos2(frame.right(), foot));
+        let said = Rect::from_min_max(pos2(under.left() + 14.0, tray.bottom() + 4.0), under.right_bottom() - vec2(14.0, 7.0));
+        Fit { board, cell: wide / 10.0, under, tray, step, said }
+    }
+
+    /// How big a ball is, across the half.
+    fn ball(&self) -> f32 {
+        0.45 * self.step
+    }
+
+    /// Ball `i`'s place.
+    fn place(&self, i: usize) -> Pos2 {
+        pos2(self.tray.left() + 4.0 + (i as f32 + 0.5) * self.step, self.tray.center().y)
+    }
+
+    /// Where ball `i` is, `k` into a round whose balls get there `gap` apart, and how far it still has to roll: from under the tray's right end to its place.
+    fn rolls(&self, i: usize, k: f32, gap: f32) -> Option<(Pos2, f32)> {
+        let since = k - lets(i, gap);
+        (since >= 0.0).then(|| {
+            let own = self.place(i);
+            let left = (self.tray.right() + self.ball() - own.x) * (1.0 - super::ease_out(since / roll(gap)));
+            (own + vec2(left, 0.0), left)
+        })
+    }
+
+    /// How big the two lines under the tray are; the second's as big as the first where it's a win's.
+    fn lines(&self, a_win: bool) -> (f32, f32) {
+        let high = self.said.height();
+        ((0.40 * high).clamp(17.0, 34.0), if a_win { (0.38 * high).clamp(17.0, 32.0) } else { (0.27 * high).clamp(14.5, 19.0) })
+    }
+}
+
+/// What catching `caught` of `picks` pays, in tenths of the bet.
+fn pays(picks: usize, caught: usize) -> u64 {
+    if caught <= picks { PAYS[picks - 1][caught] } else { 0 }
+}
+
+/// The fewest that win something.
+fn least(picks: usize) -> usize {
+    (1..=picks).find(|c| pays(picks, *c) > 10).unwrap_or(picks)
+}
+
+/// How it's won.
+fn how(picks: usize) -> String {
+    match picks {
+        1 => "Catch it to win".to_string(),
+        2 => "Catch both to win".to_string(),
+        n if least(n) == n => format!("Catch all {n} to win"),
+        n => format!("Catch {} or more to win", least(n)),
+    }
+}
+
+/// And what all of them pay.
+fn all_pay(picks: usize) -> String {
+    let much = times(pays(picks, picks));
+    match picks {
+        1 => format!("It pays {much}"),
+        2 => format!("The two of them pay {much}"),
+        n => format!("All {n} of them pay {much}"),
+    }
+}
+
+/// How it stands with `caught` of them, and `left` balls still to come: how far off a win is; then what that many pay, and one more.
+fn stands(picks: usize, caught: usize, left: usize) -> String {
+    let more = Some(pays(picks, caught + 1)).filter(|m| left > 0 && *m > pays(picks, caught));
+    let and_more = |s: String| more.map_or(s.clone(), |m| format!("{s}  ·  one more pays {}", times(m)));
+    match (pays(picks, caught), least(picks).saturating_sub(caught)) {
+        (10, _) => and_more("That brings your bet back".to_string()),
+        (m, _) if m > 10 => and_more(format!("That pays {}", times(m))),
+        (_, off) if left == DRAWN || off > left || caught == 0 => how(picks),
+        (_, 1) => "One more to win".to_string(),
+        (_, off) => format!("{off} more to win"),
+    }
+}
 
 impl KenoUi {
     fn gap(&self) -> f32 {
@@ -83,9 +202,10 @@ impl PyrApp {
         let Outcome::Keno(o) = &r.outcome else { return };
         let gap = self.poker.casino.keno.gap();
         self.poker.casino.keno.show = Some((r.clone(), Instant::now(), false));
+        self.poker.casino.keno.apart = gap;
         for (i, n) in o.drawn.iter().enumerate() {
             let hit = o.picks.contains(n);
-            self.poker.casino.sound_in(i as f32 * gap, if hit { Cue::Coin } else { Cue::KenoBall }, 0.0, if hit { 0.8 } else { 0.4 });
+            self.poker.casino.sound_in(there(i, gap), if hit { Cue::Coin } else { Cue::KenoBall }, 0.0, if hit { 0.8 } else { 0.4 });
         }
     }
 
@@ -108,44 +228,41 @@ impl PyrApp {
         let p = ui.painter().clone();
         vgrad(&p, area, Color32::from_rgb(0x18, 0x0a, 0x0c), Color32::from_rgb(0x08, 0x05, 0x06));
         // The board: 8 rows of 10.
-        let board_w = (area.width() * 0.62).min((area.height() - 190.0) * 1.25);
-        let cell = board_w / 10.0;
-        let board = Rect::from_min_size(pos2(area.left() + 30.0, area.top() + 24.0), vec2(board_w, cell * 8.0));
+        let fit = Fit::new(area);
+        let (board, cell) = (fit.board, fit.cell);
         // (The machine the balls come from is in the middle of what's beside the board. It was half behind it.)
         let middle = ((board.right() + 12.0 + area.right()) / 2.0 - area.left()) / area.width();
         super::sharp::draw(&p, "back-keno", (0, 1), area, (beside(area, middle), 0.45), 0.0, Color32::WHITE);
-        let gap = self.poker.casino.keno.gap();
+        let gap = self.poker.casino.keno.apart;
         let show = self.poker.casino.keno.show.clone();
         let k = show.as_ref().map(|(_, at, _)| (now - *at).as_secs_f32()).unwrap_or(99.0);
-        let (drawn, hits_all): (Vec<u8>, Vec<u8>) = match &show {
+        let (out, hits_all): (Vec<u8>, Vec<u8>) = match &show {
             Some((r, _, _)) => match &r.outcome {
-                Outcome::Keno(o) => {
-                    let n = ((k / gap) as usize + 1).min(o.drawn.len());
-                    (o.drawn[..n].to_vec(), o.hits.clone())
-                }
+                Outcome::Keno(o) => (o.drawn.clone(), o.hits.clone()),
                 _ => (vec![], vec![]),
             },
             None => (vec![], vec![]),
         };
+        // (Those that are in their places.)
+        let drawn = &out[..(0..out.len()).filter(|i| k >= there(*i, gap)).count()];
         let done = show.as_ref().is_none_or(|(r, _, _)| matches!(&r.outcome, Outcome::Keno(o) if k >= o.drawn.len() as f32 * gap + 0.2));
         look::shadow(&p, board.expand(12.0), 18.0, 0.7);
         look::fill(&p, board.expand(12.0), 18.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.93));
         look::gold_rim(&p, board.expand(12.0), 18.0, 1.5, 0.1);
         let picks = self.poker.casino.keno.picks.clone();
         let busy = self.poker.casino.busy() || !done;
-        for n in 1..=80u8 {
+        let place = |n: u8| {
             let i = (n - 1) as usize;
-            let r = Rect::from_min_size(pos2(board.left() + (i % 10) as f32 * cell, board.top() + (i / 10) as f32 * cell), vec2(cell, cell)).shrink(3.0);
-            let resp = ui.interact(r, ui.id().with(("keno", n)), Sense::click());
-            let picked = picks.contains(&n);
-            let is_drawn = drawn.contains(&n);
-            let hit = picked && is_drawn;
-            // (Mine glow like coals; one that's caught is gold; the rest are the board's own.)
+            Rect::from_min_size(pos2(board.left() + (i % 10) as f32 * cell, board.top() + (i / 10) as f32 * cell), vec2(cell, cell)).shrink(3.0)
+        };
+        // (Mine glow like coals; one that's caught is gold; the rest are the board's own.)
+        let number = |n: u8, picked: bool, is_drawn: bool, lit: bool| {
+            let (r, hit) = (place(n), picked && is_drawn);
             let (top, foot, edge) = if hit {
                 (Color32::from_rgb(255, 232, 170), Color32::from_rgb(214, 144, 40), col::GOLD2)
             } else if picked {
                 (Color32::from_rgb(226, 112, 42), Color32::from_rgb(150, 52, 14), Color32::from_rgb(255, 190, 110))
-            } else if resp.hovered() && !busy {
+            } else if lit {
                 (Color32::from_rgb(92, 66, 46), Color32::from_rgb(62, 42, 32), col::GOLD)
             } else {
                 (Color32::from_rgb(52, 36, 31), Color32::from_rgb(34, 23, 21), col::GOLD_DARK.gamma_multiply(0.55))
@@ -153,13 +270,18 @@ impl PyrApp {
             look::fill(&p, r, 9.0, 1, |_, y| super::mix(top, foot, y));
             p.rect_stroke(r, theme::r(9), Stroke::new(1.0f32, edge), StrokeKind::Inside);
             if is_drawn && !hit {
-                art::ball(&p, r.center(), r.width() * 0.40, n, false);
+                art::ball(&p, r.center(), r.width() * 0.42, n, false, 0.0);
             } else {
                 p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(cell * 0.36), if hit { look::INK } else { Color32::WHITE });
             }
             if hit {
                 p.rect_stroke(r, theme::r(10), Stroke::new(2.0 + (k * 6.0).sin().abs() * 2.0, col::GOLD2), StrokeKind::Outside);
             }
+        };
+        for n in 1..=80u8 {
+            let resp = ui.interact(place(n), ui.id().with(("keno", n)), Sense::click());
+            let picked = picks.contains(&n);
+            number(n, picked, drawn.contains(&n), resp.hovered() && !busy);
             if !busy && resp.clicked() {
                 let ui_s = &mut self.poker.casino.keno;
                 if picked {
@@ -170,28 +292,75 @@ impl PyrApp {
                 ui_s.show = None;
             }
         }
-        // The balls out so far, in a row under the board.
-        let step = ((board.width() - 8.0) / 20.0).min(36.0);
-        for (i, n) in drawn.iter().enumerate() {
-            let hit = picks.contains(n);
-            let at = pos2(board.left() + step / 2.0 + i as f32 * step, board.bottom() + 36.0);
-            art::ball(&p, at, step * 0.44, *n, hit);
+        // (One that's just been caught: gold light round it for a moment, over the numbers beside it.)
+        for (i, n) in drawn.iter().enumerate().filter(|(_, n)| picks.contains(n)) {
+            let fresh = 1.0 - (k - there(i, gap)) / 0.8;
+            if fresh > 0.0 {
+                let half = place(*n).size() / 2.0;
+                super::shed(&p, place(*n).center(), half, half * 2.1, col::GOLD.gamma_multiply(0.85 * fresh));
+                number(*n, true, true, false);
+            }
+        }
+        // What came of the round that's shown, and how long ago that was plain.
+        let round = show.as_ref().and_then(|(r, _, settled)| if let Outcome::Keno(o) = &r.outcome { Some((o, *settled)) } else { None });
+        let over = k - (out.len() as f32 * gap + 0.2);
+        let won = done && round.is_some_and(|(o, _)| o.paid > o.chips);
+        let np = picks.len();
+        let caught = drawn.iter().filter(|d| picks.contains(d)).count();
+        // Under the board, the tray its balls roll into: they come out from under its right end, each to its own place.
+        let (under, tray, said) = (fit.under, fit.tray, fit.said);
+        let lit = if won { (1.0 - over / 2.0).clamp(0.45, 1.0) } else { 0.0 };
+        look::shadow(&p, under, 16.0, 0.7);
+        look::fill(&p, under, 16.0, 1, |_, y| super::mix(super::mix(look::TOP, look::FOOT, y), col::GOLD_DARK, 0.5 * lit).gamma_multiply(0.95));
+        look::gold_rim(&p, under, 16.0, 1.5 + 0.75 * lit, 0.1 + 0.9 * lit);
+        look::fill(&p, tray, tray.height() / 2.0, 1, |_, y| super::mix(Color32::from_rgb(6, 4, 5), Color32::from_rgb(44, 30, 25), y));
+        look::gold_rim(&p, tray, tray.height() / 2.0, 1.25, 0.1);
+        let ball = fit.ball();
+        for i in 0..DRAWN {
+            p.circle(fit.place(i), 0.9 * ball, Color32::from_black_alpha(90), Stroke::new(1.0f32, col::GOLD_DARK.gamma_multiply(0.5)));
+        }
+        let inside = p.with_clip_rect(tray.intersect(p.clip_rect()));
+        for (i, n) in out.iter().enumerate() {
+            if let Some((at, left)) = fit.rolls(i, k, gap) {
+                art::ball(&inside, at, ball, *n, picks.contains(n), left / ball);
+            }
+        }
+        let gate = Rect::from_min_max(pos2(tray.right() - 3.0, tray.top() - 4.0), pos2(tray.right() + 9.0, tray.bottom() + 4.0));
+        look::shadow(&p, gate, 5.0, 0.6);
+        look::fill(&p, gate, 5.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y));
+        look::gold_rim(&p, gate, 5.0, 1.25, 0.5);
+        // And under that, how many are caught, live, with what that comes to. (It was called out over the board, on the numbers I'd look at.)
+        let gold = |yes: bool| if yes { col::GOLD2 } else { Color32::WHITE };
+        let (first, colour, second) = match round {
+            None if np == 0 => ("TWENTY BALLS ROLL IN HERE".to_string(), gold(false), "The more of your numbers they are, the more you win".to_string()),
+            None => (how(np).to_uppercase(), gold(true), all_pay(np)),
+            Some(_) => (format!("CAUGHT {caught} OF {np}"), gold(pays(np.max(1), caught) > 10), stands(np.max(1), caught, out.len() - drawn.len())),
+        };
+        let (big, small) = fit.lines(won);
+        let (y1, y2) = (said.top() + 0.27 * said.height(), said.top() + 0.75 * said.height());
+        glow_text(&p, pos2(said.center().x, y1), Align2::CENTER_CENTER, &first, theme::bold_font(big), colour, Color32::from_black_alpha(140));
+        if let Some((o, _)) = round.filter(|_| won) {
+            // (It counts up to its total, 0.13.7: about a second, slowing to it, as 0.13.28's; from where its total begins, so it doesn't shake.)
+            let words = |much: u64| format!("YOU WON {}", chips_text(much));
+            let counted = (o.paid as f64 * super::ease_out((over / WIN_COUNT_S).clamp(0.0, 1.0)) as f64).round() as u64;
+            let wide = p.layout_no_wrap(words(o.paid), super::said_font(&words(o.paid), theme::bold_font(small)), col::WIN).size().x;
+            glow_text(&p, pos2(said.center().x - wide / 2.0, y2), Align2::LEFT_CENTER, &words(counted), theme::bold_font(small), col::WIN, Color32::from_black_alpha(140));
+        } else {
+            p.text(pos2(said.center().x, y2), Align2::CENTER_CENTER, second, theme::bold_font(small), col::TEXT);
         }
         // The paytable for this many picks.
-        // (As high as what's in it, along the board's foot: the machine the balls come from is over it.)
-        let np = picks.len();
-        let pays = if np == 0 { 0 } else { PAYS[np - 1].iter().take(np + 1).filter(|m| **m > 0).count() };
-        let (from, to) = (board.right() + 34.0, area.right() - 24.0);
+        // (As high as what's in it, down to the controls: the machine the balls come from is over it. It grew by a hand's breadth for each round, over the
+        // machine's balls.)
+        let paid = if np == 0 { 0 } else { PAYS[np - 1].iter().take(np + 1).filter(|m| **m > 0).count() };
+        let (from, to, foot) = (board.right() + 34.0, area.right() - 24.0, area.bottom() - CONTROLS - 12.0);
         // (How to play, as tall as it comes to: on a narrow page its last line was under the panel.)
         let how = (np == 0).then(|| {
             let words = "Click numbers on the board, or Quick pick. Twenty balls come out; the more of yours they catch, the more you win.\n\nPick 1 and catch it: 3.8 times your bet.\nPick 5 and catch all five: 800 times.\nPick 10 and catch all ten: 100,000 times.";
             let lay = |size: f32| p.layout(words.to_string(), theme::font(size), col::TEXT, to - from - 36.0);
             let g = lay(16.0);
-            if g.size().y + 66.0 > board.height() + 24.0 { lay(14.5) } else { g }
+            if g.size().y + 66.0 > foot - board.top() + 12.0 { lay(14.5) } else { g }
         });
-        let high = how.as_ref().map_or(60.0 + 34.0 * pays as f32 + if show.is_some() { 104.0 } else { 8.0 }, |g| g.size().y + 66.0);
-        // (Down to the controls, so the machine's globe is over it.)
-        let foot = (area.bottom() - 84.0 - 16.0).max(board.bottom() + 12.0);
+        let high = how.as_ref().map_or(68.0 + 34.0 * paid as f32, |g| g.size().y + 66.0);
         let side = Rect::from_min_max(pos2(from, (foot - high).max(board.top() - 12.0)), pos2(to, foot));
         look::shadow(&p, side, 16.0, 0.7);
         look::fill(&p, side, 16.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
@@ -201,68 +370,49 @@ impl PyrApp {
             p.galley(side.left_top() + vec2(18.0, 44.0), how, col::TEXT);
         }
         if np > 0 {
-            let caught_now = drawn.iter().filter(|d| picks.contains(d)).count();
             let chips = self.poker.casino.keno.chips;
             let (size, short, over) = prizes(side.width() - 48.0, chips, np, |words, size| p.layout_no_wrap(words.to_string(), theme::bold_font(size), Color32::WHITE).size().x);
             let mut y = side.top() + 52.0;
-            for caught in (0..=np).rev() {
-                let m = PAYS[np - 1][caught];
+            for these in (0..=np).rev() {
+                let m = PAYS[np - 1][these];
                 if m == 0 {
                     continue;
                 }
-                let on = done && caught == hits_all.len() && show.is_some();
+                let on = done && these == hits_all.len() && show.is_some();
                 let r = Rect::from_min_size(pos2(side.left() + 12.0, y - 14.0), vec2(side.width() - 24.0, 30.0));
-                if on || caught == caught_now && !done {
+                if on || these == caught && !done {
                     p.rect_filled(r, theme::r(8), col::GOLD.gamma_multiply(if on { 0.5 } else { 0.18 }));
                 }
-                p.text(pos2(side.left() + 24.0, y), Align2::LEFT_CENTER, format!("Catch {caught}"), theme::bold_font(size), Color32::WHITE);
+                p.text(pos2(side.left() + 24.0, y), Align2::LEFT_CENTER, format!("Catch {these}"), theme::bold_font(size), Color32::WHITE);
                 p.text(pos2(side.right() - 24.0 - over, y), Align2::RIGHT_CENTER, times(m), theme::bold_font(size), col::GOLD2);
-                p.text(pos2(side.right() - 24.0, y), Align2::RIGHT_CENTER, prize(chips, np, caught, short), theme::bold_font(size), col::GOLD2);
+                p.text(pos2(side.right() - 24.0, y), Align2::RIGHT_CENTER, prize(chips, np, these, short), theme::bold_font(size), col::GOLD2);
                 y += 34.0;
             }
         }
-        // The result.
+        // It's settled once it's plain.
         if done
-            && let Some((r, _, settled)) = &show
-            && let Outcome::Keno(o) = &r.outcome
+            && let Some((o, false)) = round
         {
-            let line = format!("Caught {} of {}", o.hits.len(), o.picks.len());
-            glow_text(&p, pos2(side.center().x, side.bottom() - 62.0), Align2::CENTER_CENTER, &line, theme::bold_font(30.0), Color32::WHITE, Color32::from_black_alpha(140));
-            // (A win counts up to its total, 0.13.7: about a second, slowing to it, as 0.13.28's.)
-            let since = k - (o.drawn.len() as f32 * gap + 0.2);
-            let counted = (o.paid as f64 * super::ease_out((since / WIN_COUNT_S).clamp(0.0, 1.0)) as f64).round() as u64;
-            // (A win's words bigger than a loss's, as 0.13.28's: 26 to 21.)
-            // (As big as all of it has room for: what it counts up to, not what it's got to.)
-            let all = p.layout_no_wrap(format!("You won {}", chips_text(o.paid)), theme::bold_font(26.0), col::WIN).size().x;
-            let size = if o.paid > 0 { 26.0 * ((side.width() - 24.0) / all).min(1.0) } else { 21.0 };
-            p.text(pos2(side.center().x, side.bottom() - 26.0), Align2::CENTER_CENTER, if o.paid > 0 { format!("You won {}", chips_text(counted)) } else { "No win this time".into() }, theme::bold_font(size), if o.paid > 0 { col::WIN } else { col::MUTED });
-            if !*settled {
-                // Called out over the board too, the size a stream's viewers can read (the amount
-                // counts up beside it, so: a win, as 0.13.28 says it).
-                let (title, color) = if o.paid > 0 { (format!("{} OF {} · A WIN", o.hits.len(), o.picks.len()), col::GOLD2) } else { (format!("{} OF {}", o.hits.len(), o.picks.len()), col::TEXT) };
-                self.poker.casino.announce(title, if o.paid > 0 { String::new() } else { "No win this time".to_string() }, color, (0.32, 0.42), 0.1);
-                let ui_s = &mut self.poker.casino.keno;
-                if let Some(sh) = ui_s.show.as_mut() {
-                    sh.2 = true;
-                }
-                // (A big win, 50 times the bet and more, stops it when that's set. Playing by
-                // itself, a win stays up a moment before the next draw, 0.13.7: 0.13.28's waits,
-                // filmed, turbo or not, from the result.)
-                if ui_s.auto.spun(o.paid >= o.chips * 50) {
-                    let wait = if o.paid > 0 { 2650 } else if ui_s.turbo { 400 } else { 750 };
-                    ui_s.next_at = Some(now + Duration::from_millis(wait));
-                }
-                self.poker.casino.paid_sound(o.paid, o.chips, 0.0);
-                self.poker.casino.settle_balance();
-                self.poker.casino.celebrate(o.paid, o.chips, false, 0.0);
+            let ui_s = &mut self.poker.casino.keno;
+            if let Some(sh) = ui_s.show.as_mut() {
+                sh.2 = true;
             }
+            // (A big win, 50 times the bet and more, stops it when that's set. Playing by itself, a win stays up a moment before the next draw, 0.13.7:
+            // 0.13.28's waits, filmed, turbo or not, from the result.)
+            if ui_s.auto.spun(o.paid >= o.chips * 50) {
+                let wait = if o.paid > 0 { 2650 } else if ui_s.turbo { 400 } else { 750 };
+                ui_s.next_at = Some(now + Duration::from_millis(wait));
+            }
+            self.poker.casino.paid_sound(o.paid, o.chips, 0.0);
+            self.poker.casino.settle_balance();
+            self.poker.casino.celebrate(o.paid, o.chips, false, 0.0);
         }
         if self.poker.casino.keno.auto.on() && self.poker.casino.keno.next_at.is_some_and(|t| now >= t) {
             self.poker.casino.keno.next_at = None;
             self.keno_play(s);
         }
         // The controls.
-        let cb = Rect::from_min_max(pos2(area.left() + 20.0, area.bottom() - 84.0), pos2(area.right() - 20.0, area.bottom() - 14.0));
+        let cb = Rect::from_min_max(pos2(area.left() + 20.0, area.bottom() - CONTROLS), pos2(area.right() - 20.0, area.bottom() - 14.0));
         look::tray(&p, cb);
         let bet = self.poker.casino.keno.chips;
         let picked = self.poker.casino.chip;
@@ -354,6 +504,102 @@ impl PyrApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pages Keno's given, from the smallest there is.
+    fn pages() -> Vec<Rect> {
+        let least = super::super::size::room_for(Some(pyr_poker::casino::Game::Keno));
+        [least, vec2(860.0, 670.0), vec2(1032.0, 736.0), vec2(1290.0, 920.0), vec2(1000.0, 1000.0), vec2(1500.0, 700.0), vec2(2300.0, 1300.0)].map(|size| Rect::from_min_size(pos2(310.0, 80.0), size)).to_vec()
+    }
+
+    /// (Dec 29) The balls get to their places one after the other, evenly, none of them through another, and the last when it always did: a round's no longer.
+    #[test]
+    fn the_balls_roll_in_one_after_the_other() {
+        for gap in [0.14f32, 0.05] {
+            assert_eq!(lets(0, gap), 0.0);
+            assert!((there(DRAWN - 1, gap) - 19.0 * gap).abs() < 1e-4 && there(DRAWN - 1, gap) + 0.25 * roll(gap) < 20.0 * gap + 0.2);
+            for page in pages() {
+                let fit = Fit::new(page);
+                for n in 0..700 {
+                    let k = n as f32 * 0.005;
+                    let them: Vec<Option<(Pos2, f32)>> = (0..DRAWN).map(|i| fit.rolls(i, k, gap)).collect();
+                    for (i, two) in them.windows(2).enumerate() {
+                        assert!(two[0].is_some() || two[1].is_none(), "{} was let go before {i}", i + 1);
+                        if let [Some((a, _)), Some((b, _))] = two {
+                            assert!(b.x - a.x >= 2.0 * fit.ball() - 0.01, "at {k}, {gap} apart: {i} at {a:?}, the next at {b:?}");
+                        }
+                    }
+                    // (It's as good as there when its number lights.)
+                    for (i, at) in them.iter().enumerate() {
+                        let Some((_, left)) = at else { continue };
+                        assert!(k < there(i, gap) || *left < 0.35 * fit.step + 0.01 * fit.tray.width(), "{i} still has {left} to go when it's lit");
+                    }
+                }
+                // (And it's let go out of sight, under the tray's end.)
+                assert!((0..DRAWN).all(|i| fit.rolls(i, lets(i, gap) + 1e-6, gap).is_some_and(|x| x.0.x - fit.ball() > fit.tray.right() - 0.1)));
+                assert!((0..DRAWN).all(|i| fit.rolls(i, 20.0 * gap + 0.2, gap) == Some((fit.place(i), 0.0))), "they lie in their places");
+            }
+        }
+    }
+
+    /// (Dec 29) The board, the tray and what's said under it each have their own room on every page, down to the controls; the balls are as big as the tray lets
+    /// them be, and the words fit.
+    #[test]
+    fn everything_has_its_own_room() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            for page in pages() {
+                let fit = Fit::new(page);
+                let what = format!("a page of {:?}: board {:?}, under it {:?}", page.size(), fit.board, fit.under);
+                assert!(fit.board.expand(12.0).bottom() + 11.9 <= fit.under.top() && fit.under.bottom() <= page.bottom() - CONTROLS - 11.9, "{what}");
+                assert!(fit.under.contains_rect(fit.tray) && fit.under.contains_rect(fit.said) && fit.tray.bottom() < fit.said.top(), "{what}");
+                assert!(fit.board.width() >= 520.0 && (fit.cell - fit.board.height() / 8.0).abs() < 0.01 && page.right() - fit.board.right() > 270.0, "{what}");
+                // (A ball's number is 0.84 of its half: 12 across it on the smallest page there is.)
+                assert!(fit.ball() >= 11.4 && (page.width() < 1290.0 || page.height() < 900.0 || 0.84 * fit.ball() >= 14.5), "{what}: balls of {}", fit.ball());
+                for (i, side) in [(0, -1.0), (DRAWN - 1, 1.0)] {
+                    let edge = fit.place(i).x + side * fit.ball();
+                    assert!(edge > fit.tray.left() + 3.0 && edge < fit.tray.right() - 3.0, "{what}");
+                }
+                for picks in 1..=MAX_PICKS {
+                    let mut all = vec![(how(picks).to_uppercase(), 0), (all_pay(picks), 1)];
+                    for left in [0, 1, 7, DRAWN] {
+                        all.extend((0..=picks).map(|c| (stands(picks, c, left), 1)));
+                    }
+                    let (big, small) = fit.lines(false);
+                    for (words, line) in all {
+                        let size = if line == 0 { big } else { small };
+                        let g = p.layout_no_wrap(words.clone(), super::super::said_font(&words, theme::bold_font(size)), Color32::WHITE).size();
+                        assert!(g.x <= fit.said.width(), "{words} is {} wide, {what}", g.x);
+                    }
+                }
+                let (big, win) = fit.lines(true);
+                assert!(1.2 * (big + win) <= fit.said.height() + 6.0, "{what}: {big} and {win} in {}", fit.said.height());
+            }
+        });
+    }
+
+    /// (Dec 29) What's said under the balls is so: how many it takes, how far off that is, what it pays now and with one more. One more never pays less.
+    #[test]
+    fn what_it_takes_is_said() {
+        assert_eq!([1, 2, 3, 4, 5, 8, 10].map(how), ["Catch it to win", "Catch both to win", "Catch 2 or more to win", "Catch 3 or more to win", "Catch 3 or more to win", "Catch 4 or more to win", "Catch 5 or more to win"]);
+        assert_eq!([1, 2, 10].map(all_pay), ["It pays 3.8×", "The two of them pay 16×", "All 10 of them pay 100,000×"]);
+        assert_eq!(stands(10, 0, DRAWN), "Catch 5 or more to win");
+        assert_eq!(stands(10, 2, 12), "3 more to win");
+        assert_eq!(stands(10, 4, 1), "One more to win");
+        // (Out of reach, and at the end: how it's won.)
+        assert_eq!((stands(10, 2, 2), stands(10, 4, 0)), ("Catch 5 or more to win".to_string(), "Catch 5 or more to win".to_string()));
+        assert_eq!(stands(10, 5, 3), "That pays 5×  ·  one more pays 22×");
+        assert_eq!((stands(10, 5, 0), stands(10, 10, 4)), ("That pays 5×".to_string(), "That pays 100,000×".to_string()));
+        assert_eq!((stands(4, 2, 0), stands(4, 2, 5)), ("That brings your bet back".to_string(), "That brings your bet back  ·  one more pays 9×".to_string()));
+        for picks in 1..=MAX_PICKS {
+            assert!((0..picks).all(|c| pays(picks, c + 1) >= pays(picks, c)), "{picks} picked");
+            assert!(pays(picks, least(picks)) > 10 && (0..least(picks)).all(|c| pays(picks, c) <= 10));
+        }
+        // It's said in the one place, never over the board.
+        let page = include_str!("keno.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!page.contains(".announce(") && !page.contains("No win"));
+    }
 
     /// (Dec 25, a picture of a big bet at Keno: "Catch 10100,000×   2,500,100,000".) Whatever's down, and however narrow the panel comes to be, each line
     /// has room between its three parts; and where there's plenty the prizes are in full.

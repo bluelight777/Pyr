@@ -16,7 +16,7 @@ use pyr_poker::casino::bjtable::{RoundView, SEATS, SeatPlay};
 use pyr_poker::casino::blackjack::{self as bj, Action, Phase};
 use pyr_poker::net::{BjSeatView, BjStage, BjView, TableGame, ToServer};
 
-use super::{chip_stack, chip_stack_centred, chips_now, col, ease_out, hgrad, vgrad};
+use super::{chips_now, col, ease_out, hgrad, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::{self as cards, chips_text};
 use crate::theme;
@@ -24,14 +24,38 @@ use crate::theme;
 /// The art's size, and the part of it that always shows (the table, rail to rail).
 const ART: Vec2 = vec2(1376.0, 774.0);
 const SHOW: Rect = Rect { min: pos2(166.0, 64.0), max: pos2(1214.0, 702.0) };
-/// Each seat's betting circle on the art: first base (seat 0, on the dealer's left) first.
-/// (0.13.28's, to a tenth: measured off the open seats' hover in it, the circle's centre to a
-/// hundredth of a pixel.)
-const CIRCLES: [(f32, f32); SEATS] = [(1052.5, 338.7), (969.8, 451.8), (842.1, 528.8), (687.9, 556.2), (534.2, 528.8), (406.2, 451.8), (324.0, 339.0)];
+/// Each seat's betting circle as it's painted on the art, first base (seat 0, on the dealer's left) first. (Measured on the picture, to a tenth: they're circles seen
+/// from over the middle of the table, so those at its ends are longer than they're wide, and lean. Mine was ringed with a round one, beside the painted.)
+const RINGS: [Ring; SEATS] = [
+    Ring { at: (1052.9, 339.4), half: (29.5, 26.2), lean: 20.0 },
+    Ring { at: (970.3, 452.6), half: (30.4, 27.9), lean: 24.0 },
+    Ring { at: (842.6, 529.3), half: (30.9, 29.1), lean: 24.0 },
+    Ring { at: (688.5, 556.8), half: (30.9, 29.8), lean: 1.0 },
+    Ring { at: (534.6, 529.3), half: (30.8, 29.2), lean: -23.0 },
+    Ring { at: (406.9, 452.6), half: (30.3, 27.8), lean: -25.0 },
+    Ring { at: (324.4, 339.4), half: (29.5, 26.2), lean: -21.0 },
+];
 const CIRCLE_R: f32 = 31.0;
-/// The dealer's cards (under the chip tray), and the shoe they come out of.
-const DEALER_AT: (f32, f32) = (688.0, 292.0);
+/// The dealer's chips, their cards under those, and the shoe the cards come out of.
+const TRAY_AT: (f32, f32) = (688.5, 175.6);
+const DEALER_AT: (f32, f32) = (688.5, 292.0);
 const SHOE_AT: (f32, f32) = (978.0, 204.0);
+/// What's printed on the felt, either side of the dealer's cards: each line's middle, in letters `PRINTED` big. (It was one long line across the middle, where
+/// everybody's cards lie: with two hands dealt it said "BL  KJACK P  S 3 TO 2".) And the dealer's own rule, under what their cards come to.
+const PRINT: [((f32, f32), &str); 4] = [((497.0, 263.0), "BLACKJACK"), ((497.0, 290.0), "PAYS 3 TO 2"), ((880.0, 263.0), "INSURANCE"), ((880.0, 290.0), "PAYS 2 TO 1")];
+const PRINTED: f32 = 24.0;
+const RULE_AT: (f32, f32) = (688.5, 374.0);
+const RULE: &str = "Dealer stands on soft 17";
+/// A card.
+const CARD: Vec2 = vec2(58.0, 81.2);
+/// Two stacks side by side in a circle: how far each is from its middle, of how far round it is.
+const BESIDE: f32 = 0.37;
+/// Once the results show: when the chips start to move (the lost ones to the dealer's, what's won from there), and how long they take; when what's theirs goes to
+/// whoever's it is, and how long that takes.
+const PAID_AT: f32 = 0.45;
+const PAY: f32 = 0.6;
+const HOME_AT: f32 = 2.3;
+const HOME: f32 = 0.4;
 /// The dealer among the seats (in the cards' keys).
 const DEALER: u8 = u8::MAX;
 /// Between cards as they're dealt; the dealer's draws come slower; a card's slide.
@@ -92,6 +116,145 @@ impl Fit {
 
     fn at(&self, (x, y): (f32, f32)) -> Pos2 {
         self.origin + vec2(x, y) * self.k
+    }
+}
+
+/// A betting circle painted on the felt: its middle, half of its length and of its width, and how far it leans (degrees, clockwise).
+#[derive(Clone, Copy)]
+struct Ring {
+    at: (f32, f32),
+    half: (f32, f32),
+    lean: f32,
+}
+
+impl Ring {
+    /// `frac` of the way round it, clockwise from its top, on the screen: its middle at `c`, `k` to the art's unit.
+    fn way(self, c: Pos2, k: f32, frac: f32) -> Vec<Pos2> {
+        let n = (72.0 * frac).ceil().max(2.0) as usize;
+        let lean = self.lean.to_radians();
+        let (sin, cos) = lean.sin_cos();
+        (0..=n)
+            .map(|i| {
+                let (y, x) = (std::f32::consts::TAU * frac * i as f32 / n as f32 - std::f32::consts::FRAC_PI_2 - lean).sin_cos();
+                let (x, y) = (x * self.half.0 * k, y * self.half.1 * k);
+                c + vec2(x * cos - y * sin, x * sin + y * cos)
+            })
+            .collect()
+    }
+
+    /// The whole of it.
+    fn round(self, c: Pos2, k: f32) -> Vec<Pos2> {
+        let mut all = self.way(c, k, 1.0);
+        all.pop();
+        all
+    }
+}
+
+/// Where a hand of `m` cards lies, over the middle of its circle (`c`, `r` round) and `across` from it: the middle of its first card, and from each to the next.
+fn laid(c: Pos2, r: f32, k: f32, hs: Vec2, across: f32, m: usize) -> (Pos2, Vec2) {
+    let base = c + vec2(across, -(r + hs.y * 0.55 + 4.0 * k));
+    let step = vec2(hs.x * fan(m), -hs.y * 0.07);
+    (base - step * (m.saturating_sub(1) as f32 / 2.0), step)
+}
+
+/// How far aside from under its circle a plate `w` wide goes, to keep off the cards of the one next to it: at the table's two ends (the rest are lower than those), and
+/// no further than the rail lets it. In the art's units.
+fn plate_aside(i: usize, w: f32) -> f32 {
+    let clear = CARD.x * 0.75 + 2.0;
+    match i {
+        0 => (RINGS[1].at.0 + clear - (RINGS[0].at.0 - w / 2.0)).clamp(0.0, 14.0),
+        6 => -(RINGS[6].at.0 + w / 2.0 - (RINGS[5].at.0 - clear)).clamp(0.0, 14.0),
+        _ => 0.0,
+    }
+}
+
+/// Where the chips of a seat's round stand in its circle: how far across from its middle (of how far round it is), what each stack comes to, and which hand's it is.
+/// One for each hand, in the hands' own order; and what's doubled beside what was bet. (The bet as it was dealt stood in the circle, and what each hand had come to
+/// again by its cards: a bet that was split was to be seen three times.)
+fn stacks(sp: &SeatPlay) -> Vec<(f32, u64, usize)> {
+    match &sp.hands[..] {
+        [one] if one.doubled => vec![(-BESIDE, sp.base, 0), (BESIDE, one.bet.saturating_sub(sp.base), 0)],
+        them => {
+            let apart = match them.len() {
+                0..=2 => 2.0 * BESIDE,
+                3 => 0.64,
+                _ => 0.56,
+            };
+            them.iter().enumerate().map(|(h, x)| ((h as f32 - (them.len() as f32 - 1.0) / 2.0) * apart, x.bet, h)).collect()
+        }
+    }
+}
+
+/// Where what hand `h` has won comes to stand: beside its bet, which makes room for it; or in front, where there are two stacks or more.
+fn won_at(sp: &SeatPlay, h: usize) -> Vec2 {
+    let mine: Vec<f32> = stacks(sp).iter().filter(|x| x.2 == h).map(|x| x.0).collect();
+    if sp.hands.len() == 1 && mine.len() == 1 { vec2(BESIDE, 0.0) } else { vec2(mine.iter().sum::<f32>() / mine.len().max(1) as f32, 0.42) }
+}
+
+/// How big the chips are in a circle `r` round, with so many hands' in it.
+fn chip_size(r: f32, hands: usize) -> f32 {
+    let of = match hands {
+        0..=2 => 0.5,
+        3 => 0.43,
+        _ => 0.37,
+    };
+    (r * of).max(8.0)
+}
+
+/// A stack in the middle of `at` (halfway up it).
+fn pile(p: &egui::Painter, at: Pos2, size: f32, amount: u64) {
+    if amount == 0 {
+        return;
+    }
+    let them = super::stack_of(amount);
+    super::chips::stack(p, at + vec2(0.0, (them.len() as f32 - 1.0) * size * super::chips::STEP / 2.0), size, &them, super::chips::STEP, "");
+}
+
+/// A bet in a circle `r` round `c`: its stacks (how far across each is, and what it comes to), and what it all comes to on a tag at the circle's foot. (That was over
+/// the stack, half under the cards.)
+fn bet_in(p: &egui::Painter, c: Pos2, r: f32, hands: usize, them: &[(f32, u64)]) {
+    let size = chip_size(r, hands);
+    for (x, n) in them {
+        pile(p, c + vec2(x * r, 0.0), size, *n);
+    }
+    let all: u64 = them.iter().map(|x| x.1).sum();
+    if all > 0 && (them.len() > 1 || super::stack_of(all) != [all]) {
+        super::chips_tag(p, c + vec2(0.0, r - 9.0), all);
+    }
+}
+
+/// The chips of a seat's round, `t` since the results showed (less than none: they haven't): there till then; then what's lost goes to the dealer's `tray`, and what's won
+/// comes from it; and in a while all of theirs goes `home`, to whoever it is.
+fn round_chips(p: &egui::Painter, sp: &SeatPlay, t: f32, c: Pos2, r: f32, tray: Pos2, home: Pos2) {
+    let them = stacks(sp);
+    if t < 0.0 {
+        return bet_in(p, c, r, sp.hands.len(), &them.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>());
+    }
+    let size = chip_size(r, sp.hands.len());
+    let paid = ease_out((t - PAID_AT) / PAY);
+    let go = ((t - HOME_AT) / HOME).clamp(0.0, 1.0);
+    let go = go * go * (3.0 - 2.0 * go);
+    let see_through = |much: f32| {
+        let mut p = p.clone();
+        p.set_opacity(p.opacity() * (1.0 - much));
+        p
+    };
+    let theirs = see_through(go.powi(3));
+    let to_them = |at: Pos2| at + (home - at) * go;
+    for (x, n, h) in &them {
+        let (at, hand) = (c + vec2(x * r, 0.0), &sp.hands[*h]);
+        if hand.paid == 0 {
+            pile(&see_through(paid), at + (tray - at) * paid, size, *n);
+        } else {
+            // (It makes room for what it's won.)
+            let aside = if hand.paid > hand.bet && them.len() == 1 { BESIDE * r * paid } else { 0.0 };
+            pile(&theirs, to_them(at - vec2(aside, 0.0)), size, *n);
+        }
+    }
+    if t > PAID_AT {
+        for (h, hand) in sp.hands.iter().enumerate().filter(|(_, x)| x.paid > x.bet) {
+            pile(&theirs, to_them(tray + (c + won_at(sp, h) * r - tray) * paid), size, hand.paid - hand.bet);
+        }
     }
 }
 
@@ -358,14 +521,24 @@ impl PyrApp {
         vgrad(&clip, Rect::from_min_max(pos2(art.left(), art.bottom() - fade), art.right_bottom()), clear, dark);
         // The table's rules, on the felt.
         let k = fit.k;
-        p.text(fit.at((688.0, 398.0)), Align2::CENTER_CENTER, "BLACKJACK PAYS 3 TO 2", theme::display_font("cinzel", (29.0 * k).max(15.0)), col::GOLD.gamma_multiply(0.72));
-        p.text(fit.at((688.0, 428.0)), Align2::CENTER_CENTER, "Dealer stands on soft 17  ·  Insurance pays 2 to 1", theme::bold_font((15.0 * k).max(12.0)), Color32::from_white_alpha(180));
+        for (at, line) in PRINT {
+            p.text(fit.at(at), Align2::CENTER_CENTER, line, theme::display_font("cinzel", (PRINTED * k).max(13.0)), col::GOLD.gamma_multiply(0.78));
+        }
+        let rule = |said: Option<&str>| {
+            let (line, size, ink) = said.map_or((RULE, 15.0, Color32::from_white_alpha(180)), |s| (s, 17.0, col::GOLD2));
+            p.text(fit.at(RULE_AT), Align2::CENTER_CENTER, line, theme::bold_font((size * k).max(12.0)), ink);
+        };
+        // Where the dealer's cards go.
+        let place = Rect::from_center_size(fit.at(DEALER_AT), (CARD * vec2(1.0 + APART, 1.0) + vec2(12.0, 12.0)) * k);
+        p.rect_stroke(place, theme::r((9.0 * k) as u8), Stroke::new((1.2 * k).max(1.0), col::GOLD.gamma_multiply(0.42)), StrokeKind::Inside);
+        p.text(place.center(), Align2::CENTER_CENTER, "DEALER", theme::display_font("cinzel", (15.0 * k).max(11.0)), col::GOLD.gamma_multiply(0.5));
         // The shoe.
         let shoe = fit.at(SHOE_AT);
         super::art::shoe(&p, shoe, 42.0 * k);
 
         self.bj_tables_strip(ui, s, strip, &tables, at);
         let Some(live) = live else {
+            rule(None);
             p.text(fit.at((688.0, 470.0)), Align2::CENTER_CENTER, if s.poker.bj_tables.is_none() { "Setting out the tables…" } else { "Sitting you at the table…" }, theme::bold_font(16.0), col::MUTED);
             return;
         };
@@ -385,7 +558,9 @@ impl PyrApp {
                 self.poker.casino.sound_in(h.saturating_duration_since(now).as_secs_f32(), Cue::Flip, 0.0, 0.7);
             }
             if let Some(res) = n.results {
-                self.bj_results_for_me(v, rv, now, res);
+                // (Over the dealer's chips: it was over their cards, which are what's to be seen just then.)
+                let over = (fit.at(TRAY_AT) - area.min) / area.size();
+                self.bj_results_for_me(v, rv, now, res, (over.x, over.y));
             }
         }
         // My chips while my bet's in or I'm in a round (the balance waits on them till the
@@ -396,9 +571,13 @@ impl PyrApp {
             self.poker.casino.bjt.playing_chips = Some(chips_now(s));
         }
         let reveal = self.poker.casino.bjt.reveal;
-        let results_shown = reveal.is_some_and(|(_, r)| now >= r);
-        let cw = 58.0 * k;
-        let size = vec2(cw, cw * 1.4);
+        // How long ago the results showed (less than none: they haven't).
+        let over = reveal.map_or(-1.0, |(_, r)| if now >= r { (now - r).as_secs_f32() } else { -1.0 });
+        let size = CARD * k;
+        let cw = size.x;
+        // (The insurance bets settled are said once, in the rule's place.)
+        let insured = rv.as_ref().filter(|rv| (0.0..2.0).contains(&over) && rv.seats.iter().any(|sp| sp.insurance > 0));
+        rule(insured.map(|rv| if rv.dealer_blackjack { "Insurance pays 2 to 1" } else { "Insurance lost" }));
         // The dealer's cards, and their total as they turn up.
         if let Some(rv) = &rv {
             let n = rv.dealer.len().max(if rv.hole_hidden { 2 } else { 0 });
@@ -430,27 +609,15 @@ impl PyrApp {
         order.sort_by_key(|i| i.abs_diff(SEATS / 2));
         for i in order {
             let seat = v.seats.get(i).cloned().flatten();
-            let c = fit.at(CIRCLES[i]);
+            let c = fit.at(RINGS[i].at);
             let r = CIRCLE_R * k;
             let sp = rv.as_ref().and_then(|rv| rv.seats.iter().find(|sp| sp.seat as usize == i)).cloned();
-            self.bj_seat(ui, s, v, i as u8, seat.as_ref(), sp.as_ref(), c, r, k, shoe, size, to_act == Some(i as u8), clock, results_shown);
-        }
-        if let Some(rv) = &rv
-            && results_shown
-            && let Some((_, at)) = reveal
-            && now < at + Duration::from_secs(1)
-        {
-            // (The insurance bets settled, said once over the dealer's cards.)
-            let insured: u64 = rv.seats.iter().map(|sp| sp.insurance).sum();
-            if insured > 0 {
-                let text = if rv.dealer_blackjack { "Insurance pays 2 to 1" } else { "Insurance lost" };
-                p.text(fit.at(DEALER_AT) + vec2(0.0, size.y / 2.0 + 42.0 * k), Align2::CENTER_CENTER, text, theme::bold_font(16.0), col::GOLD2);
-            }
+            self.bj_seat(ui, s, v, i as u8, seat.as_ref(), sp.as_ref(), c, r, fit, size, to_act == Some(i as u8), clock, over);
         }
         self.bj_controls(ui, s, &live, bar, now);
         // Emotes, big over the circle of whoever sent them.
         let size = (112.0 * k).clamp(84.0, 132.0);
-        super::emotes::pops(&p, ui.ctx(), &s.poker.game_emotes, TableGame::Blackjack, v.id, size, |seat| fit.at(CIRCLES[(seat as usize).min(SEATS - 1)]) - vec2(0.0, CIRCLE_R * k * 0.5));
+        super::emotes::pops(&p, ui.ctx(), &s.poker.game_emotes, TableGame::Blackjack, v.id, size, |seat| fit.at(RINGS[(seat as usize).min(SEATS - 1)].at) - vec2(0.0, CIRCLE_R * k * 0.5));
     }
 
     /// The tables, along the top: a card each (as 0.13.28's, see `picker`); click one to go to it
@@ -475,7 +642,7 @@ impl PyrApp {
 
     /// The results of a round over for me: called out big, and the balance counting up as they
     /// show.
-    fn bj_results_for_me(&mut self, v: &BjView, rv: &RoundView, now: Instant, at: Instant) {
+    fn bj_results_for_me(&mut self, v: &BjView, rv: &RoundView, now: Instant, at: Instant, over: (f32, f32)) {
         let Some(sp) = v.my_seat.and_then(|m| rv.seats.iter().find(|sp| sp.seat == m)) else { return };
         let back = at.saturating_duration_since(now).as_secs_f32();
         let wagered = sp.wagered();
@@ -496,52 +663,50 @@ impl PyrApp {
             ("DEALER WINS", col::LOSE)
         };
         let sub = if paid > wagered { format!("+{}", chips_text(paid - wagered)) } else { String::new() };
-        self.poker.casino.announce(title, sub, color, (0.5, 0.3), back);
+        self.poker.casino.announce(title, sub, color, over, back);
         if paid > wagered {
             self.poker.casino.sound_in(back, Cue::WinSmall, 0.0, 0.8);
-            self.poker.casino.sound_in(back + 0.2, Cue::Chips, 0.0, 0.7);
+            // (As they come to my circle.)
+            self.poker.casino.sound_in(back + PAID_AT + 0.35, Cue::Chips, 0.0, 0.7);
         }
         self.poker.casino.celebrate(paid, wagered, false, back);
     }
 
     /// One seat: its betting circle (and the bet in it), who's in it, their hands.
     #[allow(clippy::too_many_arguments)]
-    fn bj_seat(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &BjView, i: u8, seat: Option<&BjSeatView>, sp: Option<&SeatPlay>, c: Pos2, r: f32, k: f32, shoe: Pos2, size: Vec2, turn: bool, clock_ms: u64, results: bool) {
+    fn bj_seat(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &BjView, i: u8, seat: Option<&BjSeatView>, sp: Option<&SeatPlay>, c: Pos2, r: f32, fit: Fit, size: Vec2, turn: bool, clock_ms: u64, over: f32) {
         let p = ui.painter().clone();
+        let (k, shoe, ring) = (fit.k, fit.at(SHOE_AT), RINGS[i as usize]);
         let now = Instant::now();
         let me = v.my_seat == Some(i);
         let hit = Rect::from_center_size(c, vec2(r * 2.4, r * 2.4));
         let resp = ui.interact(hit, ui.id().with(("bj-seat", i)), Sense::click());
         let betting = matches!(v.stage, BjStage::Waiting | BjStage::Betting | BjStage::Settled);
-        // Whose turn: a glow round the circle, and their time running out; my circle ringed in
-        // gold. (0.13.28's rings sit on the circle painted on the felt, 30 of the art's pixels out,
-        // mine a little inside that: the time centred on it, its dark track just outside (a
-        // circle's stroke goes round its outside). Measured in it at 1280x800 and 1600x1000, to a
-        // few hundredths of a pixel.)
-        let ring_r = if me { r * 0.9444 } else { r - k };
+        // Whose turn: a glow round the circle, and their time running out; my circle ringed in gold. All of it on the ring that's painted on the felt.
+        let wide = (3.6 * k).max(2.5);
         if turn {
             super::shed_round(&p, c, r, 24.0 * k, col::GOLD.gamma_multiply(0.42));
             let total = if seat.is_some_and(|x| x.bot) { 2_000.0 } else { pyr_poker::bjroom::TURN_MS as f32 };
             let frac = (clock_ms as f32 / total).clamp(0.0, 1.0);
-            let ring = if frac > 0.5 { col::WIN } else if frac > 0.2 { col::GOLD } else { col::RED };
-            p.circle_stroke(c, ring_r, Stroke::new(4.0f32, Color32::from_black_alpha(150)));
-            arc(&p, c, ring_r, frac, Stroke::new(4.0f32, ring));
-        } else if me {
-            p.circle_stroke(c, ring_r, Stroke::new(2.5f32, col::GOLD2));
-        }
-        // The chips in the circle: the round's bets, or the next round's (the stack stands in
-        // the middle of the circle, as 0.13.28's: measured with one to four chips).
-        let chip_r = (r * 0.5).max(8.0);
-        match (sp, seat) {
-            (Some(sp), _) if v.stage == BjStage::Playing || (v.stage == BjStage::Settled && !seat.is_some_and(|x| x.decided)) => {
-                chip_stack_centred(&p, c, chip_r, sp.base);
+            let ink = if frac > 0.5 { col::WIN } else if frac > 0.2 { col::GOLD } else { col::RED };
+            p.add(egui::Shape::closed_line(ring.round(c, k), Stroke::new(wide + 0.6, Color32::from_black_alpha(170))));
+            if frac > 0.0 {
+                p.add(egui::Shape::line(ring.way(c, k, frac), Stroke::new(wide, ink)));
             }
-            (_, Some(x)) if x.decided && x.bet > 0 => chip_stack_centred(&p, c, chip_r, x.bet),
+        } else if me {
+            p.add(egui::Shape::closed_line(ring.round(c, k), Stroke::new(wide, col::GOLD2)));
+        }
+        // The chips in the circle: the round's bets till they've gone where they're owed, or the next round's.
+        let under = c + vec2(0.0, r + 19.0 * k.max(0.8));
+        let round = sp.filter(|_| over < HOME_AT + HOME && (v.stage == BjStage::Playing || (v.stage == BjStage::Settled && !seat.is_some_and(|x| x.decided))));
+        match (round, seat) {
+            (Some(sp), _) => round_chips(&p, sp, over, c, r, fit.at(TRAY_AT), under),
+            (_, Some(x)) if x.decided && x.bet > 0 => bet_in(&p, c, r, 1, &[(0.0, x.bet)]),
             (_, Some(x)) if me && !x.decided && self.poker.casino.bjt.bet > 0 && betting => {
                 // (Mine, still being put together: see-through till it's placed.)
                 let mut ghost = p.clone();
                 ghost.set_opacity(0.6);
-                chip_stack_centred(&ghost, c, chip_r, self.poker.casino.bjt.bet);
+                bet_in(&ghost, c, r, 1, &[(0.0, self.poker.casino.bjt.bet)]);
             }
             (_, Some(x)) if x.decided && x.bet == 0 && betting => {
                 p.text(c, Align2::CENTER_CENTER, "OUT", theme::bold_font((14.0 * k).max(12.5)), Color32::from_white_alpha(180));
@@ -564,14 +729,13 @@ impl PyrApp {
             }
         }
         // Who's sitting: their picture and name under the circle (or an open seat).
-        let plate_c = c + vec2(0.0, r + 19.0 * k.max(0.8));
         let sitting = v.my_seat.is_some();
         match seat {
             Some(x) => {
                 let name = if x.name.chars().count() > 12 { format!("{}…", x.name.chars().take(11).collect::<String>()) } else { x.name.clone() };
                 let f = (14.0 * k).clamp(13.0, 18.0);
                 let w = f * 2.6 + name.chars().count() as f32 * f * 0.6 + if x.bot { f * 2.6 } else { 0.0 };
-                let plate = Rect::from_center_size(plate_c, vec2(w, f * 2.0));
+                let plate = Rect::from_center_size(under + vec2(plate_aside(i as usize, w / k) * k, 0.0), vec2(w, f * 2.0));
                 super::look::name_plate(&p, plate, me || turn);
                 let face_c = plate.left_center() + vec2(f * 0.95, 0.0);
                 let fr = f * 0.72;
@@ -603,7 +767,7 @@ impl PyrApp {
                 // An open seat: sit in it (if I'm not sitting), or put a bot in it.
                 let hover = resp.hovered();
                 if hover {
-                    p.circle_filled(c, r * 0.96, Color32::from_white_alpha(24));
+                    p.add(egui::Shape::convex_polygon(ring.round(c, k), Color32::from_white_alpha(24), Stroke::NONE));
                 }
                 if !sitting {
                     p.text(c, Align2::CENTER_CENTER, "SIT", theme::bold_font((17.0 * k).max(13.0)), if hover { col::GOLD2 } else { col::GOLD.gamma_multiply(0.85) });
@@ -614,7 +778,7 @@ impl PyrApp {
                     }
                 }
                 let f = (13.0 * k).clamp(12.5, 17.0);
-                let bresp = super::look::seat_button(ui, Rect::from_center_size(plate_c, vec2(f * 5.0, f * 1.9)), ("bj-addbot", i), true);
+                let bresp = super::look::seat_button(ui, Rect::from_center_size(under, vec2(f * 5.0, f * 1.9)), ("bj-addbot", i), true);
                 if bresp.on_hover_text("Seat a bot here: each plays its own way, with the house's chips").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.engine.poker(&s.key, ToServer::BjBot { table: v.id, seat: i, add: true });
                 }
@@ -632,10 +796,9 @@ impl PyrApp {
         let spread = hs.x * (widest + 0.22);
         let playing_hand = turn && v.stage == BjStage::Playing;
         for (h, hand) in sp.hands.iter().enumerate() {
-            let base = c + vec2((h as f32 - (n - 1.0) / 2.0) * spread, -(r + hs.y * 0.55 + 4.0 * k));
-            let step = vec2(hs.x * fan(hand.cards.len()), -hs.y * 0.07);
             let m = hand.cards.len() as f32;
-            let first = base - step * ((m - 1.0) / 2.0).max(0.0);
+            let (first, step) = laid(c, r, k, hs, (h as f32 - (n - 1.0) / 2.0) * spread, hand.cards.len());
+            let base = first + step * ((m - 1.0) / 2.0).max(0.0);
             if playing_hand && h == sp.active {
                 super::shed(&p, base, hs * 0.42, hs * vec2(0.98, 0.86), col::GOLD.gamma_multiply(0.50));
             }
@@ -649,14 +812,10 @@ impl PyrApp {
                 }
             }
             let top = first + step * (m - 1.0).max(0.0) - vec2(0.0, hs.y / 2.0);
-            if results && hand.result.is_some() {
+            if over >= 0.0 && hand.result.is_some() {
                 result_pill(&p, top - vec2(0.0, 14.0 * k), k, hand);
             } else if !seen.is_empty() {
                 total_pill(&p, top - vec2(0.0, 12.0 * k), k, &seen);
-            }
-            // A double, or a split hand's own bet: its chips beside the cards.
-            if hand.doubled || sp.hands.len() > 1 {
-                chip_stack(&p, base + vec2(hs.x * 0.5 + chip_r * 0.9, hs.y * 0.3), chip_r * 0.75, hand.bet);
             }
         }
         if sp.insurance > 0 {
@@ -764,9 +923,9 @@ impl PyrApp {
             }
             p.text(pos2(bar.left() + 22.0, bar.center().y - 10.0), Align2::LEFT_CENTER, "Your turn", theme::bold_font(18.0), col::GOLD2);
             p.text(pos2(bar.left() + 22.0, bar.center().y + 12.0), Align2::LEFT_CENTER, format!("{secs}s left"), theme::font(15.0), if secs <= 5 { col::LOSE } else { col::TEXT });
-            let hr = Rect::from_min_size(pos2(bar.left() + 110.0, bar.center().y - 4.0), vec2(80.0, 26.0));
+            let hr = Rect::from_min_size(pos2(bar.left() + 124.0, bar.center().y - 24.0), vec2(74.0, 48.0));
             let on = self.poker.casino.bjt.hint;
-            if button(ui, hr, "hint", if on { "Hints on" } else { "Hints off" }, None, if on { Color32::from_rgb(0x4a, 0x3a, 0x10) } else { Color32::from_white_alpha(24) }, true) {
+            if button(ui, hr, "hint", "Hints", Some(if on { "on".into() } else { "off".into() }), if on { Color32::from_rgb(0x4a, 0x3a, 0x10) } else { Color32::from_white_alpha(24) }, true) {
                 self.poker.casino.bjt.hint = !on;
             }
             return;
@@ -806,9 +965,9 @@ impl PyrApp {
             };
             let clock = if v.stage == BjStage::Betting { format!("  Cards in {secs}s") } else { String::new() };
             say(format!("{what}{clock}"), col::GOLD2);
-            let ar = Rect::from_min_size(pos2(right - 150.0, bar.center().y - 22.0), vec2(150.0, 44.0));
+            let ar = Rect::from_min_size(pos2(right - 128.0, bar.center().y - 24.0), vec2(128.0, 48.0));
             let auto = self.poker.casino.bjt.auto;
-            if button(ui, ar, "auto", if auto { "Auto rebet: on" } else { "Auto rebet: off" }, None, if auto { Color32::from_rgb(0x4a, 0x3a, 0x10) } else { Color32::from_white_alpha(24) }, true) {
+            if button(ui, ar, "auto", "Auto rebet", Some(if auto { "on".into() } else { "off".into() }), if auto { Color32::from_rgb(0x4a, 0x3a, 0x10) } else { Color32::from_white_alpha(24) }, true) {
                 self.poker.casino.bjt.auto = !auto;
             }
             return;
@@ -882,17 +1041,111 @@ impl PyrApp {
     }
 }
 
-/// An arc round `c` from the top, clockwise, `frac` of the way round.
-fn arc(p: &egui::Painter, c: Pos2, r: f32, frac: f32, stroke: Stroke) {
-    if frac <= 0.0 {
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hand(cards: usize, bet: u64, paid: u64) -> bj::Hand {
+        let cards = (0..cards).map(|i| Card::from_index(4 * i as u8)).collect();
+        bj::Hand { cards, bet, doubled: false, from_split: false, split_aces: false, done: true, result: None, paid }
     }
-    let n = (64.0 * frac).ceil().max(2.0) as usize;
-    let pts: Vec<Pos2> = (0..=n)
-        .map(|i| {
-            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac * i as f32 / n as f32;
-            c + vec2(a.cos(), a.sin()) * r
-        })
-        .collect();
-    p.add(egui::Shape::line(pts, stroke));
+
+    fn seat(base: u64, hands: Vec<bj::Hand>) -> SeatPlay {
+        SeatPlay { seat: 3, base, hands, active: 0, insurance: 0, insured: false }
+    }
+
+    /// A ring drawn round a circle is on the one that's painted on the felt.
+    #[test]
+    fn a_ring_is_on_the_painted_one() {
+        let (_, data) = super::super::pics::bytes("table-blackjack").unwrap();
+        let im = image::load_from_memory_with_format(data, image::ImageFormat::WebP).unwrap().into_rgb8();
+        let s = im.width() as f32 / ART.x;
+        // (How gold it is there: the felt has next to no red in it.)
+        let gold = |at: Pos2| {
+            let c = im.get_pixel((at.x * s) as u32, (at.y * s) as u32).0;
+            c[0] as f32 - 0.35 * c[1] as f32
+        };
+        for (i, ring) in RINGS.iter().enumerate() {
+            let of = |by: f32| {
+                let them = Ring { half: (ring.half.0 + by, ring.half.1 + by), ..*ring }.round(pos2(ring.at.0, ring.at.1), 1.0);
+                them.iter().map(|p| gold(*p)).sum::<f32>() / them.len() as f32
+            };
+            let (on, inside, outside) = (of(0.0), of(-4.0), of(4.0));
+            assert!(on > inside + 50.0 && on > outside + 50.0, "{i}: {on} on it, {inside} inside, {outside} outside");
+        }
+        // (It begins at its top, and goes round to the right.)
+        let way = RINGS[0].way(pos2(0.0, 0.0), 1.0, 0.25);
+        assert!(way[0].x.abs() < 4.0 && way[0].y < -26.0 && way.last().unwrap().x > 26.0, "{way:?}");
+    }
+
+    /// What's printed on the felt is clear of the cards: of everybody's (as many as four), and the dealer's.
+    #[test]
+    fn whats_printed_is_clear_of_the_cards() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            // (The letters, not the air over and under them.)
+            let printed = |at: (f32, f32), line: &str, font: egui::FontId, high: f32| {
+                let w = p.layout_no_wrap(line.to_string(), font, Color32::WHITE).size().x;
+                Rect::from_center_size(pos2(at.0, at.1), vec2(w, high))
+            };
+            let mut print: Vec<(&str, Rect)> = PRINT.iter().map(|(at, line)| (*line, printed(*at, line, theme::display_font("cinzel", PRINTED), 0.72 * PRINTED))).collect();
+            print.push((RULE, printed(RULE_AT, RULE, theme::bold_font(15.0), 11.0)));
+            let mut on: Vec<(String, Rect)> = Vec::new();
+            for (i, ring) in RINGS.iter().enumerate() {
+                for m in 2..=4 {
+                    let (first, step) = laid(pos2(ring.at.0, ring.at.1), CIRCLE_R, 1.0, CARD, 0.0, m);
+                    let last = first + step * (m - 1) as f32;
+                    on.push((format!("seat {i}'s {m} cards"), Rect::from_center_size(first, CARD).union(Rect::from_center_size(last, CARD))));
+                    on.push((format!("what seat {i}'s {m} come to"), Rect::from_center_size(last - vec2(0.0, CARD.y / 2.0 + 12.0), vec2(44.0, 25.0))));
+                }
+            }
+            for n in 2..=5 {
+                let dealer = Rect::from_center_size(pos2(DEALER_AT.0, DEALER_AT.1), vec2(CARD.x * (1.0 + APART * (n - 1) as f32), CARD.y));
+                on.push((format!("the dealer's {n}"), dealer));
+            }
+            on.push(("what the dealer's come to".into(), Rect::from_center_size(pos2(DEALER_AT.0, DEALER_AT.1 + CARD.y / 2.0 + 16.0), vec2(80.0, 26.0))));
+            on.push(("the shoe".into(), Rect::from_center_size(pos2(SHOE_AT.0, SHOE_AT.1), vec2(84.0, 68.0))));
+            for (line, r) in &print {
+                for (what, at) in &on {
+                    assert!(!r.shrink(0.5).intersects(*at), "{line} {r:?} is under {what} {at:?}");
+                }
+            }
+            for (n, a) in print.iter().enumerate() {
+                assert!(print[..n].iter().all(|b| !a.1.intersects(b.1)), "{} is on another line", a.0);
+            }
+        });
+    }
+
+    /// Every chip that's been bet is in the circle, once; whichever way it was played.
+    #[test]
+    fn a_bets_chips_are_there_once() {
+        let mut doubled = hand(3, 200, 0);
+        doubled.doubled = true;
+        let split = |n: usize| seat(100, (0..n).map(|h| hand(2, if h == 1 { 200 } else { 100 }, 0)).collect());
+        for sp in [seat(75, vec![hand(2, 75, 0)]), seat(100, vec![doubled]), split(2), split(3), split(4)] {
+            let them = stacks(&sp);
+            assert_eq!(them.iter().map(|x| x.1).sum::<u64>(), sp.wagered(), "{them:?}");
+            assert!(them.iter().map(|x| x.0).sum::<f32>().abs() < 0.001, "{them:?}");
+            // (In their hands' order, from left to right, and each to be told from the next; and none of them far out of the circle.)
+            let size = chip_size(CIRCLE_R, sp.hands.len()) / CIRCLE_R;
+            assert!(them.windows(2).all(|x| x[1].2 >= x[0].2 && x[1].0 - x[0].0 > size), "{them:?}");
+            assert!(them.iter().all(|x| x.0.abs() + size < 1.3), "{them:?}");
+        }
+    }
+
+    /// At the table's ends a plate keeps off the cards of whoever's next, and on the felt.
+    #[test]
+    fn an_end_plate_is_clear_of_the_next_ones_cards() {
+        let cards = |i: usize| (RINGS[i].at.0 - 0.75 * CARD.x, RINGS[i].at.0 + 0.75 * CARD.x);
+        // (A bot's name of five letters, mine, one of eight.)
+        for w in [70.0f32, 92.0, 104.0] {
+            let (first, last) = (RINGS[0].at.0 + plate_aside(0, w), RINGS[6].at.0 + plate_aside(6, w));
+            assert!(first - w / 2.0 >= cards(1).1 && last + w / 2.0 <= cards(5).0, "{w}: {first}, {last}");
+        }
+        for w in [70.0f32, 140.0, 200.0] {
+            assert!(plate_aside(0, w) <= 14.0 && plate_aside(6, w) >= -14.0 && (1..6).all(|i| plate_aside(i, w) == 0.0));
+        }
+    }
 }

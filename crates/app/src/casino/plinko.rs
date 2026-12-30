@@ -57,8 +57,6 @@ struct Ball {
     /// Pegs struck so far (each rings once), and whether it's in its bucket.
     struck: usize,
     landed: bool,
-    /// Where it was drawn the frame before (its streak runs from there).
-    last: Option<Pos2>,
 }
 
 pub struct PlinkoUi {
@@ -263,7 +261,7 @@ fn fall_s(rows: usize) -> f32 {
 impl PlinkoUi {
     /// A ball let go, which falls as `o` says it did.
     pub fn dropped(&mut self, o: pk::Outcome) {
-        self.balls.push(Ball { o, start: Instant::now(), struck: 0, landed: false, last: None });
+        self.balls.push(Ball { o, start: Instant::now(), struck: 0, landed: false });
     }
 
     /// How long till the last of the balls is in its bucket.
@@ -338,15 +336,15 @@ impl PyrApp {
         // at 0.7.)
         super::radial(&p, ring, b.dx * 1.1, Color32::from_rgba_unmultiplied(255, 174, 74, (70.0 + 39.0 * (t * 2.2).sin().abs()).round() as u8), Color32::TRANSPARENT);
         p.circle_stroke(ring, b.ring_r, Stroke::new(1.5_f32, col::GOLD.gamma_multiply(0.7)));
-        // Pegs: gold, lit pale with a soft disc around them for a moment when a ball strikes (0.13.28's,
-        // filmed: 0.4 s, the disc shrinking to half as it fades).
+        // Pegs: gold, lit pale for a moment when a ball strikes, with light round them that goes as it came
+        // (0.13.28's 0.4 s, filmed; its light was a flat disc, gray over the glass).
         let lit_peg = Color32::from_rgb(0xf2, 0xda, 0x91);
         for row in 0..n {
             for j in 0..row + 3 {
                 let c = b.peg(row, j);
                 let glow = self.poker.casino.plinko.lit.get(&(row as u8, j as u8)).map(|t| (1.0 - (now - *t).as_secs_f32() / LIT_S).max(0.0)).unwrap_or(0.0);
                 if glow > 0.0 {
-                    p.circle_filled(c, b.dx * 0.5 * (0.5 + 0.5 * glow), Color32::from_rgba_unmultiplied(0xff, 0xd2, 0x78, (81.0 * glow) as u8));
+                    super::radial(&p, c, b.dx * 0.72 * (0.6 + 0.4 * glow), Color32::from_rgba_unmultiplied(0xff, 0xc4, 0x5e, (190.0 * glow) as u8), Color32::TRANSPARENT);
                 }
                 // (0.13.28's, at 6x: a shadow a third of the peg under it, the shine white at 170.)
                 p.circle_filled(c + vec2(0.0, b.peg_r * 0.35), b.peg_r, Color32::from_black_alpha(135));
@@ -416,21 +414,18 @@ impl PyrApp {
                 landed.push((ball.o.bucket, ball.o.rows, ball.o.multiplier_x100, ball.o.paid, ball.o.chips));
             }
             if t < fall_s(ball.o.path.len()) + REST_S {
-                // A faint ghost of it a little past where it was drawn the frame before (0.13.28's:
-                // how far back is a frame's travel, so it shows on a slow machine and hardly at
-                // all at 60 a second): warm, 1.2 r round, a pale gold half r round in its middle;
-                // then one wide warm disc round the ball, the ball, its shine.
-                if let Some(last) = ball.last {
-                    let ghost = last + (pos - last) * 0.23;
-                    if (pos - ghost).length() > 0.5 {
-                        p.circle_filled(ghost, b.ball_r * 1.2, Color32::from_rgba_unmultiplied(0xff, 0x92, 0x28, 30));
-                        p.circle_filled(ghost, b.ball_r * 0.5, Color32::from_rgba_unmultiplied(0xff, 0xd2, 0x78, 26));
-                    }
+                // The light it's in, and what it leaves behind it: the way it came in the last seventh of a
+                // second, less and less of it. Then the ball, round, with the light on its shoulder. (0.13.28's
+                // were flat discs, one on another, and its streak as long as a frame was slow.)
+                const TAIL: usize = 9;
+                for n in (1..=TAIL).rev() {
+                    let ago = n as f32 / TAIL as f32;
+                    let (was, _) = b.ball_at(&ball.o.path, (t - 0.14 * ago).max(0.0));
+                    super::radial(&p, was, b.ball_r * (1.5 - 0.9 * ago), Color32::from_rgba_unmultiplied(0xff, 0x92, 0x28, (58.0 * (1.0 - ago) + 6.0) as u8), Color32::TRANSPARENT);
                 }
-                p.circle_filled(pos, b.ball_r * 2.2, Color32::from_rgba_unmultiplied(0xff, 0x92, 0x28, 40));
-                p.circle_filled(pos, b.ball_r, Color32::from_rgb(0xff, 0xb0, 0x4a));
-                p.circle_filled(pos - vec2(b.ball_r * 0.3, b.ball_r * 0.35), b.ball_r * 0.45, Color32::from_rgb(0xff, 0xf6, 0xd8));
-                ball.last = Some(pos);
+                super::radial(&p, pos, b.ball_r * 2.7, Color32::from_rgba_unmultiplied(0xff, 0x92, 0x28, 150), Color32::TRANSPARENT);
+                super::ball(&p, pos, b.ball_r, Color32::from_rgb(0xc4, 0x5c, 0x10), Color32::from_rgb(0xff, 0xe4, 0xa0));
+                super::radial(&p, pos - vec2(b.ball_r * 0.34, b.ball_r * 0.40), b.ball_r * 0.42, Color32::from_white_alpha(235), Color32::TRANSPARENT);
             }
         }
         let rings: Vec<u8> = struck.iter().take(sounds.min(2)).map(|s| s.0).collect();
@@ -690,6 +685,19 @@ fn big_button(ui: &mut egui::Ui, r: Rect, text: &str, enabled: bool, stop: bool,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (Dec 29) What's lit is lit: the light round a struck peg, a ball or a chip goes out to nothing. (It was flat see-through discs, one on another: gray rings on
+    /// the dark.)
+    #[test]
+    fn light_has_no_edge() {
+        let rack = include_str!("mod.rs").split("pub fn chip_rack").nth(1).unwrap().split("fn celebration").next().unwrap();
+        for (name, code) in [("plinko", include_str!("plinko.rs")), ("keno", include_str!("keno.rs")), ("dice", include_str!("dice.rs")), ("the rack", rack)] {
+            let page = code.split("#[cfg(test)]").next().unwrap();
+            for line in page.lines().filter(|l| l.contains("circle_filled(")) {
+                assert!(!line.contains("from_rgba_unmultiplied") && !line.contains("gamma_multiply"), "{name}: {line}");
+            }
+        }
+    }
 
     /// On a board of any size every bucket's multiple is all inside it, and big enough to read; none of the buckets is off the board; and the last results are
     /// clear of the pegs.

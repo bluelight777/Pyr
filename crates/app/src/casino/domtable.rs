@@ -1045,16 +1045,15 @@ impl PyrApp {
             p.text(rack.center(), Align2::CENTER_CENTER, "Your tiles come here when the hand's dealt", theme::font(14.0), col::MUTED);
             return;
         };
-        p.text(rack.left_top() + vec2(16.0, 9.0), Align2::LEFT_TOP, format!("YOUR TILES · {} pips", pip_count(&mine)), theme::bold_font(12.0), col::GOLD2);
+        p.text(rack.left_top() + vec2(18.0, 12.0), Align2::LEFT_TOP, format!("Your tiles · {} pips", pip_count(&mine)), theme::bold_font(15.0), col::GOLD2);
         // (Asked to answer a ¡Doblo! isn't playing a tile: my tiles stay as they are, as
         // 0.13.28's do, side by side.)
         let my_turn = h.to_act == v.my_seat && h.over.is_none() && h.offer.is_none();
         let plays: Vec<Move> = h.allowed.iter().copied().filter(|m| matches!(m, Move::Play { .. })).collect();
         if my_turn && h.offer.is_none() {
-            // (0.13.28 says no more than these two: a tile picked, its ends lit on the line say
-            // the rest.)
-            let words = if plays.is_empty() { "Nothing fits" } else { "Your turn: pick a tile" };
-            p.text(pos2(rack.right() - 16.0, rack.top() + 9.0), Align2::RIGHT_TOP, words, theme::bold_font(12.5), col::GOLD2);
+            // (What's to be done next, big enough to read: a tile that goes on either end is asked for its end.)
+            let words = if plays.is_empty() { "None of yours fits" } else if self.poker.casino.domt.picked.is_some() { "Now pick its end" } else { "Your turn: pick a tile" };
+            p.text(pos2(rack.right() - 18.0, rack.top() + 12.0), Align2::RIGHT_TOP, words, theme::bold_font(15.0), col::GOLD2);
         }
         let (w, ht) = (46.0, 92.0);
         let pitch = 57.5;

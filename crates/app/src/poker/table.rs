@@ -704,11 +704,13 @@ fn least(places: &[(f32, Pos2)], more: impl Fn(Pos2) -> f32) -> (f32, Pos2) {
 /// at a full table) and how far it is from where a bet goes with nothing in its way.
 fn bet_places(lay: &Layout, i: usize, who: bool) -> Vec<(f32, Pos2)> {
     let (s, k, w) = (lay.seat(i), lay.k, lay.w);
-    let usual = if !who || (lay.c.x - s.x).abs() >= lay.a * 0.2 {
+    let across = (lay.c.x - s.x).abs() < lay.a * 0.2;
+    let usual = if !across || (!who && s.y < lay.c.y) {
         lay.toward(i, 0.36)
     } else if s.y < lay.c.y {
         lay.toward(i, 0.48)
     } else {
+        // (With no character as well: over a plain picture's head it lay on the room's name, and neither could be read.)
         s - vec2(68.0 * k + 58.0 * w, 64.0 * k)
     };
     let mut minds = in_the_way(lay, &(0..lay.n).collect::<Vec<_>>(), 5.0);
@@ -3146,16 +3148,24 @@ mod tests {
                 let full = Rect::from_min_size(pos2(90.0, 30.0), vec2(w, h));
                 let (lay, ..) = arranged(full, full.top() + 56.0, 0.0, n, 0, grown(percent, n));
                 let (k, me) = (lay.k, lay.seat(0) - vec2(0.0, 5.0 * lay.k));
-                let bet = Rect::from_center_size(bet_at(&lay, 0, true), BET * lay.w);
-                let said = format!("{w} by {h} at {percent}%, {n} seats: {bet:?}");
-                assert!(bet.top() >= board_foot(&lay), "{said} is on the board, which ends at {}", board_foot(&lay));
-                let did = did_at(&lay, 0);
-                assert!(!bet.intersects(did), "{said} is under {did:?}");
-                assert!(!bet.intersects(Rect::from_center_size(me, vec2(98.0, 98.0) * k)), "{said} is on my face");
-                assert!(bet.bottom() < super::super::felt::on_oval(lay.c, lay.a, lay.b, std::f32::consts::FRAC_PI_2).y, "{said} is off the cloth");
-                for other in 1..n {
-                    let name = plate_at(&lay, lay.seat(other) - vec2(0.0, 5.0 * k), 49.0 * k);
-                    assert!(!bet.intersects(name), "{said} is on {other}'s name at {name:?}");
+                // (With a character of mine or without.)
+                for who in [true, false] {
+                    let bet = Rect::from_center_size(bet_at(&lay, 0, who), BET * lay.w);
+                    let said = format!("{w} by {h} at {percent}%, {n} seats, a character {who}: {bet:?}");
+                    assert!(bet.top() >= board_foot(&lay), "{said} is on the board, which ends at {}", board_foot(&lay));
+                    let did = did_at(&lay, 0);
+                    assert!(!bet.intersects(did), "{said} is under {did:?}");
+                    assert!(!bet.intersects(Rect::from_center_size(me, vec2(98.0, 98.0) * k)), "{said} is on my face");
+                    assert!(bet.bottom() < super::super::felt::on_oval(lay.c, lay.a, lay.b, std::f32::consts::FRAC_PI_2).y, "{said} is off the cloth");
+                    for other in 1..n {
+                        let name = plate_at(&lay, lay.seat(other) - vec2(0.0, 5.0 * k), 49.0 * k);
+                        assert!(!bet.intersects(name), "{said} is on {other}'s name at {name:?}");
+                    }
+                    // Nor on the room's name, printed over my head.
+                    if let Some((y, high)) = print_at(&lay) {
+                        let name = Rect::from_center_size(pos2(lay.c.x, y), vec2(320.0, 32.0) * (high / 34.0).clamp(0.6, 1.25));
+                        assert!(!bet.intersects(name), "{said} is on the room's name at {name:?}");
+                    }
                 }
                 // Everybody else's, with what's read made bigger: on nobody's name or face, nor the board.
                 if percent > 100 && n <= 6 {

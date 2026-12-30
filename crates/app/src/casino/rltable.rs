@@ -210,7 +210,7 @@ impl PyrApp {
         let hit = shown.as_ref().filter(|_| called).map(|r| r.number);
         board.draw(&p, hit, set);
         self.rl_chips(ui, s, v, &board, shown.as_ref(), since, settling);
-        self.rl_controls(ui, s, &live, bar, settling);
+        self.rl_controls(ui, s, &live, bar, settling, since.is_some_and(|t| t < rt::RESULT_S));
         // Emotes, big over the seat of whoever sent them.
         let size = 96.0;
         super::emotes::pops(&p, ui.ctx(), &s.poker.game_emotes, TableGame::Roulette, v.id, size, |seat| pos2(seats_r.left() - 40.0, seats_r.top() + (seat as f32 + 0.5) * row_h));
@@ -554,7 +554,9 @@ impl PyrApp {
 
     /// The controls along the bottom: the rack, Rebet or Clear, Double, Spin (I'm ready), and
     /// the clock; or, watching, a seat to sit in.
-    fn rl_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, live: &pyr_engine::poker::SharedLive<RlView>, bar: Rect, settling: bool) {
+    ///
+    /// `settling` till the last spin's chips are off the layout, `going` while its ball still goes round.
+    fn rl_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, live: &pyr_engine::poker::SharedLive<RlView>, bar: Rect, settling: bool, going: bool) {
         let p = ui.painter().clone();
         let v = &live.view;
         super::look::tray(&p, bar);
@@ -612,7 +614,7 @@ impl PyrApp {
         let (label, sub) = match v.stage {
             RlStage::Betting if ready => ("Ready".to_string(), Some(format!("ball in {secs}s"))),
             RlStage::Betting => (format!("Spin  ({})", chips_text(total)), Some(format!("{secs}s to bet{spin_key}"))),
-            RlStage::Shown => ("Spin".to_string(), Some(if settling { "the ball's going".to_string() } else { "next spin".to_string() })),
+            RlStage::Shown => ("Spin".to_string(), Some(if going { "the ball's going".to_string() } else { "next spin".to_string() })),
             RlStage::Waiting => ("Spin".to_string(), Some("starts the spin".to_string())),
         };
         let r = place(180.0);
@@ -639,9 +641,11 @@ impl PyrApp {
         }
         let color = if total > chips + mine.as_ref().map(|x| rlroom::total(&x.chips)).unwrap_or(0) { col::LOSE } else { col::GOLD2 };
         let chips_from_to = super::table_chips(v.min_bet, v.max_bet);
-        self.rack_and_bet_from(ui, bar, x, chips_from_to, format!("Bets {}", chips_text(total)), color);
+        // (What's riding on the ball, while it goes: it said "Bets 0", with 150 on the layout.)
+        let bets = if going { mine.as_ref().map_or(0, |x| rlroom::total(&x.last_chips)) } else { total };
+        self.rack_and_bet_from(ui, bar, x, chips_from_to, format!("Bets {}", chips_text(bets)), color);
         let hint = if settling {
-            "The ball's going round".to_string()
+            if going { "The ball's going round".to_string() } else { String::new() }
         } else if total == 0 {
             format!("Pick a chip, then click the layout: a number, a line between two, a corner, a row's end, or the outside bets ({} to {} a place)", chips_text(v.min_bet), chips_text(v.max_bet))
         } else {

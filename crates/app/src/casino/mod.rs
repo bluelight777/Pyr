@@ -788,16 +788,6 @@ fn stack_of(amount: u64) -> Vec<u64> {
     chips
 }
 
-/// `chip_stack` standing in the middle of `c` (a blackjack circle's, as 0.13.28 has them: its
-/// chips halfway up the stack at the circle's centre).
-pub fn chip_stack_centred(p: &egui::Painter, c: Pos2, r: f32, amount: u64) {
-    if amount == 0 {
-        return;
-    }
-    let n = stack_of(amount).len() as f32;
-    chip_stack(p, c + vec2(0.0, (n - 1.0) * r * chips::STEP / 2.0), r, amount);
-}
-
 /// Chips for an amount, stacked (biggest at the bottom), drawn from above at `c`.
 pub fn chip_stack(p: &egui::Painter, c: Pos2, r: f32, amount: u64) {
     if amount == 0 {
@@ -1378,9 +1368,13 @@ impl PyrApp {
             let on = self.poker.casino.chip == v;
             let lift = if on { -6.0 } else if resp.hovered() { -3.0 } else { 0.0 };
             if on {
-                ui.painter().circle_filled(c + vec2(0.0, lift), r + 4.0, col::GOLD.gamma_multiply(0.35));
+                // (Light round it. It was a disc behind it, one flat colour, the green of an olive on the tray's dark.)
+                shed_round(ui.painter(), c + vec2(0.0, lift), r, (0.5 * r).min(cell - 2.0 * r), col::GOLD.gamma_multiply(0.75));
             }
             flat_chip(ui.painter(), c + vec2(0.0, lift), r, v, true);
+            if on {
+                look::ring(ui.painter(), c + vec2(0.0, lift), r + 2.5, 2.5, col::GOLD);
+            }
             if resp.on_hover_text(format!("Bet {} at a click (right-click a bet to take chips off)", chips_text(v))).clicked() {
                 self.poker.casino.chip = v;
             }
