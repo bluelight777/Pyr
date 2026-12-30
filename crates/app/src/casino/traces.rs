@@ -58,9 +58,19 @@ fn set_out(kit: &mut Kit, part: &[&'static Avatar]) -> u64 {
         kit.app.engine.casino_play(&key, commit, bet.clone());
         kit.until(&format!("a spin: {bet:?}"), |s| s.poker.casino.turns > rounds);
         // (No faster than the server lets anybody ask: twenty a second.)
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        let a_moment = || std::thread::sleep(std::time::Duration::from_millis(50));
+        a_moment();
+        // (A bonus that asks how it goes on is counted once it's over: the first way there is, till then.)
+        let casino::Bet::Show(rules::Bet { machine, .. }) = bet else { continue };
+        while let Some((round, said)) = kit.view(|s| s.poker.casino.shows.get(&machine).map(|o| (o.commit, o.said.len()))) {
+            kit.app.engine.casino_say(&key, machine, round, said as u32, 0);
+            kit.until("a bonus that goes on", |s| s.poker.casino.shows.get(&machine).is_none_or(|o| o.said.len() > said));
+            a_moment();
+        }
     }
-    kit.asks_till("what I've played", ToServer::Casino { req: pyr_poker::net::CasinoReq::Open }, |s| (0..rules::FIRST + rules::MACHINES.len() as u8).map(casino::reels_key).chain(["slots".into(), "ember_dragon".into()]).all(|k| s.poker.casino.stats.contains_key(&k)));
+    for k in (0..rules::FIRST + rules::MACHINES.len() as u8).map(casino::reels_key).chain(["slots".into(), "ember_dragon".into()]) {
+        kit.asks_till(&format!("my spin on {k}, counted"), ToServer::Casino { req: pyr_poker::net::CasinoReq::Open }, |s| s.poker.casino.stats.contains_key(&k));
+    }
     for game in [Game::Blackjack, Game::Baccarat, Game::Roulette, Game::Craps, Game::Domino] {
         kit.app.poker.casino.game = Some(game);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
