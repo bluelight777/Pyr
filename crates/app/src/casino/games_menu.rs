@@ -99,6 +99,8 @@ const PAD: f32 = 26.0;
 /// A line's height, and from one to the next.
 const LINE: f32 = 38.0;
 const PITCH: f32 = 52.0;
+/// And at the least, where that has the whole menu on the page.
+const CLOSER: f32 = 46.0;
 /// The panel's dark, down it; the caret's fill.
 const TOP: Color32 = Color32::from_rgb(34, 18, 16);
 const FOOT: Color32 = Color32::from_rgb(12, 7, 9);
@@ -182,9 +184,19 @@ fn laid_out(w: f32) -> (usize, Vec<Row>) {
     }
 }
 
-/// How high such a row is: its headings, and the longest of its chapters.
-fn high(row: &Row, count: impl Fn(usize) -> usize) -> f32 {
-    45.0 + PITCH * row.iter().map(|(c, across)| count(*c).div_ceil(*across)).max().unwrap_or(0).max(1) as f32
+/// How many lines such a row has: its longest chapter's.
+fn longest(row: &Row, count: impl Fn(usize) -> usize) -> f32 {
+    row.iter().map(|(c, across)| count(*c).div_ceil(*across)).max().unwrap_or(0).max(1) as f32
+}
+
+/// How far apart the lines are in a menu that can be `most` high, how high each row then is (its headings, and its lines), and how high all of it under the heading.
+/// (Dec 29: in a window as high as a 1080 screen at 150% what's said at its foot was half under its edge: 26 points short, with nine lines of slots.)
+fn spread(rows: &[Row], count: impl Fn(usize) -> usize, most: f32) -> (f32, Vec<f32>, f32) {
+    let lines: Vec<f32> = rows.iter().map(|r| longest(r, &count)).collect();
+    let besides = 45.0 * rows.len() as f32 + APART * (rows.len() - 1) as f32 + UNDER;
+    let fits = ((most - HEAD - besides) / lines.iter().sum::<f32>()).min(PITCH);
+    let pitch = if fits >= CLOSER { fits } else { PITCH };
+    (pitch, lines.iter().map(|n| 45.0 + pitch * n).collect(), besides + pitch * lines.iter().sum::<f32>())
 }
 
 impl PyrApp {
@@ -214,10 +226,9 @@ impl PyrApp {
         let w = PANEL_W.min(most_right - most_left).max(400.0);
         let left = (button.left() - HANG_IN).min(most_right - w).max(most_left);
         let (lines, rows) = laid_out(w);
-        let highs: Vec<f32> = rows.iter().map(|r| high(r, |c| cols[c].1.len())).collect();
-        let body = highs.iter().sum::<f32>() + APART * (rows.len() - 1) as f32 + UNDER;
         // (No further down than the page goes: what's more is scrolled to.)
         let most = (screen.bottom() - 14.0 - (bar.bottom() - 1.0)).max(HEAD + 120.0);
+        let (pitch, highs, body) = spread(&rows, |c| cols[c].1.len(), most);
         let panel = Rect::from_min_size(pos2(left, bar.bottom() - 1.0), vec2(w, (HEAD + body).min(most)));
         let mut close = false;
         let mut go: Option<Opens> = None;
@@ -273,7 +284,7 @@ impl PyrApp {
                         let (chapter, entries) = &cols[*c];
                         let cw = *across as f32 * (u + within) - within;
                         let colr = Rect::from_min_size(pos2(x, y - HEAD), vec2(cw, HEAD + high));
-                        if app.games_column(ui, &p, colr, *chapter, entries, (*across, u, within), &mut go) {
+                        if app.games_column(ui, &p, colr, *chapter, entries, (*across, u, within, pitch), &mut go) {
                             go = Some(Opens::Lobby(Jump::Chapter(*chapter)));
                         }
                         x += cw + gap;
@@ -282,7 +293,7 @@ impl PyrApp {
                 }
                 p.text(pos2(l + PAD, y - APART + 4.0), Align2::LEFT_TOP, super::store::only_play(app.poker.casino.store.here), theme::font(12.0), col::MUTED);
             };
-            if HEAD + body <= most {
+            if HEAD + body <= most + 0.1 {
                 chapters(self, ui, inside.top());
             } else {
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside));
@@ -324,9 +335,9 @@ impl PyrApp {
     }
 
     /// A column: its heading (icon, name, how many, "See all ›" — true if that's clicked), a
-    /// line under it in its color, then its games (the slots' in two columns, or three: how many, how wide each is, and how far apart).
+    /// line under it in its color, then its games (the slots' in two columns, or three: how many, how wide each is, how far apart, and how far apart its lines).
     #[allow(clippy::too_many_arguments)]
-    fn games_column(&mut self, ui: &mut egui::Ui, p: &egui::Painter, colr: Rect, chapter: Chapter, entries: &[Entry], (across, u, within): (usize, f32, f32), go: &mut Option<Opens>) -> bool {
+    fn games_column(&mut self, ui: &mut egui::Ui, p: &egui::Painter, colr: Rect, chapter: Chapter, entries: &[Entry], (across, u, within, pitch): (usize, f32, f32, f32), go: &mut Option<Opens>) -> bool {
         let color = chapter.color();
         let (l, t) = (colr.left(), colr.top());
         let hy = t + 84.5;
@@ -344,7 +355,7 @@ impl PyrApp {
         let per = entries.len().div_ceil(across);
         for (i, e) in entries.iter().enumerate() {
             let (c, k) = (i / per.max(1), i % per.max(1));
-            let item = Rect::from_min_size(pos2(l + c as f32 * (u + within), t + 108.0 + PITCH * k as f32), vec2(u, LINE + 8.0));
+            let item = Rect::from_min_size(pos2(l + c as f32 * (u + within), t + 108.0 + pitch * k as f32), vec2(u, LINE + 8.0));
             if self.games_line(ui, p, item, chapter, e) {
                 *go = Some(e.opens);
             }
@@ -458,6 +469,27 @@ mod tests {
                 assert_eq!(slots.iter().any(|e| e.art == art), i >= n, "{}, where there are {n} of them", m.name);
             }
         }
+    }
+
+    /// Where the whole menu nearly has room on the page, its lines go a little closer and it's all there; where it hasn't they stay as they are and it's scrolled; and
+    /// where there's room enough they're as far apart as ever. A line's never on the next one's picture.
+    #[test]
+    fn it_is_whole_where_it_nearly_fits() {
+        let many = |c: usize| [17usize, 4, 5, 3][c];
+        for w in [600.0, 928.0, 1_198.0] {
+            let rows = laid_out(w).1;
+            let (_, _, roomy) = spread(&rows, many, 5_000.0);
+            for most in (300..1_800).map(|h| h as f32) {
+                let (pitch, highs, body) = spread(&rows, many, most);
+                assert!((CLOSER..=PITCH).contains(&pitch) && CLOSER >= LINE + 8.0, "{w}, {most}: {pitch}");
+                assert!((body - highs.iter().sum::<f32>() - APART * (rows.len() - 1) as f32 - UNDER).abs() < 0.01);
+                assert!(pitch == PITCH || HEAD + body <= most + 0.1, "{w}, {most}: closer, and still {} too high", HEAD + body - most);
+                assert!(HEAD + roomy > most || pitch == PITCH);
+            }
+        }
+        // (A window of 1920 by 1080 at 150%, its taskbar aside.)
+        let (_, _, body) = spread(&laid_out(1_198.0).1, many, 593.0);
+        assert!(HEAD + body <= 593.1, "{body}");
     }
 
     /// Every name in the menu is all there, in a menu of any width there is one of, and no heading's under its "See all"; each chapter is in it once.
