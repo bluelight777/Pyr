@@ -8,10 +8,11 @@ use pyr_poker::avatars::{self, Avatar};
 use pyr_poker::bots::Level;
 use pyr_poker::casino::{self, Game, show as rules};
 use pyr_poker::game::Rules;
-use pyr_poker::net::{BuyIn, CmsReq, ToServer};
+use pyr_poker::net::{BigWin, BuyIn, CmsReq, ToServer};
 use pyr_poker::roster::{self, Roster};
 
 use super::info::InfoTab;
+use super::news::{Kind, News};
 use crate::app::PyrApp;
 use crate::kit::{Kit, Seen};
 use crate::poker::cms::CmsPage;
@@ -21,18 +22,44 @@ const PAGE: Vec2 = vec2(1290.0, 976.0);
 /// All of a page that's scrolled, at once.
 const LONG: Vec2 = vec2(1290.0, 9_000.0);
 
-/// Something to see everywhere: a poker table full of bots, a spin behind me on every slot, and bots at each of the casino's tables. (The poker table's number.)
-fn set_out(kit: &mut Kit) -> u64 {
+/// A slot that `who` hosts, if they do: its place among them, and the older one it was made from, if any was: its key and its game.
+fn slot_of(who: &str) -> Option<(usize, Option<(String, Game)>)> {
+    let i = roster::hosts(who).and_then(|id| rules::MACHINES.iter().position(|m| m.id == id))?;
+    let older = |was: &str| match was {
+        "sevens" => ("slots".to_string(), Game::Slots),
+        "dragon" => ("ember_dragon".to_string(), Game::Dragon),
+        _ => (0..12).map(casino::reels_key).find(|k| super::lobby::older(k) == Some(was)).map(|k| (k, Game::Reels)).unwrap(),
+    };
+    Some((i, rules::MACHINES[i].was.map(older)))
+}
+
+/// Something to see everywhere: a poker table full of bots, a spin behind me on every slot there is and ever was, all there is to earn earned, big wins on the slots of whoever's to be taken out (`part`), and
+/// bots at each of the casino's tables. (The poker table's number.)
+fn set_out(kit: &mut Kit, part: &[&'static Avatar]) -> u64 {
+    let win = |game: Game, key: String, on: &str| BigWin { name: "Theo".into(), game, wagered: 100, paid: 91_250, what: format!("a spin on {on}"), at_ms: pyr_proto::now_ms() as u64, key, cheer: 0, extra: Default::default() };
+    let hosted = part.iter().filter_map(|a| slot_of(a.key));
+    let wins: Vec<BigWin> = hosted.flat_map(|(i, old)| [Some(win(Game::Reels, casino::reels_key(rules::FIRST + i as u8), rules::MACHINES[i].name)), old.map(|(key, game)| win(game, key, game.name()))]).flatten().collect();
+    assert!(wins.len() <= 12, "more than there's room for on the board");
+    pyr_server::poker::Poker::big_wins_for_tests(&kit.server.hub, &wins);
+    let me = kit.view(|s| s.me.as_ref().unwrap().user_id.clone());
+    pyr_server::poker::Poker::record_for_tests(&kit.server.hub, &me, |rec| rec.achievements.extend(pyr_poker::progress::ACHIEVEMENTS.iter().map(|a| a.id.to_string())));
+    let gift = ToServer::Cms { req: CmsReq::Adjust { uid: me, delta: 1_000, note: "to begin with".into() } };
+    kit.asks_till("all of it's mine", gift, |s| s.poker.me.as_ref().is_some_and(|m| m.achievements.len() >= pyr_poker::progress::ACHIEVEMENTS.len()));
     kit.asks(ToServer::Create { name: "The Kitchen".into(), rules: Rules::holdem(10, 20, 9), bots: (1..9).map(|i| (i, Level::Regular)).collect(), buy_in: BuyIn::default(), who: Vec::new() });
     kit.until("a table full of bots", |s| s.poker.tables.values().any(|t| t.view.seats.iter().flatten().count() >= 8));
     let table = kit.view(|s| *s.poker.tables.keys().next().unwrap());
     kit.asks(ToServer::Casino { req: pyr_poker::net::CasinoReq::Open });
-    kit.until("the casino", |s| s.poker.casino.open && s.poker.casino.commit.is_some());
-    for (i, _) in rules::MACHINES.iter().enumerate() {
+    kit.until("the casino, and who's won there", |s| s.poker.casino.open && s.poker.casino.commit.is_some() && s.poker.casino.big_wins.len() >= wins.len());
+    let ever = (0..12).map(|machine| casino::Bet::Reels { machine, bet: 20, buy: false }).chain([casino::Bet::Slots { line_bet: 5 }, casino::Bet::Dragon { bet: 20, growth: 0 }]);
+    let now = (0..rules::MACHINES.len()).map(|i| casino::Bet::Show(rules::Bet { machine: rules::FIRST + i as u8, bet: 20, play: 0, kept: 0 }));
+    for bet in ever.chain(now) {
         let (commit, rounds) = kit.view(|s| (s.poker.casino.commit.unwrap(), s.poker.casino.turns));
-        kit.app.engine.casino_play(&kit.key, commit, casino::Bet::Show(rules::Bet { machine: rules::FIRST + i as u8, bet: 20, play: 0, kept: 0 }));
-        kit.until("a spin", |s| s.poker.casino.turns > rounds);
+        let key = kit.key.clone();
+        kit.app.engine.casino_play(&key, commit, bet.clone());
+        kit.until(&format!("a spin: {bet:?}"), |s| s.poker.casino.turns > rounds);
     }
+    kit.asks(ToServer::Casino { req: pyr_poker::net::CasinoReq::Open });
+    kit.until("what I've played", |s| (0..rules::FIRST + rules::MACHINES.len() as u8).map(casino::reels_key).chain(["slots".into(), "ember_dragon".into()]).all(|k| s.poker.casino.stats.contains_key(&k)));
     for game in [Game::Blackjack, Game::Baccarat, Game::Roulette, Game::Craps, Game::Domino] {
         kit.app.poker.casino.game = Some(game);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -107,6 +134,10 @@ fn tour(kit: &mut Kit, table: u64) -> BTreeMap<String, Seen> {
             page(kit, &format!("{game:?}"), PAGE, &mut |a| a.poker.casino.game = Some(game));
         }
     }
+    // (The twelve that some of them were made from are still there for whoever's on their page.)
+    for machine in 0..12 {
+        page(kit, &format!("the older {}", casino::reels_key(machine)), PAGE, &mut |a| (a.poker.casino.game, a.poker.casino.reels.machine) = (Some(Game::Reels), machine));
+    }
     for (i, m) in rules::MACHINES.iter().enumerate() {
         page(kit, m.name, PAGE, &mut |a| a.show_open(rules::FIRST + i as u8));
         for tab in [InfoTab::Description, InfoTab::GameStats, InfoTab::Mine, InfoTab::Challenges] {
@@ -119,20 +150,33 @@ fn tour(kit: &mut Kit, table: u64) -> BTreeMap<String, Seen> {
     all
 }
 
+/// A picture on a slot that has a character's word for a name (theirs are written "Bones", "The Raven", "The Phoenix"): somebody else's bones, birds on other slots' reels.
+const PICTURES: [&str; 4] = ["The bones", "The raven", "The ravens", "The phoenix"];
+/// The pot Pyr Sevens has had since long before there was anybody to play as.
+const POT: &str = "the phoenix jackpot";
+/// Blackjack's achievement that's called what the witch's slot is called.
+const AT_BLACKJACK: (&str, &str) = ("Double Trouble", "Split at blackjack and win every hand.");
+
 /// What there is of somebody on a page: their name, their picture, and the slot they host, by its name and its pictures.
 fn traces(who: &Avatar, seen: &Seen) -> Vec<String> {
-    let mut found: Vec<String> = seen.pictures.iter().filter(|p| **p == format!("cast-{}", who.key)).cloned().collect();
+    let mut found: Vec<String> = seen.pictures.iter().filter(|p| **p == format!("cast-{}", who.key)).map(|p| format!("the picture {p}")).collect();
     // (With what's written round it: where that is.)
     let says = |name: &str| {
         let name = name.to_lowercase();
-        let there = |i: usize| format!("{:?} among {:?}", seen.words[i], &seen.words[i.saturating_sub(5)..(i + 6).min(seen.words.len())]);
-        (0..seen.words.len()).filter(|i| seen.words[*i].to_lowercase().contains(&name)).map(there).collect::<Vec<_>>()
+        let round = |i: usize, n: usize| &seen.words[i.saturating_sub(n)..(i + n + 1).min(seen.words.len())];
+        let there = |i: usize| format!("{:?} among {:?}", seen.words[i], round(i, 5));
+        let theirs = |i: &usize| {
+            let w = &seen.words[*i];
+            let another = PICTURES.contains(&w.as_str()) || w == AT_BLACKJACK.0 && round(*i, 2).iter().any(|w| w == AT_BLACKJACK.1);
+            !another && w.to_lowercase().replace(POT, "").contains(&name)
+        };
+        (0..seen.words.len()).filter(theirs).map(there).collect::<Vec<_>>()
     };
     found.extend(says(who.name));
     if let Some(m) = roster::hosts(who.key).and_then(|id| rules::MACHINES.iter().find(|m| m.id == id)) {
         let tile = format!("tile-{}", m.id);
         let poster = super::floor::poster(&tile);
-        found.extend(seen.pictures.iter().filter(|p| **p == tile || **p == poster).cloned());
+        found.extend(seen.pictures.iter().filter(|p| **p == tile || **p == poster).map(|p| format!("the picture {p}")));
         found.extend(says(m.name));
     }
     found.sort();
@@ -153,7 +197,7 @@ fn whoevers_out_leaves_no_trace() {
 
 fn of_these(n: usize, part: &[&'static Avatar]) -> Vec<String> {
     let mut kit = Kit::new(&format!("traces{n}"));
-    let table = set_out(&mut kit);
+    let table = set_out(&mut kit, part);
     // (Twice: what a page asks for as it opens is there the next time.)
     tour(&mut kit, table);
     std::thread::sleep(std::time::Duration::from_secs(4));
@@ -161,7 +205,17 @@ fn of_these(n: usize, part: &[&'static Avatar]) -> Vec<String> {
     let mut found = Vec::new();
     for who in part {
         // (They're there to be found, to begin with: by name and by picture.)
-        assert_eq!(traces(who, &before["everybody"]).iter().filter(|t| t.contains(who.name) || t.starts_with("cast-")).count(), 2, "{}: {:?}", who.name, traces(who, &before["everybody"]));
+        let there = &before["everybody"];
+        assert!(there.says(who.name) && there.pictures.contains(&format!("cast-{}", who.key)), "{} isn't there to begin with", who.name);
+        // (Told of just now, by name; and their slot's where I was last, with somebody's win on it, on the board and on the banner.)
+        kit.app.poker.news.tell(News::new(Kind::Said, "Theo", format!("Mara plays as {} now", who.name)), Default::default());
+        if let Some((i, old)) = slot_of(who.key) {
+            let (key, on) = (casino::reels_key(rules::FIRST + i as u8), rules::MACHINES[i].name);
+            assert!(!traces(who, &before["the lobby"]).is_empty() && before["the lobby"].words.iter().any(|w| w.contains("Theo won") && w.contains(on)), "{on} isn't there to begin with: {:?}", before["the lobby"].words);
+            kit.app.casino_recent = std::iter::once(key).chain(old.map(|(k, _)| k)).collect();
+            kit.app.poker.news.tell(News::new(Kind::Said, "Theo", format!("Meet me at {on}")), Default::default());
+            kit.app.poker.casino.win_banner = Some(super::cheer::WinBanner { since: std::time::Instant::now(), text: format!("Theo just won 91,250 on {on}"), cheer: 0 });
+        }
         // I play as them, and out they go.
         kit.asks_till(&format!("I'm {}", who.name), ToServer::Equip { id: format!("{}{}", avatars::EQUIP, who.key) }, |s| s.poker.me.as_ref().is_some_and(|m| m.avatar.as_deref() == Some(who.key)));
         let out = ToServer::Cms { req: CmsReq::Cast { key: who.key.into(), on: false } };

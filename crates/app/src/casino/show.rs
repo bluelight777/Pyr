@@ -416,10 +416,16 @@ fn known(s: &ServerView) -> impl Iterator<Item = (u8, &'static rules::Machine)> 
     rules::MACHINES[..how_many(&s.features)].iter().enumerate().map(|(i, m)| (rules::FIRST + i as u8, m))
 }
 
-/// Whether that's the statistics key of a slot that's closed here. Nothing's told of it then: who won on it, who's at it, that I was at it last. (Blue, Dec 30, of whoever's taken out: "I want no
-/// evidence of them in Pyr Casino other than in the CMS". Their slot is a picture of them.)
+/// Whether that's the statistics key of a slot that's closed here, or of the older one it was made from (two of those had the same name). Nothing's told of it then: who won on it, who's at it, that I
+/// was at it last. (Blue, Dec 30, of whoever's taken out: "I want no evidence of them in Pyr Casino other than in the CMS". Their slot is a picture of them.)
 pub(crate) fn closed(s: &ServerView, key: &str) -> bool {
-    !s.poker.cast.cast().is_usual() && super::lobby::machine_of(key).is_some_and(|m| s.poker.cast.closed(m.id))
+    let shut = |m: &rules::Machine| s.poker.cast.closed(m.id);
+    !s.poker.cast.cast().is_usual() && (super::lobby::machine_of(key).is_some_and(shut) || super::lobby::older(key).is_some_and(|was| known(s).any(|(_, m)| m.was == Some(was) && shut(m))))
+}
+
+/// The names of all that are closed here.
+pub(crate) fn closed_names(s: &ServerView) -> Vec<&'static str> {
+    known(s).filter(|(_, m)| s.poker.cast.closed(m.id)).map(|(_, m)| m.name).collect()
 }
 
 /// How many of them a server has, by what it says it does (one from before this Pyr has fewer of them, or none).
@@ -462,11 +468,23 @@ fn whole(r: &RoundView, o: &rules::Outcome) -> Open {
 }
 
 impl PyrApp {
+    /// What there still was to be said of whoever's been taken out of the cast, or of their slot, isn't said any more: a card that's waiting, or up, and the line of who's just won there.
+    pub(crate) fn unsays_whoevers_out(&mut self, s: &ServerView) {
+        let p = &mut self.poker;
+        if s.poker.cast.cast().is_usual() || p.news.is_empty() && p.casino.win_banner.is_none() {
+            return;
+        }
+        let names: Vec<&str> = s.poker.cast.away_names().chain(closed_names(s)).collect();
+        p.news.forgets(&names);
+        p.casino.win_banner = p.casino.win_banner.take().filter(|w| !names.iter().any(|n| w.text.contains(n)));
+    }
+
     /// The slot I'm at has closed, its host taken out of the cast: back to the lobby, with a word on it. (What I had going on it the house plays out for me, as it's told to by `play_out`.)
     pub(crate) fn leaves_a_closed_slot(&mut self, s: &ServerView) {
         let c = &mut self.poker.casino;
-        let at = (c.game == Some(casino::Game::Reels)).then(|| rules::machine(c.reels.machine)).flatten();
-        if !at.is_some_and(|m| s.poker.cast.closed(m.id)) {
+        // (At the older one it was made from too: its sign says the same.)
+        let at = c.game.map(|g| if g == casino::Game::Reels { casino::reels_key(c.reels.machine) } else { g.id().to_string() });
+        if !at.is_some_and(|key| closed(s, &key)) {
             return;
         }
         (c.game, c.hold, c.soon) = (None, None, None);
@@ -1713,6 +1731,10 @@ mod tests {
             assert!(here(&s).count() == rules::MACHINES.len() - 1 && !here(&s).any(|(_, m)| m.id == machine), "{who} is out, and {machine} is there to play");
             let of = rules::MACHINES.iter().position(|m| m.id == machine).unwrap();
             assert_eq!(keys.iter().enumerate().filter(|(_, k)| closed(&s, k)).map(|(i, _)| i).collect::<Vec<_>>(), [of], "{who}");
+            assert_eq!(closed_names(&s), [rules::MACHINES[of].name]);
+            // (And the older one it was made from is gone with it, by whichever key: what was won there, say, was won "on Pyr Sevens" too.)
+            let old: Vec<&str> = ["slots".to_string(), "ember_dragon".into()].into_iter().chain((0..12).map(casino::reels_key)).filter(|k| closed(&s, k)).filter_map(|k| super::super::lobby::older(&k)).collect();
+            assert_eq!(old, rules::MACHINES[of].was.into_iter().collect::<Vec<_>>(), "{who}");
             for m in &rules::MACHINES {
                 assert!(m.was.is_none_or(|was| made_anew(&s, was)), "{who} is out, and the first {} is back", m.name);
             }

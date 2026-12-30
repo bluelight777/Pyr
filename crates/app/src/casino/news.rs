@@ -217,9 +217,15 @@ fn read_in(n: &News) -> f32 {
 
 impl Desk {
     /// Whether there's nothing up and nothing to come.
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.waiting.is_empty() && self.up.is_empty()
+    }
+
+    /// Whatever has one of these names in it isn't told any more, and is gone where it's up (0.18.1: of whoever's been taken out of the casino, and of a slot that's closed).
+    pub(crate) fn forgets(&mut self, names: &[&str]) {
+        let of = |n: &News| names.iter().any(|w| [&n.over, &n.name, &n.about].iter().any(|t| t.contains(w)));
+        self.waiting.retain(|(n, _)| !of(n));
+        self.up.retain(|u| !of(&u.news));
     }
 
     /// Something to say, `after` so long.

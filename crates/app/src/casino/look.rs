@@ -432,6 +432,8 @@ pub fn lettering(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId,
     if off(p, where_it_is, size) {
         return where_it_is;
     }
+    #[cfg(test)]
+    super::pics::asked::says(text);
     let mut mesh = egui::Mesh::default();
     let mut stamp = |off: Vec2, colour: Color32| {
         for (q, uv) in &letters {

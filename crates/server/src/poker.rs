@@ -329,6 +329,14 @@ impl Poker {
         let _ = hub.poker.home_for_tests.set(hub.fingerprint);
     }
 
+    /// (The same: what's kept of somebody, as if it had come about.)
+    #[doc(hidden)]
+    pub fn record_for_tests(hub: &Hub, uid: &str, as_if: impl FnOnce(&mut Record)) {
+        let (mut rec, held) = hub.db.poker_record(uid);
+        as_if(&mut rec);
+        let _ = hub.db.set_poker_record(uid, &rec, held);
+    }
+
     /// Whether this is the Game Masters' home server.
     pub fn is_home(hub: &Hub) -> bool {
         Self::home(hub) == Some(hub.fingerprint)

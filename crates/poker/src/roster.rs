@@ -302,6 +302,11 @@ impl Roster {
         &self.away
     }
 
+    /// Their names: for what might still say one of them, to be unsaid.
+    pub fn away_names(&self) -> impl Iterator<Item = &'static str> {
+        self.ever.iter().filter(|a| self.is_out(a.key)).map(|a| a.name)
+    }
+
     /// Whether somebody's been taken out.
     pub fn is_out(&self, key: &str) -> bool {
         self.away.contains(&key)

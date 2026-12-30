@@ -20,9 +20,9 @@ pub struct Kit {
     pub key: String,
     /// What's clicked and typed in the next frame.
     pub events: Vec<egui::Event>,
+    pub server: pyr_server::RunningServer,
     at: f64,
     dirs: [std::path::PathBuf; 2],
-    _server: pyr_server::RunningServer,
     _rt: tokio::runtime::Runtime,
 }
 
@@ -74,7 +74,7 @@ impl Kit {
         let plugins = crate::plugins::Plugins::new(&dirs[1], Arc::new(|| {}));
         let mut app = PyrApp::new(engine, handoff, None, None, crate::update::Updater::at_rest(dirs[1].clone()), plugins, "Pyr".into());
         app.ui.anim_on = true;
-        let mut kit = Kit { app, ctx, key: String::new(), events: Vec::new(), at: 0.0, dirs, _server: server, _rt: rt };
+        let mut kit = Kit { app, ctx, key: String::new(), events: Vec::new(), server, at: 0.0, dirs, _rt: rt };
         kit.until_any("connected", |s| s.status == ConnStatus::Connected && s.me.is_some());
         kit.key = kit.app.engine.state().servers[0].key.clone();
         let key = kit.key.clone();
@@ -134,6 +134,7 @@ impl Kit {
         };
         self.at += 1.0 / 60.0;
         crate::casino::pics::asked::take();
+        crate::casino::pics::asked::said();
         let out = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let st = engine.state();
@@ -145,7 +146,7 @@ impl Kit {
         for a in acts {
             self.app.apply(a, &self.ctx);
         }
-        let mut words = Vec::new();
+        let mut words = crate::casino::pics::asked::said();
         out.shapes.iter().for_each(|c| words_of(&c.shape, &mut words));
         Seen { words, pictures: crate::casino::pics::asked::take() }
     }

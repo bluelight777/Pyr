@@ -922,14 +922,14 @@ const ACHIEVEMENT: f32 = 300.0;
 fn to_be_had(s: &ServerView, mine: &[String]) -> Vec<&'static Achievement> {
     use pyr_poker::casino::show::feats;
     let own: Vec<&str> = super::show::here(s).filter_map(|(m, _)| feats::of(m)).collect();
-    // (A slot that's closed is told of nowhere: what I've earned on it is mine still, and comes back with it.)
-    let shut: Vec<&str> = (pyr_poker::casino::show::FIRST..).zip(&pyr_poker::casino::show::MACHINES).filter(|(_, m)| s.poker.cast.closed(m.id)).filter_map(|(n, _)| feats::of(n)).collect();
+    // (A slot that's closed is told of nowhere: what I've earned on it is mine still, and comes back with it. By its name: Pyr Sevens gives three, and what the first Ember Dragon gave has the same one.)
+    let shut = super::show::closed_names(s);
     let dragon = !super::show::made_anew(s, "dragon");
     let reels = super::reel_themes::THEMES.iter().any(|t| !super::show::made_anew(s, t.id));
     ACHIEVEMENTS
         .iter()
         .filter(|a| {
-            !shut.contains(&a.id)
+            !shut.iter().any(|name| a.about.contains(name))
                 && (mine.iter().any(|m| m == a.id)
                     || match a.id {
                         id if feats::FEATS.contains(&id) => own.contains(&id),
@@ -1061,7 +1061,10 @@ mod tests {
             assert!(ids(&s, &[]).contains(&of));
             s.poker.cast = std::sync::Arc::new(pyr_poker::roster::Roster::of(&pyr_poker::roster::Cast { out: vec![who.into()] }));
             assert!(!ids(&s, &[]).contains(&of) && !ids(&s, &[of.into()]).contains(&of), "{of}, with {who} out");
-            assert_eq!(ids(&s, &[]).len(), new.len() - 1);
+            // (Pyr Sevens has two more, which the first one gave too; and there's no word of the slot in any that's left, had I them all.)
+            assert_eq!(ids(&s, &[]).len(), new.len() - if machine == "bluff" { 3 } else { 1 }, "{who}");
+            let all: Vec<String> = ACHIEVEMENTS.iter().map(|a| a.id.to_string()).collect();
+            assert!(!to_be_had(&s, &all).iter().any(|a| a.about.contains(MACHINES[i].name)), "{who}");
         }
     }
 

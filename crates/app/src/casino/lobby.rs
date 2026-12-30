@@ -281,14 +281,28 @@ fn new_ones(slots: &[String], day: u64) -> Vec<String> {
     .collect()
 }
 
+/// An older slot, by its statistics key: what its pictures are called, which is what the one that was made from it says it `was`.
+pub(super) fn older(key: &str) -> Option<&'static str> {
+    match key {
+        "ember_dragon" => Some("dragon"),
+        "slots" => Some("sevens"),
+        _ => THEMES.get(key.strip_prefix(Game::Reels.id())?.strip_prefix(':')?.parse::<usize>().ok()?).map(|t| t.id),
+    }
+}
+
 /// The one of those slots that an older game has been made into, if it has.
 fn anew<'a>(slots: &'a [String], old: &str) -> Option<&'a String> {
-    let was = match old {
-        "ember_dragon" => "dragon",
-        "slots" => "sevens",
-        _ => return None,
-    };
+    let was = older(old)?;
     slots.iter().find(|k| machine_of(k).is_some_and(|m| m.was == Some(was)))
+}
+
+/// What the lobby offers me first, as this server's casino is (`lately`: what I was at, the last first): nothing of a slot that's closed here, nor of the older one it was made from.
+fn offered(s: &ServerView, lately: &[String], me: &str, day: u64, n: usize) -> Vec<Quick> {
+    let recent: Vec<String> = lately.iter().filter(|k| super::show::has(&s.features, k) && !super::show::closed(s, k)).cloned().collect();
+    let busy: std::collections::BTreeMap<String, Vec<String>> = s.poker.casino.here.iter().filter(|(k, _)| !super::show::closed(s, k)).map(|(k, who)| (k.clone(), who.clone())).collect();
+    let slots: Vec<String> = super::show::here(s).map(|(m, _)| pyr_poker::casino::reels_key(m)).collect();
+    // (What's closed isn't new to me either: with Pyr Sevens closed the first one of that name was offered in its place. Dec 30.)
+    quick(&recent, &busy, s.poker.lobby.as_deref().unwrap_or_default(), |k| s.poker.casino.stats.contains_key(k) || super::show::closed(s, k), me, |u| s.member_name(u), day, n, &slots)
 }
 
 /// A game by its statistics key: its name, its poster, its kind's colour, and where it is.
@@ -765,12 +779,7 @@ impl PyrApp {
         let me = s.me.as_ref().map(|m| m.user_id.clone()).unwrap_or_default();
         let cols = across(w);
         let day = pyr_proto::now_ms().max(0) as u64 / 86_400_000;
-        let tables = s.poker.lobby.clone().unwrap_or_default();
-        let stats = &s.poker.casino.stats;
-        let recent: Vec<String> = self.casino_recent.iter().filter(|k| super::show::has(&s.features, k) && !super::show::closed(s, k)).cloned().collect();
-        let busy: std::collections::BTreeMap<String, Vec<String>> = s.poker.casino.here.iter().filter(|(k, _)| !super::show::closed(s, k)).map(|(k, who)| (k.clone(), who.clone())).collect();
-        let slots: Vec<String> = super::show::here(s).map(|(m, _)| pyr_poker::casino::reels_key(m)).collect();
-        let cards = quick(&recent, &busy, &tables, |k| stats.contains_key(k), &me, |u| s.member_name(u), day, if cols == 1 { 2 } else { 4 }, &slots);
+        let cards = offered(s, &self.casino_recent, &me, day, if cols == 1 { 2 } else { 4 });
         if cards.is_empty() {
             return;
         }
@@ -1228,6 +1237,35 @@ mod tests {
             let want: Vec<String> = new_ones(&slots, day).iter().filter(|k| *k != "blackjack").take(3).map(|k| place(k).unwrap().0).collect();
             assert_eq!(got[1..].iter().map(|q| q.name.clone()).collect::<Vec<_>>(), want);
             assert!(machine_of(&slots[day as usize % slots.len()]).is_some_and(|m| m.name == got[1].name) && got[1..].iter().any(|q| !matches!(q.opens, Opens::Machine(_))), "{got:?}");
+        }
+    }
+
+    /// (Dec 30) A slot that's closed, its host out of the cast, is offered in no way on any day, nor is the older one it was made from: not as what I was at, nor as new, nor by who's at it. Blue: "when a character
+    /// is removed, I want no evidence of them in Pyr Casino other than in the CMS."
+    #[test]
+    fn a_closed_slot_is_never_offered() {
+        use pyr_poker::casino::show::{FIRST, MACHINES};
+        use pyr_poker::roster::{Cast, HOSTS, Roster};
+        let mut s = ServerView::new("k".into(), "S".into(), String::new());
+        s.features = vec![format!("{}{}", pyr_proto::control::SHOW_FEATURE, MACHINES.len())];
+        for (id, who) in HOSTS {
+            let i = MACHINES.iter().position(|m| m.id == id).unwrap();
+            let (m, key) = (&MACHINES[i], pyr_poker::casino::reels_key(FIRST + i as u8));
+            let old = m.was.map(|was| ["slots".to_string(), "ember_dragon".into()].into_iter().chain((0..THEMES.len()).map(|i| pyr_poker::casino::reels_key(i as u8))).find(|k| older(k) == Some(was)).unwrap());
+            let mut ways = vec![Vec::new(), vec![key.clone()], vec!["keno".to_string()]];
+            ways.extend(old.iter().map(|k| vec![k.clone(), key.clone()]));
+            for out in [false, true] {
+                s.poker.cast = std::sync::Arc::new(Roster::of(&Cast { out: if out { vec![who.into()] } else { vec![] } }));
+                s.poker.casino.here = ways.iter().flatten().map(|k| (k.clone(), vec!["u1".to_string()])).collect();
+                let names: Vec<String> = [Some(key.clone()), old.clone()].into_iter().flatten().map(|k| place(&k).unwrap().0).collect();
+                let mut seen = 0;
+                for (day, lately) in (0..60).flat_map(|d| ways.iter().map(move |w| (d, w))) {
+                    let got = offered(&s, lately, "me", day, 4);
+                    assert_eq!(got.len(), 4, "{who}, day {day}, after {lately:?}");
+                    seen += got.iter().filter(|q| names.contains(&q.name)).count();
+                }
+                assert_eq!(seen == 0, out, "{who} is {}, and {names:?} came up {seen} times", if out { "out" } else { "there" });
+            }
         }
     }
 

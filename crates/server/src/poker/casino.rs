@@ -267,6 +267,12 @@ impl Poker {
         hub.db.meta_json(WINS).unwrap_or_default()
     }
 
+    /// (Tests of the whole of Pyr: as if everybody had heard of these.)
+    #[doc(hidden)]
+    pub fn big_wins_for_tests(hub: &Hub, wins: &[BigWin]) {
+        Self::set_meta_json(hub, WINS, &wins);
+    }
+
     fn meta_json<T: serde::de::DeserializeOwned + Default>(hub: &Hub, key: &str) -> T {
         hub.db.meta_json(key).unwrap_or_default()
     }

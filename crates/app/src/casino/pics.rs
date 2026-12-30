@@ -431,6 +431,17 @@ pub(crate) mod asked {
 
     thread_local! {
         static ASKED: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+        static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Words that are drawn as shapes, a letter at a time (names in metal, the lobby's running line): among a frame's shapes there's nothing left to read.
+    pub fn says(words: &str) {
+        SAID.with(|s| s.borrow_mut().push(words.to_string()));
+    }
+
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    pub fn said() -> Vec<String> {
+        SAID.with(|s| std::mem::take(&mut *s.borrow_mut()))
     }
 
     pub fn note(name: String) {
