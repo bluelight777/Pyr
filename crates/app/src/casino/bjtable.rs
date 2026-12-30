@@ -40,6 +40,9 @@ const CIRCLE_R: f32 = 31.0;
 const TRAY_AT: (f32, f32) = (688.5, 175.6);
 const DEALER_AT: (f32, f32) = (688.5, 292.0);
 const SHOE_AT: (f32, f32) = (978.0, 204.0);
+const SHOE: Rect = Rect { min: pos2(944.0, 133.0), max: pos2(1013.4, 240.6) };
+/// The felt's edge beside the last seats: this far from its middle.
+const FELT_ENDS: f32 = 455.0;
 /// What's printed on the felt, either side of the dealer's cards: each line's middle, in letters `PRINTED` big. (It was one long line across the middle, where
 /// everybody's cards lie: with two hands dealt it said "BL  KJACK P  S 3 TO 2".) And the dealer's own rule, under what their cards come to.
 const PRINT: [((f32, f32), &str); 4] = [((497.0, 263.0), "BLACKJACK"), ((497.0, 290.0), "PAYS 3 TO 2"), ((880.0, 263.0), "INSURANCE"), ((880.0, 290.0), "PAYS 2 TO 1")];
@@ -150,11 +153,52 @@ impl Ring {
     }
 }
 
-/// Where a hand of `m` cards lies, over the middle of its circle (`c`, `r` round) and `across` from it: the middle of its first card, and from each to the next.
-fn laid(c: Pos2, r: f32, k: f32, hs: Vec2, across: f32, m: usize) -> (Pos2, Vec2) {
-    let base = c + vec2(across, -(r + hs.y * 0.55 + 4.0 * k));
-    let step = vec2(hs.x * fan(m), -hs.y * 0.07);
-    (base - step * (m.saturating_sub(1) as f32 / 2.0), step)
+/// Where a seat's cards lie: how big each of them is, how far each hand's middle is from the next one's, and of each hand the middle of its first card, and from each to the next.
+struct Dealt {
+    size: Vec2,
+    spread: f32,
+    hands: Vec<(Pos2, Vec2)>,
+}
+
+/// Seat `i`'s, over its circle; `hands`: how many cards each has.
+/// (Where there are more hands the cards are smaller, and each hand's as far from the next one's as the longest of them takes. Each card steps far enough right that the one under it shows
+/// its rank and suit, a "10" too.)
+fn dealt(i: usize, fit: Fit, hands: &[usize]) -> Dealt {
+    let (k, n) = (fit.k, hands.len().max(1) as f32);
+    let size = CARD
+        * k
+        * match hands.len() {
+            0 | 1 => 1.0,
+            2 => 0.86,
+            _ => 0.72,
+        };
+    let widest = hands.iter().map(|m| 1.0 + fan(*m) * m.saturating_sub(1) as f32).fold(1.0f32, f32::max);
+    let spread = size.x * (widest + 0.22);
+    let aside = cards_aside(i, (n * spread - 0.22 * size.x) / k);
+    let over = fit.at(RINGS[i].at) + vec2(aside * k, -(CIRCLE_R + 4.0) * k - size.y * 0.55);
+    let hands = hands
+        .iter()
+        .enumerate()
+        .map(|(h, m)| {
+            let last = m.saturating_sub(1) as f32;
+            // (A little higher from each to the next, and in all no higher than two and a half cards go: what's said over them is right under what's printed.)
+            let step = vec2(size.x * fan(*m), -size.y * 0.07 * (1.5 / last.max(1.0)).min(1.0));
+            (over + vec2((h as f32 - (n - 1.0) / 2.0) * spread, 0.0) - step * (last / 2.0), step)
+        })
+        .collect();
+    Dealt { size, spread, hands }
+}
+
+/// How far aside from over its circle the middle of a seat's cards goes, `wide` in all. The last but one at either end keep their outer edge where two cards have it, and grow toward the
+/// middle of the table: a third card lay on the chips of whoever sits at the end, and on their name. And those under the shoe keep off it, as far as the felt goes. In the art's units.
+fn cards_aside(i: usize, wide: f32) -> f32 {
+    let more = (wide / 2.0 - CARD.x * 0.75).max(0.0);
+    match i {
+        0 => more.min((RINGS[3].at.0 + FELT_ENDS - (RINGS[0].at.0 + wide / 2.0)).max(0.0)),
+        1 => -more,
+        5 => more,
+        _ => 0.0,
+    }
 }
 
 /// How far aside from under its circle a plate `w` wide goes, to keep off the cards of the one next to it: at the table's two ends (the rest are lower than those), and
@@ -368,9 +412,14 @@ impl BjTableUi {
 /// How far each of the dealer's cards is from the one before it, of a card's width.
 pub(crate) const APART: f32 = 0.72;
 
-/// And each of a hand of `m`: closer the more there are, past four.
+/// As far as that while there are `n` of them, five at the most: any more close up, or they're on what's printed either side of them.
+pub(crate) fn dealers(n: usize) -> f32 {
+    if n > 5 { APART * 4.0 / (n - 1) as f32 } else { APART }
+}
+
+/// And each of a hand of `m`: closer from the third on, and the more so the more there are past four.
 pub(crate) fn fan(m: usize) -> f32 {
-    if m > 1 { (1.6 / (m - 1) as f32).min(0.5) } else { 0.5 }
+    if m > 2 { (1.6 / (m - 1) as f32).min(0.42) } else { 0.5 }
 }
 
 /// A card sliding out of the shoe to `at`, turning over as it lands (or staying face down);
@@ -403,23 +452,22 @@ fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Option<Card>,
     }
 }
 
-/// How big a card is where there are so many hands of so many cards, and how far each hand's middle is from the next one's: as much as the longest of them takes.
-/// (Each card steps far enough right that the one under it shows its rank and suit, a "10" too, closing up a little past four cards.)
-fn hands_laid(size: Vec2, cards: impl ExactSizeIterator<Item = usize>) -> (Vec2, f32) {
-    let hs = size * match cards.len() {
-        0 | 1 => 1.0,
-        2 => 0.86,
-        _ => 0.72,
-    };
-    let widest = cards.map(|m| 1.0 + fan(m) * m.saturating_sub(1) as f32).fold(1.0f32, f32::max);
-    (hs, hs.x * (widest + 0.22))
-}
-
 /// The dealer's rule, as it's written on the felt.
 fn rule_at(p: &egui::Painter, fit: Fit) -> Rect {
     let words = p.layout_no_wrap(RULE.to_string(), theme::bold_font((15.0 * fit.k).max(12.0)), Color32::WHITE);
     // (The letters, not the air over and under them.)
     Rect::from_center_size(fit.at(RULE_AT), words.size() * vec2(1.0, 0.75))
+}
+
+/// How big the letters are that are printed on it, and where each line of them is.
+fn print_font(k: f32) -> egui::FontId {
+    theme::display_font("cinzel", (PRINTED * k).max(13.0))
+}
+
+fn printed(p: &egui::Painter, fit: Fit) -> Vec<Rect> {
+    let font = print_font(fit.k);
+    let high = 0.72 * font.size;
+    PRINT.iter().map(|(at, line)| Rect::from_center_size(fit.at(*at), vec2(p.layout_no_wrap(line.to_string(), font.clone(), Color32::WHITE).size().x, high))).collect()
 }
 
 /// A plate that would lie on the rule's words, moved clear of them: down where it only just touches them (`little`: any further, and it's on what the card under it is), or aside,
@@ -486,20 +534,115 @@ fn ended(hand: &bj::Hand, split: bool) -> Option<(String, Color32)> {
     })
 }
 
-/// A hand's total on a plate (see `Plate::laid`).
-fn total_pill(p: &egui::Painter, at: Pos2, k: f32, cards: &[Card], room: f32, rule: Rect) {
-    let (text, fill, ink) = comes_to(cards, room.is_finite());
-    let (f, r) = TOTAL.laid(at, k, text.chars().count(), room, rule);
-    p.rect_filled(r, theme::r(((f * 0.9) as u8).max(6)), fill);
-    p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(f), ink);
+/// What's said over a hand: what it comes to (and its plate's colour and theirs), or how it ended.
+enum Say {
+    Comes(String, Color32, Color32),
+    Ended(String, Color32),
 }
 
-/// How a hand ended, on a plate.
-fn result_pill(p: &egui::Painter, at: Pos2, k: f32, (text, color): (String, Color32), room: f32, rule: Rect) {
-    let (f, r) = RESULT.laid(at, k, text.chars().count(), room, rule);
-    p.rect_filled(r, theme::r(((f * 0.95) as u8).max(6)), Color32::from_black_alpha(215));
-    p.rect_stroke(r, theme::r(((f * 0.95) as u8).max(6)), Stroke::new(1.5f32, color), StrokeKind::Inside);
-    p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(f), color);
+impl Say {
+    /// On its plate: its letters' size and where it lies (see `Plate::laid`).
+    fn on(&self, p: &egui::Painter, (f, r): (f32, Rect)) {
+        match self {
+            Say::Comes(text, fill, ink) => {
+                p.rect_filled(r, theme::r(((f * 0.9) as u8).max(6)), *fill);
+                p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(f), *ink);
+            }
+            Say::Ended(text, color) => {
+                p.rect_filled(r, theme::r(((f * 0.95) as u8).max(6)), Color32::from_black_alpha(215));
+                p.rect_stroke(r, theme::r(((f * 0.95) as u8).max(6)), Stroke::new(1.5f32, *color), StrokeKind::Inside);
+                p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(f), *color);
+            }
+        }
+    }
+}
+
+/// One of somebody's hands on the table: whose, where its cards are, and what's said over it, in how much room (another of theirs may be next to it).
+struct Lying {
+    seat: usize,
+    cards: Vec<Rect>,
+    say: Option<Say>,
+    room: f32,
+}
+
+/// Where what's said over each hand goes: over its last card, or as little aside from there as it takes to be clear of the others' cards (their corners before all), of their chips, of what's
+/// printed on the felt (`print`; the `rule` of it as well) and of what's said over the next; where there's no such place over the hand, where the least of all that's under it.
+/// (Each seat's was drawn with its cards: the next one's lay over it, and it over the next one's chips.)
+fn plates_laid(them: &[Lying], fit: Fit, rule: Rect, print: &[Rect]) -> Vec<Option<(f32, Rect)>> {
+    let k = fit.k;
+    // (What's to be read counts for far more than the rest of a card does.)
+    const READ: f32 = 50.0;
+    let mut fixed: Vec<(Rect, f32)> = print.iter().map(|r| (*r, READ)).collect();
+    fixed.push((rule.expand2(vec2(5.0, 1.0)), READ));
+    fixed.push((Rect::from_min_max(fit.at((SHOE.min.x, SHOE.min.y)), fit.at((SHOE.max.x, SHOE.max.y))), 1.0));
+    let mut on: Vec<Option<(f32, Rect)>> = them
+        .iter()
+        .map(|it| {
+            let (say, last) = (it.say.as_ref()?, it.cards.last()?);
+            let (plate, up, text) = match say {
+                Say::Comes(text, ..) => (&TOTAL, 12.0, text),
+                Say::Ended(text, _) => (&RESULT, 14.0, text),
+            };
+            Some(plate.laid(last.center_top() - vec2(0.0, up * k), k, text.chars().count(), it.room, rule))
+        })
+        .collect();
+    let wanted = on.clone();
+    // (One that's made way for a card can be in another's way, which makes way in its turn.)
+    for _ in 0..4 {
+        let before = on.clone();
+        for (n, it) in them.iter().enumerate() {
+            let (Some((f, r)), Some(last)) = (wanted[n], it.cards.last()) else { continue };
+            let mut there = fixed.clone();
+            there.extend(RINGS.iter().enumerate().filter(|(i, _)| *i != it.seat).map(|(_, g)| (Rect::from_center_size(fit.at(g.at), vec2(g.half.0, g.half.1) * 1.85 * k), READ)));
+            for card in them.iter().enumerate().filter(|(o, _)| *o != n).flat_map(|(_, o)| &o.cards) {
+                there.push((*card, 1.0));
+                there.push((corner_of(*card), READ));
+            }
+            there.extend(on.iter().enumerate().filter(|(o, _)| *o != n).filter_map(|(_, o)| o.map(|(_, s)| (s.expand(1.5 * k), READ))));
+            let own = it.cards.iter().fold(*last, |a, c| a.union(*c));
+            on[n] = Some((f, aside(r, &there, own.x_range(), last.top() + 6.5 * k - r.bottom())));
+        }
+        if on == before {
+            break;
+        }
+    }
+    on
+}
+
+/// The part of a card in `r` that says what it is.
+fn corner_of(r: Rect) -> Rect {
+    Rect::from_min_size(r.min, r.size() * vec2(0.42, 0.52))
+}
+
+/// `r`, or the least way to either side from there (its middle not out of `over`) that's clear of all that's `there`; if there's no such place, the same a little lower (as far as `down`); and
+/// if there's none there either, where the least is under it (each as much as it counts).
+fn aside(r: Rect, there: &[(Rect, f32)], over: egui::Rangef, down: f32) -> Rect {
+    let most = (r.center().x - over.min).max(over.max - r.center().x).max(1.0);
+    let near: Vec<&(Rect, f32)> = there.iter().filter(|(t, _)| t.intersects(r.expand2(vec2(most, down.max(0.0))))).collect();
+    let under = |r: Rect| -> f32 {
+        near.iter()
+            .map(|(t, counts)| {
+                let both = t.intersect(r);
+                if both.is_positive() { both.area() * counts } else { 0.0 }
+            })
+            .sum()
+    };
+    let mut best = (under(r), r);
+    for lower in [0.0, 0.5, 1.0] {
+        for n in 0..=40 {
+            if best.0 <= 0.01 {
+                return best.1;
+            }
+            for side in [-1.0, 1.0] {
+                let to = r.translate(vec2(side * most * n as f32 / 40.0, lower * down.max(0.0)));
+                let u = under(to);
+                if over.expand(0.1).contains(to.center().x) && u < best.0 - 0.01 {
+                    best = (u, to);
+                }
+            }
+        }
+    }
+    best.1
 }
 
 /// A button on the controls; true when it's clicked.
@@ -582,7 +725,7 @@ impl PyrApp {
         // The table's rules, on the felt.
         let k = fit.k;
         for (at, line) in PRINT {
-            p.text(fit.at(at), Align2::CENTER_CENTER, line, theme::display_font("cinzel", (PRINTED * k).max(13.0)), col::GOLD.gamma_multiply(0.78));
+            p.text(fit.at(at), Align2::CENTER_CENTER, line, print_font(k), col::GOLD.gamma_multiply(0.78));
         }
         let rule = |said: Option<&str>| {
             let (line, size, ink) = said.map_or((RULE, 15.0, Color32::from_white_alpha(180)), |s| (s, 17.0, col::GOLD2));
@@ -649,13 +792,14 @@ impl PyrApp {
         if let Some(rv) = &rv {
             let n = rv.dealer.len().max(if rv.hole_hidden { 2 } else { 0 });
             let c = fit.at(DEALER_AT);
+            let apart = dealers(n);
             let mut seen = Vec::new();
             for i in 0..n {
-                let pos = c + vec2((i as f32 - (n as f32 - 1.0) / 2.0) * cw * APART, 0.0);
+                let pos = c + vec2((i as f32 - (n as f32 - 1.0) / 2.0) * cw * apart, 0.0);
                 let Some((appear, _)) = self.poker.casino.bjt.appear.get(&(DEALER, 0, i)).copied() else { continue };
                 let face = rv.dealer.get(i).copied().filter(|_| !(i == 1 && rv.hole_hidden));
                 let turn = if i == 1 { reveal.map(|(h, _)| h).or(Some(now + Duration::from_secs(3600))) } else { None };
-                card(&p, shoe, pos, size, face, turn, appear, now, (APART, if i + 1 < n { APART } else { 1.0 }));
+                card(&p, shoe, pos, size, face, turn, appear, now, (apart, if i + 1 < n { apart } else { 1.0 }));
                 let up = match turn {
                     Some(t) => now >= t + Duration::from_millis(200),
                     None => now >= appear + Duration::from_secs_f32(SLIDE),
@@ -665,7 +809,9 @@ impl PyrApp {
                 }
             }
             if !seen.is_empty() {
-                total_pill(&p, c + vec2(0.0, size.y / 2.0 + 16.0 * k), k, &seen, f32::INFINITY, Rect::NOTHING);
+                let (text, fill, ink) = comes_to(&seen, false);
+                let on = TOTAL.laid(c + vec2(0.0, size.y / 2.0 + 16.0 * k), k, text.chars().count(), f32::INFINITY, Rect::NOTHING);
+                Say::Comes(text, fill, ink).on(&p, on);
             }
         }
         // The seats: each person or bot, their bet, their cards.
@@ -674,12 +820,24 @@ impl PyrApp {
         // (From the middle out: at the table's sides the cards of whoever is nearer the middle reach the plate of whoever is further out, and lay on their face.)
         let mut order: Vec<usize> = (0..SEATS).collect();
         order.sort_by_key(|i| i.abs_diff(SEATS / 2));
+        let mut lying = Vec::new();
         for i in order {
             let seat = v.seats.get(i).cloned().flatten();
             let c = fit.at(RINGS[i].at);
             let r = CIRCLE_R * k;
             let sp = rv.as_ref().and_then(|rv| rv.seats.iter().find(|sp| sp.seat as usize == i)).cloned();
-            self.bj_seat(ui, s, v, i as u8, seat.as_ref(), sp.as_ref(), c, r, fit, size, to_act == Some(i as u8), clock, over);
+            lying.extend(self.bj_seat(ui, s, v, i as u8, seat.as_ref(), sp.as_ref(), c, r, fit, to_act == Some(i as u8), clock, over));
+        }
+        // What each hand comes to, and how it ended: over everybody's cards. (It slides aside as the next one's third card comes.)
+        for (n, (it, on)) in lying.iter().zip(plates_laid(&lying, fit, rule_at(&p, fit), &printed(&p, fit))).enumerate() {
+            let (Some(say), Some((f, r))) = (&it.say, on) else { continue };
+            let h = lying[..n].iter().filter(|o| o.seat == it.seat).count();
+            let id = ui.id().with(("bj-said", v.id, it.seat, h));
+            // (A round's first card has it where it belongs at once: it was somewhere else in the one before.)
+            let dealt = it.cards.len() > 1;
+            let slid = ui.ctx().animate_value_with_time(id, r.center().x, if dealt { 0.16 } else { 0.0 });
+            let x = if dealt { slid } else { r.center().x };
+            say.on(&p, (f, Rect::from_center_size(pos2(x, r.center().y), r.size())));
         }
         self.bj_controls(ui, s, &live, bar, now);
         // Emotes, big over the circle of whoever sent them.
@@ -741,7 +899,7 @@ impl PyrApp {
 
     /// One seat: its betting circle (and the bet in it), who's in it, their hands.
     #[allow(clippy::too_many_arguments)]
-    fn bj_seat(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &BjView, i: u8, seat: Option<&BjSeatView>, sp: Option<&SeatPlay>, c: Pos2, r: f32, fit: Fit, size: Vec2, turn: bool, clock_ms: u64, over: f32) {
+    fn bj_seat(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &BjView, i: u8, seat: Option<&BjSeatView>, sp: Option<&SeatPlay>, c: Pos2, r: f32, fit: Fit, turn: bool, clock_ms: u64, over: f32) -> Vec<Lying> {
         let p = ui.painter().clone();
         let (k, shoe, ring) = (fit.k, fit.at(SHOE_AT), RINGS[i as usize]);
         let now = Instant::now();
@@ -851,40 +1009,43 @@ impl PyrApp {
                 }
             }
         }
-        // Their hands, above the circle (side by side when split), and each one's total; the
-        // results once the dealer's done.
-        let Some(sp) = sp else { return };
-        let n = sp.hands.len().max(1) as f32;
-        let (hs, spread) = hands_laid(size, sp.hands.iter().map(|h| h.cards.len()));
-        let (room, rule) = (if sp.hands.len() > 1 { spread } else { f32::INFINITY }, rule_at(&p, fit));
+        // Their hands, above the circle (side by side when split), with what's to be said over each: what it comes to, and once the dealer's done how it ended.
+        let mut lying = Vec::new();
+        let Some(sp) = sp else { return lying };
+        let split = sp.hands.len() > 1;
+        let on = dealt(i as usize, fit, &sp.hands.iter().map(|h| h.cards.len()).collect::<Vec<_>>());
         let playing_hand = turn && v.stage == BjStage::Playing;
-        for (h, hand) in sp.hands.iter().enumerate() {
-            let m = hand.cards.len() as f32;
-            let (first, step) = laid(c, r, k, hs, (h as f32 - (n - 1.0) / 2.0) * spread, hand.cards.len());
-            let base = first + step * ((m - 1.0) / 2.0).max(0.0);
+        for (h, (hand, (first, step))) in sp.hands.iter().zip(&on.hands).enumerate() {
+            let m = hand.cards.len();
             if playing_hand && h == sp.active {
-                super::shed(&p, base, hs * 0.42, hs * vec2(0.98, 0.86), col::GOLD.gamma_multiply(0.50));
+                super::shed(&p, *first + *step * (m.saturating_sub(1) as f32 / 2.0), on.size * 0.42, on.size * vec2(0.98, 0.86), col::GOLD.gamma_multiply(0.50));
             }
             let mut seen = Vec::new();
+            let mut cards = Vec::new();
             for (ci, cd) in hand.cards.iter().enumerate() {
                 let Some((appear, _)) = self.poker.casino.bjt.appear.get(&(sp.seat, h, ci)).copied() else { continue };
-                let apart = fan(hand.cards.len());
-                card(&p, shoe, first + step * ci as f32, hs, Some(*cd), None, appear, now, (apart, if ci + 1 < hand.cards.len() { apart } else { 1.0 }));
+                let at = *first + *step * ci as f32;
+                card(&p, shoe, at, on.size, Some(*cd), None, appear, now, (fan(m), if ci + 1 < m { fan(m) } else { 1.0 }));
+                cards.push(Rect::from_center_size(at, on.size));
                 if now >= appear + Duration::from_secs_f32(SLIDE) {
                     seen.push(*cd);
                 }
             }
-            let top = first + step * (m - 1.0).max(0.0) - vec2(0.0, hs.y / 2.0);
-            match ended(hand, sp.hands.len() > 1).filter(|_| over >= 0.0) {
-                Some(how) => result_pill(&p, top - vec2(0.0, 14.0 * k), k, how, room, rule),
-                None if !seen.is_empty() => total_pill(&p, top - vec2(0.0, 12.0 * k), k, &seen, room, rule),
-                None => {}
-            }
+            let say = match ended(hand, split).filter(|_| over >= 0.0) {
+                Some((text, color)) => Some(Say::Ended(text, color)),
+                None if !seen.is_empty() => {
+                    let (text, fill, ink) = comes_to(&seen, split);
+                    Some(Say::Comes(text, fill, ink))
+                }
+                None => None,
+            };
+            lying.push(Lying { seat: i as usize, cards, say, room: if split { on.spread } else { f32::INFINITY } });
         }
         if sp.insurance > 0 {
             let f = (13.0 * k).max(12.5);
             p.text(c + vec2(r + 6.0, -r * 0.6), Align2::LEFT_CENTER, format!("INS {}", chips_text(sp.insurance)), theme::bold_font(f), col::GOLD);
         }
+        lying
     }
 
     /// The controls along the bottom: betting (the rack, my bet, Bet, Rebet), my moves when
@@ -1148,24 +1309,21 @@ mod tests {
         theme::install(&ctx);
         let _ = ctx.run(Default::default(), |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
-            // (The letters, not the air over and under them.)
-            let printed = |at: (f32, f32), line: &str, font: egui::FontId, high: f32| {
-                let w = p.layout_no_wrap(line.to_string(), font, Color32::WHITE).size().x;
-                Rect::from_center_size(pos2(at.0, at.1), vec2(w, high))
-            };
-            let mut print: Vec<(&str, Rect)> = PRINT.iter().map(|(at, line)| (*line, printed(*at, line, theme::display_font("cinzel", PRINTED), 0.72 * PRINTED))).collect();
-            print.push((RULE, printed(RULE_AT, RULE, theme::bold_font(15.0), 11.0)));
+            let fit = Fit { k: 1.0, origin: Pos2::ZERO };
+            let mut print: Vec<(&str, Rect)> = PRINT.iter().map(|x| x.1).zip(printed(&p, fit)).collect();
+            print.push((RULE, rule_at(&p, fit)));
             let mut on: Vec<(String, Rect)> = Vec::new();
-            for (i, ring) in RINGS.iter().enumerate() {
-                for m in 2..=4 {
-                    let (first, step) = laid(pos2(ring.at.0, ring.at.1), CIRCLE_R, 1.0, CARD, 0.0, m);
-                    let last = first + step * (m - 1) as f32;
-                    on.push((format!("seat {i}'s {m} cards"), Rect::from_center_size(first, CARD).union(Rect::from_center_size(last, CARD))));
-                    on.push((format!("what seat {i}'s {m} come to"), Rect::from_center_size(last - vec2(0.0, CARD.y / 2.0 + 12.0), vec2(44.0, 25.0))));
+            for i in 0..SEATS {
+                for m in 2..=6 {
+                    for say in ["20", "22 BUST", "WIN +50", "LOSE"] {
+                        let them = lying(i, fit, &[m], say);
+                        on.push((format!("seat {i}'s {m} cards"), all_of(&them)));
+                        on.push((format!("{say} over seat {i}'s {m}"), plates_laid(&them, fit, rule_at(&p, fit), &printed(&p, fit))[0].unwrap().1));
+                    }
                 }
             }
-            for n in 2..=5 {
-                let dealer = Rect::from_center_size(pos2(DEALER_AT.0, DEALER_AT.1), vec2(CARD.x * (1.0 + APART * (n - 1) as f32), CARD.y));
+            for n in 2..=9 {
+                let dealer = Rect::from_center_size(pos2(DEALER_AT.0, DEALER_AT.1), vec2(CARD.x * (1.0 + dealers(n) * (n - 1) as f32), CARD.y));
                 on.push((format!("the dealer's {n}"), dealer));
             }
             on.push(("what the dealer's come to".into(), Rect::from_center_size(pos2(DEALER_AT.0, DEALER_AT.1 + CARD.y / 2.0 + 16.0), vec2(80.0, 26.0))));
@@ -1194,15 +1352,12 @@ mod tests {
             for k in [0.8f32, 1.0, 1.23, 1.8] {
                 let fit = Fit { k, origin: pos2(0.0, 0.0) };
                 let rule = rule_at(&p, fit);
-                for (i, ring) in RINGS.iter().enumerate() {
+                for i in 0..SEATS {
                     for hands in 1..=4usize {
                         for m in 2..=if hands == 1 { 8 } else { 5usize } {
-                            let (hs, spread) = hands_laid(CARD * k, vec![m; hands].into_iter());
-                            let room = if hands > 1 { spread } else { f32::INFINITY };
-                            let over = |h: usize, up: f32| {
-                                let (first, step) = laid(fit.at(ring.at), CIRCLE_R * k, k, hs, (h as f32 - (hands as f32 - 1.0) / 2.0) * spread, m);
-                                first + step * (m - 1) as f32 - vec2(0.0, hs.y / 2.0 + up * k)
-                            };
+                            let on = dealt(i, fit, &vec![m; hands]);
+                            let room = if hands > 1 { on.spread } else { f32::INFINITY };
+                            let over = |h: usize, up: f32| on.hands[h].0 + on.hands[h].1 * (m - 1) as f32 - vec2(0.0, on.size.y / 2.0 + up * k);
                             let said: &[(&Plate, f32, &str)] = &if hands > 1 {
                                 [(&TOTAL, 12.0, "BUST"), (&TOTAL, 12.0, "9/19"), (&RESULT, 14.0, "+12.5K"), (&RESULT, 14.0, "+2,500"), (&RESULT, 14.0, "LOSE")]
                             } else {
@@ -1223,6 +1378,125 @@ mod tests {
                 }
             }
             assert!(aside > 0, "none of them was ever in the rule's way");
+        });
+    }
+
+    /// Somebody's hands of so many cards each, `say` said over all of them.
+    fn lying(i: usize, fit: Fit, hands: &[usize], say: &str) -> Vec<Lying> {
+        let on = dealt(i, fit, hands);
+        let over = |say: &str| match say.starts_with(|c: char| c.is_ascii_digit()) {
+            true => Say::Comes(say.to_string(), Color32::BLACK, Color32::WHITE),
+            false => Say::Ended(say.to_string(), Color32::WHITE),
+        };
+        let room = if hands.len() > 1 { on.spread } else { f32::INFINITY };
+        hands
+            .iter()
+            .zip(&on.hands)
+            .map(|(m, (first, step))| Lying { seat: i, cards: (0..*m).map(|c| Rect::from_center_size(*first + *step * c as f32, on.size)).collect(), say: Some(over(say)), room })
+            .collect()
+    }
+
+    fn all_of(them: &[Lying]) -> Rect {
+        them.iter().flat_map(|x| &x.cards).fold(Rect::NOTHING, |a, r| a.union(*r))
+    }
+
+    /// Whoever sits next to the table's end has their cards on their own side: off the chips, the name and the cards of whoever sits at the end, however many they take; and at the shoe's end
+    /// they're clear of it, and on the felt.
+    #[test]
+    fn a_third_card_keeps_off_whoever_is_next() {
+        for k in [0.8f32, 1.0, 1.23, 1.8] {
+            let fit = Fit { k, origin: pos2(0.0, 0.0) };
+            for (i, end) in [(1usize, 0usize), (5, 6)] {
+                for hands in [&[2usize][..], &[3], &[4], &[5], &[7], &[2, 2], &[3, 2], &[4, 4], &[2, 2, 2]] {
+                    let them = all_of(&lying(i, fit, hands, "20"));
+                    let g = RINGS[end];
+                    let ring = Rect::from_center_size(fit.at(g.at), vec2(g.half.0, g.half.1) * 2.0 * k);
+                    assert!(!them.intersects(ring), "seat {i}'s {hands:?} at {k}: {them:?} on {ring:?}");
+                    for w in [70.0f32, 92.0, 104.0] {
+                        let name = Rect::from_center_size(fit.at((g.at.0 + plate_aside(end, w), g.at.1 + CIRCLE_R + 19.0)), vec2(w, 28.0) * k);
+                        assert!(!them.shrink(0.5 * k).intersects(name), "seat {i}'s {hands:?} at {k}: {them:?} on the name at {name:?}");
+                    }
+                    if hands.len() == 1 {
+                        for m in 2..=7 {
+                            let theirs = all_of(&lying(end, fit, &[m], "20"));
+                            assert!(!them.intersects(theirs), "seat {i}'s {hands:?} and seat {end}'s {m}");
+                        }
+                    }
+                }
+            }
+            let (shoe, felt) = (fit.at((SHOE.max.x, SHOE.max.y)), fit.at((RINGS[3].at.0 + FELT_ENDS, 0.0)).x);
+            for m in 2..=4 {
+                let mine = all_of(&lying(0, fit, &[m], "20"));
+                assert!(mine.left() > shoe.x - 5.0 * k && mine.right() <= felt + 0.1, "{m} of mine at {k}: {mine:?}, the shoe {shoe:?}, the felt to {felt}");
+            }
+        }
+    }
+
+    /// Whatever's said over the hands can be read with the table full: none of it is over another's words, chips, corners or the rule, and each is over its own hand.
+    #[test]
+    fn whats_said_over_a_hand_can_be_read() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            let mut x = 7u32;
+            let mut any = |n: usize| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 16) as usize % n
+            };
+            let (mut moved, mut all) = (0, 0);
+            for t in 0..600 {
+                let k = [0.8f32, 1.0, 1.23, 1.8][t % 4];
+                let fit = Fit { k, origin: pos2(0.0, 0.0) };
+                let rule = rule_at(&p, fit);
+                // (Mostly two or three cards, as it goes; one of the seven has split now and then.)
+                let split = any(21);
+                let over = t % 2 == 0;
+                let mut order: Vec<usize> = (0..SEATS).collect();
+                order.sort_by_key(|i| i.abs_diff(SEATS / 2));
+                let mut them = Vec::new();
+                for i in order {
+                    let mut cards = || [2, 2, 2, 3, 3, 3, 4, 5][any(8)];
+                    let hands = if split == i { vec![cards().min(3), cards().min(3)] } else { vec![cards()] };
+                    let say = match (over, split == i) {
+                        (true, true) => ["+50", "+2,500", "LOSE", "PUSH"][any(4)],
+                        (true, false) => ["WIN +10", "WIN +250", "WIN +1,250", "LOSE", "BUST", "PUSH", "BLACKJACK +150"][any(7)],
+                        (false, true) => ["12", "9/19", "BUST"][any(3)],
+                        (false, false) => ["12", "20", "9 / 19", "22 BUST"][any(4)],
+                    };
+                    // (A blackjack's two cards, and nobody goes bust with those.)
+                    let say = match (say, hands[0]) {
+                        ("BUST", _) if !over => "26",
+                        ("BUST" | "22 BUST", 2) if split != i => "PUSH",
+                        ("BLACKJACK +150", 3..) => "WIN +1,250",
+                        _ => say,
+                    };
+                    them.extend(lying(i, fit, &hands, say));
+                }
+                let on: Vec<(f32, Rect)> = plates_laid(&them, fit, rule, &printed(&p, fit)).into_iter().map(Option::unwrap).collect();
+                for (n, (it, (f, r))) in them.iter().zip(&on).enumerate() {
+                    let r0 = r.shrink(1.2 * k);
+                    let what = format!("table {t} at {k}: seat {}'s {} cards, {r:?}", it.seat, it.cards.len());
+                    all += 1;
+                    let own = it.cards.iter().fold(Rect::NOTHING, |a, c| a.union(*c));
+                    moved += ((r.center().x - it.cards.last().unwrap().center().x).abs() > 1.0) as usize;
+                    assert!(*f >= 10.0 && own.x_range().expand(0.5).contains(r.center().x), "{what}: not over its own");
+                    assert!(!r0.intersects(rule), "{what}: on the rule");
+                    assert!(on[..n].iter().all(|o| !o.1.intersects(r0)), "{what}: on another's");
+                    for (i, g) in RINGS.iter().enumerate().filter(|(i, _)| *i != it.seat) {
+                        let chips = Rect::from_center_size(fit.at(g.at), Vec2::splat(CIRCLE_R * 1.3 * k));
+                        assert!(!r0.intersects(chips), "{what}: on seat {i}'s chips");
+                    }
+                    for (o, other) in them.iter().enumerate().filter(|(o, _)| *o != n) {
+                        for (c, card) in other.cards.iter().enumerate() {
+                            // (The rank's all of it there; the suit's under it.)
+                            let rank = Rect::from_min_size(card.min, card.size() * vec2(0.36, 0.3));
+                            assert!(!r0.intersects(rank), "{what}: on card {c} of hand {o}, seat {}'s", other.seat);
+                        }
+                    }
+                }
+            }
+            assert!(moved > 0 && moved < all / 2, "{moved} of {all} moved aside");
         });
     }
 
