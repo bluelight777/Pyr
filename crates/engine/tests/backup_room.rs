@@ -107,7 +107,7 @@ async fn a_drive_that_fills_up() {
     let now = std::fs::read(folder.join("database/latest.db")).unwrap();
     assert!(now.starts_with(b"SQLite format 3\0") && now != was.iter().find(|f| f.0 == "database/latest.db").unwrap().1);
 
-    // Room for one and not for a second: it's whole all the same, and kept by its time too (the same file).
+    // Room for one more and not for the next one after it: it's whole all the same, and kept by its time too (the same file, under another name).
     let size = now.len() as u64;
     ROOM_LEFT.store((200 << 20) + size + size / 2, Ordering::Relaxed);
     let before = status().last_ok.unwrap();
@@ -116,9 +116,31 @@ async fn a_drive_that_fills_up() {
     wait_for("one with little room", 30, || !status().running && status().last_ok.is_some_and(|t| t > before)).await;
     assert!(up().is_empty());
     let newest = std::fs::read(folder.join("database/latest.db")).unwrap();
-    let kept: Vec<_> = std::fs::read_dir(folder.join("database")).unwrap().flatten().filter(|e| e.file_name() != "latest.db").collect();
-    assert!(kept.iter().any(|e| std::fs::read(e.path()).unwrap() == newest), "the newest is kept by its time");
-    assert!(kept.iter().all(|e| e.path().extension().is_some_and(|x| x == "db")), "nothing's left over");
+    let copies: Vec<_> = std::fs::read_dir(folder.join("database")).unwrap().flatten().filter(|e| e.file_name() != "latest.db").collect();
+    let by_time = copies.iter().find(|e| std::fs::read(e.path()).unwrap() == newest).expect("the newest is kept by its time");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(by_time.metadata().unwrap().ino(), std::fs::metadata(folder.join("database/latest.db")).unwrap().ino(), "it took the room the next one needs");
+    }
+    let _ = by_time;
+    assert!(copies.iter().all(|e| e.path().extension().is_some_and(|x| x == "db")), "nothing's left over");
+
+    // The folder's on a drive that's away: it's said in words, it isn't sent in as a bug, and it isn't said that there's no backup. Once it's back all's as it was.
+    ROOM_LEFT.store(u64::MAX, Ordering::Relaxed);
+    let last = status().last_ok;
+    let gone = other.join("a file, not a folder");
+    std::fs::write(&gone, b"").unwrap();
+    e.set_backup_dir(Some(gone.join("backups")));
+    wait_for("a look at the folder that's away", 10, || kept().away).await;
+    e.backup_now(&key);
+    wait_for("that it's away", 30, || !status().running && up().len() == 1).await;
+    let t = up().remove(0);
+    assert!(t.text.starts_with("Couldn't back up Ember Hall: the folder backups go to isn't there right now (") && !t.text.contains("is safe") && !t.report, "{}", t.text);
+    e.set_backup_dir(Some(backups.clone()));
+    wait_for("it's back", 10, || !kept().away && kept().last == last).await;
+    e.backup_now(&key);
+    wait_for("one more, now that it's back", 30, || !status().running && status().last_ok > last && up().is_empty()).await;
 
     // It's gone wrong again, and then I leave that server: what was said of its backups goes with it.
     ROOM_LEFT.store(90 << 20, Ordering::Relaxed);

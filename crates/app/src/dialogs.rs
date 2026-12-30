@@ -1660,9 +1660,13 @@ impl PyrApp {
                 self.engine.backup_now(key);
             }
             if ui.button("Open folder").clicked() {
-                let folder = self.engine.backup_folder(key);
-                let _ = std::fs::create_dir_all(&folder);
-                crate::create::open_folder(&folder);
+                // (Not here: a drive that's away takes seconds to say so.)
+                let (engine, key) = (self.engine.clone(), key.to_string());
+                std::thread::spawn(move || {
+                    let folder = engine.backup_folder(&key);
+                    let _ = std::fs::create_dir_all(&folder);
+                    crate::create::open_folder(&folder);
+                });
             }
             if ui.button("Change folder…").on_hover_text("A OneDrive, Dropbox or Google Drive folder keeps a copy online too").clicked() {
                 crate::images::pick_folder_async(crate::images::FolderFor::Backups, "Where to keep server backups", ui.ctx());
@@ -1683,11 +1687,14 @@ fn kept_words(s: &pyr_engine::state::BackupStatus) -> String {
         return "Backing up now…".into();
     }
     let Some(k) = &s.kept else { return "Looking at what's there…".into() };
+    if k.away {
+        return "The folder they're kept in isn't there right now: the drive it's on may be away".into();
+    }
     let Some(t) = k.last.and_then(chrono::DateTime::from_timestamp_millis) else { return "Not backed up yet".into() };
     let when = t.with_timezone(&chrono::Local).format("%b %-d, %Y at %-I:%M %p");
     // (How much room they take, 0.18.1: once one's been made that says so.)
     let takes = if k.takes == 0 { String::new() } else { format!(" All its backups take {}.", pyr_engine::backup::size(k.takes)) };
-    let alone = if k.alone { " There's no room on that drive for copies of earlier hours: only the last one is kept." } else { "" };
+    let alone = if k.alone { " There are no copies of earlier hours: only the last one is kept." } else { "" };
     format!("Last backed up {when}.{takes}{alone}")
 }
 
@@ -1707,7 +1714,9 @@ mod tests {
         assert_eq!(kept_words(&kept(None, 0, false)), "Not backed up yet");
         assert_eq!(kept_words(&kept(t, 0, false)), format!("Last backed up {at}."));
         assert_eq!(kept_words(&kept(t, 400 << 20, false)), format!("Last backed up {at}. All its backups take 400 MB."));
-        assert!(kept_words(&kept(t, 400 << 20, true)).ends_with("All its backups take 400 MB. There's no room on that drive for copies of earlier hours: only the last one is kept."));
+        assert!(kept_words(&kept(t, 400 << 20, true)).ends_with("All its backups take 400 MB. There are no copies of earlier hours: only the last one is kept."));
+        let away = BackupStatus { kept: Some(Kept { away: true, ..Default::default() }), ..kept(None, 0, false) };
+        assert!(kept_words(&away).starts_with("The folder they're kept in isn't there right now"), "it isn't said that there are none");
     }
 
     /// (0.16.23) Done is at Server settings' right edge, whichever tabs someone has and whichever's

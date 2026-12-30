@@ -30,9 +30,11 @@
 //! in a red box that stayed after the next backup had worked): what's due to go goes first, whether there's room is looked at
 //! before anything's asked for (`has_room`), what's wrong is said in words, and that goes by itself once a backup has worked
 //! (`say`, `run`). The newest copy is made first, and the one that's kept by its time from it (`by_its_time`): no backup fails
-//! for want of room for a second one. The last whole one is never touched before the next is on the disk, as ever: and that it's
+//! for want of room for a second one. Where there's no room even for the newest, copies that are due to go by this PC's own clock
+//! make way for it (`make_room`). The last whole one is never touched before the next is on the disk, as ever: and that it's
 //! there is what the disk itself says (`flush`), not only that it took it. What there is of a server's backups is read from their
-//! folder each time it's asked (`look`), and never on the window's thread.
+//! folder (`look`) as it's shown and before one's made, and never on the window's thread; while the last one is less than an hour
+//! old the drive is left asleep, and a folder that's away for a moment says nothing of it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,8 +77,8 @@ pub struct BackupInfo {
     pub server_version: String,
     /// (0.18.1) How much of the drive the whole folder takes, older copies and all.
     pub takes: u64,
-    /// (0.18.1) There was no way to keep this one by its time as well (no room, on a drive where one file can't have two names):
-    /// there are no copies of earlier hours.
+    /// (0.18.1) There was no way to keep this one by its time as well (no room, on a drive where one file can't have two names), nor
+    /// is any other: there are no copies of earlier hours.
     pub alone: bool,
 }
 
@@ -90,6 +92,8 @@ pub struct Kept {
     pub begun: Option<i64>,
     pub takes: u64,
     pub alone: bool,
+    /// The folder they're kept in isn't there now, and it has been: the drive it's on is away, say. That says nothing of what's in it.
+    pub away: bool,
 }
 
 /// One's being made already: that one says how it goes.
@@ -115,6 +119,18 @@ impl std::fmt::Display for InUse {
 }
 
 impl std::error::Error for InUse {}
+
+/// The folder backups go to isn't there and can't be made: the drive it's on is away, say.
+#[derive(Clone, Debug)]
+pub struct Away(pub PathBuf);
+
+impl std::fmt::Display for Away {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the folder backups go to isn't there right now ({})", self.0.display())
+    }
+}
+
+impl std::error::Error for Away {}
 
 /// There's no room for a backup on the drive they're on.
 #[derive(Clone, Debug, PartialEq)]
@@ -243,18 +259,32 @@ fn can_be_replaced(_: &Path) -> std::result::Result<(), InUse> {
 fn look(folder: PathBuf) -> Kept {
     // (`server.json` alone is no backup: the database may have been deleted to make room.)
     let i = info(&folder).filter(|i| i.last_backup > 0 && newest(&folder) > 0);
-    let begun = std::fs::metadata(folder.join("database")).ok().and_then(|m| m.created().or_else(|_| m.modified()).ok());
-    let begun = begun.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
-    Kept { last: i.as_ref().map(|i| i.last_backup), begun, takes: i.as_ref().map_or(0, |i| i.takes), alone: i.is_some_and(|i| i.alone), folder }
+    // (Where the drive doesn't keep when something was made: since when there's been nothing new in the folder itself. In `database`
+    // there is at every try.)
+    let made = std::fs::metadata(folder.join("database")).ok().and_then(|m| m.created().ok().or_else(|| std::fs::metadata(&folder).ok()?.modified().ok()));
+    let begun = made.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+    Kept { last: i.as_ref().map(|i| i.last_backup), begun, takes: i.as_ref().map_or(0, |i| i.takes), alone: i.is_some_and(|i| i.alone), away: false, folder }
 }
+
+/// Looks so far, of all servers' (`BackupStatus::found`).
+static LOOKS: AtomicU64 = AtomicU64::new(0);
 
 /// The same for a server of mine, kept in `BackupStatus::kept` for whoever shows it.
 pub async fn look_again(shared: &Arc<Shared>, key: &str) -> Kept {
+    let look_no = LOOKS.fetch_add(1, Ordering::Relaxed) + 1;
     let (s, k) = (shared.clone(), key.to_string());
-    let kept = on_disk(move || Ok(look(folder(&s, &k, &name(&s, &k))))).await.unwrap_or_default();
+    let made_one = shared.state.read_recursive().backups.get(key).is_some_and(|b| b.last_ok.is_some());
+    let kept = on_disk(move || {
+        let set = s.config.lock().backup_dir.clone();
+        let mut kept = look(folder(&s, &k, &name(&s, &k)));
+        kept.away = !kept.folder.is_dir() && (made_one || set.is_some_and(|d| !d.is_dir()));
+        Ok(kept)
+    })
+    .await
+    .unwrap_or_default();
     let mut st = shared.state.write();
     if st.server(key).is_some() {
-        st.backups.entry(key.to_string()).or_default().kept = Some(kept.clone());
+        st.backups.entry(key.to_string()).or_default().found(look_no, kept.clone());
     }
     drop(st);
     (shared.repaint)();
@@ -323,16 +353,16 @@ fn words(name: &str, why: &str, no_room: bool, last: Option<i64>, now: chrono::D
 
 /// Says that a backup didn't work: it stays up till it's closed, or one has worked.
 pub async fn say(shared: &Arc<Shared>, key: &str, e: anyhow::Error) {
-    let (full, open) = (e.is::<NoRoom>(), e.is::<InUse>());
+    let (full, bug) = (e.is::<NoRoom>(), !e.is::<NoRoom>() && !e.is::<InUse>() && !e.is::<Away>());
     let last = look_again(shared, key).await.last;
     let said = words(&name(shared, key), &format!("{e:#}"), full, last, chrono::Local::now());
-    say_as(shared, key, full.then_some("No room for a backup"), said, !full && !open);
+    say_as(shared, key, full.then_some("No room for a backup"), said, bug);
 }
 
 fn say_as(shared: &Shared, key: &str, title: Option<&'static str>, said: String, bug: bool) {
     let mut st = shared.state.write();
-    // (I've left it meanwhile.)
-    if st.server(key).is_none() {
+    // (I've left it meanwhile, or handed it over.)
+    if st.server(key).is_none_or(|s| s.me.as_ref().is_some_and(|m| m.role != Role::Owner)) {
         return;
     }
     st.backups.entry(key.to_string()).or_default().said = Some(pyr_proto::now_ms());
@@ -404,7 +434,13 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
     let (dir, database) = on_disk(move || {
         let dir = folder(&s, &k, &n);
         for d in [dir.clone(), dir.join("identity"), dir.join("files"), dir.join("database")] {
-            private_dir(&d).with_context(|| format!("making the backup folder {}", dir.display()))?;
+            if let Err(e) = private_dir(&d) {
+                let at = root(&s);
+                if !at.is_dir() {
+                    return Err(Away(at).into());
+                }
+                return Err(anyhow::Error::new(e).context(format!("making the backup folder {}", dir.display())));
+            }
         }
         // (What's due to go goes first: there may be no room for the next copy otherwise.)
         prune(&dir.join("database"));
@@ -413,7 +449,7 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
         }
         // Another database about as big as the last has to fit: the server isn't asked for anything before one does.
         let database = newest(&dir);
-        has_room(&dir, database)?;
+        make_room(&dir, database)?;
         can_be_replaced(&dir.join("database").join("latest.db"))?;
         Ok((dir, database))
     })
@@ -438,7 +474,7 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
         let id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
         let here = |id: &str, size: u64| std::fs::metadata(at.join("files").join(id)).is_ok_and(|m| m.len() == size);
         let new: Vec<(String, u64)> = files.into_iter().filter(|(f, size)| id(f) && !here(f, *size)).collect();
-        has_room(&at, new.iter().map(|(_, size)| size).sum::<u64>() + database)?;
+        make_room(&at, new.iter().map(|(_, size)| size).sum::<u64>() + database)?;
         Ok(new)
     })
     .await?;
@@ -461,7 +497,7 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
         if let Err(e) = &kept {
             tracing::warn!("this backup has no copy that's kept by its time: {e:#}");
         }
-        Ok((takes(&at), kept.is_err()))
+        Ok((takes(&at), kept.is_err() && by_time(&at.join("database")).is_empty()))
     })
     .await?;
 
@@ -479,7 +515,15 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
     };
     let (at, said) = (dir.clone(), serde_json::to_vec_pretty(&info)?);
     on_disk(move || {
-        write_private(&at.join("server.json"), &said)?;
+        // (Whatever keeps the folder somewhere else as well may have it open for a moment: all of the database needn't come again for that.)
+        let mut tries = 1;
+        while let Err(e) = write_private(&at.join("server.json"), &said) {
+            if tries == 5 {
+                return Err(e);
+            }
+            tries += 1;
+            std::thread::sleep(Duration::from_secs(1));
+        }
         let _ = write_private(&at.join("READ ME.txt"), READ_ME);
         Ok(())
     })
@@ -495,11 +539,11 @@ const READ_ME: &[u8] = b"This is a backup of a Pyr server you own: every message
          and pick this folder. Or by hand, as a server with a new identity (everyone needs a new invite link then), before\n\
          the server first starts: copy database/latest.db to <data folder>/pyr.db and files/ to <data folder>/files/.\n";
 
-/// The newest copy of the database, kept by its time as well: a copy of its own, or, where there's no room for a second one,
-/// the same file under another name, which takes none.
+/// The newest copy of the database, kept by its time as well: a copy of its own, or, where that would take the room the next hour's
+/// newest one needs, the same file under another name, which takes none.
 fn by_its_time(latest: &Path, to: &Path) -> Result<()> {
     let tmp = coming(to);
-    let made = match has_room(latest.parent().unwrap_or(latest), std::fs::metadata(latest)?.len()) {
+    let made = match has_room(latest.parent().unwrap_or(latest), 2 * std::fs::metadata(latest)?.len()) {
         Ok(()) => std::fs::copy(latest, &tmp).and_then(|_| flush(&std::fs::OpenOptions::new().write(true).open(&tmp)?)),
         Err(_) => std::fs::hard_link(latest, &tmp),
     };
@@ -733,44 +777,71 @@ fn sweep(dir: &Path) {
     }
 }
 
-/// Keeps every copy from the last two days, then one a day for three months, then one a
-/// month for good.
-fn prune(dir: &Path) {
-    prune_at(dir, chrono::Local::now().naive_local());
-}
-
-fn prune_at(dir: &Path, now: chrono::NaiveDateTime) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut copies: Vec<(chrono::NaiveDateTime, PathBuf)> = rd
+/// The copies in `dir` that are kept by their time, the newest first.
+fn by_time(dir: &Path) -> Vec<(chrono::NaiveDateTime, PathBuf)> {
+    let mut copies: Vec<(chrono::NaiveDateTime, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|e| e.path())
         // (One that was cut short is no copy to keep in another's place.)
         .filter(|p| p.extension().is_some_and(|e| e == "db"))
         .filter_map(|p| {
-            let stem = p.file_stem()?.to_str()?.to_string();
-            let t = chrono::NaiveDateTime::parse_from_str(&stem, "%Y-%m-%d %H-%M").ok()?;
+            let t = chrono::NaiveDateTime::parse_from_str(p.file_stem()?.to_str()?, "%Y-%m-%d %H-%M").ok()?;
             Some((t, p))
         })
         .collect();
     copies.sort_by(|a, b| b.0.cmp(&a.0));
+    copies
+}
+
+/// Which of them are due to go at `now`: every copy from the last two days stays, then one a day for three months, then one a
+/// month for good.
+fn due_to_go(copies: Vec<(chrono::NaiveDateTime, PathBuf)>, now: chrono::NaiveDateTime) -> Vec<PathBuf> {
+    let (mut days, mut months) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    let mut stays = |t: chrono::NaiveDateTime| match now - t {
+        age if age < chrono::Duration::days(2) => true,
+        age if age < chrono::Duration::days(92) => days.insert(t.date()),
+        _ => months.insert(t.format("%Y-%m").to_string()),
+    };
+    copies.into_iter().filter(|(t, _)| !stays(*t)).map(|(_, p)| p).collect()
+}
+
+/// The ones that are due to go do.
+fn prune(dir: &Path) {
+    prune_at(dir, chrono::Local::now().naive_local());
+}
+
+fn prune_at(dir: &Path, now: chrono::NaiveDateTime) {
+    let copies = by_time(dir);
     // (How old they are, to the newest of them: a clock that's months ahead for once would have the last days' copies thinned out. And
     // one made then, from a time that hasn't come, makes none of the others any older.)
     let now = copies.first().map_or(now, |c| c.0.min(now));
-    let mut seen_days = std::collections::HashSet::new();
-    let mut seen_months = std::collections::HashSet::new();
-    for (t, p) in copies {
-        let age = now - t;
-        let keep = if age < chrono::Duration::days(2) {
-            true
-        } else if age < chrono::Duration::days(92) {
-            seen_days.insert(t.date())
-        } else {
-            seen_months.insert((t.format("%Y-%m").to_string(), ()))
-        };
-        if !keep {
-            let _ = std::fs::remove_file(&p);
+    for p in due_to_go(copies, now) {
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
+/// Whether `bytes` more fit, once what may make way for them has. (An outside reader: `prune` counts to the newest copy there is, and while
+/// there's no room no newer one is made. None was ever due again, and on a drive that had filled up backups stopped for good.)
+fn make_room(dir: &Path, bytes: u64) -> std::result::Result<(), NoRoom> {
+    thin_out(&dir.join("database"), chrono::Local::now().naive_local(), || has_room(dir, bytes))
+}
+
+/// Where it doesn't fit, the copies that are due to go by the clock itself do, the oldest first, and no more of them than it takes.
+fn thin_out(dir: &Path, now: chrono::NaiveDateTime, fits: impl Fn() -> std::result::Result<(), NoRoom>) -> std::result::Result<(), NoRoom> {
+    let mut r = fits();
+    if r.is_err() {
+        for p in due_to_go(by_time(dir), now).iter().rev() {
+            if std::fs::remove_file(p).is_ok() {
+                r = fits();
+            }
+            if r.is_ok() {
+                break;
+            }
         }
     }
+    r
 }
 
 /// Whether it's time for the next one: an hour after the last whole one, at once where there's none, and each time it's looked at while
@@ -797,14 +868,15 @@ pub fn spawn_schedule(shared: Arc<Shared>, key: String, conn: quinn::Connection)
                 return;
             }
             // (Not while one's being made already, by hand say.)
-            let (making, failed) = shared.state.read_recursive().backups.get(&key).map_or((false, false), |b| (b.running, b.error.is_some()));
+            let (making, failed, known) = shared.state.read_recursive().backups.get(&key).map_or((false, false, None), |b| (b.running, b.error.is_some(), b.last()));
             if somebody_elses(&shared, &key) {
                 // (I've handed it over: what was said of its backups isn't mine to see to any more.)
                 shared.state.write().over(&about(&key));
             }
-            if can_back_up(&shared, &key) && !making {
+            // (By what's known of the last one at first: the drive it's on isn't woken for less.)
+            if can_back_up(&shared, &key) && !making && due(known, failed, pyr_proto::now_ms()) {
                 let kept = look_again(&shared, &key).await;
-                if due(kept.last, failed, pyr_proto::now_ms()) {
+                if due(if kept.away { known } else { kept.last }, failed, pyr_proto::now_ms()) {
                     let said = || shared.state.read_recursive().backups.get(&key).map_or((None, false), |b| (b.said, b.running));
                     let before = said().0;
                     match run(shared.clone(), key.clone()).await {
@@ -960,6 +1032,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// (An outside reader.) A drive that's filled up: no newer copy has been made since, and the ones that are due to go by the clock make way for one, the oldest first and no more of them than it takes.
+    /// None that isn't due goes, room or no room; and where there's room none goes at all.
+    #[test]
+    fn a_full_drive_makes_room_for_the_next() {
+        let dir = std::env::temp_dir().join(format!("pyr-full-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hour = |h: i64| chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap().and_hms_opt(1, 30, 0).unwrap() - chrono::Duration::hours(h);
+        let name = |t: chrono::NaiveDateTime| format!("{}.db", t.format("%Y-%m-%d %H-%M"));
+        // (Thirty hours: two of them on the 30th, twenty-four on the 29th, four on the 28th.)
+        let fill = || (0..30).for_each(|h| std::fs::write(dir.join(name(hour(h))), b"x").unwrap());
+        std::fs::write(dir.join("latest.db"), b"x").unwrap();
+        let left = || by_time(&dir).len();
+        let fits = |most: usize| {
+            let dir = dir.clone();
+            move || if by_time(&dir).len() <= most { Ok(()) } else { Err(NoRoom { needs: 2, left: 1, at: dir.clone() }) }
+        };
+        let two_days_on = hour(0) + chrono::Duration::hours(47);
+        fill();
+        prune_at(&dir, two_days_on);
+        assert_eq!(left(), 30, "to the newest of them none is two days old");
+        thin_out(&dir, two_days_on, fits(30)).unwrap();
+        assert_eq!(left(), 30, "there's room");
+        thin_out(&dir, two_days_on, fits(27)).unwrap();
+        assert!(left() == 27 && (27..30).all(|h| !dir.join(name(hour(h))).exists()), "the oldest three make way");
+        // As much as may go, and it's not enough: the last of each day stays, and whatever isn't two days old.
+        fill();
+        assert_eq!(thin_out(&dir, two_days_on, fits(3)).unwrap_err().left, 1);
+        let kept: Vec<_> = by_time(&dir).into_iter().map(|c| c.0).collect();
+        assert_eq!(kept, [hour(0), hour(1), hour(2), hour(26)], "the clock has it that all but the two newest are two days old");
+        assert!(dir.join("latest.db").exists());
+        // Nothing's due within the two days: nothing goes, however full it is.
+        fill();
+        assert!(thin_out(&dir, hour(0) + chrono::Duration::hours(12), fits(5)).is_err());
+        assert_eq!(left(), 30);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a look at the folder found is taken for what's there now only while no later look has been: another folder was picked meanwhile, say. And a folder that's away for a moment doesn't make the
+    /// last backup any older.
+    #[test]
+    fn a_late_look_says_nothing() {
+        let mut b = crate::state::BackupStatus { last_ok: Some(500), ..Default::default() };
+        assert_eq!(b.last(), Some(500), "what I made myself, till it's been looked at");
+        let there = |folder: &str, last| Kept { folder: folder.into(), last, ..Default::default() };
+        b.found(2, there("new", None));
+        b.found(1, there("old", Some(400)));
+        assert_eq!((b.kept.as_ref().unwrap().folder.as_path(), b.last()), (Path::new("new"), None), "the old folder came back");
+        b.found(3, there("new", Some(700)));
+        assert_eq!(b.last(), Some(700));
+        b.found(4, Kept { away: true, ..there("new", None) });
+        assert_eq!(b.last(), Some(500), "away isn't gone");
+        let e = anyhow::Error::new(Away("Z:/Backups".into()));
+        assert!(e.is::<Away>() && format!("{e:#}").contains("isn't there right now (Z:/Backups)"));
+    }
+
     /// An hour after the last whole one, at once where there's none or the last try failed, and a last one from the future holds nothing up.
     #[test]
     fn the_next_one_comes_when_its_due() {
@@ -1027,10 +1154,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (latest, one, two) = (dir.join("latest.db"), dir.join("2026-12-30 01-37.db"), dir.join("2026-12-30 02-37.db"));
         std::fs::write(&latest, b"as it was at 1:37").unwrap();
-        // (As if there were room, however little this PC has, and then as if there weren't.)
-        ROOM_LEFT.store(10 << 30, Ordering::Relaxed);
+        // (As if there were room for it and for the next hour's newest one, and then as if there weren't quite.)
+        let both = SPARE + 2 * std::fs::metadata(&latest).unwrap().len();
+        ROOM_LEFT.store(both, Ordering::Relaxed);
         by_its_time(&latest, &one).unwrap();
-        ROOM_LEFT.store(100 << 20, Ordering::Relaxed);
+        ROOM_LEFT.store(both - 1, Ordering::Relaxed);
         by_its_time(&latest, &two).unwrap();
         ROOM_LEFT.store(u64::MAX, Ordering::Relaxed);
         std::fs::create_dir_all(dir.join("database")).unwrap();

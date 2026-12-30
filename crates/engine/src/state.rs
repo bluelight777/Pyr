@@ -826,8 +826,28 @@ pub struct BackupStatus {
     pub error: Option<String>,
     /// What there is, as the folder said when it was last looked at (`backup::look_again`); none: it hasn't been yet.
     pub kept: Option<crate::backup::Kept>,
+    /// Which look that was (`found`).
+    pub looked: u64,
     /// When it was last said that they go wrong (ms since 1970), while they do.
     pub said: Option<i64>,
+}
+
+impl BackupStatus {
+    /// What a look at the folder found, the `n`th there's been. One that began before the last to be kept says nothing any more: a drive that's gone takes its time to say so, and
+    /// by then another folder may have been picked, or the next backup made.
+    pub(crate) fn found(&mut self, n: u64, kept: crate::backup::Kept) {
+        if n > self.looked {
+            (self.looked, self.kept) = (n, Some(kept));
+        }
+    }
+
+    /// When the last whole one was made, as far as that's known without asking the drive. (A folder that's away says nothing of it.)
+    pub(crate) fn last(&self) -> Option<i64> {
+        match &self.kept {
+            Some(k) if !k.away => k.last,
+            _ => self.last_ok,
+        }
+    }
 }
 
 /// How the last bug report I sent went (the Report a bug window shows it).
