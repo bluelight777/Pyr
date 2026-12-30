@@ -855,7 +855,7 @@ pub fn bounty_rules(buy_in: u64, now: u64) -> TourneyRules {
 }
 
 /// 12345 as "12,345".
-fn group(n: u64) -> String {
+pub(crate) fn group(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {

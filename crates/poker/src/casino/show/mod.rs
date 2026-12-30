@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::fair::Stream;
+use crate::tourney::group;
 
 /// Where what happens in a round is told, beat by beat. (What there is to tell is only put together if somebody's listening.)
 pub trait Tape<B> {
@@ -51,6 +52,29 @@ impl<B> Tape<B> for Vec<B> {
 
 /// The first of them: Reel Row's twelve older machines are 0 to 11.
 pub const FIRST: u8 = 12;
+
+/// What a spin may cost on these machines. (Dec 30; Blue: "make the stakes go higher in Pyr Casino slots all the way up to 10 million spins".) What a round comes to is counted in hundredths of its
+/// bet, so each pays the same share of it at every one of these.
+pub const BETS: [u64; 21] = [
+    20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000, 50_000_000, 100_000_000,
+];
+/// So many of [`BETS`] there were before 0.18.1 (the older slots' own: [`super::reels::BETS`]). A house of then takes no others.
+pub const FIRST_BETS: usize = super::reels::BETS.len();
+/// Anybody may spin for that much. What's above it takes a stack to go with it ([`top_bet`]).
+pub const FOR_ALL: u64 = 10_000_000;
+/// A bet above [`FOR_ALL`] opens to whoever has so many spins' worth of it, and stays open while they have so many. (With one number for both it'd be gone again after the first spin that's lost.)
+const OPENS: u64 = 10;
+const STAYS: u64 = 5;
+
+/// The most somebody with so many chips may spin for. `held`: what it was for them after their last spin.
+pub fn top_bet(chips: u64, held: u64) -> u64 {
+    BETS.into_iter().filter(|b| *b > FOR_ALL && (chips >= b * OPENS || *b <= held && chips >= b * STAYS)).max().unwrap_or(FOR_ALL)
+}
+
+/// How many chips a bet above [`FOR_ALL`] opens at (0: it's anybody's).
+pub fn opens_at(bet: u64) -> u64 {
+    if bet > FOR_ALL { bet * OPENS } else { 0 }
+}
 /// The one with jackpots that grow: Fortune of Asgard.
 pub const ASGARD: u8 = FIRST + 13;
 /// The one the Phoenix Jackpot's won on: Pyr Sevens.
@@ -356,8 +380,8 @@ impl Bet {
         if m.plays.get(self.play as usize).is_none() {
             return Err(format!("{} isn't played like that", m.name));
         }
-        if !super::reels::BETS.contains(&self.bet) {
-            return Err(format!("a spin is {} to {} chips", super::reels::MIN_BET, super::reels::MAX_BET));
+        if !BETS.contains(&self.bet) {
+            return Err(format!("a spin is {} to {} chips", group(BETS[0]), group(BETS[BETS.len() - 1])));
         }
         if self.kept > KEPT_MOST && !m.ground {
             return Err("nobody has as much as that kept".into());
@@ -370,6 +394,11 @@ impl Bet {
     pub fn keeps_at(&self) -> KeptAt {
         let one = machine(self.machine).is_some_and(|m| m.one);
         (self.machine, self.bet, if self.bought() == 0 && !one { self.play } else { 0 })
+    }
+
+    /// Whether somebody with so many chips may play for that ([`top_bet`]).
+    pub fn is_for(&self, chips: u64, held: u64) -> Result<(), String> {
+        if self.bet > top_bet(chips, held) { Err(format!("{} a spin opens at {} chips", group(self.bet), group(opens_at(self.bet)))) } else { Ok(()) }
     }
 
     /// What's paid for it where nothing's spun, in hundredths of the bet (0: it's a spin).
@@ -720,7 +749,7 @@ mod tests {
             let is = written(rules[i]);
             assert!(is.contains("RULES:") && is.contains("PLAYS:"), "{}: {is}", m.name);
             all.update(is);
-            // (And what makes chips of it, with the two pots.)
+            // (And what makes chips of it, with the two pots: at the bets there were when they were written down.)
             for bet in super::super::reels::BETS {
                 all.update(format!("{:?}", [1, 37, 250, 99_999, m.most * 100].map(|x| chips(bet, x))));
                 if FIRST + i as u8 == ASGARD {
@@ -839,6 +868,70 @@ mod tests {
         assert_eq!(chips(20, 105), 21);
         assert_eq!(from_hex(&to_hex(&seed(5))), Some(seed(5)));
         assert!(from_hex("zz").is_none() && from_hex(&"é".repeat(32)).is_none());
+    }
+
+    /// (Dec 30: "make the stakes go higher in Pyr Casino slots all the way up to 10 million spins".) Every machine takes them, bought ones too, and the same round comes to as many times its bet at each.
+    #[test]
+    fn it_pays_the_same_at_every_bet() {
+        assert_eq!(BETS[..FIRST_BETS], super::super::reels::BETS);
+        assert!(BETS.is_sorted() && BETS.contains(&FOR_ALL));
+        for (i, m) in MACHINES.iter().enumerate() {
+            for (play, n) in (0..m.plays.len() as u8).flat_map(|p| (0..40u64).map(move |n| (p, n))) {
+                let at = |bet| Bet { machine: FIRST + i as u8, bet, play, kept: 0 };
+                let (seed, mut said) = (seed(n * 7 + 5_000_000), Vec::new());
+                let over = loop {
+                    let s = round(&at(100), &seed, &said).unwrap();
+                    for bet in BETS {
+                        assert_eq!(round(&at(bet), &seed, &said).unwrap(), s, "{} at {bet}", m.name);
+                    }
+                    if s.asks == 0 {
+                        break s;
+                    }
+                    said.push(((n + said.len() as u64) % s.asks as u64) as u8);
+                };
+                for bet in BETS {
+                    let (b, o) = (at(bet), Outcome::of(&at(bet), &seed, &said).unwrap().unwrap());
+                    assert!(b.check().is_ok());
+                    assert_eq!((o.paid as u128, b.total() as u128), ((bet as u128 * over.paid as u128 + 50) / 100, (bet as u128 * at(100).total() as u128 + 50) / 100), "{} at {bet}", m.name);
+                }
+            }
+            // (The dearest round there is, and the most it can pay, are numbers a chip count holds, and one a slot's page can count up in, to the chip.)
+            let top = BETS[BETS.len() - 1];
+            assert!(chips(top, m.most * 100) as u128 == top as u128 * m.most as u128 && top * m.most < 1 << 53, "{}", m.name);
+        }
+    }
+
+    /// (Dec 30, his "A": 10 million for everybody; 20, 50 and 100 million "show up by themselves for whoever has ten spins' worth, and step back down if the stack gets too small".)
+    #[test]
+    fn a_bigger_bet_takes_a_stack() {
+        const M: u64 = 1_000_000;
+        for (chips, held, top) in [
+            (0, 0, 10 * M),
+            (49 * M, 0, 10 * M),
+            (200 * M - 1, 0, 10 * M),
+            (200 * M, 0, 20 * M),
+            (499 * M, 0, 20 * M),
+            (500 * M, 0, 50 * M),
+            (1_000 * M, 0, 100 * M),
+            (2_140 * M, 0, 100 * M),
+            // One spin lost, and it's still there; it goes when there are fewer than five of them left.
+            (180 * M, 20 * M, 20 * M),
+            (100 * M, 20 * M, 20 * M),
+            (100 * M - 1, 20 * M, 10 * M),
+            (500 * M, 100 * M, 100 * M),
+            (499 * M, 100 * M, 50 * M),
+            (250 * M, 100 * M, 50 * M),
+            (249 * M, 100 * M, 20 * M),
+            (90 * M, 100 * M, 10 * M),
+            (0, 100 * M, 10 * M),
+        ] {
+            assert_eq!(top_bet(chips, held), top, "{chips} chips, {held} before");
+        }
+        assert_eq!([100, 10 * M, 20 * M, 50 * M, 100 * M].map(opens_at), [0, 0, 200 * M, 500 * M, 1_000 * M]);
+        let b = |bet| Bet { machine: FIRST, bet, play: 0, kept: 0 };
+        assert!(b(10 * M).is_for(0, 0).is_ok() && b(20 * M).is_for(200 * M, 0).is_ok() && b(20 * M).is_for(180 * M, 20 * M).is_ok());
+        assert_eq!(b(20 * M).is_for(180 * M, 0), Err("20,000,000 a spin opens at 200,000,000 chips".into()));
+        assert_eq!(b(150_000).check(), Err("a spin is 20 to 100,000,000 chips".into()));
     }
 
     /// On the wire: a bet, a round that's over, one that's waiting.

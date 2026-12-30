@@ -323,6 +323,8 @@ impl Room {
             k: self.f() * 0.74,
             sum: sum.center(),
             meter: self.side.map_or(sum, |s| s.plate),
+            // (Between the plate's two screws.)
+            along: [sum.left() + 30.0 * self.f(), sum.right() - 30.0 * self.f()],
         }
     }
 }
@@ -1834,7 +1836,9 @@ impl Bluff {
             pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(120.0 * u), 0.0, light(GOLD, 0.55 * a));
             pic(p, parts.id(), piece_uv(CHIPS2), at + vec2(0.0, 6.0 * u), sized(CHIPS2, 48.0 * u), 0.0, ink(Color32::WHITE, a));
             let text = if c.times > 1 { format!("{}x{}", c.times, c.text) } else { c.text.clone() };
-            k.number(p, &text, at - vec2(0.0, 32.0 * u), 36.0 * u, a * smooth(s, 0.14, 0.28));
+            let half = k.glyphs.wide(&text, 36.0 * u) / 2.0 + 6.0 * u;
+            let x = at.x.clamp(lay.area.left() + half, (lay.area.right() - half).max(lay.area.left() + half));
+            k.number(p, &text, pos2(x, at.y - 32.0 * u), 36.0 * u, a * smooth(s, 0.14, 0.28));
         }
         for (i, since) in &self.folds {
             let t = (clock - since) as f32;

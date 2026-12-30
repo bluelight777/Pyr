@@ -80,8 +80,14 @@ struct Moment {
 /// or more, or a million chips up. (0.13.28's: 114 times for 9,918 had none, 100 times for
 /// 10,000 and 110 times for 10,010 had one; 216 times for 10,152 on a bet of 47 had one, for
 /// 9,936 none; 110 times for 1,100 or 5,500 none, 90 times for 18,000 none.)
-fn has_moment(jackpot: bool, wagered: u64, paid: u64) -> bool {
-    jackpot || (paid >= 10_000 && paid >= wagered.saturating_mul(100)) || paid.saturating_sub(wagered) >= 1_000_000
+fn has_moment(jackpot: bool, wagered: u64, paid: u64, lot: u64) -> bool {
+    jackpot || (paid >= 10_000 && paid >= wagered.saturating_mul(100)) || paid.saturating_sub(wagered) >= lot.saturating_mul(10)
+}
+
+/// How much more than was put in is a big win, whatever it's times over: a hundred thousand; and on the slots that take ten million a spin (0.18.1), as much as a spin costs, where that's more.
+/// (There a hundred thousand is next to nothing: every other spin would've been news to everybody.)
+fn a_lot(o: &Outcome) -> u64 {
+    if let Outcome::Show(s) = o { s.bet.bet.max(100_000) } else { 100_000 }
 }
 
 struct Player {
@@ -724,6 +730,14 @@ impl Poker {
         if total > rec.chips {
             return Err(format!("that's {} chips, and you have {}", super::progress_chips(total), super::progress_chips(rec.chips)));
         }
+        bet.is_for(rec.chips, rec.top_bet)?;
+        // (What's opened to them is theirs from before this one goes: a spin that's lost doesn't close it again.)
+        if let Some(stake) = rec.tops() {
+            let held = st.held(uid);
+            let gains = progress::Gains { stake: Some(stake), ..Default::default() }.view(0);
+            hub.send_poker(uid, ToApp::Record { me: Self::view(hub, uid, &rec, held), gains: Some(gains) });
+        }
+        let p = player(hub, &mut st.casino, uid);
         rec.chips -= total;
         let round = Show { bet, nonce: p.nonce, seed: p.seed, client: seed, said: Vec::new(), since: None, numbers: show::numbers(bet.machine), cost: total, won: 0 };
         let mine = (p.seed, p.nonce);
@@ -1018,8 +1032,8 @@ impl Poker {
         // Embers on the Bonfire, and its cut of the bet.
         Self::bonfire_add(hub, st, uid, wagered, &mut SysRandom);
         let mut win = BigWin { name: Self::name_of(hub, uid), game: o.game(), wagered, paid, what: o.headline(), at_ms: wall(), key: key.clone(), cheer: 0, extra: Default::default() };
-        let big = jackpot || (paid >= 1_000 && paid >= wagered.saturating_mul(20)) || paid.saturating_sub(wagered) >= 100_000;
-        if big && has_moment(jackpot, wagered, paid) {
+        let big = jackpot || (paid >= 1_000 && paid >= wagered.saturating_mul(20)) || paid.saturating_sub(wagered) >= a_lot(o);
+        if big && has_moment(jackpot, wagered, paid, a_lot(o)) {
             win.cheer = Self::new_moment(st, uid, win.at_ms);
         }
         Self::count_round(hub, st, uid, &key, &win, wall());
@@ -1610,12 +1624,18 @@ mod tests {
         assert_eq!((Poker::jackpot(&hub), r.jackpot), (34_567_891 - 34_567, 34_567_891 - 34_567));
         let win = Poker::big_wins(&hub).into_iter().find(|w| w.what == "the Phoenix Jackpot on Pyr Sevens").expect("everybody hears of it");
         assert!(win.paid == o.paid && win.cheer > 0);
-        // At the top bet it's all of it (but for the odd chips under a thousand), and the seed's put back in.
+        // At a hundred thousand it's all of it (but for the odd chips under a thousand), and the seed's put back in.
         let s = finds("bob", 100_000, true);
         let r = plays("bob", 100_000, 0, s);
         let Outcome::Show(top) = &r.outcome else { panic!() };
         assert_eq!((top.pot, Poker::jackpot(&hub)), (34_534_000, seed));
-        assert_eq!(Poker::meta_json::<BTreeMap<u64, u32>>(&hub, JACKPOT_DAYS).values().sum::<u32>(), 2, "each is counted for its day, once");
+        // (Dec 30) At ten million a spin it's a hundred times that, out of the house's own; a spin puts in what one for a hundred thousand does, and there's as much for the next one as ever.
+        Poker::set_jackpot(&hub, 34_567_890);
+        let s = finds("bob", 10_000_000, true);
+        let r = plays("bob", 10_000_000, 0, s);
+        let Outcome::Show(ten) = &r.outcome else { panic!() };
+        assert_eq!((ten.pot, Poker::jackpot(&hub)), (3_456_800_000, seed));
+        assert_eq!(Poker::meta_json::<BTreeMap<u64, u32>>(&hub, JACKPOT_DAYS).values().sum::<u32>(), 3, "each is counted for its day, once");
         // Nobody can say it came when it didn't, nor that there was something in it on another machine.
         let no = Outcome::Show(show::Outcome { pot: 5, paid: o.paid + 5, tale: 0, ..o.clone() });
         assert!(casino::verify(&r.commit, &r.server_seed, &r.client_seed, r.nonce, &no).is_err());
@@ -1727,6 +1747,7 @@ mod tests {
     /// Which big wins have a moment, as 0.13.28's had them (and a million up, and jackpots).
     #[test]
     fn which_big_wins_have_a_moment() {
+        let has_moment = |jackpot, wagered, paid| has_moment(jackpot, wagered, paid, 100_000);
         assert!(!has_moment(false, 87, 9_918));
         assert!(has_moment(false, 47, 10_152));
         assert!(!has_moment(false, 46, 9_936));
@@ -1739,6 +1760,110 @@ mod tests {
         assert!(has_moment(false, 500_000, 1_500_000));
         assert!(!has_moment(false, 500_000, 1_499_999));
         assert!(has_moment(true, 100, 3_000));
+    }
+
+    /// (Dec 30) On a slot that takes ten million a spin, a lot goes with what's bet: at a hundred thousand and below it's as it always was, and above that it's never more news than there.
+    #[test]
+    fn a_lot_goes_with_the_stake() {
+        use pyr_poker::casino::show;
+        let hub = hub();
+        for u in ["alice", "bob"] {
+            seasoned(&hub, u);
+            open(&hub, u);
+        }
+        let told = |bet: u64, paid: u64| {
+            let o = Outcome::Show(show::Outcome { bet: show::Bet { machine: show::FIRST, bet, play: 0, kept: 0 }, said: vec![], paid, keeps: 0, tale: 0, pot: 0, feat: false });
+            hub.db.set_meta(WINS, "[]").unwrap();
+            Poker::round_counted(&hub, &mut hub.poker.state.lock(), "alice", &o);
+            Poker::big_wins(&hub).first().map(|w| w.cheer > 0)
+        };
+        const M: u64 = 1_000_000;
+        for (bet, paid, is) in [
+            // (As before: a hundred thousand more than was bet, or twenty times it; and a million more for the moment.)
+            (100_000, 199_999, None),
+            (100_000, 200_000, Some(false)),
+            (100_000, 1_100_000, Some(true)),
+            (100, 2_000, Some(false)),
+            (100, 10_000, Some(true)),
+            // (At ten million a spin, one that brings back a little more than it cost is nobody's news.)
+            (10 * M, 10 * M + 100_000, None),
+            (10 * M, 20 * M - 1, None),
+            (10 * M, 20 * M, Some(false)),
+            (10 * M, 110 * M, Some(true)),
+            (100 * M, 1_100 * M, Some(true)),
+        ] {
+            assert_eq!(told(bet, paid), is, "{bet} -> {paid}");
+        }
+    }
+
+    /// (Dec 30; Blue: "make the stakes go higher in Pyr Casino slots all the way up to 10 million spins", and his "A": 10 million for everybody, and 20, 50 and 100 million for whoever has ten spins' worth.)
+    /// Every machine takes ten million a spin, and what's bought at that; the bigger ones open to a stack, are told of, and stay till there are fewer than five spins' worth left.
+    #[test]
+    fn they_take_ten_million_a_spin() {
+        use pyr_poker::casino::show;
+        const M: u64 = 1_000_000;
+        let hub = hub();
+        // (So far along that nothing they do in all of it is a level's worth: those pay chips too.)
+        seasoned(&hub, "alice");
+        let mut far = hub.db.poker_record("alice").0;
+        far.xp = pyr_poker::levels::xp_for(100) + 10;
+        hub.db.set_poker_record("alice", &far, 0).unwrap();
+        let has = |n: u64| {
+            let (mut rec, held) = hub.db.poker_record("alice");
+            rec.chips = n;
+            hub.db.set_poker_record("alice", &rec, held).unwrap();
+        };
+        let rec = || hub.db.poker_record("alice").0;
+        let spins = |machine: u8, bet: u64, play: u8| {
+            let v = open(&hub, "alice");
+            let at = show::Bet { machine, bet, play, kept: 0 };
+            let kept = v.kept.iter().find(|k| (k.0, k.1, k.2) == at.keeps_at()).map_or(0, |k| k.3);
+            let mut res = ask_new(&hub, "alice", CasinoReq::Play { commit: v.commit, seed: [7; 32], bet: Bet::Show(show::Bet { kept, ..at }) })?;
+            while let CasinoRes::Show { .. } = res {
+                res = ask_new(&hub, "alice", say(&hub, "alice", machine, 0)).unwrap();
+            }
+            let CasinoRes::Round { round } = res else { panic!("{res:?}") };
+            casino::verify(&v.commit, &round.server_seed, &round.client_seed, round.nonce, &round.outcome).unwrap();
+            Ok::<_, String>(round)
+        };
+        for (i, m) in show::MACHINES.iter().enumerate() {
+            for play in 0..m.plays.len() as u8 {
+                has(10_000_000 * M);
+                let cost = show::Bet { machine: show::FIRST + i as u8, bet: 10 * M, play, kept: 0 }.total();
+                let r = spins(show::FIRST + i as u8, 10 * M, play).unwrap_or_else(|e| panic!("{} ({play}): {e}", m.name));
+                assert!(cost >= 10 * M && r.chips == 10_000_000 * M - cost + r.outcome.paid(), "{} ({play}): {} {}", m.name, r.chips, r.outcome.paid());
+            }
+        }
+        // What isn't one of its bets isn't taken, nor what there aren't the chips for.
+        assert_eq!(spins(show::FIRST, 15 * M, 0).unwrap_err(), "a spin is 20 to 100,000,000 chips");
+        has(9 * M);
+        assert_eq!(spins(show::FIRST, 10 * M, 0).unwrap_err(), "that's 10,000,000 chips, and you have 9,000,000");
+        // Twenty million a spin: not with 199 of them, and with 200.
+        hub.db.set_poker_record("alice", &Record { top_bet: 0, ..rec() }, 0).unwrap();
+        has(199 * M);
+        assert_eq!(spins(show::FIRST, 20 * M, 0).unwrap_err(), "20,000,000 a spin opens at 200,000,000 chips");
+        assert_eq!((rec().chips, rec().top_bet), (199 * M, 0), "it hasn't happened");
+        has(200 * M);
+        spins(show::FIRST, 20 * M, 0).unwrap();
+        assert!(rec().top_bet >= 20 * M, "it's theirs, whatever that spin came to");
+        // Down to a hundred it's still there. Under that it isn't, and it takes two hundred again.
+        has(100 * M);
+        spins(show::FIRST, 20 * M, 0).unwrap();
+        has(100 * M - 1);
+        assert_eq!(spins(show::FIRST, 20 * M, 0).unwrap_err(), "20,000,000 a spin opens at 200,000,000 chips");
+        spins(show::FIRST, 100, 0).unwrap();
+        assert_eq!(rec().top_bet, 0);
+        has(199 * M);
+        assert!(spins(show::FIRST, 20 * M, 0).is_err());
+        // A hundred million a spin at a billion.
+        has(1_000 * M - 1);
+        assert_eq!(spins(show::FIRST, 100 * M, 0).unwrap_err(), "100,000,000 a spin opens at 1,000,000,000 chips");
+        has(1_000 * M);
+        spins(show::FIRST, 100 * M, 0).unwrap();
+        assert_eq!(rec().top_bet, 100 * M);
+        // It's told: the app has it with the rest of the record, and an older one's record is as it was.
+        assert_eq!(Poker::view(&hub, "alice", &rec(), 0).top_bet, 100 * M);
+        assert!(!serde_json::to_string(&Record { top_bet: 0, ..rec() }).unwrap().contains("top_bet"));
     }
 
     /// A big big win's moment: its cheer on the floor's big win; Congrats! and a drink once each

@@ -86,6 +86,13 @@ pub(crate) const PLACE: Place = Place {
     left: false,
 };
 
+/// Where it's written how full the jar is: on its foot, and no wider than there's room for beside it.
+fn jars(lay: &Lay) -> Rect {
+    let (r, foot) = (lay.meter, pos2(lay.meter.center().x, lay.meter.bottom()));
+    let wide = (r.width() * 1.08).min((foot.x - lay.area.left() - 3.0) * 2.0);
+    Rect::from_center_size(foot + vec2(0.0, r.height() * 0.10), vec2(wide, r.height() * 0.26))
+}
+
 /// The three ways down, as they're said.
 const WAYS: [(&str, &str); 3] = [("Take the stairs", "Slow and steady."), ("Take the cart", "Hold on to your hat."), ("Jump!", "What could go wrong?")];
 
@@ -386,9 +393,7 @@ impl Candy {
         p.add(Shape::mesh(m));
         pic(p, jar.id(), WHOLE, c, r.size(), turn, Color32::WHITE);
         if over_ < 0.05 {
-            // (No wider than there's room for beside it.)
-            let wide = (w * 1.08).min((foot.x - lay.area.left() - 3.0) * 2.0);
-            k.plate(p, Rect::from_center_size(foot + vec2(0.0, h * 0.10), vec2(wide, h * 0.26)), &format!("{} of {}", self.jar.round().min(full) as u32, RULES.jar.0));
+            k.plate(p, jars(lay), &format!("{} of {}", self.jar.round().min(full) as u32, RULES.jar.0));
         }
     }
 
@@ -484,7 +489,8 @@ impl Scene for Candy {
     }
 
     fn lays(&self, area: Rect) -> Lay {
-        Lay::of(area, &PLACE)
+        let lay = Lay::of(area, &PLACE);
+        lay.clear_of(jars(&lay))
     }
 
     fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool {

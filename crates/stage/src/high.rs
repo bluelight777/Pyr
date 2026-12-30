@@ -1187,7 +1187,9 @@ impl Scene for High {
     }
 
     fn lays(&self, area: Rect) -> Lay {
-        Lay::of(area, &PLACE)
+        let lay = Lay::of(area, &PLACE);
+        // (Between its other two boards.)
+        Lay { along: [lay.meter.right(), part(&lay, WAYS_AT).left()], ..lay }
     }
 
     fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool {

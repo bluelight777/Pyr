@@ -69,6 +69,9 @@ impl Glyphs {
     /// `text` about `at`, `high` tall. `each` says of each how it stands: how much bigger, how far off its place, how it's coloured.
     pub fn draw(&self, p: &Painter, tex: &TextureHandle, text: &str, at: Pos2, high: f32, c: Color32, each: impl Fn(usize) -> (f32, Vec2, f32)) {
         let k = high / self.line;
+        if text.chars().any(|c| c != ' ' && !self.all.contains_key(&c)) {
+            crate::put::note("lacks", Rect::from_center_size(at, Vec2::splat(high)), text);
+        }
         let mut x = at.x - self.wide(text, high) / 2.0;
         let mut m = Mesh::with_texture(tex.id());
         for (i, ch) in text.chars().enumerate() {
@@ -269,13 +272,14 @@ impl Letters {
     }
 }
 
-/// A number as short as it can be said: 9,950, 12.5K, 340K, 1.2M.
+/// A number as short as it can be said: 9,950, 12.5K, 340K, 1.2M, 4.9B, 1,250B.
 pub fn short(n: u64) -> String {
-    let one = |unit: u64, letter: char| if n < 100 * unit && n % unit >= unit / 10 { format!("{}.{}{letter}", n / unit, n % unit / (unit / 10)) } else { format!("{}{letter}", n / unit) };
+    let one = |unit: u64, letter: char| if n < 100 * unit && n % unit >= unit / 10 { format!("{}.{}{letter}", n / unit, n % unit / (unit / 10)) } else { format!("{}{letter}", commas(n / unit)) };
     match n {
         0..10_000 => commas(n),
         10_000..1_000_000 => one(1_000, 'K'),
-        _ => one(1_000_000, 'M'),
+        1_000_000..1_000_000_000 => one(1_000_000, 'M'),
+        _ => one(1_000_000_000, 'B'),
     }
 }
 
@@ -400,7 +404,7 @@ mod tests {
 
     #[test]
     fn as_short_as_it_can_be_said() {
-        for (n, s) in [(0, "0"), (950, "950"), (9_999, "9,999"), (10_000, "10K"), (12_549, "12.5K"), (99_999, "99.9K"), (340_900, "340K"), (1_000_000, "1M"), (1_250_000, "1.2M")] {
+        for (n, s) in [(0, "0"), (950, "950"), (9_999, "9,999"), (10_000, "10K"), (12_549, "12.5K"), (99_999, "99.9K"), (340_900, "340K"), (1_000_000, "1M"), (1_250_000, "1.2M"), (999_999_999, "999M"), (1_000_000_000, "1B"), (4_950_000_000, "4.9B"), (1_250_000_000_000, "1,250B")] {
             assert_eq!(super::short(n), s);
         }
     }

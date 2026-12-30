@@ -99,12 +99,52 @@ pub fn switch(ui: &mut egui::Ui, icon: Icon, on: bool, text: &str) -> Response {
 
 /// A bet to choose, with the chips it's made of before its words.
 pub fn bet(ui: &mut egui::Ui, now: bool, chips: u64, text: &str) -> Response {
-    const R: f32 = 9.5;
     let resp = any(ui, Some(|_, _, _| {}), text, End::Tick(now), false, true);
-    let them = super::stack_of(chips);
-    let foot = slot(resp.rect).center() + vec2(0.0, (them.len() as f32 - 1.0) * R * super::chips::STEP / 2.0);
-    super::chips::stack(ui.painter(), foot, R, &them, super::chips::STEP, "");
+    made_of(ui.painter(), resp.rect, chips);
     resp
+}
+
+/// The chips a bet's made of, where a row's picture goes.
+fn made_of(p: &egui::Painter, row: Rect, chips: u64) {
+    const R: f32 = 9.5;
+    let them = super::stack_of(chips);
+    let foot = slot(row).center() + vec2(0.0, (them.len() as f32 - 1.0) * R * super::chips::STEP / 2.0);
+    super::chips::stack(p, foot, R, &them, super::chips::STEP, "");
+}
+
+/// All there are to bet on a slot, in columns: twenty-one of them under each other were higher than the page. What's above `top` isn't mine to bet yet: it has a lock, and what the first of those
+/// opens at is said under them. Which was clicked.
+pub fn stakes(ui: &mut egui::Ui, all: &[u64], now: u64, top: u64) -> Option<u64> {
+    use crate::poker::cards::chips_text;
+    use pyr_poker::casino::show::opens_at;
+    const DOWN: usize = 7;
+    const APART: f32 = 4.0;
+    let gap = ui.spacing().item_spacing.y;
+    let across = all.len().div_ceil(DOWN) as f32;
+    let widest = all.iter().map(|b| width(ui, true, &chips_text(*b), End::Tick(true))).fold(0.0f32, f32::max).ceil();
+    let (r, _) = ui.allocate_at_least(vec2(widest * across + APART * (across - 1.0), (ROW + gap) * DOWN as f32 - gap), Sense::hover());
+    let wide = (r.width() - APART * (across - 1.0)) / across;
+    let mut picked = None;
+    for (i, &b) in all.iter().enumerate() {
+        let at = r.min + vec2((i / DOWN) as f32 * (wide + APART), (i % DOWN) as f32 * (ROW + gap));
+        let open = b <= top;
+        let icon: Icon = if open { |_, _, _| {} } else { crate::icons::lock };
+        let resp = ui.interact(Rect::from_min_size(at, vec2(wide, ROW)), ui.id().with(("stake", b)), if open { Sense::click() } else { Sense::hover() });
+        let resp = drawn(ui, resp, Some(icon), &chips_text(b), End::Tick(b == now), false, open);
+        if !open {
+            resp.on_hover_text(format!("Opens at {} chips", chips_text(opens_at(b))));
+            continue;
+        }
+        made_of(ui.painter(), resp.rect, b);
+        if resp.clicked() {
+            picked = Some(b);
+        }
+    }
+    if let Some(&b) = all.iter().find(|b| **b > top) {
+        line(ui);
+        note(ui, &format!("{} a spin opens at {} chips.", chips_text(b), chips_text(opens_at(b))), r.width());
+    }
+    picked
 }
 
 /// Someone to choose: their face, their name, and whether they're here.
@@ -131,16 +171,33 @@ fn slot(row: Rect) -> Rect {
     Rect::from_center_size(pos2(row.left() + 21.0, row.center().y), vec2(18.0, 18.0))
 }
 
-fn any(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, end: End, red: bool, enabled: bool) -> Response {
-    let g = ui.painter().layout_no_wrap(text.to_string(), theme::font(15.5), Color32::PLACEHOLDER);
-    let left = 11.0 + if icon.is_some() { SLOT } else { 1.0 };
+/// The room before a row's words, and after them.
+fn sides(pictured: bool, end: End) -> (f32, f32) {
     let right = match end {
         End::Nothing => 16.0,
         End::Switch(_) => 74.0,
         End::Tick(_) => 48.0,
     };
+    (11.0 + if pictured { SLOT } else { 1.0 }, right)
+}
+
+/// How wide a row is by itself.
+fn width(ui: &egui::Ui, pictured: bool, text: &str, end: End) -> f32 {
+    let (left, right) = sides(pictured, end);
+    left + ui.painter().layout_no_wrap(text.to_string(), theme::font(15.5), Color32::PLACEHOLDER).size().x + right
+}
+
+fn any(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, end: End, red: bool, enabled: bool) -> Response {
     // (As wide as the menu is, which is as wide as the widest of them.)
-    let (r, resp) = ui.allocate_at_least(vec2(left + g.size().x + right, ROW), if enabled { Sense::click() } else { Sense::hover() });
+    let wide = width(ui, icon.is_some(), text, end);
+    let (_, resp) = ui.allocate_at_least(vec2(wide, ROW), if enabled { Sense::click() } else { Sense::hover() });
+    drawn(ui, resp, icon, text, end, red, enabled)
+}
+
+/// A row where it has its place.
+fn drawn(ui: &egui::Ui, resp: Response, icon: Option<Icon>, text: &str, end: End, red: bool, enabled: bool) -> Response {
+    let (r, left) = (resp.rect, sides(icon.is_some(), end).0);
+    let g = ui.painter().layout_no_wrap(text.to_string(), theme::font(15.5), Color32::PLACEHOLDER);
     let ctx = ui.ctx().clone();
     // (Pointed at, or come to with the Tab key: Enter's for whichever is lit.)
     let hot = ctx.animate_bool_with_time(resp.id.with("hot"), enabled && (resp.hovered() || resp.has_focus()), 0.09);
@@ -299,11 +356,9 @@ pub fn gallery(ui: &mut egui::Ui) {
     });
     held(ui, "bets", 620.0, &mut |ui| {
         title(ui, "Your bet");
-        for n in pyr_poker::casino::reels::BETS {
-            bet(ui, n == 500, n, &format!("{} chips", crate::poker::cards::chips_text(n)));
-        }
+        stakes(ui, &pyr_poker::casino::show::BETS, 10_000_000, 20_000_000);
     });
-    held(ui, "who", 880.0, &mut |ui| {
+    held(ui, "who", 1_240.0, &mut |ui| {
         ui.set_width(300.0);
         title(ui, "Invite to this table");
         for (n, who) in ["Olive", "Birch", "Ash", "Juniper", "Rowan"].iter().enumerate() {
@@ -353,6 +408,62 @@ mod tests {
             shapes = out.shapes;
         }
         (shapes, menu, rows)
+    }
+
+    /// (Dec 30) Twenty-one bets: the menu of them fits the smallest window there is, over the bar; every one's read whole and has a place of its own; the ones that aren't open can't be had, and what the
+    /// first of those takes is said.
+    #[test]
+    fn the_stakes_fit_a_small_window() {
+        use pyr_poker::casino::show::BETS;
+        const M: u64 = 1_000_000;
+        for top in [10 * M, 20 * M, 100 * M] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut had = Vec::new();
+            let (mut size, mut shapes, mut at) = (Rect::NOTHING, Vec::new(), Vec::new());
+            let mut n = 0;
+            // (First it settles; then each of them is clicked, where its words are.)
+            for aim in std::iter::once(None).chain(BETS.map(Some)) {
+                let place = aim.map(|b: u64| *at.iter().find(|(w, _): &&(String, egui::Pos2)| *w == crate::poker::cards::chips_text(b)).map(|(_, p)| p).unwrap_or_else(|| panic!("{b} isn't there: {at:?}")));
+                for step in 0..if aim.is_some() { 3 } else { 30 } {
+                    n += 1;
+                    let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 600.0))), time: Some(n as f64 * 0.05), ..Default::default() };
+                    if let Some(p) = place {
+                        input.events.push(egui::Event::PointerMoved(p));
+                        if step > 0 {
+                            input.events.push(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: step == 1, modifiers: Default::default() });
+                        }
+                    }
+                    let out = ctx.run(input, |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            // (The bet's box, in the bar at the foot of a page.)
+                            let r = Rect::from_min_size(pos2(380.0, 545.0), vec2(120.0, 40.0));
+                            let button = ui.interact(r, ui.id().with("button"), Sense::click());
+                            show(Popup::menu(&button).open(true).align(egui::RectAlign::TOP_START), |ui| {
+                                title(ui, "Your bet");
+                                had.extend(stakes(ui, &BETS, 500, top));
+                                size = ui.min_rect().expand(EDGE);
+                            });
+                        });
+                    });
+                    shapes = out.shapes;
+                }
+                if aim.is_none() {
+                    fn read(s: &Shape, out: &mut Vec<(String, egui::Pos2)>) {
+                        match s {
+                            Shape::Vec(all) => all.iter().for_each(|s| read(s, out)),
+                            Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos + t.galley.size() / 2.0)),
+                            _ => {}
+                        }
+                    }
+                    shapes.iter().for_each(|s| read(&s.shape, &mut at));
+                    assert!(size.top() >= 0.0 && size.height() < 380.0 && size.left() >= 0.0 && size.right() <= 960.0 && size.width() < 640.0, "{size:?}");
+                    let foot = at.iter().any(|(w, _)| w.contains(" a spin opens at "));
+                    assert_eq!(foot, top < 100 * M, "{at:?}");
+                }
+            }
+            assert_eq!(had, BETS.into_iter().filter(|b| *b <= top).collect::<Vec<_>>(), "each of them once, and none that's locked");
+        }
     }
 
     /// The colour each of a menu's words is in.

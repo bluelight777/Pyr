@@ -1764,7 +1764,7 @@ impl Scene for Asgard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pyr_poker::casino::reels::BETS;
+    use pyr_poker::casino::show::BETS;
 
     const PAGES: [Vec2; 6] = [vec2(1288.0, 816.0), vec2(1100.0, 620.0), vec2(1900.0, 900.0), vec2(1200.0, 900.0), vec2(640.0, 480.0), vec2(420.0, 700.0)];
 

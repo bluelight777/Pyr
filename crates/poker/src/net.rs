@@ -1457,6 +1457,9 @@ pub struct RecordView {
     /// The suits I've won with a flush in (0.16.31: `progress::Record::flushes`). `None`: the server's from before they were counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flushes: Option<u8>,
+    /// What I could spin a slot for after my last spin, where that's more than anybody may (0.18.1: `casino::show::top_bet`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub top_bet: u64,
     pub unlocked: Vec<String>,
     /// Game Master or Ambassador.
     #[serde(default)]
@@ -1525,6 +1528,9 @@ pub struct GainsView {
     /// A new Ember Star: how many now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub star: Option<u64>,
+    /// So much a spin is open to me on the slots now, above what's everybody's (0.18.1: `casino::show::top_bet`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stake: Option<u64>,
 }
 
 fn is_zero_u64(n: &u64) -> bool {

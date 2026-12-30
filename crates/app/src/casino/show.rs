@@ -23,7 +23,7 @@ use super::split::Soon;
 use super::stake::{SlotKind, StakeUi};
 use super::{col, look, mix, radial, vgrad};
 use crate::app::PyrApp;
-use crate::poker::cards::chips_text;
+use crate::poker::cards::{chips_short, chips_text};
 use crate::theme;
 
 /// How loud the music is as it's made, under a machine's own sounds.
@@ -527,6 +527,7 @@ impl PyrApp {
         let n = self.poker.casino.show.machine;
         let Some(m) = rules::machine(n) else { return };
         let Some(way) = m.plays.get(play as usize) else { return };
+        self.show_bet_fits(s);
         let u = &self.poker.casino.show;
         // (A round of mine that waits on it goes first: in this very frame it's on the stage, `show_heard`. The house would say no.)
         if !as_here(s, n) || s.poker.casino.shows.contains_key(&n) {
@@ -647,6 +648,7 @@ impl PyrApp {
             }
             self.poker.casino.settle_balance();
         }
+        self.show_bet_fits(s);
         let buys = self.show_buys(ui, s, m, page, time);
         self.show_bar(ui, s, m, bar, page, now, time);
         if let Some(play) = buys {
@@ -669,6 +671,20 @@ impl PyrApp {
         if u.is() != Is::Still || u.auto.on() || u.held.is_some() {
             ctx.request_repaint();
         }
+    }
+
+    /// (0.18.1) What's bet is something this house takes, and mine to bet: where it's more than that (there are fewer chips than go with it, or it's another server's casino) it comes down to the most
+    /// there is, and I'm told. Never in the middle of anything, nor while a round of mine waits there.
+    fn show_bet_fits(&mut self, s: &ServerView) {
+        let u = &self.poker.casino.show;
+        if u.is() != Is::Still || u.ends || u.waiting.is_some() || s.poker.me.is_none() || s.poker.casino.shows.contains_key(&u.machine) {
+            return;
+        }
+        let (all, top) = super::show_bets(s);
+        let Some(&most) = all.iter().rfind(|b| **b <= top).filter(|b| **b < u.bet) else { return };
+        let taken = all.contains(&u.bet);
+        self.poker.casino.show.bet = most;
+        self.casino_says(comes_down(taken.then(|| all.iter().copied().find(|b| *b > top)).flatten(), most));
     }
 
     /// The machines that have been left, on this page of the casino's and the others ([`ShowUi::rests`]).
@@ -822,7 +838,7 @@ impl PyrApp {
             self.poker.casino.show.quick = !quick;
         }
 
-        self.show_bet(ui, s, next(176.0, 12.0), k, free);
+        self.show_bet(ui, s, next(fit.bet, 12.0), k, free);
 
         // The way every spin's played.
         for (i, way) in dearer(m) {
@@ -839,7 +855,9 @@ impl PyrApp {
             let r = next(fit.buy, 14.0);
             let cost = casino::feature::cost(self.poker.casino.show.bet, way.price);
             let up = self.poker.casino.show.buys.is_some();
-            if self.show_way(ui, r, k, i, way.name, &chips_text(cost), up, free, fit.badges, "The bonus, right away") && free {
+            // (On the picture alone there's little room for what it costs: "1M" there. In full it's on the card it opens.)
+            let much = if fit.badges { chips_in(&p, cost, 12.0 * k, r.width() - 10.0 * k, 12.5) } else { chips_text(cost) };
+            if self.show_way(ui, r, k, i, way.name, &much, up, free, fit.badges, "The bonus, right away") && free {
                 let u = &mut self.poker.casino.show;
                 u.buys = if up { None } else { Some(time) };
                 u.sure = None;
@@ -865,8 +883,11 @@ impl PyrApp {
         let less = Rect::from_center_size(pos2(r.left() + side / 2.0 + 8.0 * k, r.center().y), Vec2::splat(side));
         let more = Rect::from_center_size(pos2(r.right() - side / 2.0 - 8.0 * k, r.center().y), Vec2::splat(side));
         let keyed = if self.poker.casino.info.is_none() && self.poker.casino.show.buys.is_none() { super::keys::bet_step(ui.ctx()) } else { 0 };
-        let bets = super::slot_bets(s);
-        for (b, step, tip) in [(less, -1i32, "Bet less"), (more, 1, "Bet more")] {
+        let (all, top) = super::show_bets(s);
+        // (Those that are mine to make; and what the next one there is takes, for whoever's at the last of them.)
+        let bets = &all[..all.partition_point(|b| *b <= top)];
+        let next = all.get(bets.len()).filter(|_| bets.last() == Some(&self.poker.casino.show.bet)).map(|b| opens(*b));
+        for (b, step, tip) in [(less, -1i32, "Bet less"), (more, 1, next.as_deref().unwrap_or("Bet more"))] {
             let resp = ui.interact(b, ui.id().with(("show-bet", step)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
             look::dark_face(&p, &resp, b, 11.0 * k);
             let ink = Stroke::new(2.6 * k, if free { col::GOLD2 } else { col::MUTED.gamma_multiply(0.6) });
@@ -884,10 +905,18 @@ impl PyrApp {
         let resp = ui.interact(mid, ui.id().with("show-bet-pick"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Choose the bet");
         let bet = self.poker.casino.show.bet;
         p.text(pos2(mid.center().x, r.top() + 14.0 * k), Align2::CENTER_CENTER, "BET", theme::bold_font(11.5 * k), col::MUTED);
-        words(&p, pos2(mid.center().x, r.top() + 35.0 * k), &chips_text(bet), 22.0 * k, mid.width() - 6.0 * k, col::GOLD2);
+        let room = mid.width() - 6.0 * k;
+        words(&p, pos2(mid.center().x, r.top() + 35.0 * k), &chips_in(&p, bet, 22.0 * k, room, 12.5), 22.0 * k, room, col::GOLD2);
         if free {
             super::menus::under(&resp, egui::RectAlign::TOP_START, |ui| {
                 super::menus::title(ui, "Your bet");
+                if all.len() > rules::FIRST_BETS {
+                    if let Some(b) = super::menus::stakes(ui, all, bet, top) {
+                        self.poker.casino.show.bet = b;
+                        ui.close();
+                    }
+                    return;
+                }
                 for &b in bets {
                     if super::menus::bet(ui, b == bet, b, &format!("{} chips", chips_text(b))).clicked() {
                         self.poker.casino.show.bet = b;
@@ -942,7 +971,7 @@ impl PyrApp {
 
     /// What's been won, or what there is to do.
     fn show_won(&mut self, p: &Painter, r: Rect, k: f32, chips: u64, now: Instant, time: f64) {
-        if r.width() < 120.0 * k {
+        if r.width() < WON * k {
             return;
         }
         let u = &self.poker.casino.show;
@@ -1156,6 +1185,9 @@ impl PyrApp {
     }
 }
 
+/// The least room what's won is said in (of the full size).
+const WON: f32 = 120.0;
+
 /// A card of what's bought, at its full size, and what's between two.
 const CARD: Vec2 = vec2(360.0, 480.0);
 const APART: f32 = 44.0;
@@ -1243,25 +1275,57 @@ struct Fit {
     k: f32,
     /// Its other ways to play are their pictures alone.
     badges: bool,
-    /// How wide those are, and what's bought (of the full size).
+    /// How wide the bet is, those, and what's bought (of the full size).
+    bet: f32,
     way: f32,
     buy: f32,
 }
 
+/// The least the bet's as wide as, and how much more the longest there is takes to be as big as the others.
+const BET: f32 = 176.0;
+const LONGER: f32 = 38.0;
+
 impl Fit {
     fn of(bar: Vec2, ways: bool, buys: bool) -> Fit {
         // (What's always there: the four, the bet, spins by themselves, the button.)
-        let always = 14.0 + 70.0 + 188.0 + 14.0 + 46.0 + 14.0 + 116.0 + 16.0;
+        let always = 14.0 + 70.0 + BET + 12.0 + 14.0 + 46.0 + 14.0 + 116.0 + 16.0;
         let with = |way: f32, buy: f32| always + if ways { way + 12.0 } else { 0.0 } + if buys { buy + 14.0 } else { 0.0 };
+        // (A bet's a longer number since it may be ten million: it has what's over, once there's room for what's won, or where that has none anyway. Everything else is where it was.)
+        let fit = |k: f32, badges: bool, way: f32, buy: f32| {
+            let left = bar.x / k - with(way, buy);
+            let over = if left < WON { left } else { left - 170.0 };
+            Fit { k, badges, bet: BET + over.clamp(0.0, LONGER), way, buy }
+        };
         let k = bar.y / BAR;
         // (What's won is read best with some room round it.)
         if bar.x >= (with(190.0, 226.0) + 170.0) * k {
-            return Fit { k, badges: false, way: 190.0, buy: 226.0 };
+            return fit(k, false, 190.0, 226.0);
         }
         if bar.x >= (with(166.0, 196.0) + 20.0) * k {
-            return Fit { k, badges: false, way: 166.0, buy: 196.0 };
+            return fit(k, false, 166.0, 196.0);
         }
-        Fit { k: k.min(bar.x / with(66.0, 66.0)), badges: true, way: 66.0, buy: 66.0 }
+        fit(k.min(bar.x / with(66.0, 66.0)), true, 66.0, 66.0)
+    }
+}
+
+/// So many chips, in full where that can be read (`size`, or as big as there's room for, but no less than `least` points), else in short: "10M".
+fn chips_in(p: &Painter, n: u64, size: f32, room: f32, least: f32) -> String {
+    let all = chips_text(n);
+    let wide = p.layout_no_wrap(all.clone(), theme::bold_font(size), Color32::WHITE).size().x;
+    if size * (room / wide.max(1.0)).min(1.0) >= least.min(size) { all } else { chips_short(n) }
+}
+
+/// What a bet that's nobody's by itself takes.
+fn opens(bet: u64) -> String {
+    format!("{} a spin opens at {} chips", chips_text(bet), chips_text(rules::opens_at(bet)))
+}
+
+/// The word on a bet that's come down to the `most` there is: `next`, the one above that, where this house has one (else it's another house, which takes no more than that).
+fn comes_down(next: Option<u64>, most: u64) -> super::news::News {
+    use super::news::{Kind, News};
+    match next {
+        Some(b) => News::new(Kind::Note, "Your bet", format!("Back to {} a spin", chips_text(most))).about(format!("{}.", opens(b))),
+        None => News::new(Kind::Note, "Your bet", format!("{} a spin is the most here", chips_text(most))),
     }
 }
 
@@ -1747,13 +1811,60 @@ mod tests {
     fn the_bar_holds_what_is_on_it() {
         for (w, h) in [(2_560.0, 108.0), (1_900.0, 108.0), (1_400.0, 100.0), (1_100.0, 92.0), (900.0, 88.0), (700.0, 80.0), (560.0, 64.0), (430.0, 52.0)] {
             let f = Fit::of(vec2(w, h), true, true);
-            let left = 14.0 + 70.0 + 188.0 + f.way + 12.0 + f.buy + 14.0;
+            let left = 14.0 + 70.0 + f.bet + 12.0 + f.way + 12.0 + f.buy + 14.0;
             let right = 116.0 + 16.0 + 14.0 + 46.0;
             assert!((left + right) * f.k <= w + 1.0, "{w}: {f:?} takes {}", (left + right) * f.k);
             assert!(f.k > 0.5 && f.k <= 1.2, "{w}: {f:?}");
         }
         // (On his screen the names are there, with room for what's won.)
         assert!(!Fit::of(vec2(2_300.0, 108.0), true, true).badges && Fit::of(vec2(620.0, 80.0), true, true).badges);
+    }
+
+    /// (Dec 30) "make the stakes go higher in Pyr Casino slots all the way up to 10 million spins", and he reads by his own word: "make it easier to read, everything is so small". Whatever's bet is
+    /// read in its box, at every size a page of it can be: in full, but where that'd be too small.
+    #[test]
+    fn every_bet_can_be_read() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            let wide = |text: &str, size: f32| p.layout_no_wrap(text.to_string(), theme::bold_font(size), col::GOLD2).size().x;
+            // (His whole screen; his window; two that aren't as big; the smallest there is.)
+            for (w, h) in [(2_248.0, 1_368.0), (1_290.0, 976.0), (968.0, 664.0), (648.0, 576.0), (560.0, 520.0), (430.0, 480.0)] {
+                let fit = Fit::of(vec2(w, high(vec2(w, h))), true, true);
+                // (As `show_bet` has it: a button and the room round it at either side.)
+                let (k, room) = (fit.k, (fit.bet - 96.0 - 6.0) * fit.k);
+                for bet in rules::BETS {
+                    let text = chips_in(&p, bet, 22.0 * k, room, 12.5);
+                    let size = 22.0 * k * (room / wide(&text, 22.0 * k)).min(1.0);
+                    assert!(size >= 12.0f32.min(22.0 * k * 0.9), "{bet} on a page of {w}: \"{text}\" at {size}");
+                    assert!(w < 640.0 || bet > 1_000_000 || text == chips_text(bet), "{bet} on a page of {w}: \"{text}\"");
+                    assert!(w < 1_200.0 || text == chips_text(bet) && size > 15.0, "{bet} on a page of {w}: \"{text}\" at {size}");
+                }
+            }
+        });
+    }
+
+    /// (Dec 30, his "A") Ten million for everybody, and three bigger ones for whoever has the chips to go with them; nothing above 100,000 at a house from before.
+    #[test]
+    fn a_bigger_bet_is_there_with_the_chips_for_it() {
+        const M: u64 = 1_000_000;
+        let view = |chips: u64, held: u64, new: bool| {
+            let mut s = ServerView::new("k".into(), "S".into(), String::new());
+            s.features = [pyr_proto::control::SLOTS_100K_FEATURE, pyr_proto::control::BIG_SLOT_BETS_FEATURE, pyr_proto::control::SLOTS_10M_FEATURE].iter().take(if new { 3 } else { 2 }).map(|f| f.to_string()).collect();
+            let mut me = pyr_poker::net::RecordView::default();
+            (me.chips, me.top_bet) = (chips, held);
+            s.poker.me = Some(me);
+            super::super::show_bets(&s)
+        };
+        for (chips, held, top) in [(0, 0, 10 * M), (49 * M, 0, 10 * M), (199 * M, 0, 10 * M), (200 * M, 0, 20 * M), (150 * M, 20 * M, 20 * M), (2_140 * M, 0, 100 * M)] {
+            assert_eq!(view(chips, held, true), (&rules::BETS[..], top), "{chips} chips");
+            assert_eq!(view(chips, held, false), (&rules::BETS[..12], 100_000), "{chips} chips, at an older house");
+        }
+        assert_eq!(opens(20 * M), "20,000,000 a spin opens at 200,000,000 chips");
+        let n = comes_down(Some(20 * M), 10 * M);
+        assert_eq!((n.name.as_str(), n.about.as_str()), ("Back to 10,000,000 a spin", "20,000,000 a spin opens at 200,000,000 chips."));
+        assert_eq!(comes_down(None, 100_000).name, "100,000 a spin is the most here");
     }
 
     /// (Dec 28) The button stands up into the page, and lay on Pyr Sevens' seventh name: a machine lays itself out beside it, so where the stage takes it to be is where it's drawn.
@@ -1893,7 +2004,7 @@ mod tests {
         (u.waiting, u.ends) = (None, true);
         assert_eq!(u.jackpots([1, 1, 2_015]), [3, 900, 2_000]);
         // (What it came to can always be shown to the chip.)
-        for &bet in casino::reels::BETS.iter() {
+        for &bet in rules::BETS.iter() {
             for (j, chips) in (0..3).flat_map(|j| (0..900u64).map(move |n| (j, n))) {
                 // (Nothing but what so many hundredths of the bet come to is ever paid; and the Mini grows by two of them.)
                 let chips = rules::chips(bet, chips * if j == 0 { 2 } else { 1 });

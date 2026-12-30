@@ -81,6 +81,11 @@ pub(crate) const PLACE: Place = Place {
     left: false,
 };
 
+/// Where it's written which spin it is, in the great winter: at the frame's right foot.
+fn counter(lay: &Lay) -> Rect {
+    Rect::from_min_max(lay.frame.min + vec2(1_494.0, 1_322.0) * lay.k, lay.frame.min + vec2(1_986.0, 1_466.0) * lay.k)
+}
+
 /// The three ways to go in, as they're said; and what goes with each.
 const WAYS: [(&str, &str, usize); 3] = [("A mug of mead", "It'll be a long one.", MEAD as usize), ("The old wolf", "He knows the way.", WOLF as usize), ("The golden ship", "Short, and mighty.", SHIP as usize)];
 
@@ -476,7 +481,8 @@ impl Scene for Frost {
     }
 
     fn lays(&self, area: Rect) -> Lay {
-        Lay::of(area, &PLACE)
+        let lay = Lay::of(area, &PLACE).past_the_meter();
+        if self.night.is_some_and(|n| n.0 > 0) { lay.clear_of(counter(&lay)) } else { lay }
     }
 
     fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool {
@@ -821,8 +827,7 @@ impl Scene for Frost {
         };
         k.plate(p, lay.meter, &words);
         if let Some((n, of)) = self.night.filter(|n| n.0 > 0) {
-            let r = Rect::from_min_max(lay.frame.min + vec2(1_494.0, 1_322.0) * lay.k, lay.frame.min + vec2(1_986.0, 1_466.0) * lay.k);
-            k.plate(p, r, &format!("Spin {n} of {of}"));
+            k.plate(p, counter(lay), &format!("Spin {n} of {of}"));
         }
     }
 

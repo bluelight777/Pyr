@@ -57,9 +57,10 @@ fn set_out(kit: &mut Kit, part: &[&'static Avatar]) -> u64 {
         let key = kit.key.clone();
         kit.app.engine.casino_play(&key, commit, bet.clone());
         kit.until(&format!("a spin: {bet:?}"), |s| s.poker.casino.turns > rounds);
+        // (No faster than the server lets anybody ask: twenty a second.)
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    kit.asks(ToServer::Casino { req: pyr_poker::net::CasinoReq::Open });
-    kit.until("what I've played", |s| (0..rules::FIRST + rules::MACHINES.len() as u8).map(casino::reels_key).chain(["slots".into(), "ember_dragon".into()]).all(|k| s.poker.casino.stats.contains_key(&k)));
+    kit.asks_till("what I've played", ToServer::Casino { req: pyr_poker::net::CasinoReq::Open }, |s| (0..rules::FIRST + rules::MACHINES.len() as u8).map(casino::reels_key).chain(["slots".into(), "ember_dragon".into()]).all(|k| s.poker.casino.stats.contains_key(&k)));
     for game in [Game::Blackjack, Game::Baccarat, Game::Roulette, Game::Craps, Game::Domino] {
         kit.app.poker.casino.game = Some(game);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);

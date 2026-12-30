@@ -764,6 +764,8 @@ pub const REMASTER_FEATURE: &str = "reel_row_remastered";
 /// Pyr Sevens up to 100,000 a spin (line bets to 5,000), its Phoenix Jackpot paid in proportion
 /// to the bet and started at 10,000,000 (0.13.6). 0.13.28's name.
 pub const SLOTS_100K_FEATURE: &str = "slots_100k";
+/// Pyr Casino's slots made anew (0.18) take up to 10,000,000 a spin here, and 20, 50 and 100 million from whoever has the chips to go with it (0.18.1: `casino::show::{BETS, top_bet}`).
+pub const SLOTS_10M_FEATURE: &str = "slots_10m";
 /// Bomb Pots (was Flash Pots, 0.13.4) for 50,000 and 100,000 chips too, as well as 100, 1,000 and
 /// 10,000 (0.13.6). 0.13.28's name: its apps show all five buy-ins where the server has it.
 pub const BIG_BOMB_POTS_FEATURE: &str = "big_bomb_pots";

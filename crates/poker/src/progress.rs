@@ -90,6 +90,9 @@ pub struct Record {
     /// The suits they've won a hand with a flush in (0.16.31; a bit each: clubs, diamonds, hearts, spades). All four, and the Four Houses' deck is theirs.
     #[serde(skip_serializing_if = "none")]
     pub flushes: u8,
+    /// The most they could spin a slot for after their last spin, where that's more than anybody may (0.18.1: `casino::show::top_bet`).
+    #[serde(skip_serializing_if = "naught")]
+    pub top_bet: u64,
     /// What a record holds that this Pyr doesn't know (a newer server's): kept as it is and
     /// written back with the rest, so a server moved onto this Pyr loses none of it.
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -816,6 +819,7 @@ pub fn apply_casino(rec: &mut Record, o: &crate::casino::Outcome, today: u64) ->
         );
     }
     rec.gain(played + achieved + missions, &mut g);
+    g.stake = rec.tops();
     g
 }
 
@@ -837,6 +841,8 @@ pub struct Gains {
     pub all_missions: bool,
     /// A new Ember Star: how many now.
     pub star: Option<u64>,
+    /// So much a spin has opened to them ([`Record::tops`]).
+    pub stake: Option<u64>,
 }
 
 impl Gains {
@@ -852,12 +858,13 @@ impl Gains {
             missions: self.missions.iter().filter_map(|id| levels::MISSIONS.get(*id as usize)).map(|m| m.what.to_string()).collect(),
             all_missions: self.all_missions,
             star: self.star,
+            stake: self.stake,
         }
     }
 
     /// Whether there's anything to celebrate.
     pub fn any(&self) -> bool {
-        !self.new_achievements.is_empty() || self.level_up.is_some() || self.chips > 0 || !self.missions.is_empty() || self.all_missions || self.star.is_some()
+        !self.new_achievements.is_empty() || self.level_up.is_some() || self.chips > 0 || !self.missions.is_empty() || self.all_missions || self.star.is_some() || self.stake.is_some()
     }
 }
 
@@ -973,6 +980,20 @@ pub const EVERY_SUIT: u8 = 0b1111;
 
 fn none(n: &u8) -> bool {
     *n == 0
+}
+
+fn naught(n: &u64) -> bool {
+    *n == 0
+}
+
+impl Record {
+    /// The most they may spin a slot for goes by the chips they have now ([`crate::casino::show::top_bet`]), and it's kept with them where it's more than anybody may. What's opened to them by that.
+    pub fn tops(&mut self) -> Option<u64> {
+        use crate::casino::show::{FOR_ALL, top_bet};
+        let was = self.top_bet;
+        self.top_bet = Some(top_bet(self.chips, was)).filter(|t| *t > FOR_ALL).unwrap_or(0);
+        (self.top_bet > was).then_some(self.top_bet)
+    }
 }
 
 /// The daily streak achievement (checked when the gift is taken).

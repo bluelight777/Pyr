@@ -85,6 +85,11 @@ pub(crate) const PLACE: Place = Place {
     left: false,
 };
 
+/// Where it's written which spin it is, in the tomb: at the frame's right foot.
+fn counter(lay: &Lay) -> Rect {
+    Rect::from_min_max(lay.frame.min + vec2(1_528.0, 1_500.0) * lay.k, lay.frame.min + vec2(2_044.0, 1_628.0) * lay.k)
+}
+
 /// The three ways to go in, as they're said; and what goes with each.
 const WAYS: [(&str, &str, usize); 3] = [("A bowl of milk", "Something small is chosen.", MILK), ("A nap in the sun", "It could be anything.", SUN as usize), ("The best chair", "One of the best is chosen.", CAT as usize)];
 
@@ -533,7 +538,8 @@ impl Scene for Lives {
     }
 
     fn lays(&self, area: Rect) -> Lay {
-        Lay::of(area, &PLACE)
+        let lay = Lay::of(area, &PLACE).past_the_meter();
+        if self.tomb && self.spin > 0 { lay.clear_of(counter(&lay)) } else { lay }
     }
 
     fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool {
@@ -930,8 +936,7 @@ impl Scene for Lives {
         };
         k.plate(p, lay.meter, &words);
         if self.tomb && self.spin > 0 {
-            let r = Rect::from_min_max(lay.frame.min + vec2(1_528.0, 1_500.0) * lay.k, lay.frame.min + vec2(2_044.0, 1_628.0) * lay.k);
-            k.plate(p, r, &format!("Spin {}", self.spin));
+            k.plate(p, counter(lay), &format!("Spin {}", self.spin));
         }
     }
 

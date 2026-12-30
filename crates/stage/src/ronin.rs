@@ -76,6 +76,9 @@ pub(crate) const PLACE: Place = Place {
     left: false,
 };
 
+/// How high the plate at his feet is, of the page's height.
+const GAUGE: f32 = 0.100;
+
 /// The three halls, as they're said.
 const WAYS: [(&str, &str); 3] = [("The bamboo hall", "Plenty of fights, small blades."), ("The lantern hall", "Some of everything."), ("The thunder hall", "Few fights, and big ones.")];
 
@@ -473,7 +476,7 @@ impl Ronin {
 
     /// How many times over his number's worth, and what one more would make it. (With no room for him it's on the counter, unless that says which round it is.)
     fn plate(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
-        let q = match lay.at_the_feet(0.100) {
+        let q = match lay.at_the_feet(GAUGE) {
             Some(q) => q,
             None if self.dojo.is_none() => lay.meter,
             None => return,
@@ -533,7 +536,9 @@ impl Scene for Ronin {
     }
 
     fn lays(&self, area: Rect) -> Lay {
-        Lay::of(area, &PLACE)
+        let lay = Lay::of(area, &PLACE).clear_of_the_feet(GAUGE);
+        // (Which one it is stands on the counter then.)
+        if self.dojo.is_some() { lay.past_the_meter() } else { lay }
     }
 
     fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool {

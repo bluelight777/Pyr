@@ -905,10 +905,12 @@ impl Zeus {
                         // (Several kinds at once, all over the page: each sum on one of its own, clear of the others.)
                         let over: Vec<Pos2> = places(*at).filter(|i| self.cells[*i].sym == *k).map(|i| lay.at(i)).collect();
                         let text = commas(self.chips(*pays as u64));
+                        // (No wider than the reels.)
+                        let big = 0.62f32.min(lay.reels.width() * 0.98 / side / self.glyphs.wide(&text, 1.0).max(0.1));
                         let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * side * 0.5;
                         let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < crate::kit::SAID).map(|s| (s.at, half(&s.text, s.big))).collect();
-                        let on = crate::kit::clear_of(&there, &over, (sum / many.max(1.0)).to_pos2(), half(&text, 0.62), lay.cell.y, crate::kit::over_the(lay.reels, half(&text, 0.62), side));
-                        self.say(&text, on, 0.62, GOLD);
+                        let on = crate::kit::clear_of(&there, &over, (sum / many.max(1.0)).to_pos2(), half(&text, big), lay.cell.y, crate::kit::over_the(lay.reels, half(&text, big), side));
+                        self.say(&text, on, big, GOLD);
                         self.won += *pays as u64;
                     }
                     self.counts(self.paid + self.won, 0.35);

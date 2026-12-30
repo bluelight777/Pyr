@@ -420,7 +420,7 @@ mod tests {
 
     fn lay() -> Lay {
         let reels = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 400.0));
-        Lay { area: reels, frame: reels, reels, cell: V::splat(100.0), rows: 4, him: None, k: 1.0, sum: pos2(0.0, 0.0), meter: reels }
+        Lay { area: reels, frame: reels, reels, cell: V::splat(100.0), rows: 4, him: None, k: 1.0, sum: pos2(0.0, 0.0), meter: reels, along: [0.0, 500.0] }
     }
 
     /// From one moment to the next every symbol is moved on by as much as the reel goes, and none jumps: as it sets off from what lay there, as it's known what it comes to, and as it stands; and there it lies as

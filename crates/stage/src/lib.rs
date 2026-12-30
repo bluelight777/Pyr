@@ -1337,6 +1337,8 @@ mod tests {
                 let (at, round) = button(area);
                 // How high each of them gets that's written (some grow as they come).
                 let mut high = std::collections::BTreeMap::<String, f32>::new();
+                // (Not with the greatest sums there can be: those are only to be all there.)
+                let greatest = std::cell::Cell::new(false);
                 let mut before: Vec<put::Put> = Vec::new();
                 let mut away: Option<String> = None;
                 let mut frame = |g: &mut Box<dyn Game>, now: f64, ears: &mut Ears, doing: &str| -> bool {
@@ -1378,9 +1380,11 @@ mod tests {
                             no(format!("the {} is under the button", p.what), p);
                         }
                         if p.what == "words" {
-                            let h = high.entry(p.says.clone()).or_default();
-                            *h = h.max(p.at.height());
-                        } else if let Some(q) = all[..j].iter().find(|q| q.what != "words" && q.what != "shakes" && q.at.shrink(1.0).intersects(p.at.shrink(1.0))) {
+                            if !greatest.get() {
+                                let h = high.entry(p.says.clone()).or_default();
+                                *h = h.max(p.at.height());
+                            }
+                        } else if p.what != "number" && let Some(q) = all[..j].iter().find(|q| !["words", "number", "shakes"].contains(&q.what) && q.at.shrink(1.0).intersects(p.at.shrink(1.0))) {
                             no(format!("the {} lies on the {}", p.what, q.what), p);
                         }
                     }
@@ -1393,23 +1397,38 @@ mod tests {
                     assert!(std::time::Instant::now() < by, "{}: its pictures don't come", m.name);
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                // A spin that pays a little, and a bonus that's been bought: another of them on each page, and another way to go on.
+                // A spin that pays a little, and a bonus that's been bought: another of them on each page, and another way to go on. And (0.18.1) as big as they get: a spin that comes to more than a trillion,
+                // which is all there can be, and a bonus at the dearest bet. (A sum of ten figures lay on how many candles were lit.)
                 let bought: Vec<u8> = (0..m.plays.len() as u8).filter(|p| m.plays[*p as usize].price >= 1_000).collect();
                 let mut kept = 0;
-                for play in [0, bought[page % bought.len()]] {
+                let mut rounds = vec![(100, 0, 20..1_400), (100, bought[page % bought.len()], 0..u64::MAX), (100_000_000_000, 0, 1_000..2_500)];
+                if page % 4 == 1 {
+                    rounds.push((100_000_000, bought[page / 4 % bought.len()], 0..u64::MAX));
+                }
+                for (chips, play, pays) in rounds {
+                    greatest.set(chips > 100_000_000);
                     let price = m.plays[play as usize].price;
-                    let bet = Bet { machine: n, bet: 100, play, kept };
                     let seed = |i: u32| part_seed(&[n; 32], page as u32 * 100_000 + i);
-                    let first = (0..20_000).find(|i| play > 0 || matches!(part(&bet, &seed(*i), None).0, s if s.asks == 0 && (20..1_400).contains(&s.paid))).unwrap();
+                    // (Some machines hardly ever pay ten times over without a bonus: then it's the most that's come in all of these, at a bet that makes as much of it.)
+                    let comes = |i: u32| match part(&Bet { machine: n, bet: chips, play, kept }, &seed(i), None).0 { s if s.asks == 0 => s.paid, _ => 0 };
+                    let (first, chips) = (0..20_000).find(|i| play > 0 || pays.contains(&comes(*i))).map_or_else(
+                        || {
+                            let (paid, i) = (0..20_000).map(|i| (comes(i), i)).max().unwrap();
+                            (i, chips * pays.start / paid.clamp(1, pays.start) / 1_000 * 1_000)
+                        },
+                        |i| (i, chips),
+                    );
+                    let bet = Bet { machine: n, bet: chips, play, kept };
+                    let doing = format!("{} at {} a spin", m.plays[play as usize].name, num::commas(chips));
                     let (mut stand, beats) = part(&bet, &seed(first), None);
-                    g.sets(100, kept, play, true);
+                    g.sets(chips, kept, play, true);
                     let plays = g.music();
                     if play > 0 { g.buys(price as u64, &mut ears) } else { g.spins(&mut ears) }
                     g.comes(beats);
                     let (mut parts, began) = (0, now);
                     while g.is() != Is::Still {
                         now += 1.0 / 12.0;
-                        frame(&mut g, now, &mut ears, m.plays[play as usize].name);
+                        frame(&mut g, now, &mut ears, &doing);
                         if g.is() == Is::Asks {
                             let way = (page as u8 + parts) % stand.asks;
                             g.picks(way as usize, &mut ears);
@@ -1425,7 +1444,7 @@ mod tests {
                     // (Half a second for it: Rock Garden's spring goes once it's all still.)
                     for _ in 0..6 {
                         now += 1.0 / 12.0;
-                        frame(&mut g, now, &mut ears, m.plays[play as usize].name);
+                        frame(&mut g, now, &mut ears, &doing);
                     }
                     if g.seated() || g.music() != plays {
                         away.get_or_insert_with(|| format!("{} at {w}x{h}, {}: it's over, and it isn't home (it plays {:?}, and before that it was {plays:?})", m.name, m.plays[play as usize].name, g.music()));

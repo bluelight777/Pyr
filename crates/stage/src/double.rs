@@ -198,14 +198,14 @@ fn by_night(area: Rect, day: &Lay) -> Lay {
     let reels = on(PLACE.window);
     let tall = wide * PLACE.him.y / PLACE.him.x;
     let her = Rect::from_min_size(pos2(reels.right() + PLACE.lap * k - wide * FLOATS.0, area.bottom() - tall * (1.0 + RISES)), vec2(wide, tall));
-    Lay { frame, reels, cell: vec2(reels.width() / REELS as f32, reels.height() / ROWS as f32), him: Some(her), k, sum: frame.min + PLACE.sum.to_vec2() * k, meter: on(PLACE.meter), ..*day }
+    Lay { frame, reels, cell: vec2(reels.width() / REELS as f32, reels.height() / ROWS as f32), him: Some(her), k, sum: frame.min + PLACE.sum.to_vec2() * k, meter: on(PLACE.meter), along: [frame.left(), frame.right()], ..*day }
 }
 
 /// Between those two.
 fn between(a: &Lay, b: &Lay, u: f32) -> Lay {
     let v = |a: Vec2, b: Vec2| a + (b - a) * u;
     let r = |a: Rect, b: Rect| Rect::from_min_max(a.min + (b.min - a.min) * u, a.max + (b.max - a.max) * u);
-    Lay { frame: r(a.frame, b.frame), reels: r(a.reels, b.reels), cell: v(a.cell, b.cell), him: a.him.zip(b.him).map(|(a, b)| r(a, b)), k: a.k + (b.k - a.k) * u, sum: a.sum + (b.sum - a.sum) * u, meter: r(a.meter, b.meter), ..*a }
+    Lay { frame: r(a.frame, b.frame), reels: r(a.reels, b.reels), cell: v(a.cell, b.cell), him: a.him.zip(b.him).map(|(a, b)| r(a, b)), k: a.k + (b.k - a.k) * u, sum: a.sum + (b.sum - a.sum) * u, meter: r(a.meter, b.meter), along: [0, 1].map(|i| a.along[i] + (b.along[i] - a.along[i]) * u), ..*a }
 }
 
 fn each(at: Places) -> impl Iterator<Item = usize> {
@@ -846,7 +846,8 @@ impl Scene for Double {
 
     fn lays(&self, area: Rect) -> Lay {
         let day = Lay::of(area, &PLACE);
-        if self.deep > 0.0 { between(&day, &by_night(area, &day), smooth(self.deep, 0.0, 1.0)) } else { day }
+        let lay = if self.deep > 0.0 { between(&day, &by_night(area, &day), smooth(self.deep, 0.0, 1.0)) } else { day };
+        if self.night.is_some() { lay.past_the_meter() } else { lay }
     }
 
     fn sizes(&self, area: Rect) -> Lay {

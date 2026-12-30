@@ -1196,7 +1196,10 @@ impl Scene for Garden {
     }
 
     fn lays(&self, area: Rect) -> Lay {
-        Lay::of(area, &PLACE)
+        let lay = Lay::of(area, &PLACE);
+        // (It stands on its ledge, all of it: there's no plate round it that goes as far as that.)
+        let (ledge, round) = (part(&lay, LEDGE), 64.0 * lay.k);
+        Lay { along: [ledge.left() - round, ledge.right() + round], ..lay }
     }
 
     fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool {

@@ -224,6 +224,7 @@ impl Poker {
             fire: rec.fire.clone(),
             light: rec.light.clone(),
             flushes: Some(rec.flushes),
+            top_bet: rec.top_bet,
             unlocked: rec.unlocked().iter().map(|c| c.id.to_string()).collect(),
             role: Self::role(hub, uid),
             mmr: rec.rating.mmr.round() as u32,

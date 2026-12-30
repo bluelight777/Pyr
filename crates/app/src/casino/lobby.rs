@@ -754,7 +754,7 @@ impl PyrApp {
         }
         // (Which Pyr Sevens there is here: where it was made anew it's three phoenixes, and what they win goes by the bet.)
         let anew = super::show::here(s).find(|(_, m)| m.was == Some("sevens")).map(|(n, _)| n);
-        let about = if anew.is_some() { "Three phoenixes on Pyr Sevens win it: all of it at the top bet, your share below that. Every spin feeds it." } else { "Five wild flames on one line of Pyr Sevens take it all. Every spin makes it bigger." };
+        let about = if anew.is_some() { "Three phoenixes on Pyr Sevens win it: all of it at 100,000 a spin, your share below that. Every spin feeds it." } else { "Five wild flames on one line of Pyr Sevens take it all. Every spin makes it bigger." };
         let high = if small { 42.0 } else { 46.0 };
         let b = Rect::from_min_size(pos2(x, r.bottom() - if small { 20.0 } else { 22.0 } - high), vec2(if small { 150.0 } else { 168.0 }, high));
         // (In the middle of what's between its name and the way to it, or under its name with what it is after it.)

@@ -171,6 +171,18 @@ pub fn slot_bets(s: &ServerView) -> &'static [u64] {
     if s.has(pyr_proto::control::BIG_SLOT_BETS_FEATURE) { all } else { &all[..9] }
 }
 
+/// What a spin may cost on the slots made anew, at this house, and the most of it that's mine to spin for (0.18.1; Blue, Dec 30: "make the stakes go higher in Pyr Casino slots all the way up to
+/// 10 million spins"). A house from before that takes up to 100,000, from anybody.
+pub fn show_bets(s: &ServerView) -> (&'static [u64], u64) {
+    use pyr_poker::casino::show::{BETS, FIRST_BETS, top_bet};
+    let all = &BETS;
+    if s.has(pyr_proto::control::SLOTS_10M_FEATURE) {
+        (all, top_bet(chips_now(s), s.poker.me.as_ref().map_or(0, |m| m.top_bet)))
+    } else {
+        (&all[..FIRST_BETS], all[FIRST_BETS - 1])
+    }
+}
+
 /// The rack's next chip down (`step` −1) or up (+1) from `chip`, among those from `range.0` to
 /// `range.1` (from a chip not on this rack: the nearest one that way).
 fn next_chip(chip: u64, range: (u64, u64), step: i32) -> u64 {

@@ -796,7 +796,8 @@ impl LastLight {
             }
         }
         for y in &self.tallies {
-            let mid = middle(lay, y.at);
+            let text = commas(k.chips(y.pays as u64));
+            let (mid, tall) = k.fitted(lay, &text, middle(lay, y.at), side * 0.46);
             let first = self.gathers.first().map_or(0.0, |g| g.leaves);
             let begun = (clock - y.grew) as f32;
             let a = if y.times > 1 { 1.0 } else { over(begun, first - 0.14, first + 0.02) };
@@ -804,7 +805,7 @@ impl LastLight {
                 continue;
             }
             pic(p, fx.id(), uv(bit::SOFT), mid, vec2(side * 3.0, side * 2.1), 0.0, ink(Color32::BLACK, 0.72 * a));
-            k.number(p, &commas(k.chips(y.pays as u64)), mid - vec2(0.0, side * 0.24), side * 0.46, a);
+            k.number(p, &text, mid - vec2(0.0, side * 0.24), tall, a);
             let pop = 1.0 + 0.55 * (1.0 - over(begun, 0.0, 0.20)).powi(2);
             let high = side * (0.50 + 0.05 * (y.times as f32).ln()).min(0.80);
             match y.comes {
@@ -989,7 +990,7 @@ impl Scene for LastLight {
     }
 
     fn lays(&self, area: Rect) -> Lay {
-        Lay::of(area, &PLACE)
+        Lay::of(area, &PLACE).past_the_meter()
     }
 
     fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool {

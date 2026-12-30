@@ -79,6 +79,9 @@ pub(crate) const PLACE: Place = Place {
     left: false,
 };
 
+/// How high the plate at his feet is, of the page's height.
+const GAUGE: f32 = 0.105;
+
 /// The three tides, as they're said.
 const WAYS: [(&str, &str); 3] = [("A long afternoon", "Small fry, and plenty of it."), ("A stiff breeze", "Some of everything."), ("The big one", "Tuna and koi, big ones only.")];
 
@@ -355,7 +358,7 @@ impl Fish {
 
     /// How many times over he pays, and how much more he has to have for the next. (With no room for him it's on the counter, unless that says which spin it is.)
     fn plate(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
-        let q = match lay.at_the_feet(0.105) {
+        let q = match lay.at_the_feet(GAUGE) {
             Some(q) => q,
             None if self.tide.is_none() => lay.meter,
             None => return,
@@ -441,7 +444,9 @@ impl Scene for Fish {
     }
 
     fn lays(&self, area: Rect) -> Lay {
-        Lay::of(area, &PLACE)
+        let lay = Lay::of(area, &PLACE).clear_of_the_feet(GAUGE);
+        // (Which one it is stands on the counter then.)
+        if self.tide.is_some() { lay.past_the_meter() } else { lay }
     }
 
     fn pics(&mut self, k: &mut Kit, ctx: &Context, lay: &Lay) -> bool {

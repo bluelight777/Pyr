@@ -47,6 +47,8 @@ pub enum Kind {
     /// The day's chest: all three missions done.
     Chest,
     Star,
+    /// A bigger spin's open to me on the slots (0.18.1).
+    Stake,
     /// Ember Back, claimed.
     Back,
     Gift,
@@ -68,7 +70,7 @@ impl Kind {
     /// Its colour: its seal's light, and its small words.
     fn ink(self) -> Color32 {
         match self {
-            Kind::Achievement | Kind::Chest | Kind::Level => Color32::from_rgb(255, 196, 92),
+            Kind::Achievement | Kind::Chest | Kind::Level | Kind::Stake => Color32::from_rgb(255, 196, 92),
             Kind::Mission => Color32::from_rgb(112, 218, 142),
             Kind::Star | Kind::Back => Color32::from_rgb(255, 146, 58),
             Kind::Gift | Kind::Cheer => Color32::from_rgb(255, 138, 160),
@@ -90,6 +92,7 @@ impl Kind {
             Kind::Mission => icons::tick(p, r, c),
             Kind::Chest => icons::chest(p, r, c),
             Kind::Star | Kind::Cheer => icons::star(p, r, c, true),
+            Kind::Stake => icons::crown(p, r, c),
             Kind::Back => icons::flame(p, r),
             Kind::Gift => icons::gift(p, r, c),
             Kind::Drink => icons::glass(p, r, c),
@@ -150,6 +153,9 @@ pub fn of_gains(g: &GainsView, missions: &[(String, u64)]) -> Vec<News> {
     // (Ember Back and the weekly bonus claimed: chips and nothing else.)
     if g.chips > 0 && g.level_up.is_none() && all.is_empty() {
         all.push(News::new(Kind::Back, "Claimed", "Ember Back").paid(g.chips, "chips"));
+    }
+    if let Some(n) = g.stake {
+        all.push(News::new(Kind::Stake, "A bigger spin", format!("Up to {} a spin", chips_text(n))).about("It's open to you now, on every slot."));
     }
     all
 }
@@ -481,7 +487,7 @@ fn place(page: Rect) -> Pos2 {
 #[cfg(debug_assertions)]
 fn one_of_each() -> Vec<News> {
     let mut all = of_gains(
-        &GainsView { achievements: vec!["first_win".into()], missions: vec![levels::MISSIONS[0].what.into()], all_missions: true, star: Some(3), ..Default::default() },
+        &GainsView { achievements: vec!["first_win".into()], missions: vec![levels::MISSIONS[0].what.into()], all_missions: true, star: Some(3), stake: Some(100_000_000), ..Default::default() },
         &[(levels::MISSIONS[0].what.into(), levels::MISSIONS[0].chips)],
     );
     all.extend(of_gains(&GainsView { chips: 1_840, ..Default::default() }, &[]));
@@ -672,7 +678,7 @@ mod tests {
     /// Everything a round can bring is said once, with what it paid; the level's own moment isn't said twice; Ember Back only when it's alone.
     #[test]
     fn all_a_round_brings_is_said() {
-        let g = GainsView { xp: 40, achievements: vec!["first_win".into(), "no such thing".into()], level_up: Some(2), net: 20, chips: 9_000, tier_up: None, missions: vec!["Win 3 pots".into()], all_missions: true, star: Some(4) };
+        let g = GainsView { xp: 40, achievements: vec!["first_win".into(), "no such thing".into()], level_up: Some(2), net: 20, chips: 9_000, tier_up: None, missions: vec!["Win 3 pots".into()], all_missions: true, star: Some(4), stake: Some(20_000_000) };
         let all = of_gains(&g, &[("Win 3 pots".into(), 1_500)]);
         let brief: Vec<_> = all.iter().map(|n| (n.kind, n.name.as_str(), n.paid)).collect();
         assert_eq!(
@@ -682,6 +688,7 @@ mod tests {
                 (Kind::Mission, "Win 3 pots", Some((1_500, "chips"))),
                 (Kind::Chest, "The day's chest is yours", Some((levels::MISSIONS_CHEST_CHIPS, "chips"))),
                 (Kind::Star, "Ember Star 4", Some((levels::STAR_PAYS, "chips"))),
+                (Kind::Stake, "Up to 20,000,000 a spin", None),
             ]
         );
         let back = GainsView { chips: 750, ..Default::default() };

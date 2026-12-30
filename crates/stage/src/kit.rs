@@ -112,6 +112,8 @@ pub struct Lay {
     pub sum: Pos2,
     /// Where what's kept is seen.
     pub meter: Rect,
+    /// From where to where (across) what's been won has its line to itself: on the frame, and beside what else lies there.
+    pub along: [f32; 2],
 }
 
 /// Where things are in the frame's own picture, and in that of whoever stands beside it.
@@ -183,7 +185,38 @@ impl Lay {
             let x = if s.left { reels.left() - s.lap * k + wide * EDGE - wide } else { reels.right() + s.lap * k - wide * EDGE };
             Rect::from_min_size(pos2(x, area.bottom() - tall), vec2(wide, tall))
         });
-        Lay { area, frame, reels, cell: vec2(reels.width() / s.cols as f32, reels.height() / s.rows as f32), rows: s.rows, him, k, sum: frame.min + s.sum.to_vec2() * k, meter: on(s.meter) }
+        Lay { area, frame, reels, cell: vec2(reels.width() / s.cols as f32, reels.height() / s.rows as f32), rows: s.rows, him, k, sum: frame.min + s.sum.to_vec2() * k, meter: on(s.meter), along: [frame.left(), frame.right()] }
+    }
+
+    /// The same where the meter's on the sum's line, at its left.
+    pub fn past_the_meter(self) -> Lay {
+        Lay { along: [self.meter.right(), self.along[1]], ..self }
+    }
+
+    /// The same where another plate lies on the sum's line, at whichever end of it. (One that's over the reels' foot isn't on it.)
+    pub fn clear_of(self, r: Rect) -> Lay {
+        let [from, to] = self.along;
+        let along = match r.bottom() > self.reels.bottom() {
+            true if r.center().x < self.sum.x => [from.max(r.right()), to],
+            true => [from, to.min(r.left())],
+            false => [from, to],
+        };
+        Lay { along, ..self }
+    }
+
+    /// The same where there's a plate `high` at the feet of whoever stands there; with no room for them it's the meter's place that it's in.
+    pub fn clear_of_the_feet(self, high: f32) -> Lay {
+        match self.at_the_feet(high) {
+            Some(r) => self.clear_of(r),
+            None => self.past_the_meter(),
+        }
+    }
+
+    /// From where to where the sum's plate may reach that goes down to `foot`: there, on the page, and out from under the app's round button.
+    fn line(&self, foot: f32) -> (f32, f32) {
+        let (edge, (at, round)) = (10.0 * self.k, crate::button(self.area));
+        let to = if foot > at.y - round { crate::beside_the_button(self.area) - 6.0 } else { self.area.right() };
+        (self.along[0].max(self.area.left()) + edge, self.along[1].min(to) - edge)
     }
 
     pub fn at(&self, i: usize) -> Pos2 {
@@ -203,7 +236,7 @@ impl Lay {
 
     /// The board shakes, and all that's on it; whoever stands there goes with the `hall`.
     pub fn shaken(self, off: Vec2, hall: Vec2) -> Lay {
-        Lay { frame: self.frame.translate(off), reels: self.reels.translate(off), him: self.him.map(|r| r.translate(hall)), sum: self.sum + off, meter: self.meter.translate(off), ..self }
+        Lay { frame: self.frame.translate(off), reels: self.reels.translate(off), him: self.him.map(|r| r.translate(hall)), sum: self.sum + off, meter: self.meter.translate(off), along: self.along.map(|x| x + off.x), ..self }
     }
 }
 
@@ -448,8 +481,11 @@ pub const SAID: f64 = 0.95;
 
 /// Whether it's written in the golden digits.
 fn is_sum(text: &str) -> bool {
-    text.chars().all(|c| "0123456789,.x+KM".contains(c))
+    text.chars().all(|c| "0123456789,.x+KMB".contains(c))
 }
+
+/// A sum that's wider than so many places is a long one.
+const LONG: f32 = 2.5;
 
 /// How far one sum is from the next one at its side, at the least, in rows.
 const APART: f32 = 0.34;
@@ -845,6 +881,7 @@ impl Kit {
     /// written under it, in heights of its own. Where it's come up, for that.
     pub fn tells(&mut self, x100: u64, over: &[Pos2], mid: Pos2, big: f32, hang: f32, lay: &Lay) -> Pos2 {
         let text = commas(self.chips(x100));
+        let big = big.min(self.no_wider(lay, &text) / lay.side());
         let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * lay.side() * 0.5;
         let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < SAID && is_sum(&s.text)).map(|s| hung(s.at, half(&s.text, s.big), s.hang)).collect();
         // (All of it over the reels, not over what's beside them: a long one at the edge comes in a little.)
@@ -854,6 +891,20 @@ impl Kit {
         let at = clear_of(&there, &over, mid + down, all, lay.cell.y, over_the(lay.reels, all, lay.side())) - down;
         self.says.push(Says { text, at, since: self.clock, big, hang, c: self.look.gold });
         at
+    }
+
+    /// How high a sum may be so that it's no wider than the reels.
+    fn no_wider(&self, lay: &Lay, text: &str) -> f32 {
+        lay.reels.width() * 0.98 / self.glyphs.wide(text, 1.0).max(0.1)
+    }
+
+    /// Where a sum's written that's to be there, so high: no wider than the reels, and a long one (a million's) all of it over them. (On the first of them it lay half over the frame.)
+    pub fn fitted(&self, lay: &Lay, text: &str, at: Pos2, high: f32) -> (Pos2, f32) {
+        let high = high.min(self.no_wider(lay, text));
+        let half = self.glyphs.wide(text, high) / 2.0;
+        let on = if lay.reels.contains(at) { lay.reels } else { lay.area };
+        let x = if half * 2.0 > lay.side() * LONG { at.x.clamp(on.left() + half, (on.right() - half).max(on.left() + half)) } else { at.x };
+        (pos2(x, at.y), high)
     }
 
     /// What was said last isn't there yet: it comes up so much later (by the clock).
@@ -1016,6 +1067,7 @@ impl Kit {
     /// A number out of its own numbers, with something dark under it.
     pub fn number(&self, p: &Painter, text: &str, at: Pos2, high: f32, a: f32) {
         let Some(n) = self.art.here("numbers", How::AsItIs) else { return };
+        crate::put::note("number", Rect::from_center_size(at, vec2(self.glyphs.wide(text, high), high)), text);
         self.glyphs.draw(p, &n, text, at + vec2(high * 0.05, high * 0.07), high * 1.03, ink(Color32::BLACK, 0.55 * a), |_| (1.0, Vec2::ZERO, 1.0));
         self.glyphs.draw(p, &n, text, at, high, ink(Color32::WHITE, a), |_| (1.0, Vec2::ZERO, 1.0));
     }
@@ -1041,12 +1093,18 @@ impl Kit {
         let (at, high) = (lay.sum, (128.0 * lay.k).min(room.max(92.0 * lay.k)));
         let text = commas(shown);
         let more = (self.mult > 1 && self.won > 0).then(|| format!("{}x", self.mult));
-        let wide = self.glyphs.wide(&text, high) + more.as_ref().map_or(0.0, |m| self.glyphs.wide(m, high * 0.92) + high * 0.5);
+        let wide = |high: f32| self.glyphs.wide(&text, high) + more.as_ref().map_or(0.0, |m| self.glyphs.wide(m, high * 0.92) + high * 0.5);
+        let long = |high: f32| self.look.plate.map_or(wide(high) + high * 1.3, |s| s.around(wide(high) + high * 0.45, high * SUM));
         // (All of it on the page, however low the frame's edge is.)
-        let tall = high * SUM;
-        let at = pos2(at.x, if under { at.y.max(lay.reels.bottom() + tall / 2.0) } else { at.y }.min(lay.area.bottom() - tall / 2.0 - edge));
-        let long = self.look.plate.map_or(wide + high * 1.3, |s| s.around(wide + high * 0.45, tall));
-        Some(Summed { text, more, wide, high, plate: Rect::from_center_size(at, vec2(long, tall)) })
+        let y = |tall: f32| if under { at.y.max(lay.reels.bottom() + tall / 2.0) } else { at.y }.min(lay.area.bottom() - tall / 2.0 - edge);
+        // (And clear of what else lies on its line: one that's too long for its place goes over to where there's room, and one there's no room for at all is written smaller. A billion covered how many candles
+        // were lit.)
+        let (from, to) = lay.line(y(high * SUM) + high * SUM / 2.0);
+        let high = high * ((to - from) / long(high)).clamp(0.1, 1.0);
+        let size = vec2(long(high), high * SUM);
+        let x = if lay.frame.x_range().contains(at.x) { at.x.clamp(from + size.x / 2.0, (to - size.x / 2.0).max(from + size.x / 2.0)) } else { at.x };
+        let (wide, plate) = (wide(high), Rect::from_center_size(pos2(x, y(size.y)), size));
+        Some(Summed { text, more, wide, high, plate })
     }
 
     /// What flies, and the sum on its plate.
@@ -1112,7 +1170,8 @@ impl Kit {
             let at = s.at - vec2(0.0, lay.side() * rises(t));
             let high = lay.side() * s.big * big;
             if is_sum(&s.text) {
-                self.number(p, &s.text, at, high, a);
+                let (at, most) = self.fitted(lay, &s.text, at, lay.side() * s.big);
+                self.number(p, &s.text, at, most * big, a);
             } else {
                 p.text(at, Align2::CENTER_CENTER, &s.text, house.font(high, true), ink(s.c, a));
             }
@@ -1213,9 +1272,11 @@ impl Kit {
         let left = face.center().x - (wide + gap + long) / 2.0;
         self.lines(p, &lines, Rect::from_min_size(pos2(left + wide + gap, face.top()), vec2(long + 1.0, h)), tall, 1.0);
         let t = (self.clock - since) as f32;
-        let at = pos2(left + wide / 2.0, face.center().y);
+        // (It comes in bigger than its plate is high: all of it's on the page then too, however low the plate lies.)
+        let big = high * (1.0 + 0.9 * (1.0 - back(over(t, 0.0, 0.45))));
+        let at = pos2(left + wide / 2.0, face.center().y.min(p.clip_rect().bottom() - big / 2.0 - 1.0));
         pic(p, fx.id(), uv(bit::SOFT), at, Vec2::splat(h * 2.2), 0.0, light(self.look.gold, 0.16 + 0.06 * (now as f32 * 3.0).sin() + 0.6 * (1.0 - over(t, 0.0, 0.8))));
-        self.number(p, number, at, high * (1.0 + 0.9 * (1.0 - back(over(t, 0.0, 0.45)))), 1.0);
+        self.number(p, number, at, big, 1.0);
     }
 
     /// Something written on the machine's plate.
@@ -2021,10 +2082,15 @@ pub fn says_on(p: &Painter, r: Rect, z: f32, count: f32, lines: &[f32], all: [&s
             }
             None
         };
-        // (With four games open at once there isn't room for both: then it's what it does that's said, and not how it feels. What only goes on from the first, in small letters, stays with it.)
-        let apart = all.len() == 2 && all[1].starts_with(char::is_uppercase);
+        // (With four games open at once there isn't room for both: then it's what it does that's said, and not how it feels. And where one goes on from the number over it, in small letters, it's that one:
+        // "5x to 100x / for each thing that floats in".)
+        let alone = match all {
+            [_, b] if b.starts_with(char::is_uppercase) => Some(&all[..1]),
+            [_, b] if b.starts_with(char::is_lowercase) => Some(&all[1..]),
+            _ => None,
+        };
         let both = biggest(all);
-        let best = if apart && both.as_ref().is_none_or(|b| b.0 < READ) { biggest(&all[..1]).or(both) } else { both };
+        let best = alone.filter(|_| both.as_ref().is_none_or(|b| b.0 < READ)).and_then(biggest).or(both);
         if let Some((size, high, own)) = best {
             let mut y = (top + foot - high) / 2.0;
             for g in own {

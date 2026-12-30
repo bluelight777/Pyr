@@ -152,10 +152,12 @@ pub fn unpack(kept: u64) -> Table {
     std::array::from_fn(|i| ((kept >> (2 * i) & 3) as u8).min(GUESTS[i]))
 }
 
-/// How much of a spin's bet goes into the Phoenix Jackpot, in chips; and how much of what's in it three phoenixes win, in hundredths of the bet they were spun with: all of it at the top bet, and in
-/// proportion below that. (The same pool as the one of the Pyr Sevens there was before.)
+/// How much of a spin's bet goes into the Phoenix Jackpot, in chips; and how much of what's in it three phoenixes win, in hundredths of the bet they were spun with: all of it at 100,000 (the
+/// top bet there was at first), in proportion below that, and as many times over above it. A spin for more than that puts in what one for 100,000 does, and the house adds the rest of what's won: so it's
+/// worth the same share of the bet at every one of them. (With a hundredth of ten million going in, a day at those stakes would've filled it for everybody who spins for a hundred. The same pool as the
+/// one of the Pyr Sevens there was before.)
 pub fn feeds(bet: u64) -> u64 {
-    bet.div_ceil(100)
+    bet.min(PER_HUNDREDTH * 100).div_ceil(100)
 }
 pub fn phoenix_wins(pool: u64) -> u64 {
     pool / PER_HUNDREDTH
@@ -487,17 +489,23 @@ mod tests {
     /// three phoenixes stop once in every 32,768 of them.
     const POOL: u64 = (STOPS * STOPS * STOPS) as u64;
 
-    /// What the jackpot was can be told from what was won of it, so the machine shows that till it's been seen; and nobody ever wins more than there is.
+    /// What the jackpot was can be told from what was won of it, so the machine shows that till it's been seen; and up to the bet that wins all of it, nobody wins more than there is. Above that it's as
+    /// many times over, and a spin puts in no more: at every bet it's worth the same share of what's spun.
     #[test]
     fn the_pool_can_be_told_from_what_was_won() {
-        for bet in crate::casino::reels::BETS {
+        for bet in super::super::BETS {
             for pool in [10_000_000, 10_009_000, 10_234_567, 34_567_891, 412_999_999] {
                 let won = super::super::chips(bet, phoenix_wins(pool));
                 assert_eq!(super::super::chips(bet, phoenix_wins(pool_of(bet, won))), won, "{bet} {pool}");
-                assert!(won <= pool && pool_of(bet, won).abs_diff(pool) <= PER_HUNDREDTH * 5, "{bet} {pool} {}", pool_of(bet, won));
+                assert!(pool_of(bet, won).abs_diff(pool) <= PER_HUNDREDTH * 5, "{bet} {pool} {}", pool_of(bet, won));
+                if bet <= 100_000 {
+                    assert!(won <= pool, "{bet} {pool} {won}");
+                } else {
+                    assert_eq!(won, super::super::chips(100_000, phoenix_wins(pool)) * (bet / 100_000), "{bet} {pool}");
+                }
             }
         }
-        assert_eq!((feeds(20), feeds(100), feeds(101), feeds(100_000)), (1, 1, 2, 1_000));
+        assert_eq!((feeds(20), feeds(100), feeds(101), feeds(100_000), feeds(200_000), feeds(100_000_000)), (1, 1, 2, 1_000, 1_000, 1_000));
     }
 
     /// A round, with that in it when the phoenixes come.
