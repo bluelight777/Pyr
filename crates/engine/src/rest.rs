@@ -11,10 +11,13 @@
 //! left as it is. It's done as one's being joined, before there's any sound, and once it's over.
 //!
 //! On Linux what a program's let go of is its C library's to give back, and that keeps more than it
-//! should of what's as big as a slot's pictures: `big_ones_alone` sees to those.
+//! should of what's as big as a slot's pictures: `big_ones_alone` sees to those. (But for those that come and go sixty times a second:
+//! `Pictures`.)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 
 /// How long after Pyr opens: its window's up and has settled.
 const OPENED: [Duration; 2] = [Duration::from_secs(8), Duration::from_secs(30)];
@@ -108,10 +111,59 @@ pub fn big_ones_alone() {
         // (Whoever's set it up themselves has it their way.)
         let theirs = ["MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_"].iter().any(|v| std::env::var_os(v).is_some()) || std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc."));
         if !theirs {
-            unsafe {
-                libc::mallopt(libc::M_MMAP_THRESHOLD, 4 << 20);
-                libc::mallopt(libc::M_TRIM_THRESHOLD, 2 << 20);
-            }
+            MINE.store(true, Ordering::Relaxed);
+            stores(ALONE);
+        }
+    }
+}
+
+/// From how big up a block has memory of its own, and how much may lie empty at a store's end: with those alone, and while pictures go out (as big as the C library
+/// lets the first be).
+#[cfg_attr(not(all(target_os = "linux", target_env = "gnu")), allow(dead_code))]
+const ALONE: [i32; 2] = [4 << 20, 2 << 20];
+#[cfg_attr(not(all(target_os = "linux", target_env = "gnu")), allow(dead_code))]
+const GOING_OUT: [i32; 2] = [32 << 20, 128 << 20];
+/// Whether that's for Pyr to say (`big_ones_alone`).
+static MINE: AtomicBool = AtomicBool::new(false);
+
+fn stores([_alone, _end]: [i32; 2]) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if MINE.load(Ordering::Relaxed) {
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, _alone);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, _end);
+        }
+    }
+}
+
+/// Held for as long as a screen or camera of mine is captured.
+///
+/// On Linux each of its pictures is as big as what has memory of its own (8 MB at 1080p): asked of the system and handed back sixty times a second, page by page. That
+/// was 2.6 to 3.1 ms of the processor a picture, where it's .75 to .9 with the last one's there to be used again: 12% of a core, beside a call. So they come out of the
+/// stores till it's over, as they did before 0.18.1, and what's left in those goes back then.
+pub struct Pictures(());
+
+/// How many of those there are.
+static HELD: Mutex<u32> = Mutex::new(0);
+
+impl Pictures {
+    pub fn go_out() -> Pictures {
+        let mut n = HELD.lock();
+        *n += 1;
+        if *n == 1 {
+            stores(GOING_OUT);
+        }
+        Pictures(())
+    }
+}
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        let mut n = HELD.lock();
+        *n -= 1;
+        if *n == 0 {
+            stores(ALONE);
+            soon();
         }
     }
 }
@@ -192,6 +244,29 @@ mod tests {
         };
         assert!(alone());
         assert!(std::thread::spawn(alone).join().unwrap());
+
+        // While a share's pictures go out they're made in the last one's memory, whichever thread takes them: next to nothing's asked of the system for them. Then it's
+        // as it was. (In the one test: it's for the whole program.)
+        let pages = |held: bool| {
+            let faults = || unsafe {
+                let mut u: libc::rusage = std::mem::zeroed();
+                assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, &mut u), 0);
+                u.ru_minflt
+            };
+            std::thread::spawn(move || {
+                let _held = held.then(Pictures::go_out);
+                let picture = |i: u8| std::hint::black_box(vec![i.max(1); 1920 * 1080 * 4])[7];
+                (0..5).for_each(|i| drop(picture(i)));
+                let before = faults();
+                (0..50).for_each(|i| drop(picture(i)));
+                (faults() - before) as f64 / 50.0
+            })
+            .join()
+            .unwrap()
+        };
+        let (new, kept) = (pages(false), pages(true));
+        assert!(new > 100.0 && kept < 20.0, "{new} pages a picture as they were, {kept} while they go out");
+        assert!(pages(false) > 100.0 && alone(), "it isn't as it was");
     }
 
     #[test]

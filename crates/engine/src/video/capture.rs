@@ -150,6 +150,10 @@ pub struct CaptureHandle {
     #[cfg(target_os = "linux")]
     #[allow(dead_code)]
     ink: Option<super::ink_overlay_linux::InkOverlay>,
+    /// Its pictures' memory is used again, for as long as this is held (0.18.1; Linux).
+    #[cfg(target_os = "linux")]
+    #[allow(dead_code)]
+    memory: Option<crate::rest::Pictures>,
 }
 
 /// What went wrong with a capture that's still meant to be running.
@@ -177,6 +181,8 @@ impl CaptureHandle {
             border: None,
             #[cfg(any(windows, target_os = "linux"))]
             ink: None,
+            #[cfg(target_os = "linux")]
+            memory: None,
         }
     }
 
@@ -755,11 +761,13 @@ fn platform_screens() -> Vec<ScreenSource> {
 fn platform_start_screen(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureHandle> {
     use super::ink_overlay_linux::{InkOverlay, On};
     let drawn = slot.ink.lock().clone();
+    let memory = crate::rest::Pictures::go_out();
     let (mut capture, on) = match id.strip_prefix("wl:") {
         Some(name) => (super::wl_capture::start(id, fps, slot)?, On::Monitor(name.to_string())),
         None => (start_x11_screen(id, fps, slot)?, On::X11),
     };
     capture.ink = drawn.map(|(ink, share)| InkOverlay::show(on, ink, share));
+    capture.memory = Some(memory);
     Ok(capture)
 }
 
@@ -883,7 +891,15 @@ pub fn start_camera(id: &str, w: u32, h: u32, fps: u32, slot: Arc<FrameSlot>) ->
             })
             .expect("spawn camera thread");
         match ready_rx.recv_timeout(Duration::from_secs(8)) {
-            Ok(Ok(())) => Ok(CaptureHandle::thread(stop, t)),
+            Ok(Ok(())) => {
+                #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+                let mut capture = CaptureHandle::thread(stop, t);
+                #[cfg(target_os = "linux")]
+                {
+                    capture.memory = Some(crate::rest::Pictures::go_out());
+                }
+                Ok(capture)
+            }
             Ok(Err(e)) => {
                 let _ = t.join();
                 Err(anyhow!(e))
