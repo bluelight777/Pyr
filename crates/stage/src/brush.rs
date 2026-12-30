@@ -37,6 +37,39 @@ pub fn quad(m: &mut Mesh, uv: Rect, at: Pos2, size: Vec2, turn: f32, c: Color32)
     m.indices.extend_from_slice(&[i, i + 1, i + 2, i, i + 2, i + 3]);
 }
 
+/// A bubble of glass: what's seen through it is tinted a little, its skin is brightest below, and a light sits on it up on the left. It's made of corners and not of a picture of a ring: at ten dots across, a picture's thin line breaks up, and flickers as it drifts. `white` is a place in the mesh's texture that's all white, `soft` a round glow in it.
+pub fn bubble(m: &mut Mesh, (white, soft): (Pos2, Rect), at: Pos2, size: Vec2, c: Color32, a: f32) {
+    let half = size / 2.0;
+    let least = half.x.min(half.y);
+    if a <= 0.0 || least < 0.4 {
+        return;
+    }
+    let n = (half.max_elem() * 2.6).clamp(10.0, 32.0) as u32;
+    // (Its edge is one dot soft, its skin a dot or two thick.)
+    let edge = (0.8 / least).min(0.6);
+    let outer = 1.0 - edge / 2.0;
+    let inner = (outer - (1.5 / least).clamp(0.10, 0.45)).max(0.0);
+    let skin = mix(c, Color32::WHITE, 0.45);
+    let first = m.vertices.len() as u32;
+    // From its middle out: how far, the colour, and how much of it above and below.
+    let rings = [(0.0, c, 0.08, 0.14), (inner * 0.75, c, 0.10, 0.24), (inner, skin, 0.20, 0.42), (outer, skin, 0.52, 0.80), (outer + edge, skin, 0.0, 0.0)];
+    for (far, c, above, below) in rings {
+        for i in 0..n {
+            let go = Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU);
+            let low = 0.5 + 0.5 * (0.34 * go.x + 0.94 * go.y);
+            m.vertices.push(Vertex { pos: at + go * half * far, uv: white, color: ink(c, a * (above + (below - above) * low)) });
+        }
+    }
+    for r in 0..rings.len() as u32 - 1 {
+        for i in 0..n {
+            let (p, q) = (first + r * n + i, first + r * n + (i + 1) % n);
+            m.indices.extend_from_slice(&[p, q, p + n, q, q + n, p + n]);
+        }
+    }
+    quad(m, soft, at - half * vec2(0.36, 0.40), half * vec2(0.86, 0.60), -0.6, ink(Color32::WHITE, 0.85 * a));
+    quad(m, soft, at + half * vec2(0.32, 0.42), half * vec2(0.70, 0.40), -0.6, ink(skin, 0.45 * a));
+}
+
 /// A line that bends, through these places: at each of them so wide to either side, and that colour. `uv` is a picture of a line that lies flat.
 pub fn ribbon(m: &mut Mesh, uv: Rect, way: &[(Pos2, f32, Color32)]) {
     let first = m.vertices.len() as u32;

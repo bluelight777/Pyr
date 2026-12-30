@@ -211,8 +211,8 @@ impl Fish {
             quad(&mut m, uv(bit::SOFT), pos2(area.left() + area.width() * (0.1 + 0.8 * hash(i, 3) + 0.05 * t.sin()), area.top() + area.height() * (0.72 + 0.2 * hash(i, 4))), vec2(area.width() * 0.30, area.height() * 0.10), 0.2 * t.cos(), light(SEA, 0.12 * (1.0 - d)));
         }
         for i in 0..34u64 {
-            let t = (now * (0.05 + 0.07 * hash(i, 5) as f64) + hash(i, 6) as f64).fract() as f32;
-            let at = pos2(area.left() + area.width() * (hash(i, 7) + 0.008 * (now as f32 * 2.0 + i as f32).sin()), area.bottom() - area.height() * 0.60 * t);
+            let t = (now * (0.028 + 0.036 * hash(i, 5) as f64) + hash(i, 6) as f64).fract() as f32;
+            let at = pos2(area.left() + area.width() * (hash(i, 7) + 0.008 * (now as f32 * 1.0 + i as f32).sin()), area.bottom() - area.height() * 0.60 * t);
             quad(&mut m, uv(bit::HOOP), at, Vec2::splat(area.height() * (0.008 + 0.014 * hash(i, 8))), 0.0, light(CREAM, 0.34 * (1.0 - d) * (t * std::f32::consts::PI).sin()));
         }
         p.add(Shape::mesh(m));

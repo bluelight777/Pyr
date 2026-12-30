@@ -2,7 +2,7 @@
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, TextureId, Vec2, pos2, vec2};
 
-use crate::brush::{Dice, ink, light, over, quad};
+use crate::brush::{Dice, bubble, ink, light, over, quad};
 
 /// The little pictures, by their places in it.
 pub mod bit {
@@ -19,6 +19,7 @@ pub mod bit {
     pub const DOT: u8 = 12;
     pub const WISP: u8 = 13;
     pub const RAIN: u8 = 14;
+    /// (A thing let loose with it is a bubble.)
     pub const HOOP: u8 = 15;
 }
 
@@ -26,6 +27,11 @@ pub mod bit {
 pub fn uv(cell: u8) -> Rect {
     let (x, y) = ((cell % 4) as f32 / 4.0, (cell / 4) as f32 / 4.0);
     Rect::from_min_size(pos2(x, y), Vec2::splat(0.25)).shrink(0.5 / 1024.0)
+}
+
+/// What a bubble's made of, for `brush::bubble`: a place that's all white, and a round glow.
+pub fn glassy() -> (Pos2, Rect) {
+    (uv(bit::CORE).center(), uv(bit::SOFT))
 }
 
 /// What's over what.
@@ -218,6 +224,10 @@ impl Fx {
             let a = b.a * over(u, 0.0, 0.06) * (1.0 - u * u);
             let c = if b.light { light(b.c, a) } else { ink(b.c, a) };
             let (turn, size) = if b.long > 1.0 && b.vel.length() > 1.0 { (b.vel.angle(), vec2(size * b.long, size)) } else { (b.turn, Vec2::splat(size)) };
+            if b.cell == bit::HOOP {
+                bubble(&mut m, glassy(), b.at, size, b.c, a);
+                continue;
+            }
             quad(&mut m, uv(b.cell), b.at, size, turn, c);
         }
         if !m.is_empty() {

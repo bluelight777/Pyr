@@ -383,9 +383,10 @@ impl Frost {
         // (And it drips.)
         if last {
             for j in 0..2u64 {
-                let u = (now as f32 * 0.9 + 0.5 * j as f32 + seed as f32 * 0.37).fract();
-                let q = at + vec2(size * (-0.16 + 0.36 * j as f32), size * (0.46 + 0.55 * u * u));
-                p.circle_filled(q, size * 0.022 * over(u, 0.0, 0.15), ink(ICE, 0.9 * (1.0 - u)));
+                let u = (now * 0.36 + 0.5 * j as f64 + seed as f64 * 0.37).fract() as f32;
+                let falls = over(u, 0.60, 1.0);
+                let q = at + vec2(size * (-0.16 + 0.36 * j as f32), size * (0.46 + 0.55 * falls * falls));
+                p.circle_filled(q, size * 0.022 * over(u, 0.05, 0.60), ink(ICE, 0.9 * (1.0 - falls)));
             }
         }
     }

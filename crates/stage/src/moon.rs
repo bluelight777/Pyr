@@ -1170,9 +1170,9 @@ impl Moon {
             }
             p.add(Shape::mesh(m));
             let mut m = Mesh::with_texture(fx.id());
-            let air = k.airs.go("fuel", now, 1.0 + 1.5 * near as f64);
+            let air = k.airs.go("fuel", now, 1.0 + 0.5 * near as f64);
             for i in 0..7u64 {
-                let u = (air * (0.30 + 0.35 * hash(i, 81) as f64) + hash(i, 82) as f64).fract() as f32;
+                let u = (air * (0.12 + 0.12 * hash(i, 81) as f64) + hash(i, 82) as f64).fract() as f32;
                 let at = pos2(glass.left() + glass.width() * (0.16 + 0.68 * hash(i, 83)), glass.bottom() - (glass.bottom() - top) * u);
                 quad(&mut m, uv(bit::SPARK), at, Vec2::splat(glass.width() * (0.12 + 0.16 * hash(i, 84))), 0.0, light(Color32::from_rgb(255, 232, 170), 0.75 * (u * PI).sin()));
             }

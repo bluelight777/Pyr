@@ -32,6 +32,24 @@ pub fn hash(a: u64, b: u64) -> f32 {
     ((x >> 40) & 0xff_ffff) as f32 / 16_777_216.0
 }
 
+/// How much of a bubble's time it's quiet, before the next one comes.
+const QUIET: f32 = 0.36;
+
+/// Bubbles that take their time: the `i`th of them, by a sum of seconds (see [`Airs`]). Each has a time of its own, of `long` seconds (from, to), and for a good third of it there's none.
+/// Which one it is (each has a place of its own: none is moved while it's seen), and how far along, from 0 to 1.
+pub fn simmers(air: f64, i: u64, long: (f32, f32)) -> Option<(u64, f32)> {
+    let x = air / (long.0 + (long.1 - long.0) * hash(i, 611)) as f64 + hash(i, 612) as f64;
+    let which = i * 4_099 + x.floor() as u64;
+    let u = (x.fract() as f32 - QUIET * (0.08 + 0.84 * hash(which, 613))) / (1.0 - QUIET);
+    (u > 0.0 && u < 1.0).then_some((which, u))
+}
+
+/// How far something's gone that lets go at `from` (of 1) and goes on evenly after that.
+pub fn lets_go(u: f32, from: f32) -> f32 {
+    let (v, slow) = (((u - from) / (1.0 - from)).clamp(0.0, 1.0), 0.35);
+    (if v < slow { v * v / (2.0 * slow) } else { v - slow / 2.0 }) / (1.0 - slow / 2.0)
+}
+
 /// As big as fits in `room`, in its own shape.
 pub fn fits(size: Vec2, room: Vec2) -> Vec2 {
     size * (room.x / size.x).min(room.y / size.y).max(0.0)

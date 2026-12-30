@@ -185,7 +185,7 @@ impl Candy {
             }
             for (n, (x, from, to)) in [(0.078f32, 0.43f32, 0.77f32), (0.934, 0.47, 0.88)].into_iter().enumerate() {
                 for j in 0..5 {
-                    let u = (t * 0.38 + j as f32 * 0.2 + n as f32 * 0.37).fract();
+                    let u = (t * 0.15 + j as f32 * 0.2 + n as f32 * 0.37).fract();
                     quad(&mut m, uv(bit::SOFT), heart.at(x, from + (to - from) * u), vec2(tall * 0.05, tall * 0.12), 0.0, light(Color32::from_rgb(255, 216, 128), 0.42 * b * (u * std::f32::consts::PI).sin()));
                 }
                 quad(&mut m, uv(bit::SOFT), heart.at(x, to + 0.02), vec2(tall * 0.22, tall * 0.12), 0.0, light(LAVA, b * (0.34 + 0.08 * (t * 6.0 + n as f32 * 3.0).sin())));

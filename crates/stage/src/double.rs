@@ -11,10 +11,10 @@ use pyr_poker::casino::show::double::{BAT, BLUE, Beat, CELLS, GREEN, HAT, JARS, 
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{self, WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
 use crate::files::kept;
-use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{BLINK, Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
+use crate::fx::{Bit, Layer, bit, glassy, uv};
+use crate::kit::{BLINK, Cue, Board, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, lets_go, simmers, sixteenth};
 use crate::num::commas;
 use crate::{House, Sound};
 
@@ -232,6 +232,22 @@ fn stands(lay: &Lay, j: usize) -> (Pos2, f32) {
 fn mouth(at: Pos2, wide: f32, turn: f32) -> Pos2 {
     let up = (ROUND.y - MOUTH) / GLASS.x * wide;
     at + vec2(up * turn.sin(), -up * turn.cos())
+}
+
+/// How many bubbles the brew has (a good third of them quiet at any time).
+const BUBBLES: u64 = 9;
+
+/// One of them, if it's there: it swells where it is, lets go, drifts up and pops. Where it is from the middle of the brew, and how big (in the dots of the cauldron's picture), and how much of it there is.
+fn bubble(air: f64, i: u64) -> Option<(Vec2, Vec2, f32)> {
+    let (n, u) = simmers(air, i, (7.0, 11.0))?;
+    let x = (hash(n, 83) - 0.5) * 290.0;
+    let (swells, up, pops) = (smooth(u, 0.0, 0.30), lets_go(u, 0.24), over(u, 0.95, 1.0));
+    // (It comes up through the brew: further back or nearer by, but not out of the iron.)
+    let y = -6.0 + 34.0 * hash(n, 86) * (1.0 - (x / 165.0).powi(2)).max(0.0);
+    let at = vec2(x + 9.0 * up * (air as f32 * 0.8 + i as f32).sin(), y - up * (62.0 + 58.0 * hash(n, 84)));
+    let big = (17.0 + 23.0 * hash(n, 85)) * (0.25 + 0.75 * swells) * (1.0 + 0.35 * pops);
+    // (Half of it's still in the brew as it swells.)
+    Some((at, vec2(big, big * (0.60 + 0.40 * smooth(u, 0.12, 0.36))), over(u, 0.0, 0.10) * (1.0 - pops)))
 }
 
 /// The cauldron: before her feet, or (with nobody there) in the frame's corner, where it hides nothing.
@@ -566,15 +582,15 @@ impl Double {
         // The brew, its steam and its bubbles.
         quad(&mut m, uv(bit::SOFT), pos2(r.center().x, r.bottom()), vec2(r.width() * 2.0, side * 1.5), 0.0, light(SLIME, 0.70 * a));
         for i in 0..7u64 {
-            let u = (now * (0.55 + 0.3 * hash(i, 35) as f64) + i as f64 / 7.0).fract() as f32;
-            let at = pos2(r.left() + r.width() * (0.2 + 0.6 * hash(i, 36)) + side * 0.10 * (t * 2.0 + i as f32).sin(), r.bottom() - r.height() * 0.95 * u);
+            let u = (now * (0.16 + 0.08 * hash(i, 35) as f64) + i as f64 / 7.0).fract() as f32;
+            let at = pos2(r.left() + r.width() * (0.2 + 0.6 * hash(i, 36)) + side * 0.10 * (t * 0.9 + i as f32).sin(), r.bottom() - r.height() * 0.95 * u);
             quad(&mut m, uv(bit::SMOKE + (i % 3) as u8), at, Vec2::splat(side * (0.55 + 0.75 * u)), t * 0.6 + i as f32, light(SLIME, 0.36 * (1.0 - u) * over(u, 0.0, 0.15)));
         }
-        for i in 0..18u64 {
-            let u = (now * (0.8 + 0.7 * hash(i, 31) as f64) + hash(i, 32) as f64).fract() as f32;
-            let (at, big) = (pos2(r.left() + r.width() * (0.08 + 0.84 * hash(i, 33)) + side * 0.05 * (t * 5.0 + i as f32).sin(), r.bottom() - r.height() * u), side * (0.07 + 0.12 * hash(i, 34)));
-            quad(&mut m, uv(bit::HOOP), at, Vec2::splat(big), 0.0, light(mix(SLIME, Color32::WHITE, 0.3), 0.85 * (1.0 - u)));
-            quad(&mut m, uv(bit::SPARK), at - Vec2::splat(big * 0.17), Vec2::splat(big * 0.45), 0.0, light(Color32::WHITE, 0.8 * (1.0 - u)));
+        for i in 0..20u64 {
+            let u = (now * (0.14 + 0.10 * hash(i, 31) as f64) + hash(i, 32) as f64).fract() as f32;
+            let (at, big) = (pos2(r.left() + r.width() * (0.08 + 0.84 * hash(i, 33)) + side * 0.05 * (t * 1.2 + i as f32).sin(), r.bottom() - r.height() * u), side * (0.07 + 0.12 * hash(i, 34)));
+            let a = over(u, 0.0, 0.08) * (1.0 - u);
+            brush::bubble(&mut m, glassy(), at, Vec2::splat(big), SLIME, a);
         }
         p.add(Shape::mesh(m));
     }
@@ -614,16 +630,17 @@ impl Double {
             p.add(Shape::mesh(m));
         }
         let mut m = Mesh::with_texture(fx.id());
-        // Bubbles in it, more of them as it's nearly full.
+        // Bubbles in it, more of them as it's nearly full: they take their time too.
         let top = level(full);
-        let air = k.airs.go(["one jar", "two", "three", "four"][j % 4], now, 1.0 + 1.5 * near as f64);
+        let air = k.airs.go(["one jar", "two", "three", "four"][j % 4], now, 1.0 + 0.5 * near as f64);
         if full > 0.06 {
-            for i in 0..(4 + (7.0 * near) as u64) {
-                let u = (air * (0.22 + 0.25 * hash(i, 50 + j as u64) as f64) + hash(i, 54 + j as u64) as f64).fract() as f32;
+            for i in 0..12u64 {
+                let there = (6.0 + 6.0 * near - i as f32).clamp(0.0, 1.0);
+                let Some((n, u)) = simmers(air, i + 20 * (1 + j as u64), (6.5, 10.5)).filter(|_| there > 0.0) else { continue };
                 let y = 0.86 - (0.86 - top) * u;
                 let half = (1.0 - y * y).max(0.0).sqrt() * 0.75;
-                let x = half * (2.0 * hash(i, 58 + j as u64) - 1.0);
-                quad(&mut m, uv(bit::HOOP), at + vec2(x, y) * r, Vec2::splat(r * (0.10 + 0.12 * hash(i, 62))), 0.0, light(mix(c[1], Color32::WHITE, 0.4), 0.55 * (1.0 - u.powi(4))));
+                let x = half * (2.0 * hash(n, 58) - 1.0);
+                brush::bubble(&mut m, glassy(), at + vec2(x, y) * r, Vec2::splat(r * (0.10 + 0.12 * hash(n, 62))), c[1], 0.8 * there * over(u, 0.0, 0.10) * (1.0 - u.powi(4)));
             }
         }
         quad(&mut m, uv(bit::SOFT), at + vec2(0.0, r * 0.45), vec2(r * 1.5, r * 0.9), 0.0, light(c[1], 0.30 * full.min(1.0)));
@@ -720,13 +737,10 @@ impl Double {
         pic(p, pot.id(), WHOLE, pos2(r.center().x, r.bottom() - size.y / 2.0), size, rock, Color32::WHITE);
         let mut m = Mesh::with_texture(fx.id());
         quad(&mut m, uv(bit::SOFT), brew, vec2(430.0, 150.0) * s, 0.0, light(c, 0.30 + 0.55 * new.max(self.boils)));
-        // What it gives off: bubbles that burst, and steam.
-        let air = k.airs.go("the pot", now, 1.0 + 1.2 * self.boils as f64);
-        for i in 0..9u64 {
-            let u = (air * (0.45 + 0.5 * hash(i, 81) as f64) + hash(i, 82) as f64).fract() as f32;
-            let x = (hash(i, 83 + (now * 0.45) as u64 % 3) - 0.5) * 300.0;
-            let at = brew + vec2(x + 14.0 * (t * 2.0 + i as f32).sin(), 22.0 - u * (70.0 + 90.0 * hash(i, 84))) * s;
-            quad(&mut m, uv(if i % 3 == 0 { bit::DOT } else { bit::HOOP }), at, Vec2::splat((12.0 + 26.0 * hash(i, 85)) * s * (0.5 + 0.5 * u)), 0.0, light(c, 0.75 * (1.0 - over(u, 0.75, 1.0)) * over(u, 0.0, 0.15)));
+        // What it gives off: bubbles that take their time and pop, and steam.
+        let air = k.airs.go("the pot", now, 1.0 + 0.6 * self.boils as f64);
+        for (at, big, a) in (0..BUBBLES).filter_map(|i| bubble(air, i)) {
+            brush::bubble(&mut m, glassy(), brew + at * s, big * s, c, a);
         }
         for i in 0..6u64 {
             let u = (now * 0.21 + i as f64 / 6.0).fract() as f32;
@@ -1427,17 +1441,14 @@ fn poof(k: &mut Kit, at: Pos2, side: f32, c: Color32, now: f64) {
         let v = Vec2::angled(turn) * side * far;
         k.fx.add(Bit { at: at + v * 0.14, vel: v * 1.9 - vec2(0.0, side * 0.40), drag: 3.2, size: (side * 0.30, side * 0.92), turn: t2, spin: 1.1, born: now, life: l, cell: bit::SMOKE + j % 3, c, a: 0.36, layer: Layer::Board, ..Default::default() });
     }
-    // Bubbles: a skin, what's seen through it, and a light on it.
+    // Bubbles.
     for _ in 0..4 {
         let (x, y, up, s, l) = {
             let d = k.fx.dice();
-            (d.range(-0.38, 0.38), d.range(-0.34, 0.36), d.range(0.5, 1.3), d.range(0.07, 0.19), d.range(0.40, 0.85))
+            (d.range(-0.38, 0.38), d.range(-0.34, 0.36), d.range(0.28, 0.60), d.range(0.07, 0.19), d.range(0.70, 1.25))
         };
-        let (at, vel) = (at + vec2(x, y) * side, vec2(x * 1.2, -up) * side);
-        let one = |cell: u8, off: Vec2, big: f32, c: Color32, a: f32| Bit { at: at + off * side * s, vel, drag: 1.2, size: (side * s * big, side * s * big * 1.35), born: now, life: l, cell, c, a, layer: Layer::Board, ..Default::default() };
-        k.fx.add(one(bit::SOFT, Vec2::ZERO, 1.5, c, 0.55));
-        k.fx.add(one(bit::HOOP, Vec2::ZERO, 1.0, mix(c, Color32::WHITE, 0.35), 0.60));
-        k.fx.add(one(bit::SPARK, vec2(-0.17, -0.18), 0.50, Color32::WHITE, 0.85));
+        let (at, vel) = (at + vec2(x, y) * side, vec2(x * 0.7, -up) * side);
+        k.fx.add(Bit { at, vel, drag: 1.2, size: (side * s, side * s * 1.35), born: now, life: l, cell: bit::HOOP, c, layer: Layer::Board, ..Default::default() });
     }
     k.fx.sparks(now, at, 9, side * 3.2, side * 0.13, mix(c, Color32::WHITE, 0.3), 0.55, Layer::Board);
 }
@@ -1458,3 +1469,30 @@ impl Double {
 }
 
 const _: () = assert!(BOTTLE + JARS < STARS);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The brew simmers: however it boils, a bubble drifts up at a pace of its own, none is anywhere else a moment later, and there's quiet between two of them.
+    #[test]
+    fn the_brew_takes_its_time() {
+        let (mut most, mut seen, frames) = (0.0f32, 0, 60 * 90);
+        for i in 0..BUBBLES {
+            let mut was = None::<Vec2>;
+            for f in 0..frames {
+                // (At its fastest: as it boils over.)
+                let now = bubble(f as f64 / 60.0 * 1.6, i);
+                if let (Some(w), Some((at, big, a))) = (was, now) {
+                    most = most.max((at - w).length() * 60.0);
+                    assert!((0.0..=1.0).contains(&a) && big.x < 60.0 && at.x.abs() < 160.0 && at.y < 34.0, "bubble {i}: {at:?}, {big:?}, {a}");
+                }
+                (was, seen) = (now.map(|x| x.0), seen + now.is_some() as usize);
+            }
+        }
+        // (The cauldron's picture is 521 dots wide: at rest that's a twelfth of it a second, and it was a third.)
+        assert!((20.0..75.0).contains(&most), "{most} dots a second at the most");
+        let there = seen as f32 / (frames * BUBBLES as usize) as f32;
+        assert!((0.55..0.72).contains(&there), "{there} of the time");
+    }
+}
