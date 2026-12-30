@@ -66,6 +66,8 @@ pub mod slots;
 pub mod spin;
 pub mod split;
 pub mod store;
+#[cfg(all(test, target_os = "linux"))]
+mod traces;
 
 use std::time::{Duration, Instant};
 
@@ -987,6 +989,8 @@ impl PyrApp {
         self.poker.casino.game = None;
         self.poker.casino.hold = None;
         self.poker.casino.shown_chips = None;
+        // (What was still to be heard of a round I've left isn't, an hour later and all at once.)
+        self.poker.casino.sounds.clear();
         if self.poker.casino.fullscreen {
             self.poker.casino.fullscreen = false;
         }

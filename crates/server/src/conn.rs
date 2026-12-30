@@ -398,6 +398,9 @@ async fn session(hub: Arc<Hub>, conn: quinn::Connection, slot: &mut ConnSlot, de
         let _ = timeout(Duration::from_secs(1), writer).await;
         bail!("not registered: {msg}");
     }
+    if let Some(msg) = hub.poker.on_coming_in(&hub, &user_id) {
+        hub.send_poker_to(conn_id, msg);
+    }
 
     // An app from before the new release key (0.13.28 and older) can't update to the rebuilt
     // Pyr by itself: it's told where to get it, a moment after it logs in (once it can show it).

@@ -566,6 +566,23 @@ mod tests {
     use super::*;
     use eframe::egui::{Shape, vec2};
 
+    /// (0.18.1) Pyr Sevens has a second tile and a second poster, with nobody of the cast's on them: they're up as soon as one of those at its party is out, and only then; and its name's on them as on the first.
+    #[test]
+    fn whoevers_out_is_at_no_party_in_the_lobby() {
+        assert_eq!(tile("bluff"), "tile-bluff");
+        for who in crate::poker::cast::here().everybody().iter().map(|a| a.key).collect::<Vec<_>>() {
+            crate::poker::cast::as_if_out(&[who]);
+            let there = ["lamplighter", "ronin", "astronaut", "witch", "diva", "shark", "dragon"].contains(&who);
+            assert_eq!(tile("bluff"), if there { "tile-bluff-own" } else { "tile-bluff" }, "{who}");
+            assert_eq!(tile("ronin"), "tile-ronin");
+        }
+        crate::poker::cast::as_if_out(&[]);
+        for art in ["tile-bluff", "tile-bluff-own"] {
+            assert!(super::super::pics::there(art) && super::super::pics::there(poster(art)) && poster(art) != art, "{art}");
+            assert_eq!((named(art), lettering(art)), (named("tile-bluff"), lettering("tile-bluff")));
+        }
+    }
+
     /// The lobby's last words are all on its page, however narrow that is.
     #[test]
     fn its_last_words_stay_on_the_page() {

@@ -227,6 +227,7 @@ fn share(from: &PokerUi, to: &mut PokerUi) {
 fn carry(from: &mut PokerUi, to: &mut PokerUi) {
     share(from, to);
     std::mem::swap(&mut from.told, &mut to.told);
+    from.been_goes_to(to);
     std::mem::swap(&mut from.flushes, &mut to.flushes);
     std::mem::swap(&mut from.news, &mut to.news);
     std::mem::swap(&mut from.burst, &mut to.burst);

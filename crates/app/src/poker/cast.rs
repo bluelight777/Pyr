@@ -49,6 +49,13 @@ pub(crate) fn here() -> Arc<Roster> {
     HERE.with(|h| h.borrow().clone())
 }
 
+/// For tests: as if these were out.
+#[cfg(test)]
+pub(crate) fn as_if_out(out: &[&str]) {
+    let cast = pyr_poker::roster::Cast { out: out.iter().map(|k| k.to_string()).collect() };
+    HERE.with(|h| *h.borrow_mut() = Arc::new(Roster::of(&cast)));
+}
+
 /// `n` of them, or as many as there are: where `at` says each is to be looked for, or after that, and nobody twice.
 pub(crate) fn some_of(all: &[&'static Avatar], n: usize, at: impl Fn(usize) -> usize) -> Vec<&'static Avatar> {
     let mut out: Vec<&'static Avatar> = Vec::new();
@@ -149,6 +156,8 @@ pub fn rest() {
 /// One of the pictures as a texture; none while it's still being made (it's drawn again when it's there).
 fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
     let (key, ..) = *art(key)?;
+    #[cfg(test)]
+    crate::casino::pics::asked::note(format!("cast-{key}"));
     let mut s = shelf().lock().ok()?;
     let now = Instant::now();
     if s.swept.is_none_or(|t| now.duration_since(t) > Duration::from_secs(5)) {

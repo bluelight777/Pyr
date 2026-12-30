@@ -214,6 +214,8 @@ pub struct ShowUi {
     /// When its page was last on the screen, and what time it was then for the machine.
     seen: Option<Instant>,
     clock: f64,
+    /// What the time was as the machine was set up: its own begins there (`time`).
+    began: Option<f64>,
 }
 
 impl Default for ShowUi {
@@ -248,6 +250,7 @@ impl Default for ShowUi {
             fetched: false,
             seen: None,
             clock: 0.0,
+            began: None,
         }
     }
 }
@@ -283,8 +286,12 @@ impl ShowUi {
 
     /// The time for the machine, at `time` (`beat`: the one it's drawn on, sixty to the second). With nothing going on it's drawn no oftener than that, and it goes by those: whoever stands there is
     /// one picture further each time, however early or late in it that was. It never goes back.
+    ///
+    /// It's counted from when the machine was set up, not from when Pyr was opened: what drifts and turns on a machine goes by it in single precision, and with Pyr open for two days that's told no
+    /// finer than a sixtieth of a second. Everything on it went in fits and starts then.
     fn time(&mut self, time: f64, beat: f64) -> f64 {
-        self.clock = if self.is() == Is::Still { beat } else { time }.max(self.clock);
+        let began = *self.began.get_or_insert(beat.floor());
+        self.clock = (if self.is() == Is::Still { beat } else { time } - began).max(self.clock);
         self.clock
     }
 
@@ -459,11 +466,14 @@ impl PyrApp {
     pub(crate) fn leaves_a_closed_slot(&mut self, s: &ServerView) {
         let c = &mut self.poker.casino;
         let at = (c.game == Some(casino::Game::Reels)).then(|| rules::machine(c.reels.machine)).flatten();
-        let Some(m) = at.filter(|m| s.poker.cast.closed(m.id)) else { return };
+        if !at.is_some_and(|m| s.poker.cast.closed(m.id)) {
+            return;
+        }
         (c.game, c.hold, c.soon) = (None, None, None);
         c.stops();
         self.poker.to_the_games();
-        self.poker.news.tell(super::news::News::new(super::news::Kind::Note, m.name, "Closed for now: the other slots are open"), std::time::Duration::ZERO);
+        // (Not which, nor whose it was: there's nothing to be seen of them any more.)
+        self.poker.news.tell(super::news::News::new(super::news::Kind::Note, "The slot you were on", "Closed for now: the others are open"), std::time::Duration::ZERO);
     }
 
     /// Opens one of them.
@@ -1622,9 +1632,21 @@ mod tests {
             let time = 7.0 + i as f64 / 119.0;
             let (now, beat) = (time, (time * 60.0).round() / 60.0);
             let t = u.time(now, beat);
-            assert!(t >= last && (t - time).abs() < 0.0085, "{i}: {last} to {t} at {time}");
+            assert!(t >= last && (t - (time - 7.0)).abs() < 0.0085, "{i}: {last} to {t} at {time}");
             last = t;
         }
+    }
+
+    /// (0.18.1) However long Pyr's been open, a machine goes as evenly as on the first day: its own time is one that single precision has room for, a sixtieth of a second and much less.
+    #[test]
+    fn its_time_is_as_fine_after_a_month() {
+        for open in [5.0, 3_600.0, 200_000.0, 2_600_000.0] {
+            let mut u = ShowUi::default();
+            let steps: Vec<f32> = (0..7_200).map(|i| open + i as f64 / 60.0).map(|t| u.time(t, (t * 60.0).round() / 60.0) as f32).collect();
+            assert!(steps[0] < 1.0 && steps.windows(2).all(|w| (w[1] - w[0] - 1.0 / 60.0).abs() < 1e-3), "open for {open} s");
+        }
+        // (As it was: every step a whole picture or two, or none.)
+        assert_eq!((2_600_000.0f64 + 1.0 / 60.0) as f32, 2_600_000.0);
     }
 
     /// (Dec 29) A machine that's played by other numbers there: its poster, and when it's back, all of it on the page and to be read.

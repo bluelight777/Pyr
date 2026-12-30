@@ -68,6 +68,19 @@ pub struct NewTable {
     pub picker: Option<newtable::Picker>,
 }
 
+/// What I've seen of one server's casino: each counts its rounds, big wins, drinks, fires and tournaments for itself (0.18.1). Coming back to one, its last big win and the drinks I'd had there
+/// were told of again as new; and a Bomb Pot or a tournament of mine that had ended meanwhile never said how.
+#[derive(Default)]
+pub struct Been {
+    rounds: u64,
+    big_wins: u64,
+    cheered: u64,
+    bonfire: crate::casino::bonfire::BonfireUi,
+    my_tables: std::collections::HashMap<pyr_poker::net::TourneyId, Option<TableId>>,
+    my_place: std::collections::HashMap<pyr_poker::net::TourneyId, Option<usize>>,
+    bomb_fx: bomb::BombSounds,
+}
+
 impl PokerUi {
     /// Off whatever this page was at, back to the casino's games: the lobby, or, on a page that began with them (`casino::pick`), the games to pick from.
     pub(crate) fn to_the_games(&mut self) {
@@ -91,6 +104,11 @@ impl PokerUi {
         seen
     }
 
+    /// What I've seen elsewhere goes with me to the page I'm going to.
+    pub(crate) fn been_goes_to(&mut self, other: &mut PokerUi) {
+        std::mem::swap(&mut self.been, &mut other.been);
+    }
+
     /// The casino of the server at `key` opens. What was told, owed, asked for and followed in another's stays there (0.18.1): its news came up here, with chips
     /// nobody here had given me, and a tournament's page was asked for by the number it had there. (Tables, hands and tournaments are numbered by each server for
     /// itself.) What's mine wherever I am, how I like the cards and its sounds, stays with me.
@@ -99,13 +117,31 @@ impl PokerUi {
             return;
         }
         if !self.whose.is_empty() {
-            (self.news, self.burst, self.casino.owed, self.banner) = Default::default();
+            let c = &mut self.casino;
+            let was = Been {
+                rounds: c.seen_round,
+                big_wins: c.seen_big_win,
+                cheered: c.seen_cheered,
+                bonfire: std::mem::take(&mut c.bonfire),
+                my_tables: std::mem::take(&mut self.my_tables),
+                my_place: std::mem::take(&mut self.my_place),
+                bomb_fx: std::mem::take(&mut self.bomb_fx),
+            };
+            self.been.insert(self.whose.clone(), was);
+            let here = self.been.remove(key).unwrap_or_default();
+            (c.seen_round, c.seen_big_win, c.seen_cheered, c.bonfire) = (here.rounds, here.big_wins, here.cheered, here.bonfire);
+            (self.my_tables, self.my_place, self.bomb_fx) = (here.my_tables, here.my_place, here.bomb_fx);
+            // (A win being shown, what's to be heard of a round there, and how the session's gone: that casino's too.)
+            (c.win_banner, c.celebration, c.celebration_next, c.announcement, c.session_start) = Default::default();
+            c.sounds.clear();
+            (self.news, self.burst, self.casino.owed, self.banner, self.knockouts) = Default::default();
             (self.tourney, self.new_tourney, self.tourneys_asked, self.table_tourney) = Default::default();
-            (self.my_tables, self.my_place, self.knockouts, self.bomb_fx) = Default::default();
             (self.new_table, self.seat_picker, self.buy_in, self.top_up, self.opening, self.awaiting_new, self.sit_soon) = Default::default();
             (self.close_ask, self.lobby_close, self.auto_topped, self.rabbit_asked, self.muck_sent) = Default::default();
             (self.pre_hand, self.raise_for, self.fold_armed, self.heard, self.hurried, self.clock_heard) = Default::default();
-            (self.giving, self.staff_pick, self.prize_for) = Default::default();
+            (self.giving, self.staff_pick, self.prize_for, self.gift_box, self.gift_sent) = Default::default();
+            // (Another's control room is asked for all of its own: this one stood there "Opening…" for good, with whoever I'd picked in the last.)
+            self.cms = self.cms.elsewhere();
         }
         self.whose = key.to_string();
     }
@@ -259,6 +295,8 @@ pub struct PokerUi {
     /// Where I'd finished in each tournament when last seen (to know the moment I'm out, or
     /// it's won).
     pub my_place: std::collections::HashMap<pyr_poker::net::TourneyId, Option<usize>>,
+    /// What I'd seen in the other servers' casinos, by server: where the next visit goes on (`comes_to`).
+    pub been: std::collections::HashMap<String, Been>,
     /// Straddle ticked at these tables (server, table): 0.13.28 keeps it in memory and tells
     /// the server only when it's clicked (0.13.4).
     pub straddle: std::collections::HashSet<(String, TableId)>,
@@ -1201,6 +1239,10 @@ mod tests {
         (u.tourney, u.table_tourney, u.banner) = (Some(3), Some(3), Some(("You finished 2nd".into(), now)));
         u.my_place.insert(3, Some(2));
         u.my_tables.insert(3, Some(7));
+        (u.casino.seen_round, u.casino.seen_big_win, u.casino.seen_cheered, u.casino.session_start) = (40, 3, 2, Some(5_000));
+        u.casino.win_banner = Some(crate::casino::cheer::WinBanner { since: now, text: "Theo just won 90,000".into(), cheer: 5 });
+        u.casino.sounds.push((now, pyr_engine::poker_sfx::Cue::Chips, 0.0, 1.0));
+        (u.gift_box, u.cms.page, u.cms.asked, u.cms.picked) = (Some("home".into()), cms::CmsPage::Players, Some(cms::CmsPage::Players), Some("theo".into()));
         u.muck_sent.insert(7, true);
         u.casino.mute = true;
         u.comes_to("home");
@@ -1209,6 +1251,18 @@ mod tests {
         assert!(u.news.is_empty() && u.burst.is_none() && u.casino.owed.is_none() && u.banner.is_none(), "home's news is told away");
         assert!(u.tourney.is_none() && u.table_tourney.is_none() && u.my_place.is_empty() && u.my_tables.is_empty() && u.muck_sent.is_empty(), "home's number is asked for away");
         assert!(u.four_color && u.hide_odds && u.casino.mute, "how I like it goes with me");
+        // Away counts for itself; and what was shown, heard, picked and written at home isn't gone on with here.
+        let c = &u.casino;
+        assert_eq!((c.seen_round, c.seen_big_win, c.seen_cheered, c.session_start), (0, 0, 0, None));
+        assert!(c.win_banner.is_none() && c.sounds.is_empty() && u.gift_box.is_none(), "home's win is on show away");
+        assert!(u.cms.page == cms::CmsPage::Players && u.cms.asked.is_none() && u.cms.picked.is_none(), "away's control room is never asked for");
+        // Home again: nothing I've seen there is new to me, and what I was in goes on from where it was.
+        (u.casino.seen_round, u.casino.seen_big_win) = (7, 1);
+        u.comes_to("home");
+        assert_eq!((u.casino.seen_round, u.casino.seen_big_win, u.casino.seen_cheered), (40, 3, 2));
+        assert_eq!((u.my_place.get(&3), u.my_tables.get(&3)), (Some(&Some(2)), Some(&Some(7))));
+        u.comes_to("away");
+        assert_eq!((u.casino.seen_round, u.casino.seen_big_win, u.my_tables.len()), (7, 1, 0));
     }
 
     /// (0.16.31) Of my tables beside each other, which is which.

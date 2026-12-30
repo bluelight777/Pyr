@@ -337,7 +337,7 @@ mod tests {
             let was = as_before(&bytes);
             let f = gif(&bytes, 640, 600).expect("it moves");
             assert_eq!((f.len(), f.size), (was.len(), [w as usize, h as usize]));
-            assert_eq!(f.total, was.iter().map(|x| x.1).sum());
+            assert_eq!(f.total, was.iter().map(|x| x.1).sum::<Duration>());
             let mut p = Player::default();
             let mut look = |i: usize| {
                 assert!(p.go_to(&f, i));

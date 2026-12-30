@@ -697,8 +697,9 @@ impl Poker {
     /// A round on one of the new slots: its first part; and the rest of it, where there's nothing to be said in between.
     fn casino_show(&self, hub: &Hub, st: &mut State, uid: &str, commit: [u8; 32], seed: [u8; 32], bet: show::Bet) -> Result<CasinoRes, String> {
         bet.check()?;
-        if let Some(m) = show::machine(bet.machine).filter(|_| Self::slot_closed(hub, bet.machine)) {
-            return Err(format!("{} is closed for now: the other slots are open", m.name));
+        // (Not which: its host is out of the casino, and nothing there tells of them any more. An older Pyr still shows the slot, and says this as it is.)
+        if Self::slot_closed(hub, bet.machine) {
+            return Err("That slot is closed for now: the others are open".into());
         }
         let total = bet.total();
         let mut books = Books::anew(hub);
@@ -1423,7 +1424,6 @@ mod tests {
         let mut dear = 0;
         for (id, host) in HOSTS {
             let m = of(id);
-            let name = show::MACHINES[(m - show::FIRST) as usize].name;
             // One that's bought and asks for a word, there and on Zeus on Tilt.
             for n in [m, zeus] {
                 let play = (0..show::MACHINES[(n - show::FIRST) as usize].plays.len() as u8).filter(|p| !show::MACHINES[(n - show::FIRST) as usize].plays[*p as usize].spins);
@@ -1459,7 +1459,7 @@ mod tests {
             assert!(matches!(ask_new(&hub, "alice", word).unwrap(), CasinoRes::Round { round } if round.again && round.outcome.paid() == o.paid), "{id}");
             // Nobody plays there, and nothing's paid for it; elsewhere they do.
             for req in [said, begins(&hub, "alice", m, 0)] {
-                assert_eq!(ask_new(&hub, "alice", req).unwrap_err(), format!("{name} is closed for now: the other slots are open"));
+                assert_eq!(ask_new(&hub, "alice", req).unwrap_err(), "That slot is closed for now: the others are open");
             }
             assert_eq!(chips(), had + o.paid);
             assert!(matches!(ask_new(&hub, "alice", begins(&hub, "alice", of("candy"), 0)), Ok(_)), "{id}");

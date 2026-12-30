@@ -205,32 +205,7 @@ impl Updater {
     /// (`heard_of`). `dir` is where what's been seen is kept (Pyr's settings folder). `landed` is told of a
     /// release nobody asked about, once on this PC (from the updater's own thread).
     pub fn start(repaint: Arc<dyn Fn() + Send + Sync>, dir: PathBuf, landed: impl Fn(&str) + Send + Sync + 'static) -> Updater {
-        // (One that's this Pyr or older by now was let in after all. It's still a PC to ask first.)
-        let held = Held::read(&dir).map(|h| {
-            if h.let_in || release::newer(&h.version, current_version()) {
-                return h;
-            }
-            let h = Held { let_in: true, ..h };
-            h.keep(&dir);
-            h
-        });
-        let u = Updater {
-            held: Arc::new(Mutex::new(held)),
-            trying: Arc::default(),
-            untried: Arc::default(),
-            tried: Arc::default(),
-            opens: Arc::new(held::will_open),
-            asset: platform_asset,
-            status: Arc::new(Mutex::new(Status::Idle)),
-            repaint,
-            dir,
-            check_lock: Arc::new(Mutex::new(())),
-            checking: Arc::new(AtomicBool::new(false)),
-            answers: Arc::new(Mutex::new(Vec::new())),
-            bell: Arc::default(),
-            landed: Arc::new(landed),
-            stale_said: Arc::default(),
-        };
+        let u = Self::made(repaint, dir, landed);
         let me = u.clone();
         let _ = std::thread::Builder::new().name("pyr-update".into()).spawn(move || {
             std::thread::sleep(Duration::from_secs(8));
@@ -248,6 +223,41 @@ impl Updater {
             }
         });
         u
+    }
+
+    /// One that never looks for a release by itself.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn at_rest(dir: PathBuf) -> Updater {
+        Self::made(Arc::new(|| {}), dir, |_| {})
+    }
+
+    fn made(repaint: Arc<dyn Fn() + Send + Sync>, dir: PathBuf, landed: impl Fn(&str) + Send + Sync + 'static) -> Updater {
+        // (One that's this Pyr or older by now was let in after all. It's still a PC to ask first.)
+        let held = Held::read(&dir).map(|h| {
+            if h.let_in || release::newer(&h.version, current_version()) {
+                return h;
+            }
+            let h = Held { let_in: true, ..h };
+            h.keep(&dir);
+            h
+        });
+        Updater {
+            held: Arc::new(Mutex::new(held)),
+            trying: Arc::default(),
+            untried: Arc::default(),
+            tried: Arc::default(),
+            opens: Arc::new(held::will_open),
+            asset: platform_asset,
+            status: Arc::new(Mutex::new(Status::Idle)),
+            repaint,
+            dir,
+            check_lock: Arc::new(Mutex::new(())),
+            checking: Arc::new(AtomicBool::new(false)),
+            answers: Arc::new(Mutex::new(Vec::new())),
+            bell: Arc::default(),
+            landed: Arc::new(landed),
+            stale_said: Arc::default(),
+        }
     }
 
     /// A server says it runs this Pyr, newer than mine: a release is out. Look for it now (unless it's on

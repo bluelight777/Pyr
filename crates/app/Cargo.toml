@@ -136,6 +136,9 @@ clipboard-win = { version = "5.4.1", features = ["std"] }
 # A program with a window, for the tests of the screen it's shown on (webview/screen.rs).
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+# A whole Pyr for tests, its server too (kit.rs).
+pyr-server = { path = "../server" }
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "net", "time"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

@@ -58,6 +58,8 @@ mod titlebar;
 mod instance;
 mod invites;
 mod join_card;
+#[cfg(all(test, target_os = "linux"))]
+mod kit;
 mod updating;
 mod looks;
 mod markdown;

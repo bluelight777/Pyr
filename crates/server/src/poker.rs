@@ -287,6 +287,12 @@ impl Poker {
         ToApp::Lobby { tables: st.rooms.values().map(|r| r.summary()).collect(), me: self.me(hub, st, uid), face: Self::face(hub), cast: Self::roster(hub).cast().clone() }
     }
 
+    /// What somebody who's just come in is told before they've asked for anything: where somebody of the cast's out, the lobby as it is for them. Nobody who's out is on the first picture their app has of
+    /// it then. (An app that has a way of its own to look at it hears it as an answer to that.)
+    pub fn on_coming_in(&self, hub: &Hub, uid: &str) -> Option<ToApp> {
+        (!Self::roster(hub).cast().is_usual()).then(|| self.lobby(hub, &self.state.lock(), uid))
+    }
+
     fn me(&self, hub: &Hub, st: &State, uid: &str) -> RecordView {
         let (rec, _) = hub.db.poker_record(uid);
         Self::view(hub, uid, &rec, st.held(uid))
@@ -315,6 +321,12 @@ impl Poker {
             return Some(hub.fingerprint);
         }
         hub.poker.home_for_tests.get().copied().or_else(gm::home)
+    }
+
+    /// (Tests of the whole of Pyr: this server's the casino's home.)
+    #[doc(hidden)]
+    pub fn home_for_tests(hub: &Hub) {
+        let _ = hub.poker.home_for_tests.set(hub.fingerprint);
     }
 
     /// Whether this is the Game Masters' home server.
@@ -1557,9 +1569,12 @@ mod tests {
         }
         let seat = |i: usize| p.state.lock().rooms[&tables[i]].view(Some("somebody watching")).seats[0].as_ref().unwrap().avatar.clone();
         assert_eq!((seat(0), seat(1), lobby("erin")), ("reaper".into(), "fox".into(), ("reaper".into(), String::new(), vec![])));
+        assert!(p.on_coming_in(&hub, "erin").is_none(), "everybody's in: there's nothing to say to whoever comes in");
         // Who may, and who there is to be taken out.
         assert!(cast("erin", "reaper", false).is_err() && cast("blue", "nobody", false).is_err() && cast("blue", "jade", false).is_err());
         assert_eq!(cast("blue", "reaper", false).unwrap(), "The Reaper is out of the casino");
+        let Some(ToApp::Lobby { cast: told, me, .. }) = p.on_coming_in(&hub, "erin") else { panic!("whoever comes in isn't told") };
+        assert!(told.out == ["reaper"] && me.avatar.as_deref() != Some("reaper"), "{told:?}");
         assert_eq!((seat(0), seat(1), lobby("erin")), (String::new(), "fox".into(), (String::new(), String::new(), vec!["reaper".to_string()])));
         assert_eq!(cast("blue", "reaper", false).unwrap(), "The Reaper is out of the casino already");
         // (Nobody picks them, an older Pyr that shows them still neither; and it isn't said who they are.)

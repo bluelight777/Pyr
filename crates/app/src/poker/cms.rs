@@ -118,6 +118,11 @@ pub struct CmsUi {
 }
 
 impl CmsUi {
+    /// Another server's, on the page this one's on.
+    pub(super) fn elsewhere(&self) -> CmsUi {
+        CmsUi { page: self.page, cast_show: self.cast_show, ..Default::default() }
+    }
+
     /// Whether somebody's in the cast here: as the server says, or as I've only just asked.
     pub(super) fn in_the_cast(&self, s: &ServerView, key: &str) -> bool {
         self.cast_asked.iter().find(|(k, _, at)| *k == key && at.elapsed() < CAST_SOON).map_or(!s.poker.cast.is_out(key), |(_, on, _)| *on)

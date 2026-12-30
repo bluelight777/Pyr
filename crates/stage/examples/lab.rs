@@ -3,7 +3,7 @@
 //!   lab film <out.mp4> <wide> <high> <dots a point> <films' folder> <what happens…>
 //!   lab stills <folder> <wide> <high> <dots a point> <films' folder> <what happens…>
 //!
-//! `LAB_ON=candy`: which machine (Zeus, if it isn't said). `LAB_MUTE=1`: it needn't have its sounds yet.
+//! `LAB_ON=candy`: which machine (Zeus, if it isn't said). `LAB_MUTE=1`: it needn't have its sounds yet. `LAB_CLOCK=3600`: as if Pyr had been open for so many seconds (its clock begins there).
 //!
 //! What happens, one after another, each once the one before it is over:
 //!   spin:any | none | win | glad (a win of ten to fifteen times the bet) | chain:<n> | tease | party:<level> [:<seed to look from>]
@@ -901,6 +901,7 @@ fn main() {
     // (Fortune of Asgard: who's called; how many spins since each jackpot was taken, and which is about to be; and the mouse's button.)
     let (mut god, mut pots, mut taken, mut button) = (0u8, [0u64; 3], None::<usize>, 0u8);
     let mut slowest = 0.0f64;
+    let clock: f64 = std::env::var("LAB_CLOCK").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let mut shot: Option<String> = None;
     let mut over_at: Option<f64> = None;
     loop {
@@ -1195,7 +1196,7 @@ fn main() {
         let start = std::time::Instant::now();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32 / dots, h as f32 / dots))),
-            time: Some(t),
+            time: Some(clock + t),
             events,
             ..Default::default()
         };
@@ -1205,7 +1206,7 @@ fn main() {
                 let all = ui.ctx().content_rect();
                 let bar = 92.0f32.min(all.height() * 0.14);
                 let area = Rect::from_min_max(all.min, pos2(all.right(), all.bottom() - bar));
-                ready = game.show(ui, area, t, &mut lab);
+                ready = game.show(ui, area, clock + t, &mut lab);
                 ui.painter().rect_filled(Rect::from_min_max(pos2(all.left(), area.bottom()), all.max), 0.0, Color32::from_rgb(14, 14, 28));
                 // (Where the app's button is, that stands up into the page.)
                 let (c, r) = pyr_stage::button(area);

@@ -423,6 +423,26 @@ pub fn were_not_yet() -> u32 {
     NOT_YET.replace(0)
 }
 
+/// Which pictures were asked for on this thread, the cast's among them, since this was last asked: what a page shows, whether it's been read yet or not.
+#[cfg(test)]
+pub(crate) mod asked {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    thread_local! {
+        static ASKED: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    }
+
+    pub fn note(name: String) {
+        ASKED.with(|a| a.borrow_mut().insert(name));
+    }
+
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    pub fn take() -> BTreeSet<String> {
+        ASKED.with(|a| std::mem::take(&mut *a.borrow_mut()))
+    }
+}
+
 /// The picture as a texture, at most `max_px` across or down (0: as it is); None while it's
 /// still being read (the screen is drawn again when it's ready).
 pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle> {
@@ -435,6 +455,8 @@ pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle
 /// The same, at most `size` of the screen's own pixels across or down, to the pixel.
 fn tex_at(ctx: &egui::Context, name: &str, size: u32) -> Option<TextureHandle> {
     let (name, data) = bytes(name)?;
+    #[cfg(test)]
+    asked::note(name.to_string());
     let key = (name, size);
     let mut c = cache().lock().ok()?;
     let now = std::time::Instant::now();
