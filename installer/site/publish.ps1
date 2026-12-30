@@ -43,8 +43,8 @@ foreach ($d in $downloads) {
 }
 scp -r "$here\upload" "${server}:$folder"
 if ($LASTEXITCODE -ne 0) {
-    # What arrived of it would stay on the VPS's disk for good.
-    Write-Host "The upload stopped halfway. Taking what arrived of it off the VPS again (your password once more):"
+    # What arrived of it would stay on the VPS's disk for good. (How much that is isn't known here: nothing at all, where the password was wrong.)
+    Write-Host "The upload didn't go through. Whatever arrived of it is taken off the VPS again now (your password once more):"
     ssh $server "rm -rf ~/$folder"
     throw "The upload didn't work. Nothing on pyr.gg changed: publish.cmd can be run again."
 }

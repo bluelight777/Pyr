@@ -429,5 +429,15 @@ FREE=$(free_mb "$WEB")
 if [ -n "$FREE" ] && [ "${THIS:-0}" -gt 0 ]; then
   FREE=$(( FREE + $(size_mb "$HERE") ))
   MORE=$(( (FREE - SPARE) / THIS ))
-  echo "Free on the VPS's disk: $(gb "$FREE")$([ "$MORE" -lt 10 ] && echo ", enough for about $MORE more releases like this one" || true)"
+  # (Something else may have filled it meanwhile: less than none isn't a number of releases.)
+  if [ "$MORE" -lt 1 ]; then
+    FOR=", not enough for another release like this one"
+  elif [ "$MORE" -eq 1 ]; then
+    FOR=", enough for about one more release like this one"
+  elif [ "$MORE" -lt 10 ]; then
+    FOR=", enough for about $MORE more releases like this one"
+  else
+    FOR=""
+  fi
+  echo "Free on the VPS's disk: $(gb "$FREE")$FOR"
 fi
