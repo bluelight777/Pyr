@@ -69,7 +69,9 @@ slot() { # <its name> <its place in the Games menu>
   else echo "ok   $n: its page is there ($f), Spin turns $o pixels"; fi
   sleep 4
 }
-T0=$SECONDS
+# Memory of its own, in MB (on this display the graphics card's is among it).
+mine() { awk '/^RssAnon/ {print int($2 / 1024)}' "/proc/$ME/status" 2> /dev/null; }
+T0=$SECONDS; BEFORE=$(mine)
 slot zeus 533 208;   slot candy 533 260;  slot mole 533 312;   slot fish 533 364;   slot ronin 533 416;  slot lives 533 468
 slot frost 533 520;  slot light 533 572;  slot double 533 624; slot moon 753 208;   slot high 753 260;   slot grind 753 312
 slot sticky 753 360; slot asgard 753 412; slot garden 753 464; slot ember 753 516;  slot bluff 753 568
@@ -80,6 +82,8 @@ done
 grep -v " 200 " "$E/web.log" | grep -q '"GET ' && bad "a download went wrong: $(grep -v ' 200 ' "$E/web.log" | grep '"GET ' | head -1)"
 kill -0 "$ME" 2> /dev/null || bad "Pyr has ended"
 grep -E "ERROR|panick" "$E/pyr.log" "$E/server.log" | head -5 | grep . && bad "errors in the logs (above)"
-grep -E "VmRSS|RssAnon" "/proc/$ME/status" 2> /dev/null | tr -s '\t ' ' ' | tr '\n' ' '; echo "after all of them, $((SECONDS - T0)) s"
+# (A slot that's left keeps what it has for a minute, should its player come back.)
+FULL=$(mine); at 373 52 1.2; xdotool mousemove 200 506; sleep 80; AFTER=$(mine)
+echo "memory of its own: ${BEFORE:-?} MB in the lobby, ${FULL:-?} after the last slot, ${AFTER:-?} back in the lobby a minute and a half later ($((SECONDS - T0)) s in all)"
 montage "$PICTURES"/{zeus,candy,mole,fish,ronin,lives,frost,light,double,moon,high,grind,sticky,asgard,garden,ember,bluff}.png -tile 4x -geometry 640x400+4+4 "$PICTURES/sheet.jpg" 2> /dev/null
 [ $BAD = 0 ] && echo "all good" || { mkdir -p /tmp/pyr-slots-pictures; cp "$PICTURES"/* /tmp/pyr-slots-pictures/ 2> /dev/null; echo "NOT all good (pictures in /tmp/pyr-slots-pictures)"; exit 1; }
