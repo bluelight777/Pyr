@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, Vec2, pos2, vec2};
 
-use crate::brush::{ink, quad};
+use crate::brush::{ink, quad, smooth};
 use crate::slab::caps;
 
 /// Where each of them is in the picture, and how tall a line of them is there.
@@ -12,6 +12,8 @@ pub struct Glyphs {
     size: Vec2,
     line: f32,
     all: HashMap<char, Rect>,
+    /// How wide a figure's place is where each has one of its own, in parts of a line's height.
+    place: f32,
 }
 
 impl Glyphs {
@@ -23,7 +25,34 @@ impl Glyphs {
         for (k, r) in v["glyphs"].as_object().expect("the numbers") {
             all.insert(k.chars().next().unwrap(), Rect::from_min_size(pos2(n(&r[0]), n(&r[1])), vec2(n(&r[2]), n(&r[3]))));
         }
-        Glyphs { size: vec2(n(&v["size"][0]), n(&v["size"][1])), line: n(&v["line"]), all }
+        // (As wide as they are by and large: a one has some room about it, a nought a hair less than among its own.)
+        let mut g = Glyphs { size: vec2(n(&v["size"][0]), n(&v["size"][1])), line: n(&v["line"]), all, place: 0.0 };
+        g.place = "023456789".chars().filter_map(|c| g.all.get(&c)).map(|r| g.step(r, 1.0)).sum::<f32>() / 9.0 / g.line;
+        g
+    }
+
+    /// How wide `c`'s place is, in parts of a line's height.
+    fn its_place(&self, c: char) -> f32 {
+        if c.is_ascii_digit() { self.place } else { self.all.get(&c).map_or(0.0, |r| self.step(r, 1.0) / self.line) }
+    }
+
+    /// How wide `text` is where every figure has a place of its own, for a line that's 1 high.
+    pub fn even(&self, text: &str) -> f32 {
+        text.chars().map(|c| self.its_place(c)).sum()
+    }
+
+    /// A number that rolls over ([`Rolls`]) about `at`: as high as `most` where there's room for it.
+    pub fn rolled(&self, p: &Painter, tex: &TextureHandle, n: &Rolls, now: f64, (at, most, room): (Pos2, f32, f32), c: Color32) {
+        let mut m = Mesh::with_texture(tex.id());
+        for f in n.figures(self, now, (at, most, room)) {
+            let Some(r) = self.all.get(&f.what) else { continue };
+            let uv = Rect::from_min_max((r.min.to_vec2() / self.size).to_pos2(), (r.max.to_vec2() / self.size).to_pos2());
+            let k = f.high / self.line;
+            // (They stand on one line, as in [`Glyphs::draw`]; what's rolling over is seen from above or from below, and has less light on it.)
+            let mid = f.at + vec2(self.line * 0.0225 * k, (r.height() - self.line) * k / 2.0 * f.tall);
+            quad(&mut m, uv, mid, r.size() * k * vec2(1.0, f.tall), 0.0, c.gamma_multiply(f.tall.powf(0.8)));
+        }
+        p.add(Shape::mesh(m));
     }
 
     /// How close they stand: a bit over each other, as the painter's own words do.
@@ -57,6 +86,99 @@ impl Glyphs {
             x += self.step(r, k);
         }
         p.add(Shape::mesh(m));
+    }
+}
+
+/// A number that goes up by and by, and is there to be read while it does: a jackpot's. Every figure has a place of its own, as wide as any other's; those that are to be others roll over to them, once each and
+/// the last of them first; and then all of it stands still for a while. (It ran through every number between, each as wide as its own figures were, so that all of it shook with every spin. Blue, Dec 30: "I
+/// don't like the jittery numbers, make them smoother".)
+#[derive(Clone, Copy, Debug)]
+pub struct Rolls {
+    was: u64,
+    is: u64,
+    since: f64,
+}
+
+/// How long a figure takes to roll over; how much later the next one to the left of it sets out; and how long all of it stands still before it rolls over again, at the least.
+const ROLL: f32 = 0.80;
+const AFTER: f32 = 0.07;
+const RESTS: f32 = 1.5;
+
+/// One of the figures of a number that rolls over: where the middle of it is, how high the line is, and how tall it's seen (1: from straight ahead).
+#[derive(Clone, Copy, Debug)]
+pub struct Figure {
+    pub what: char,
+    pub at: Pos2,
+    pub high: f32,
+    pub tall: f32,
+}
+
+impl Rolls {
+    /// So much there is, and it stands.
+    pub fn stands(n: u64) -> Rolls {
+        Rolls { was: n, is: n, since: f64::NEG_INFINITY }
+    }
+
+    /// The more of the two it's between.
+    pub fn most(&self) -> u64 {
+        self.was.max(self.is)
+    }
+
+    /// How long it's on its way, till the last of them has come to stand.
+    fn lasts(&self) -> f32 {
+        let (a, b) = (self.was.to_string(), self.is.to_string());
+        let many = a.len().max(b.len());
+        let same = if a.len() == b.len() { a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count() } else { 0 };
+        ROLL + AFTER * (many - same).saturating_sub(1) as f32
+    }
+
+    /// There's so much now: it rolls over to that once it has stood for a while (or as soon as it stands, when it's less: somebody's taken it). Whether it has just set out, and to more.
+    pub fn goes(&mut self, to: u64, now: f64) -> bool {
+        let rests = if to > self.is { RESTS } else { 0.0 };
+        if to == self.is || now - self.since < (self.lasts() + rests) as f64 {
+            return false;
+        }
+        let more = to > self.is;
+        *self = Rolls { was: self.is, is: to, since: now };
+        more
+    }
+
+    /// Where every figure of it is just now, the last of them first.
+    pub fn figures(&self, g: &Glyphs, now: f64, (at, most, room): (Pos2, f32, f32)) -> Vec<Figure> {
+        let gone = (now - self.since).min(100.0) as f32;
+        let texts = [commas(self.was), commas(self.is)];
+        // How far over all of it is, as far as how wide it is goes; and how far the figure that has so many to the right of it.
+        let whole = smooth(gone, 0.0, self.lasts());
+        let over = |right: usize| smooth(gone - AFTER * right as f32, 0.0, ROLL);
+        let [was, is] = texts.each_ref().map(|t| {
+            let wide = g.even(t);
+            let first = t.chars().next().unwrap_or('0');
+            // (What's seen of it is in the middle: a one at its front has more room before it than the others.)
+            let slack = g.all.get(&first).map_or(0.0, |r| g.place - g.step(r, 1.0) / g.line);
+            (wide, most.min(room / wide.max(0.1)), slack / 4.0)
+        });
+        let [wide, high, slack] = [(was.0, is.0), (was.1, is.1), (was.2, is.2)].map(|(a, b)| a + (b - a) * whole);
+        let (a, b): (Vec<char>, Vec<char>) = (texts[0].chars().rev().collect(), texts[1].chars().rev().collect());
+        let up = if self.is >= self.was { -1.0 } else { 1.0 };
+        let mut x = at.x + (wide / 2.0 - slack) * high;
+        let (mut right, mut all) = (0, Vec::with_capacity(b.len() + 4));
+        for i in 0..a.len().max(b.len()) {
+            let (old, new) = (a.get(i).copied(), b.get(i).copied());
+            let Some(some) = new.or(old) else { break };
+            let mid = pos2(x - g.its_place(some) / 2.0 * high, at.y);
+            x -= g.its_place(some) * high;
+            let u = if old == new { 1.0 } else { over(right) };
+            // (A cube that's rolled over by one side: what was goes over its edge, and what's to be comes up after it.)
+            let turn = u * std::f32::consts::FRAC_PI_2;
+            for (what, turned, way) in [(old, turn, up), (new, std::f32::consts::FRAC_PI_2 - turn, -up)] {
+                let tall = turned.cos();
+                if let Some(what) = what.filter(|_| tall > 0.01) {
+                    all.push(Figure { what, at: mid + vec2(0.0, way * turned.sin() * high / 2.0), high, tall });
+                }
+            }
+            right += usize::from(some.is_ascii_digit());
+        }
+        all
     }
 }
 
@@ -207,6 +329,68 @@ pub fn told(p: &Painter, (glyphs, numbers): (&Glyphs, &TextureHandle), (letters,
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A jackpot's number as it's shown on the first of the machines that has one.
+    fn figures() -> Glyphs {
+        Glyphs::read(include_str!("../assets/asgard/numbers.json"))
+    }
+
+    /// The jackpots don't shake: as they grow, no figure ever leaves its place to either side, each that's another rolls over once, evenly, and all of them stand still for a good while in between. (Blue, Dec 30:
+    /// "I don't like the jittery numbers, make them smoother and less like they are".)
+    #[test]
+    fn a_growing_number_stands_still_but_for_what_rolls() {
+        let g = figures();
+        let place = (pos2(500.0, 200.0), 100.0, 700.0);
+        let mut n = Rolls::stands(104_419_212);
+        let at = |n: &Rolls, now: f64| {
+            let mut x: Vec<f32> = n.figures(&g, now, place).iter().map(|f| f.at.x).collect();
+            x.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+            x
+        };
+        let (still, mut now, mut set_out, mut moving, mut was) = (at(&n, 0.0), 1.0, Vec::new(), 0, Vec::<Figure>::new());
+        for frame in 0..60 * 40 {
+            // (Somebody spins five times a second, at five hundred chips to it each.)
+            let to = 104_419_212 + frame / 12 * 517;
+            if n.goes(to, now) {
+                set_out.push(now);
+            }
+            assert_eq!(at(&n, now), still, "at {now}: not one of them goes to the side");
+            let all = n.figures(&g, now, place);
+            let rolls = all.iter().filter(|f| f.tall < 0.999).count();
+            moving += usize::from(rolls > 0);
+            for f in &all {
+                // (A figure that's seen now and was a frame ago has gone a little way at the most, up.)
+                if let Some(b) = was.iter().filter(|b| b.what == f.what && (b.at.x - f.at.x).abs() < 1e-3).min_by(|a, b| (a.at.y - f.at.y).abs().total_cmp(&(b.at.y - f.at.y).abs())) {
+                    assert!((-0.06 * f.high..=0.001).contains(&(f.at.y - b.at.y)), "{} went {} in a frame", f.what, f.at.y - b.at.y);
+                }
+                assert!((f.at.y - place.0.y).abs() + f.high * f.tall / 2.0 < f.high * 0.72, "it stays in its room");
+            }
+            was = all;
+            now += 1.0 / 60.0;
+        }
+        assert!(set_out.windows(2).all(|w| w[1] - w[0] > 2.3) && set_out.len() > 12, "one roll, then a rest: {set_out:?}");
+        assert!(moving < 60 * 40 / 2, "it stands more than it moves: {moving}");
+    }
+
+    /// It comes to stand on just the number it was to go to, one more figure or one fewer and taken or not; and what it says is in the middle.
+    #[test]
+    fn a_number_that_rolls_ends_where_it_should() {
+        let g = figures();
+        for (from, to) in [(9_999_999, 10_000_250), (1_000, 999), (104_419_212, 100_000_000), (0, 5), (88, 88_888_888_888)] {
+            let mut n = Rolls::stands(from);
+            n.goes(to, 50.0);
+            let all = n.figures(&g, 60.0, (pos2(0.0, 0.0), 100.0, 700.0));
+            let said: String = all.iter().rev().map(|f| f.what).collect();
+            assert_eq!(said, commas(to));
+            let (last, first) = (all.first().unwrap(), all.last().unwrap());
+            let edge = |f: &Figure| g.step(&g.all[&f.what], 1.0) / g.line * f.high / 2.0;
+            let mid = (first.at.x - edge(first) + last.at.x + edge(last)) / 2.0;
+            assert!(mid.abs() < 100.0 * 0.075, "{said}: {mid} off the middle");
+            assert!(all.iter().all(|f| f.tall > 0.999 && f.at.y.abs() < 0.01));
+        }
+    }
+
     #[test]
     fn a_number_as_its_written() {
         for (n, s) in [(0, "0"), (999, "999"), (1_000, "1,000"), (12_345_678, "12,345,678"), (100_000, "100,000")] {

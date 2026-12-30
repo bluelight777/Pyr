@@ -19,7 +19,7 @@ use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, quad, ri
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{MOMENT, Cue, Doing, Grip, Kit, Lay, Look, Scene, climb, fits, hash, on_card, says_on, sixteenth};
-use crate::num::{Letters, commas};
+use crate::num::{Letters, Rolls, commas};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and its sounds are the house's to play).
@@ -563,8 +563,8 @@ pub struct Bluff {
     /// His left hand: where, and how it's turned; and how fast that goes.
     hand: (Vec2, f32),
     hands: (Vec2, f32),
-    /// What the phoenix is worth, as it's shown.
-    pool: f64,
+    /// What the phoenix is worth, as it's shown, and for which bet.
+    pool: (Rolls, u64),
     /// Where the pointer is, and since when it's been there.
     mouse: Option<(Pos2, f64)>,
     papers: Vec<Paper>,
@@ -1319,12 +1319,8 @@ impl Bluff {
         brass(p, plate.id(), strip, Color32::WHITE);
         self.cut.draw(p, &letters, "PHOENIX JACKPOT", strip.center(), self.cut.fits("PHOENIX JACKPOT", 18.5 * u, strip.width() * 0.80), 0.0, Color32::WHITE);
         let mid = pos2(r.center().x, r.top() + r.height() * 0.62);
-        let worth = (self.pool / 1000.0) as u64;
-        if worth > 0 {
-            let text = commas(k.stake(worth));
-            let high = 41.0 * u;
-            let high = high.min(high * own.width() * 0.90 / k.glyphs.wide(&text, high));
-            k.number(p, &text, mid, high, 1.0);
+        if self.pool.0.most() > 0 {
+            k.rolls(p, &self.pool.0, now, (mid, 41.0 * u, own.width() * 0.90), 1.0);
         } else if let Some(s) = k.art.here("symbols", How::AsItIs) {
             // (A house that doesn't say how much it is: three of what it takes.)
             for i in 0..REELS {
@@ -1945,7 +1941,7 @@ impl Scene for Bluff {
             dazzled: -10.0,
             hand: RESTS,
             hands: (Vec2::ZERO, 0.0),
-            pool: 0.0,
+            pool: (Rolls::stands(0), 0),
             mouse: None,
             papers: Vec::new(),
             strewn: 0.0,
@@ -2444,8 +2440,12 @@ impl Scene for Bluff {
         eases(&mut self.deep, f32::from(on || self.asked.is_some()), 2.6);
         eases(&mut self.lean, f32::from(on), 4.2);
         eases(&mut self.tied, f32::from(k.play == 1 && !on && self.asked.is_none()), 7.0);
-        let pool = k.pots[0] as f64;
-        self.pool = if self.pool <= 0.0 || (pool - self.pool).abs() > pool * 0.5 { pool } else { self.pool + (pool - self.pool) * (1.0 - (-1.6 * dt as f64).exp()) };
+        let worth = k.stake(k.pots[0] / 1000);
+        if self.pool.1 != k.bet || self.pool.0.most() == 0 {
+            self.pool = (Rolls::stands(worth), k.bet);
+        } else {
+            self.pool.0.goes(worth, now);
+        }
 
         // While he says something, his lamp and his jaw go with every syllable of it.
         let was = self.speaks;

@@ -396,8 +396,9 @@ impl Double {
         pic(p, fx.id(), uv(bit::SOFT), at(0.5, 0.24), Vec2::splat(tall * 0.75), 0.0, light(MOONLIGHT, moon));
         // Dust in the air; at midnight it goes up, and it's violet and green.
         let mut m = Mesh::with_texture(fx.id());
+        let air = k.airs.go("dust", now, 1.0 + 1.6 * d as f64);
         for i in 0..(34 + (56.0 * d) as u64) {
-            let u = (now * (0.016 + 0.03 * hash(i, 1) as f64) * (1.0 + 1.6 * d as f64) + hash(i, 2) as f64).fract() as f32;
+            let u = (air * (0.016 + 0.03 * hash(i, 1) as f64) + hash(i, 2) as f64).fract() as f32;
             let x = area.left() + area.width() * (hash(i, 3) + 0.03 * (t * 0.5 + i as f32).sin());
             let y = area.bottom() - area.height() * u * 1.05;
             let a = (0.5 + 0.5 * (t * 1.9 + i as f32 * 2.1).sin()) * (1.0 - u) * (0.45 + 0.5 * d);
@@ -615,9 +616,10 @@ impl Double {
         let mut m = Mesh::with_texture(fx.id());
         // Bubbles in it, more of them as it's nearly full.
         let top = level(full);
+        let air = k.airs.go(["one jar", "two", "three", "four"][j % 4], now, 1.0 + 1.5 * near as f64);
         if full > 0.06 {
             for i in 0..(4 + (7.0 * near) as u64) {
-                let u = (now * (0.22 + 0.25 * hash(i, 50 + j as u64) as f64) * (1.0 + 1.5 * near as f64) + hash(i, 54 + j as u64) as f64).fract() as f32;
+                let u = (air * (0.22 + 0.25 * hash(i, 50 + j as u64) as f64) + hash(i, 54 + j as u64) as f64).fract() as f32;
                 let y = 0.86 - (0.86 - top) * u;
                 let half = (1.0 - y * y).max(0.0).sqrt() * 0.75;
                 let x = half * (2.0 * hash(i, 58 + j as u64) - 1.0);
@@ -719,8 +721,9 @@ impl Double {
         let mut m = Mesh::with_texture(fx.id());
         quad(&mut m, uv(bit::SOFT), brew, vec2(430.0, 150.0) * s, 0.0, light(c, 0.30 + 0.55 * new.max(self.boils)));
         // What it gives off: bubbles that burst, and steam.
+        let air = k.airs.go("the pot", now, 1.0 + 1.2 * self.boils as f64);
         for i in 0..9u64 {
-            let u = (now * (0.45 + 0.5 * hash(i, 81) as f64) * (1.0 + 1.2 * self.boils as f64) + hash(i, 82) as f64).fract() as f32;
+            let u = (air * (0.45 + 0.5 * hash(i, 81) as f64) + hash(i, 82) as f64).fract() as f32;
             let x = (hash(i, 83 + (now * 0.45) as u64 % 3) - 0.5) * 300.0;
             let at = brew + vec2(x + 14.0 * (t * 2.0 + i as f32).sin(), 22.0 - u * (70.0 + 90.0 * hash(i, 84))) * s;
             quad(&mut m, uv(if i % 3 == 0 { bit::DOT } else { bit::HOOP }), at, Vec2::splat((12.0 + 26.0 * hash(i, 85)) * s * (0.5 + 0.5 * u)), 0.0, light(c, 0.75 * (1.0 - over(u, 0.75, 1.0)) * over(u, 0.0, 0.15)));

@@ -379,6 +379,8 @@ pub struct Zeus {
     level: u8,
     storm: f32,
     storm_to: f32,
+    /// How far the wind has carried the clouds: seconds, and more of them in a second the wilder it blows.
+    blows: f64,
     /// Bursts in a row, for the sounds that climb.
     chain: i32,
     /// What this spin's won by itself, and its multipliers so far; and what the whole round's paid (hundredths of the bet).
@@ -493,6 +495,7 @@ impl Zeus {
             level: 0,
             storm: 0.0,
             storm_to: 0.0,
+            blows: 0.0,
             chain: 0,
             won: 0,
             mult: 0,
@@ -1178,6 +1181,7 @@ impl Zeus {
         // The weather follows his temper, sooner up than down.
         let k = if self.storm_to > self.storm { 3.2 } else { 1.1 };
         self.storm += (self.storm_to - self.storm) * (1.0 - (-k * dt).exp());
+        self.blows += (dt * (1.0 + 0.8 * self.storm)) as f64;
         let want = if self.choice.is_some() || self.party.is_some() { 1.0 } else { 0.0 };
         self.dark += (want - self.dark) * (1.0 - (-7.0 * dt).exp());
         self.lands(now, lay, house);

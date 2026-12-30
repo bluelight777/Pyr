@@ -10,9 +10,9 @@ use pyr_poker::casino::show::Beats;
 
 use crate::actor::{ASIDE, Actor, BRISK, Cast};
 use crate::art::{Art, How};
-use crate::brush::{WHOLE, back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
+use crate::brush::{Airs, WHOLE, back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::fx::{Fx, Layer, bit, uv};
-use crate::num::{Glyphs, Letters, commas, told};
+use crate::num::{Glyphs, Letters, Rolls, commas, told};
 use crate::slab::{Slab, caps};
 use crate::{Game, House, Is, Sound};
 
@@ -600,6 +600,8 @@ pub struct Kit {
     signs: (Vec<Rect>, Vec2),
     letters: Option<(&'static str, Letters)>,
     pub actor: Actor,
+    /// What hangs in the air, and doesn't always go as fast.
+    pub airs: Airs,
     /// The game's own clock (it goes faster when that's wanted), and the time it was last looked at.
     pub clock: f64,
     last: Option<f64>,
@@ -672,6 +674,7 @@ pub struct Kit {
 impl Kit {
     pub(crate) fn new(look: &'static Look, cast: &'static Cast) -> Kit {
         Kit {
+            airs: Airs::default(),
             look,
             art: Art::new(look.file),
             fx: Fx::default(),
@@ -994,6 +997,14 @@ impl Kit {
         let Some(n) = self.art.here("numbers", How::AsItIs) else { return };
         self.glyphs.draw(p, &n, text, at + vec2(high * 0.05, high * 0.07), high * 1.03, ink(Color32::BLACK, 0.55 * a), |_| (1.0, Vec2::ZERO, 1.0));
         self.glyphs.draw(p, &n, text, at, high, ink(Color32::WHITE, a), |_| (1.0, Vec2::ZERO, 1.0));
+    }
+
+    /// A number that rolls over about `at`, as high as `most` where the room's wide enough for it.
+    pub fn rolls(&self, p: &Painter, n: &Rolls, now: f64, (at, most, room): (Pos2, f32, f32), a: f32) {
+        let Some(tex) = self.art.here("numbers", How::AsItIs) else { return };
+        let high = most.min(room / self.glyphs.even(&commas(n.most())).max(0.1));
+        self.glyphs.rolled(p, &tex, n, now, (at + vec2(high * 0.05, high * 0.07), most * 1.03, room * 1.03), ink(Color32::BLACK, 0.55 * a));
+        self.glyphs.rolled(p, &tex, n, now, (at, most, room), ink(Color32::WHITE, a));
     }
 
     /// The sum as it's shown just now, and its plate, if there's anything to show.

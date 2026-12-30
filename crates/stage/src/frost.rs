@@ -221,9 +221,10 @@ impl Frost {
             }
         }
         // Snow, near and far; in the night there's a wind.
+        let wind = k.airs.go("snow", now, 1.0 + 1.1 * d as f64);
         for i in 0..(64 + (70.0 * d) as u64) {
             let near = hash(i, 1);
-            let t = (now * (0.035 + 0.055 * near as f64) * (1.0 + 1.1 * d as f64) + hash(i, 2) as f64).fract() as f32;
+            let t = (wind * (0.035 + 0.055 * near as f64) + hash(i, 2) as f64).fract() as f32;
             let sway = (now as f32 * (0.5 + hash(i, 3)) + i as f32).sin();
             let x = (hash(i, 4) * 1.2 - 0.1 + 0.018 * sway + (0.05 + 0.30 * d) * t).rem_euclid(1.1) - 0.05;
             let at = pos2(area.left() + area.width() * x, area.top() + area.height() * (1.06 * t - 0.03));

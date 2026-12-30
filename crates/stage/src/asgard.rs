@@ -17,7 +17,7 @@ use crate::crossing::Crossing;
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
 use crate::kit::{AWHILE, BLINK, MOMENT, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
-use crate::num::{Letters, commas};
+use crate::num::{Letters, Rolls, commas};
 use crate::reels::Reels;
 use crate::{House, Sound};
 
@@ -121,6 +121,8 @@ const ROOMS: [(Rect, f32); 3] = [
     (Rect { min: Pos2 { x: 304.0, y: 224.0 }, max: Pos2 { x: 714.0, y: 325.0 } }, 74.0),
     (Rect { min: Pos2 { x: 848.0, y: 155.0 }, max: Pos2 { x: 1459.0, y: 307.0 } }, 112.0),
 ];
+/// How much of its room's width a number takes at the most.
+const FULL: f32 = 0.965;
 /// How far down that picture the beam goes the meters stand on: what's over that is the bridge's lintel, once there's a bridge.
 pub(crate) const BEAM: f32 = 531.0;
 /// Where the middle of that crest is: all fifteen stones go there.
@@ -237,10 +239,9 @@ pub struct Asgard {
     best: u64,
     sums: Vec<String>,
     tags: Vec<Tag>,
-    /// The jackpots as they're shown, for which bet, what each goes to, and when it last went up.
-    pots: [f64; 3],
+    /// The jackpots as they're shown, for which bet, and when each last went up.
+    pots: [Rolls; 3],
     bet: u64,
-    to: [u64; 3],
     grew: [f64; 3],
     pub(crate) crossing: Option<Crossing>,
     due: VecDeque<(f64, Due)>,
@@ -554,8 +555,9 @@ impl Asgard {
         }
         // What hangs in the air: gold in the sun, sparks in the hall.
         let mut m = Mesh::with_texture(fx.id());
+        let hotter = k.airs.go("sparks", now, d as f64);
         for i in 0..44u64 {
-            let u = (now * (0.012 + (0.022 + 0.05 * d as f64) * hash(i, 1) as f64) + hash(i, 2) as f64).fract() as f32;
+            let u = (now * (0.012 + 0.022 * hash(i, 1) as f64) + hotter * 0.05 * hash(i, 1) as f64 + hash(i, 2) as f64).fract() as f32;
             let x = area.left() + area.width() * (hash(i, 3) + 0.03 * (t * 0.5 + i as f32).sin());
             let a = (0.5 + 0.5 * (t * 1.9 + i as f32 * 2.1).sin()) * (1.0 - u) * 0.5;
             quad(&mut m, uv(bit::SPARK), pos2(x, area.bottom() - area.height() * u * 1.05), Vec2::splat(area.height() * (0.006 + 0.012 * hash(i, 4))), 0.0, light(mix(SUN, FIRE, d), a));
@@ -773,17 +775,13 @@ impl Asgard {
         for (i, (room, most)) in ROOMS.iter().enumerate() {
             let r = part(lay, *room);
             let hot = (more[i] as f32 / WORTH[GATES[i]] as f32 / 1.2).min(1.0);
-            let text = commas(self.pots[i].round() as u64);
-            let high = (most * lay.k).min(r.width() * 0.93 / k.glyphs.wide(&text, 1.0).max(0.1));
             pic(p, fx.id(), uv(bit::SOFT), r.center(), r.size() * vec2(1.10, 1.7), 0.0, light(mix(GOLD, FIRE, hot), (0.14 + 0.05 * (t * 1.7 + i as f32 * 2.0).sin() + 0.40 * hot) * a));
-            let since = (now - self.grew[i]) as f32;
-            let jump = 1.0 + 0.05 * (1.0 - out(over(since, 0.0, 0.3))) * over(since, -0.01, 0.0);
-            k.number(p, &text, r.center(), high * jump, a);
+            k.rolls(p, &self.pots[i], now, (r.center(), most * lay.k, r.width() * FULL), a);
             // (A gleam runs across as it grows.)
-            let u = over(since, 0.0, 0.55);
+            let u = over((now - self.grew[i]) as f32, 0.0, 1.1);
             if u > 0.0 && u < 1.0 {
                 let own = p.with_clip_rect(r.intersect(p.clip_rect()));
-                pic(&own, fx.id(), uv(bit::SOFT), pos2(r.left() + r.width() * (1.3 * u - 0.15), r.center().y), vec2(r.height() * 1.1, r.height() * 2.4), 0.25, light(SUN, 0.75 * (1.0 - u) * a));
+                pic(&own, fx.id(), uv(bit::SOFT), pos2(r.left() + r.width() * (1.3 * u - 0.15), r.center().y), vec2(r.height() * 1.1, r.height() * 2.4), 0.25, light(SUN, 0.50 * (1.0 - u) * a));
             }
             // What rises off one that's grown fat.
             for j in 0..(hot * 7.0) as u64 {
@@ -1123,9 +1121,8 @@ impl Scene for Asgard {
             best: 0,
             sums: Vec::new(),
             tags: Vec::new(),
-            pots: [0.0; 3],
+            pots: [Rolls::stands(0); 3],
             bet: 0,
-            to: [0; 3],
             grew: [-10.0; 3],
             crossing: None,
             due: VecDeque::new(),
@@ -1580,20 +1577,13 @@ impl Scene for Asgard {
         if (want - self.deep).abs() < 0.002 {
             self.deep = want;
         }
-        // The jackpots: they roll up to where they are, whoever's spin it was. Another bet has its own, at once.
+        // The jackpots: they roll over to where they are, whoever's spin it was. Another bet has its own, at once.
         let to = prizes(k.bet, k.pots);
         for i in 0..3 {
             if self.bet != k.bet {
-                (self.pots[i], self.to[i]) = (to[i] as f64, to[i]);
-                continue;
-            }
-            if to[i] > self.to[i] {
+                self.pots[i] = Rolls::stands(to[i]);
+            } else if self.pots[i].goes(to[i], now) {
                 self.grew[i] = now;
-            }
-            self.to[i] = to[i];
-            self.pots[i] += (to[i] as f64 - self.pots[i]) * (1.0 - (-dt as f64 / 0.30).exp());
-            if (to[i] as f64 - self.pots[i]).abs() < 0.5 {
-                self.pots[i] = to[i] as f64;
             }
         }
         self.bet = k.bet;
@@ -1825,8 +1815,8 @@ mod tests {
                 for (i, n) in prizes(k.bet, k.pots).into_iter().enumerate() {
                     let (room, most) = ROOMS[i];
                     let text = commas(n);
-                    let high = most.min(room.width() * 0.93 / k.glyphs.wide(&text, 1.0));
-                    assert!(k.glyphs.wide(&text, high) <= room.width() * 0.94 && high < room.height() * 1.05, "{text} doesn't fit");
+                    let high = most.min(room.width() * FULL / k.glyphs.even(&text));
+                    assert!(k.glyphs.even(&text) * high <= room.width() * 0.97 && high < room.height() * 1.05, "{text} doesn't fit");
                     assert!(high > most * 0.56, "{text} is too small beside its meter: {high} of {most}");
                 }
             }

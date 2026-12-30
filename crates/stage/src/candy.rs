@@ -201,8 +201,9 @@ impl Candy {
         }
         // Sugar in the air, going up from the heat.
         let mut m = Mesh::with_texture(fx.id());
+        let air = k.airs.go("sugar", now, 1.0 + 0.9 * d as f64);
         for i in 0..(36 + (44.0 * d) as u64) {
-            let t = (now * (0.022 + 0.04 * hash(i, 1) as f64) * (1.0 + 0.9 * d as f64) + hash(i, 2) as f64).fract() as f32;
+            let t = (air * (0.022 + 0.04 * hash(i, 1) as f64) + hash(i, 2) as f64).fract() as f32;
             let x = area.left() + area.width() * (hash(i, 3) + 0.03 * ((now * 0.5) as f32 + i as f32).sin());
             let y = area.bottom() - area.height() * t * 1.05;
             let a = (0.5 + 0.5 * ((now * 1.9) as f32 + i as f32 * 2.1).sin()) * (1.0 - t) * 0.9;

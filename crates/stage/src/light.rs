@@ -484,9 +484,9 @@ impl LastLight {
         // Dust in the dark, and sparks going up as it's lit.
         let warm = self.bright.max(self.deep);
         let mut m = Mesh::with_texture(fx.id());
+        let warmer = k.airs.go("sparks", now, warm as f64);
         for i in 0..44u64 {
-            let up = 0.010 + (0.012 + 0.05 * warm as f64) * hash(i, 1) as f64;
-            let t = (now * up + hash(i, 2) as f64).fract() as f32;
+            let t = (now * (0.010 + 0.012 * hash(i, 1) as f64) + warmer * 0.05 * hash(i, 1) as f64 + hash(i, 2) as f64).fract() as f32;
             let x = area.left() + area.width() * (hash(i, 3) + 0.025 * ((now * 0.4) as f32 + i as f32).sin());
             let y = area.bottom() - area.height() * t * 1.05;
             let a = (0.5 + 0.5 * ((now * 1.3) as f32 + i as f32 * 2.1).sin()) * (1.0 - t).sqrt() * (0.25 + 0.6 * warm);

@@ -91,6 +91,59 @@ pub fn pic(p: &Painter, tex: TextureId, uv: Rect, at: Pos2, size: Vec2, turn: f3
     p.add(Shape::mesh(m));
 }
 
+/// One in a place of its own, upright, and only what's within `open` of it (its corners, going round to the right, and none of them dented in): what goes by behind something that's painted on
+/// the picture under it.
+pub fn pic_in(p: &Painter, tex: TextureId, uv: Rect, r: Rect, open: &[Pos2], c: Color32) {
+    let mut all = vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    for (i, a) in open.iter().enumerate() {
+        let b = open[(i + 1) % open.len()];
+        let inside = |q: Pos2| (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+        let mut left = Vec::with_capacity(all.len() + 1);
+        for (j, q) in all.iter().enumerate() {
+            let next = all[(j + 1) % all.len()];
+            let (s, t) = (inside(*q), inside(next));
+            if s >= 0.0 {
+                left.push(*q);
+            }
+            if (s >= 0.0) != (t >= 0.0) {
+                left.push(*q + (next - *q) * (s / (s - t)));
+            }
+        }
+        all = left;
+        if all.len() < 3 {
+            return;
+        }
+    }
+    let mut m = Mesh::with_texture(tex);
+    for pos in &all {
+        let part = (*pos - r.min) / r.size();
+        m.vertices.push(Vertex { pos: *pos, uv: uv.min + part * uv.size(), color: c });
+    }
+    for i in 2..all.len() as u32 {
+        m.indices.extend_from_slice(&[0, i - 1, i]);
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// How far things have gone that don't always go as fast, by their names. (Where it's the time that's gone by times a speed, all of it is somewhere else as soon as that speed changes, and the
+/// further off the longer the game's been open: Zeus's clouds raced across the sky for as long as his storm grew.)
+#[derive(Default)]
+pub struct Airs(std::cell::RefCell<Vec<(&'static str, f64, f64)>>);
+
+impl Airs {
+    /// Goes on to `now`, at `speed` (seconds of its own a second), and says how far it's come.
+    pub fn go(&self, what: &'static str, now: f64, speed: f64) -> f64 {
+        let mut all = self.0.borrow_mut();
+        if let Some(a) = all.iter_mut().find(|a| a.0 == what) {
+            a.2 += (now - a.1).max(0.0) * speed;
+            a.1 = now;
+            return a.2;
+        }
+        all.push((what, now, now * speed));
+        now * speed
+    }
+}
+
 /// One in a place of its own, upright, its four corners each a colour (top left, top right, bottom right, bottom left).
 pub fn pic4(p: &Painter, tex: TextureId, uv: Rect, r: Rect, c: [Color32; 4]) {
     let mut m = Mesh::with_texture(tex);
@@ -228,5 +281,57 @@ impl Dice {
 
     pub fn below(&mut self, n: usize) -> usize {
         ((self.next() >> 32) as usize * n) >> 32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What hangs in the air never jumps as its speed changes, however long the game's been open.
+    #[test]
+    fn airs_never_jump() {
+        let airs = Airs::default();
+        let (mut now, mut was) = (20_000.0, None::<f64>);
+        for i in 0..600 {
+            let speed = 1.0 + 1.6 * smooth(i as f32, 100.0, 300.0) as f64;
+            let at = airs.go("clouds", now, speed);
+            assert!(was.is_none_or(|w| (0.0..=2.7 / 60.0).contains(&(at - w))), "{was:?} to {at}");
+            (was, now) = (Some(at), now + 1.0 / 60.0);
+        }
+        assert_eq!(airs.go("dust", now, 2.0), now * 2.0, "each has its own");
+    }
+
+    /// (And nothing on the machines is where it is by the time times a speed that changes.)
+    #[test]
+    fn nothing_drifts_by_a_clock_times_a_speed_that_changes() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for dir in [src.clone(), src.join("zeus")] {
+            for f in std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "rs")) {
+                for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
+                    let by_the_clock = line.contains(concat!("(now", " * (")) || line.contains(concat!("(now", " as f32 * "));
+                    assert!(!(by_the_clock && line.contains(".fract()") && line.contains(concat!("* (1.0", " + "))), "{}:{}: {line}", f.display(), n + 1);
+                }
+            }
+        }
+    }
+
+    /// What's cut off a picture is what's outside, and what's left of it is where it was.
+    #[test]
+    fn a_picture_behind_something_keeps_its_place() {
+        let ctx = egui::Context::default();
+        let r = Rect::from_min_size(pos2(100.0, 50.0), vec2(200.0, 100.0));
+        let cuts = |open: &[Pos2]| {
+            let out = ctx.run(egui::RawInput::default(), |ctx| pic_in(&ctx.layer_painter(egui::LayerId::background()), TextureId::default(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 0.5)), r, open, Color32::WHITE));
+            out.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { Some(m.vertices.clone()) } else { None }).flatten().collect::<Vec<_>>()
+        };
+        let all = |x0: f32, x1: f32| [pos2(x0, 0.0), pos2(x1, 0.0), pos2(x1, 400.0), pos2(x0, 400.0)];
+        let half = cuts(&all(0.0, 200.0));
+        assert_eq!(half.len(), 4);
+        for v in &half {
+            assert!(v.pos.x <= 200.0 && (v.uv.x - (v.pos.x - 100.0) / 200.0).abs() < 1e-5 && (v.uv.y - (v.pos.y - 50.0) / 200.0).abs() < 1e-5, "{v:?}");
+        }
+        assert_eq!(cuts(&all(0.0, 900.0)).len(), 4, "all of it");
+        assert!(cuts(&all(400.0, 900.0)).is_empty(), "none of it");
     }
 }

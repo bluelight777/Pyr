@@ -220,9 +220,10 @@ impl Ronin {
         // Rain, near and far, and petals that don't mind it.
         let mut m = Mesh::with_texture(fx.id());
         let slant = 0.16f32;
+        let falls = k.airs.go("rain", now, 1.0 + 0.5 * d as f64);
         for i in 0..70u64 {
             let far = 0.45 + 0.55 * hash(i, 1);
-            let t = (now * (1.5 + 0.9 * far as f64) * (1.0 + 0.5 * d as f64) + hash(i, 2) as f64 * 9.0).fract() as f32;
+            let t = (falls * (1.5 + 0.9 * far as f64) + hash(i, 2) as f64 * 9.0).fract() as f32;
             let x = area.left() + area.width() * (hash(i, 3) * 1.2 - 0.05) - slant * area.height() * t;
             let y = area.top() - 40.0 + (area.height() + 80.0) * t;
             quad(&mut m, uv(bit::DOT), pos2(x, y), vec2(1.1 + 0.9 * far, area.height() * (0.035 + 0.05 * far)), slant, light(Color32::from_rgb(170, 196, 255), 0.16 * far * (1.0 - b)));
@@ -237,8 +238,9 @@ impl Ronin {
                 quad(&mut m, uv(bit::DOT), at, vec2(0.9 + 0.6 * far, dojo.tall() * (0.022 + 0.030 * far)), slant, light(Color32::from_rgb(190, 212, 255), 0.26 * far * b * (t * std::f32::consts::PI).sin()));
             }
         }
+        let wind = k.airs.go("petals", now, 1.0 + 1.2 * d as f64);
         for i in 0..26u64 {
-            let t = (now * (0.045 + 0.05 * hash(i, 5) as f64) * (1.0 + 1.2 * d as f64) + hash(i, 6) as f64).fract() as f32;
+            let t = (wind * (0.045 + 0.05 * hash(i, 5) as f64) + hash(i, 6) as f64).fract() as f32;
             let sway = (now as f32 * (0.8 + hash(i, 7)) + i as f32).sin();
             let at = pos2(area.left() + area.width() * (1.1 * hash(i, 8) - 0.22 * t + 0.02 * sway), area.top() + area.height() * (1.08 * t - 0.04));
             let turn = now as f32 * (0.9 + hash(i, 9)) + i as f32;

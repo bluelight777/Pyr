@@ -5,7 +5,7 @@ use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, ORB, RULES, ROWS, THRONE,
 
 use super::*;
 use crate::art::How;
-use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, quad, shines, smooth};
+use crate::brush::{WHOLE, back, cover, goes, ink, light, mix, out, over, pic, pic4, pic_in, quad, shines, smooth};
 use crate::fx::{crackle, lightning, uv};
 use crate::kit::{leaf, on_card, says_on};
 use crate::num::told;
@@ -18,6 +18,28 @@ const DEEP: [Color32; 2] = [Color32::from_rgb(18, 20, 50), Color32::from_rgb(8, 
 /// What a storm does to whatever stands in it.
 const GLOOM: Color32 = Color32::from_rgb(138, 152, 208);
 const SIGNS: [&str; 5] = ["HE LOST IT!", "LAST SPIN", "+5 SPINS", "YOU'RE IN HIS SEAT", "TANTRUM!"];
+
+/// The clouds that go by: how high up, how wide (of the page), how much of their way they go in a second, and how much there is of them. (Blue, Dec 30: they "need to slow down". They take six
+/// minutes and more to go by.)
+const CLOUDS: [(f32, f32, f32, f32); 3] = [(0.30, 0.50, 0.0020, 0.50), (0.46, 0.38, 0.0028, 0.55), (0.60, 0.62, 0.0016, 0.60)];
+/// Where there's sky in both his backdrops (in parts of the picture; from the top left, round to the right): between the columns, and over the floor. The clouds go by behind what's left.
+const OPEN: [&[(f32, f32)]; 8] = [
+    &[(0.1730, 0.0), (0.8270, 0.0), (0.8435, 0.181), (0.1565, 0.181)],
+    &[(0.1378, 0.181), (0.8628, 0.181), (0.8600, 0.607), (0.1402, 0.607)],
+    &[(0.1445, 0.607), (0.8560, 0.607), (0.8500, 0.643), (0.1505, 0.643)],
+    &[(0.1592, 0.643), (0.8412, 0.643), (0.8412, 0.657), (0.1592, 0.657)],
+    &[(0.0562, 0.181), (0.0955, 0.181), (0.0928, 0.607), (0.0586, 0.607)],
+    &[(0.0590, 0.607), (0.0890, 0.607), (0.0840, 0.643), (0.0590, 0.643)],
+    &[(0.9040, 0.181), (0.9440, 0.181), (0.9412, 0.607), (0.9073, 0.607)],
+    &[(0.9110, 0.607), (0.9410, 0.607), (0.9410, 0.643), (0.9155, 0.643)],
+];
+
+/// Where the middle of cloud `i` is, from the page's left to its right, once the wind's carried it for so long.
+fn cloud_at(i: usize, area: Rect, blows: f64) -> f32 {
+    let (_, wide, speed, _) = CLOUDS[i];
+    let (w, go) = (area.width() * wide, (blows * speed as f64 + i as f64 * 0.37 + 0.30).fract() as f32);
+    area.left() - w / 2.0 + go * (area.width() + w)
+}
 
 /// The three ways to sit, as they're said.
 pub const WAYS: [(&str, &str); 3] = [("Sit politely", "He's calm. For now."), ("Feet up", "He's already annoyed."), ("Wear his crown", "He's furious from the start.")];
@@ -137,13 +159,15 @@ impl Zeus {
                 pic(p, pics.fx.id(), uv(bit::RAYS), sun, Vec2::splat(big), now as f32 * 0.016 * k + 0.4, light(Color32::from_rgb(255, 214, 150), a * (1.0 - s)));
             }
         }
-        // Clouds going by.
+        // Clouds going by, behind the columns.
         let tint = mix(Color32::WHITE, Color32::from_rgb(78, 86, 128), s);
-        for (i, (y, wide, speed, a)) in [(0.30f32, 0.50f32, 0.0065f32, 0.50f32), (0.46, 0.38, 0.0100, 0.55), (0.60, 0.62, 0.0050, 0.60)].into_iter().enumerate() {
+        let open = OPEN.map(|o| o.iter().map(|(x, y)| r.min + (vec2(*x, *y) - uv_of.min.to_vec2()) / uv_of.size() * r.size()).collect::<Vec<_>>());
+        for (i, (y, wide, _, a)) in CLOUDS.into_iter().enumerate() {
             let w = area.width() * wide;
-            let go = (now as f32 * speed * (1.0 + 1.6 * s) + i as f32 * 0.37).fract();
-            let x = area.left() - w / 2.0 + go * (area.width() + w);
-            pic(p, pics.clouds.id(), cloud_uv(i), pos2(x, area.top() + area.height() * y) + off, vec2(w, w * 0.25), 0.0, ink(tint, a));
+            let at = Rect::from_center_size(pos2(cloud_at(i, area, self.blows), area.top() + area.height() * y) + off, vec2(w, w * 0.25));
+            for o in &open {
+                pic_in(p, pics.clouds.id(), cloud_uv(i), at, o, ink(tint, a));
+            }
         }
         if s < 0.7 {
             // Gold dust in the light.
@@ -727,4 +751,58 @@ fn sign_uv(i: usize) -> Rect {
         let (w, h) = (f(&v["size"][0]), f(&v["size"][1]));
         v["rows"].as_array().expect("the signs").iter().map(|r| Rect::from_min_size(pos2(f(&r[0]) / w, f(&r[1]) / h), vec2(f(&r[2]) / w, f(&r[3]) / h))).collect()
     })[i]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The clouds go by slowly, and as slowly while his storm grows, however long he's been looked at. (They were thrown about by it: where they were was the time times a speed that changed.)
+    #[test]
+    fn the_clouds_take_their_time() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1290.0, 784.0));
+        for i in 0..CLOUDS.len() {
+            let (mut storm, mut blows, mut was) = (0.0f32, 9_000.0f64, None::<f32>);
+            for frame in 0..3_600 {
+                let to = if frame < 1_200 { 0.0 } else if frame < 2_400 { 1.0 } else { 0.1 };
+                storm += (to - storm) * (1.0 - (-3.2f32 / 60.0).exp());
+                blows += ((1.0 + 0.8 * storm) / 60.0) as f64;
+                let x = cloud_at(i, area, blows);
+                // (It begins again on the left once it's gone by on the right: out of sight both times.)
+                let w = area.width() * CLOUDS[i].1;
+                if let Some(w0) = was {
+                    let gone = x - w0;
+                    assert!((0.0..=10.0 / 60.0).contains(&gone) || (gone < 0.0 && w0 > area.right() + w / 2.0 - 1.0 && x < area.left() - w / 2.0 + 1.0), "cloud {i}: {gone} points in a frame");
+                }
+                was = Some(x);
+            }
+        }
+    }
+
+    /// They're behind the columns and the floor: only where there's sky are they drawn.
+    #[test]
+    fn the_clouds_go_by_behind_the_columns() {
+        let within = |x: f32, y: f32| OPEN.iter().any(|o| (0..o.len()).all(|i| {
+            let ((ax, ay), (bx, by)) = (o[i], o[(i + 1) % o.len()]);
+            (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= 0.0
+        }));
+        for (n, o) in OPEN.iter().enumerate() {
+            for i in 0..o.len() {
+                let (a, b, c) = (o[i], o[(i + 1) % o.len()], o[(i + 2) % o.len()]);
+                assert!((b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0) > 0.0, "{n} goes round to the right, with no dent at {i}");
+            }
+        }
+        for y in [0.20, 0.30, 0.40, 0.50, 0.60] {
+            for (from, to) in [(0.0, 0.055), (0.097, 0.136), (0.864, 0.903), (0.945, 1.0)] {
+                for x in 0..=20 {
+                    let x = from + (to - from) * x as f32 / 20.0;
+                    assert!(!within(x, y), "a column at {x}, {y}");
+                }
+            }
+            for x in [0.075, 0.2, 0.5, 0.8, 0.925] {
+                assert!(within(x, y), "sky at {x}, {y}");
+            }
+        }
+        assert!((0..=50).all(|x| !within(x as f32 / 50.0, 0.66)), "the floor");
+    }
 }

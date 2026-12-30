@@ -511,8 +511,9 @@ impl Moon {
             quad(&mut m, uv(bit::SOFT), w.center() + vec2(0.0, w.height() * 0.30), w.size() * vec2(1.55, 1.40), 0.0, light(ORANGE, (0.34 + 0.03 * (t * 0.9).sin()) * hot));
         }
         // Dust: down here it hardly moves, and up there it's off in every direction.
+        let air = k.airs.go("dust", now, 1.0 + 1.8 * d as f64);
         for i in 0..(30 + (50.0 * d) as u64) {
-            let u = (now * (0.010 + 0.022 * hash(i, 1) as f64) * (1.0 + 1.8 * d as f64) + hash(i, 2) as f64).fract() as f32;
+            let u = (air * (0.010 + 0.022 * hash(i, 1) as f64) + hash(i, 2) as f64).fract() as f32;
             let x = area.left() + area.width() * (hash(i, 3) + (0.10 * (u - 0.5) * (hash(i, 5) - 0.5) + 0.02 * (t * 0.4 + i as f32).sin()));
             let y = area.top() + area.height() * (hash(i, 4) * (1.0 - 0.9 * d) + d * 0.9 * (1.0 - u) + 0.05 * (1.0 - d));
             let a = (0.4 + 0.6 * (0.5 + 0.5 * (t * 1.6 + i as f32 * 2.1).sin())) * (u * PI).sin() * (0.28 + 0.42 * d);
@@ -1169,8 +1170,9 @@ impl Moon {
             }
             p.add(Shape::mesh(m));
             let mut m = Mesh::with_texture(fx.id());
+            let air = k.airs.go("fuel", now, 1.0 + 1.5 * near as f64);
             for i in 0..7u64 {
-                let u = (now * (0.30 + 0.35 * hash(i, 81) as f64) * (1.0 + 1.5 * near as f64) + hash(i, 82) as f64).fract() as f32;
+                let u = (air * (0.30 + 0.35 * hash(i, 81) as f64) + hash(i, 82) as f64).fract() as f32;
                 let at = pos2(glass.left() + glass.width() * (0.16 + 0.68 * hash(i, 83)), glass.bottom() - (glass.bottom() - top) * u);
                 quad(&mut m, uv(bit::SPARK), at, Vec2::splat(glass.width() * (0.12 + 0.16 * hash(i, 84))), 0.0, light(Color32::from_rgb(255, 232, 170), 0.75 * (u * PI).sin()));
             }
