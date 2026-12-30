@@ -9,6 +9,9 @@
 //!
 //! Never in a call: the pages a voice goes through would be among them, and the voice call is to be
 //! left as it is. It's done as one's being joined, before there's any sound, and once it's over.
+//!
+//! On Linux what a program's let go of is its C library's to give back, and that keeps more than it
+//! should of what's as big as a slot's pictures: `big_ones_alone` sees to those.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -92,6 +95,27 @@ pub fn soon() {
     SOON.store(true, Ordering::Relaxed);
 }
 
+/// On Linux: whatever's 4 MB and more has memory of its own, which is the system's again the moment it's let go of. To be called before anything else is done, once.
+///
+/// (Dec 29) The C library begins that way (from 128 KB up), and then learns: once a block that big has been let go of, others up to its size, 32 MB at the most, come
+/// out of the stores its threads have. `malloc_trim` gives back what's empty in the middle of those, and never the end of any but the first thread's. So of six slots'
+/// pictures, 1 to 42 MB each, Pyr still had 1,076 MB a minute and a half after the last was left, where it had 286 before them; and with this 266, of 209 (in a window
+/// drawn by the processor, whose pictures are Pyr's own memory). Told anything about it, the C library stops learning. From smaller blocks up it was no less
+/// to speak of (264 from 1 MB, 220 from 128 KB), at three and four times as many pages asked of the system.
+pub fn big_ones_alone() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // (Whoever's set it up themselves has it their way.)
+        let theirs = ["MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_"].iter().any(|v| std::env::var_os(v).is_some()) || std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc."));
+        if !theirs {
+            unsafe {
+                libc::mallopt(libc::M_MMAP_THRESHOLD, 4 << 20);
+                libc::mallopt(libc::M_TRIM_THRESHOLD, 2 << 20);
+            }
+        }
+    }
+}
+
 /// A call's about to be joined: now, while there's no sound yet.
 pub(crate) fn before_a_call() {
     if ON.load(Ordering::Relaxed) {
@@ -151,6 +175,23 @@ mod tests {
         assert_eq!(times_and(1000, &[], &[400]), [8, 32, 332, 404, 704]);
         assert_eq!(times_and(1000, &[], &[20, 600, 604]), [8, 24, 32, 324, 604, 608, 908]);
         assert_eq!(times_and(1300, &[(396, 900)], &[500, 896]), [8, 32, 332, 908, 1208]);
+    }
+
+    /// (Dec 29, on Linux) What's as big as a slot's picture has memory of its own, however many as big have been let go of before it, on whatever thread; and so it's
+    /// gone with it. (Such a block begins 16 bytes into a page; one out of a thread's store nearly never does, and never all of these.)
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn whats_big_has_memory_of_its_own() {
+        big_ones_alone();
+        let sizes = [5usize, 9, 17, 30, 31].map(|mb| mb << 20);
+        let alone = move || {
+            sizes.iter().chain(&sizes).all(|n| {
+                let block = vec![1u8; *n];
+                block.as_ptr() as usize % 4096 == 16
+            })
+        };
+        assert!(alone());
+        assert!(std::thread::spawn(alone).join().unwrap());
     }
 
     #[test]

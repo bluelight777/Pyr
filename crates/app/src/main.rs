@@ -146,6 +146,8 @@ use eframe::egui;
 use pyr_engine::{Engine, EngineOptions};
 
 fn main() -> eframe::Result<()> {
+    // (Before there's anything in memory, or a second thread.)
+    pyr_engine::rest::big_ones_alone();
     // (Development: a page of drawn pieces to check by eye, instead of Pyr.)
     if let Some(which) = std::env::var_os("PYR_DEV_GALLERY") {
         return gallery::run(which.to_string_lossy().into_owned());

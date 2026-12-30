@@ -85,5 +85,7 @@ grep -E "ERROR|panick" "$E/pyr.log" "$E/server.log" | head -5 | grep . && bad "e
 # (A slot that's left keeps what it has for a minute, should its player come back.)
 FULL=$(mine); at 373 52 1.2; xdotool mousemove 200 506; sleep 80; AFTER=$(mine)
 echo "memory of its own: ${BEFORE:-?} MB in the lobby, ${FULL:-?} after the last slot, ${AFTER:-?} back in the lobby a minute and a half later ($((SECONDS - T0)) s in all)"
+# (What it had for them is given back: see engine/src/rest.rs. Of 0.18.0's there were 1,055 MB more than before them, and with that mended about 60.)
+[ "${AFTER:-9999}" -le $((${BEFORE:-0} + 300)) ] || bad "Pyr still has ${AFTER:-?} MB of its own, ${BEFORE:-?} before the slots"
 montage "$PICTURES"/{zeus,candy,mole,fish,ronin,lives,frost,light,double,moon,high,grind,sticky,asgard,garden,ember,bluff}.png -tile 4x -geometry 640x400+4+4 "$PICTURES/sheet.jpg" 2> /dev/null
 [ $BAD = 0 ] && echo "all good" || { mkdir -p /tmp/pyr-slots-pictures; cp "$PICTURES"/* /tmp/pyr-slots-pictures/ 2> /dev/null; echo "NOT all good (pictures in /tmp/pyr-slots-pictures)"; exit 1; }
