@@ -10,6 +10,7 @@ use std::time::Duration;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Sense, pos2, vec2};
 use pyr_engine::state::ServerView;
 use pyr_poker::avatars::{self, Avatar};
+use pyr_poker::roster::Roster;
 use pyr_poker::net::TableSummary;
 use pyr_poker::rating::Tier;
 
@@ -40,8 +41,8 @@ fn mixed(n: u64) -> u64 {
 }
 
 /// Who's round the table today: `front` in the middle (whoever I play as, or whoever has the front seat here); then others, no two of one company and never one
-/// of them twice, another few each day.
-fn round_the_table(day: u64, front: &'static Avatar, n: usize) -> Vec<&'static Avatar> {
+/// of them twice, another few each day. (`here`: who there is.)
+fn round_the_table(here: &Roster, day: u64, front: &'static Avatar, n: usize) -> Vec<&'static Avatar> {
     let mut out: Vec<&'static Avatar> = vec![front];
     let sets = avatars::SETS.len() as u64;
     for k in 0..sets {
@@ -53,8 +54,10 @@ fn round_the_table(day: u64, front: &'static Avatar, n: usize) -> Vec<&'static A
         if out.iter().any(|a| a.set == Some(set as u8)) {
             continue;
         }
-        let them: Vec<&'static Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(set as u8)).collect();
-        out.push(them[(mixed(day * 8 + set) % them.len() as u64) as usize]);
+        let them = here.of_company(set as u8);
+        if !them.is_empty() {
+            out.push(them[(mixed(day * 8 + set) % them.len() as u64) as usize]);
+        }
     }
     out.truncate(n);
     out
@@ -198,7 +201,7 @@ impl PyrApp {
         let plays = self.plays_as(s);
         let mine = plays.flatten();
         let there: Vec<(usize, (f32, f32, f32))> = PLACES.iter().copied().enumerate().filter(|(i, (dx, ..))| *i == 0 || (cx + dx * h > r.left() + words + 0.10 * h && cx + dx * h < r.right() + 0.04 * h)).collect();
-        let who = round_the_table(day, mine.unwrap_or_else(|| avatars::front_seat(&s.poker.face)), there.len());
+        let who = round_the_table(&s.poker.cast, day, mine.unwrap_or_else(|| s.poker.cast.front_seat(&s.poker.face)), there.len());
         let (tw, k) = (w * 1.32, 0.17 * h);
         let mut look_at = None;
         for (n, (i, (dx, high, far))) in there.iter().enumerate().rev() {
@@ -321,7 +324,7 @@ impl PyrApp {
             };
             let g = p.layout_no_wrap(words.clone(), theme::bold_font(15.5), col::TEXT);
             let c = Rect::from_min_max(pos2(r.right() - 22.0 - g.size().x - 34.0, b.center().y - 19.0), pos2(r.right() - 22.0, b.center().y + 19.0));
-            if look::dark_button(ui, c, "who-i-am", &words, 15.5).on_hover_text(format!("{} people to play as, each with a story", avatars::ALL.len())).clicked() {
+            if look::dark_button(ui, c, "who-i-am", &words, 15.5).on_hover_text(format!("{} people to play as, each with a story", s.poker.cast.everybody().len())).clicked() {
                 self.poker.cast.all = true;
             }
         }
@@ -402,22 +405,29 @@ mod tests {
     /// Whoever I am is in the middle, nobody's there twice, no two are of one company, and it's somebody else tomorrow.
     #[test]
     fn another_few_each_day() {
-        let (house, me) = (avatars::front_seat(""), avatars::front_seat("whale"));
+        let all = Roster::default();
+        let (house, me) = (all.front_seat(""), all.front_seat("whale"));
         // (Whoever's in the front seat here, or nobody anybody knows: the casino's own.)
-        assert_eq!((house.key, me.key, avatars::front_seat("nobody").key), (avatars::FACE, "whale", avatars::FACE));
+        assert_eq!((house.key, me.key, all.front_seat("nobody").key), (avatars::FACE, "whale", avatars::FACE));
         let mut seen = HashSet::new();
         for day in 20_000..20_060u64 {
             for front in [house, me] {
-                let them = round_the_table(day, front, 7);
+                let them = round_the_table(&all, day, front, 7);
                 assert_eq!(them.len(), 7);
                 assert_eq!(them[0].key, front.key);
                 assert_eq!(them.iter().map(|a| a.set).collect::<HashSet<_>>().len(), 7, "two of one company on day {day}");
                 seen.extend(them.iter().map(|a| a.key));
             }
-            assert_ne!(round_the_table(day, house, 4)[1].key, round_the_table(day + 1, house, 4)[1].key);
+            assert_ne!(round_the_table(&all, day, house, 4)[1].key, round_the_table(&all, day + 1, house, 4)[1].key);
         }
         assert!(seen.len() > 50, "only {} of them ever turn up", seen.len());
-        assert_eq!(round_the_table(3, house, 1).len(), 1);
+        assert_eq!(round_the_table(&all, 3, house, 1).len(), 1);
+        // Whoever's been taken out of the cast never turns up; and with a company or two gone, there are fewer.
+        let out = |keys: Vec<&str>| Roster::of(&pyr_poker::roster::Cast { out: keys.into_iter().map(String::from).collect() });
+        let some = out(vec!["fox", "shark", avatars::FACE]);
+        assert!((20_000..20_400u64).all(|day| round_the_table(&some, day, some.front_seat(""), 7).iter().all(|a| !some.is_out(a.key))));
+        let few = out(all.everybody().iter().filter(|a| a.set > Some(2)).map(|a| a.key).collect());
+        assert_eq!(round_the_table(&few, 3, few.front_seat(""), 7).len(), 3);
     }
 
     /// Sit down goes where there's company and a seat I can pay for; one with no seat left isn't it, whoever has them.

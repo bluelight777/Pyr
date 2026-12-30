@@ -98,7 +98,7 @@ pub(super) fn lettering(art: &str) -> (&'static [&'static str], &'static str, &'
         "tile-asgard" => (&["FORTUNE OF", "ASGARD"], "archivo-black", PYR),
         "tile-garden" => (&["ROCK", "GARDEN"], "archivo-black", PYR),
         "tile-ember" => (&["EMBER", "DRAGON"], "anton", PYR),
-        "tile-bluff" => (&["PYR", "SEVENS"], "barlow-black", PYR),
+        "tile-bluff" | "tile-bluff-own" => (&["PYR", "SEVENS"], "barlow-black", PYR),
         "reels-scoville-tile" => (&["SCOVILLE", "SLOTS"], "anton", CHIMBITA),
         "reels-deepsea-tile" => (&["DEEP SEA", "TREASURE"], "bebas", CHIMBITA),
         "reels-cosmic-tile" => (&["COSMIC", "JACKPOT"], "barlow-black", CHIMBITA),
@@ -155,7 +155,7 @@ impl PyrApp {
             let key = pyr_poker::casino::reels_key(m);
             slots.push(Card {
                 opens: Opens::Machine(m),
-                art: format!("tile-{}", th.id),
+                art: tile(th.id),
                 badges: vec![("NEW", NEW), (super::show::badge(th), col::EMBER)],
                 rtp: rtp_line(&key, Game::Reels),
                 key,
@@ -278,10 +278,12 @@ impl PyrApp {
             }
             let line = lobby::ticker(p, r, "LIVE WINS", t);
             let clip = p.with_clip_rect(line);
-            if c.big_wins.is_empty() {
+            // (Nobody's told of a win on a slot that's closed.)
+            let wins: Vec<_> = c.big_wins.iter().filter(|b| !super::show::closed(s, &b.key)).take(12).collect();
+            if wins.is_empty() {
                 clip.text(line.left_center(), Align2::LEFT_CENTER, "The board is all yours tonight. Be its first big win.", theme::font(15.0), col::MUTED);
             } else {
-                let items: Vec<String> = c.big_wins.iter().take(12).map(|b| format!("{} won {} {}", b.name, chips_text(b.paid), super::cheer::where_and_what(b))).collect();
+                let items: Vec<String> = wins.iter().map(|b| format!("{} won {} {}", b.name, chips_text(b.paid), super::cheer::where_and_what(b))).collect();
                 // (A star after each, the last too: where the line comes round again looks like
                 // anywhere else.)
                 const SEP: &str = "      ★      ";
@@ -469,6 +471,15 @@ pub(super) fn playing(p: &egui::Painter, r: Rect, at: egui::Pos2, n: u32) {
     p.galley(pos2(tag.left() + 18.0, tag.center().y - g.size().y / 2.0), g, Color32::WHITE);
 }
 
+/// A slot's tile, as it is in this casino. (Pyr Sevens has people of the cast at its party, in both its pictures: once one of them is out, the ones with only its own six at it are up. A tile's poster goes by the tile.)
+pub(super) fn tile(id: &str) -> String {
+    /// Who of the cast is in the usual two.
+    const AT_THE_PARTY: [&str; 7] = ["lamplighter", "ronin", "astronaut", "witch", "diva", "shark", "dragon"];
+    let cast = crate::poker::cast::here();
+    let own = id == "bluff" && AT_THE_PARTY.iter().any(|k| cast.is_out(k));
+    format!("tile-{id}{}", if own { "-own" } else { "" })
+}
+
 /// The poster of the game whose picture is `art`.
 pub(super) fn poster(art: &str) -> &'static str {
     match art {
@@ -491,6 +502,7 @@ pub(super) fn poster(art: &str) -> &'static str {
         "tile-garden" => "poster-garden",
         "tile-ember" => "poster-ember",
         "tile-bluff" => "poster-bluff",
+        "tile-bluff-own" => "poster-bluff-own",
         "reels-scoville-tile" => "poster-scoville",
         "reels-deepsea-tile" => "poster-deepsea",
         "reels-cosmic-tile" => "poster-cosmic",

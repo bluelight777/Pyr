@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Color32, Painter, Rect, Sense, pos2, vec2};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
-use pyr_poker::avatars::{self, Avatar, SETS};
+use pyr_poker::avatars::{Avatar, SETS};
 use pyr_poker::net::ToServer;
 use pyr_poker::store::{Finish, OF_A_KIND, Purse, StoreView};
 
@@ -140,7 +140,7 @@ pub fn back(p: &Painter, r: Rect, glow: Color32, lit: f32, t: f32) {
 
 /// Where somebody is among them all: what tells one's small ways from another's.
 fn seed(who: &Avatar) -> u32 {
-    avatars::ALL.iter().position(|a| a.key == who.key).unwrap_or(0) as u32
+    cast::here().everybody().iter().position(|a| a.key == who.key).unwrap_or(0) as u32
 }
 
 /// Somebody I haven't: their shape in the dark, and no name.
@@ -169,7 +169,7 @@ pub struct Open {
 
 impl Open {
     pub fn new(purse: &Purse) -> Open {
-        Open { since: Instant::now(), fresh: purse.fresh.clone(), told: None, making: None, made: None }
+        Open { since: Instant::now(), fresh: purse.fresh_here(&cast::here()), told: None, making: None, made: None }
     }
 }
 
@@ -206,7 +206,8 @@ impl PyrApp {
     pub(super) fn album_window(&mut self, ctx: &egui::Context, s: &ServerView, v: &StoreView, whole: Rect) {
         let Some(mut open) = self.poker.casino.store.album.take() else { return };
         // (What's new as it's opened, and what I make while it's open: a card made in here stayed new for good.)
-        if !v.purse.fresh.is_empty() && open.told.unwrap_or(open.since).elapsed() > Duration::from_millis(1_500) {
+        let all = cast::here();
+        if !v.purse.fresh_here(&all).is_empty() && open.told.unwrap_or(open.since).elapsed() > Duration::from_millis(1_500) {
             open.told = Some(Instant::now());
             self.engine.poker(&s.key, ToServer::StoreSeen);
         }
@@ -222,7 +223,7 @@ impl PyrApp {
             }
         }
         let mut shut = false;
-        let (have, of, gold) = v.purse.album();
+        let (have, of, gold) = v.purse.album(&all);
         egui::Area::new(look::own(ctx, "store-album")).order(egui::Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(whole);
             let _ = ui.allocate_rect(whole, Sense::click());
@@ -252,9 +253,8 @@ impl PyrApp {
             let list = Rect::from_min_max(pos2(left, top + 74.0), pos2(left + w + 14.0, whole.bottom()));
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(list));
             self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("store-album-list").auto_shrink([false, false])).show(&mut inner, |ui| {
-                for (i, set) in SETS.iter().enumerate() {
+                for (i, (set, them)) in all.companies().into_iter().enumerate() {
                     ui.add_space(if i == 0 { 6.0 } else { 26.0 });
-                    let them: Vec<&'static Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).collect();
                     let Leaf { beside, per, cw } = leaf(w, them.len());
                     let here = them.iter().filter(|a| finest(v.purse.cards_of(a.key)).is_some()).count();
                     // The company: beside its people, or over them.
@@ -271,7 +271,7 @@ impl PyrApp {
                         crate::icons::tick(&p, Rect::from_center_size(pos2(count.right() + 16.0, y + 11.0), vec2(16.0, 16.0)), col::WIN);
                     }
                     let bar = Rect::from_min_size(pos2(from.x, y + 28.0), vec2(wide.min(190.0), 10.0));
-                    look::progress(&p, bar, here as f32 / them.len() as f32, light_of(Some(i as u8)).0);
+                    look::progress(&p, bar, here as f32 / them.len() as f32, light_of(them[0].set).0);
                     let about = p.layout(format!("{}. {}", set.place, set.line), theme::font(15.0), look::QUIET, wide);
                     p.galley(pos2(from.x, y + 50.0), about.clone(), look::QUIET);
                     if beside == 0.0 {
@@ -352,9 +352,9 @@ impl PyrApp {
     }
 }
 
-/// Somebody by their key, if there's anybody of that name here (a newer server may have more of them).
+/// Somebody by their key, if there's anybody of that name here (a newer server may have more of them, and somebody may have been taken out of the cast since).
 pub fn whose(key: &str) -> Option<&'static Avatar> {
-    avatars::ALL.iter().find(|a| a.key == key)
+    cast::here().playable(key)
 }
 
 #[cfg(test)]
@@ -372,7 +372,8 @@ mod tests {
     #[test]
     fn a_company_fits_its_leaf() {
         for w in (300..1_400).step_by(10).map(|w| w as f32) {
-            for n in SETS.iter().enumerate().map(|(i, _)| avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).count()) {
+            // (As few as one, too, with the others of it taken out of the cast.)
+            for n in 1..=cast::here().companies().iter().map(|(_, them)| them.len()).max().unwrap() {
                 let l = leaf(w, n);
                 assert!(l.beside + l.per as f32 * l.cw + (l.per - 1) as f32 * 12.0 <= w + 0.01, "{w}, {n}: {l:?}");
                 assert!(l.cw >= 84.0 && (w < 640.0 || l.cw >= 104.0), "{w}, {n}: {l:?}");
@@ -384,8 +385,8 @@ mod tests {
     /// Everybody has a light of their company's own behind them.
     #[test]
     fn each_company_has_its_own_light() {
-        let all: Vec<_> = (0..SETS.len() as u8).map(|i| light_of(Some(i))).collect();
+        let all: Vec<_> = (0..pyr_poker::avatars::SETS.len() as u8).map(|i| light_of(Some(i))).collect();
         assert!(all.iter().enumerate().all(|(i, c)| !all[..i].contains(c)));
-        assert!(avatars::ALL.iter().all(|a| whose(a.key) == Some(a)));
+        assert!(cast::here().everybody().iter().all(|a| whose(a.key) == Some(*a)));
     }
 }

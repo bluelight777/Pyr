@@ -638,7 +638,7 @@ mod tests {
     fn everything_comes_in_its_turn() {
         for g in (0..CHESTS.len()).map(Good::Chest).chain((0..PACKS.len()).map(Good::Pack)) {
             for n in 0..300u64 {
-                let things = unpack(g.opened().unwrap(), seed(&pyr_poker::fair::seed_from(n), &pyr_poker::fair::seed_from(n + 1), n));
+                let things = unpack(g.opened().unwrap(), seed(&pyr_poker::fair::seed_from(n), &pyr_poker::fair::seed_from(n + 1), n), &[]);
                 let rare = rares(&things);
                 let plan = Plan::new(g, &rare);
                 assert!(plan.down.iter().all(|d| *d > plan.burst + 0.5));

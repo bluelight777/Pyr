@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Color32, Rect, Sense, pos2, vec2};
 use pyr_engine::poker::TableLive;
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
-use pyr_poker::avatars::{self, Avatar};
+use pyr_poker::avatars::Avatar;
 use pyr_poker::net::ToServer;
 
 use super::cards::{chips_short, chips_text};
@@ -145,11 +145,12 @@ impl PyrApp {
             Some(None) => {
                 // (Another three each day.)
                 let day = (pyr_proto::now_ms().max(0) as u64 / 86_400_000) as usize;
-                let who = |i: usize| &avatars::ALL[(day * 7 + i * 23) % avatars::ALL.len()];
+                let who = cast::some_of(s.poker.cast.everybody(), 3, |i| day * 7 + i * 23);
                 for (i, dx) in [(1, -87.0), (2, 92.0)] {
-                    cast::standing_in(&p, who(i), edge + vec2(dx, 0.0), tall * 0.84, 0.0, 11 * i as u32, Color32::from_gray(118));
+                    let Some(who) = who.get(i) else { continue };
+                    cast::standing_in(&p, who, edge + vec2(dx, 0.0), tall * 0.84, 0.0, 11 * i as u32, Color32::from_gray(118));
                 }
-                cast::standing(&p, who(0), edge, tall * 0.96, 0.0, 3);
+                cast::standing(&p, who[0], edge, tall * 0.96, 0.0, 3);
             }
             None => {
                 let at = pos2(cx, rail - 44.0);
@@ -204,7 +205,7 @@ impl PyrApp {
             let wide = p.layout_no_wrap(words.clone(), theme::bold_font(15.0), Color32::WHITE).size().x + if gold { 44.0 } else { 34.0 };
             let at = Rect::from_center_size(pos2(cx, rail + RAIL_WIDE / 2.0 + 1.0), vec2(wide, if gold { 36.0 } else { 31.0 }));
             let resp = if gold { look::gold_button(ui, at, "who", &words, 15.0) } else { look::dark_button(ui, at, "who", &words, 15.0) };
-            if resp.on_hover_text(format!("{} people to play as, each with a story", avatars::ALL.len())).clicked() {
+            if resp.on_hover_text(format!("{} people to play as, each with a story", s.poker.cast.everybody().len())).clicked() {
                 self.poker.cast.all = true;
             }
         }

@@ -152,7 +152,7 @@ impl House for Here {
 
 /// Whether the older machine of that name (its pictures') was made anew, and that one's here.
 pub(super) fn made_anew(s: &ServerView, id: &str) -> bool {
-    here(s).any(|(_, m)| m.was == Some(id))
+    known(s).any(|(_, m)| m.was == Some(id))
 }
 
 /// What the stage has been told of a round.
@@ -399,9 +399,20 @@ fn as_here(s: &ServerView, machine: u8) -> bool {
     !s.poker.casino.open || s.poker.casino.plays_as_mine(machine) == Ordering::Equal
 }
 
-/// The ones the server plays.
+/// The ones there are to play: the server's, but for one whose host has been taken out of the cast (0.18.1: it's closed till they're put back).
 pub(crate) fn here(s: &ServerView) -> impl Iterator<Item = (u8, &'static rules::Machine)> {
+    known(s).filter(|(_, m)| !s.poker.cast.closed(m.id))
+}
+
+/// All the ones the server plays, closed or not.
+fn known(s: &ServerView) -> impl Iterator<Item = (u8, &'static rules::Machine)> {
     rules::MACHINES[..how_many(&s.features)].iter().enumerate().map(|(i, m)| (rules::FIRST + i as u8, m))
+}
+
+/// Whether that's the statistics key of a slot that's closed here. Nothing's told of it then: who won on it, who's at it, that I was at it last. (Blue, Dec 30, of whoever's taken out: "I want no
+/// evidence of them in Pyr Casino other than in the CMS". Their slot is a picture of them.)
+pub(crate) fn closed(s: &ServerView, key: &str) -> bool {
+    !s.poker.cast.cast().is_usual() && super::lobby::machine_of(key).is_some_and(|m| s.poker.cast.closed(m.id))
 }
 
 /// How many of them a server has, by what it says it does (one from before this Pyr has fewer of them, or none).
@@ -444,6 +455,17 @@ fn whole(r: &RoundView, o: &rules::Outcome) -> Open {
 }
 
 impl PyrApp {
+    /// The slot I'm at has closed, its host taken out of the cast: back to the lobby, with a word on it. (What I had going on it the house plays out for me, as it's told to by `play_out`.)
+    pub(crate) fn leaves_a_closed_slot(&mut self, s: &ServerView) {
+        let c = &mut self.poker.casino;
+        let at = (c.game == Some(casino::Game::Reels)).then(|| rules::machine(c.reels.machine)).flatten();
+        let Some(m) = at.filter(|m| s.poker.cast.closed(m.id)) else { return };
+        (c.game, c.hold, c.soon) = (None, None, None);
+        c.stops();
+        self.poker.to_the_games();
+        self.poker.news.tell(super::news::News::new(super::news::Kind::Note, m.name, "Closed for now: the other slots are open"), std::time::Duration::ZERO);
+    }
+
     /// Opens one of them.
     pub fn show_open(&mut self, machine: u8) {
         let c = &mut self.poker.casino;
@@ -555,6 +577,7 @@ impl PyrApp {
             on.sets(u.bet, kept(s, n, u.bet, u.play), u.play, u.quick || u.rushing);
             on.alone(u.auto.on());
             on.pots(jackpots);
+            on.away(s.poker.cast.away());
             if on.show(ui, page, time, &mut u.here) {
                 said = on.said();
                 u.fetched = false;
@@ -1372,7 +1395,7 @@ fn on_its_poster(ui: &mut egui::Ui, r: Rect, m: &rules::Machine) -> (Painter, f3
     let (high, under) = (500.0 * k, 96.0 * k);
     let card = Rect::from_center_size(r.center() - vec2(0.0, under / 2.0), vec2(high * 0.75, high));
     radial(&p, card.center(), high * 0.95, col::EMBER.gamma_multiply(0.20), Color32::TRANSPARENT);
-    let art = format!("tile-{}", m.id);
+    let art = super::floor::tile(m.id);
     let resp = ui.interact(card, ui.id().with(("fetched", m.id)), Sense::hover());
     let (shown, _) = super::lobby::poster(&p, &ctx, &resp, card, super::floor::poster(&art), col::GOLD);
     super::floor::name_on(&p, shown, &art, 18.0 * k);
@@ -1653,6 +1676,26 @@ mod tests {
             assert_eq!(has(&says(f), &third), n > 3, "{f}");
             assert!(has(&says(f), "keno") && has(&says(f), &casino::reels_key(3)), "{f}");
         }
+    }
+
+    /// (Dec 30) A slot closes with its host: it's not among those there are to play, nothing's told of it, and what was there before it was made anew stays put away. With them back it's all there again.
+    #[test]
+    fn a_slot_closes_with_its_host() {
+        use pyr_poker::roster::{Cast, HOSTS, Roster};
+        let mut s = ServerView::new("k".into(), "S".into(), String::new());
+        s.features = vec![format!("{}{}", pyr_proto::control::SHOW_FEATURE, rules::MACHINES.len())];
+        let keys: Vec<String> = known(&s).map(|(n, _)| casino::reels_key(n)).collect();
+        assert!(here(&s).count() == rules::MACHINES.len() && !keys.iter().any(|k| closed(&s, k)));
+        for (machine, who) in HOSTS {
+            s.poker.cast = std::sync::Arc::new(Roster::of(&Cast { out: vec![who.into()] }));
+            assert!(here(&s).count() == rules::MACHINES.len() - 1 && !here(&s).any(|(_, m)| m.id == machine), "{who} is out, and {machine} is there to play");
+            let of = rules::MACHINES.iter().position(|m| m.id == machine).unwrap();
+            assert_eq!(keys.iter().enumerate().filter(|(_, k)| closed(&s, k)).map(|(i, _)| i).collect::<Vec<_>>(), [of], "{who}");
+            for m in &rules::MACHINES {
+                assert!(m.was.is_none_or(|was| made_anew(&s, was)), "{who} is out, and the first {} is back", m.name);
+            }
+        }
+        assert!(!closed(&s, "keno") && !closed(&s, &casino::reels_key(3)) && !closed(&s, "reels:x"));
     }
 
     /// (Dec 26) At every size a page of it can be, all that's on the bar is on it, and nothing's over anything else.

@@ -570,6 +570,7 @@ impl Poker {
             return Err("the house is having trouble with its books: try again in a moment".into());
         }
         Self::pay_back(hub, st, uid);
+        self.play_out(hub, st, uid);
         let res = match req {
             CasinoReq::Open => {
                 st.casino.watchers.insert(uid.to_string());
@@ -675,9 +676,30 @@ impl Poker {
         }
     }
 
+    /// Rounds of theirs that wait on a slot that's closed: they're played to their end for them, the first way there is each time (where there's something to be lost, that's to keep it), and paid as
+    /// ever. (As soon as they're back in the casino, not the moment it closes: if it's open again by then, it's theirs to play.)
+    fn play_out(&self, hub: &Hub, st: &mut State, uid: &str) {
+        let closed: Vec<u8> = player(hub, &mut st.casino, uid).shows.keys().copied().filter(|m| Self::slot_closed(hub, *m)).collect();
+        for machine in closed {
+            while let Some(mut round) = player(hub, &mut st.casino, uid).shows.get(&machine).cloned() {
+                round.said.push(0);
+                let books = Books::anew(hub);
+                let (rec, _) = hub.db.poker_record(uid);
+                if let Err(e) = self.shown(hub, st, uid, rec, round, books) {
+                    // (It waits, then, for the next time.)
+                    tracing::error!("casino: a round on a slot that's closed couldn't be played out: {e}");
+                    break;
+                }
+            }
+        }
+    }
+
     /// A round on one of the new slots: its first part; and the rest of it, where there's nothing to be said in between.
     fn casino_show(&self, hub: &Hub, st: &mut State, uid: &str, commit: [u8; 32], seed: [u8; 32], bet: show::Bet) -> Result<CasinoRes, String> {
         bet.check()?;
+        if let Some(m) = show::machine(bet.machine).filter(|_| Self::slot_closed(hub, bet.machine)) {
+            return Err(format!("{} is closed for now: the other slots are open", m.name));
+        }
         let total = bet.total();
         let mut books = Books::anew(hub);
         let (mut rec, _) = hub.db.poker_record(uid);
@@ -1377,6 +1399,78 @@ mod tests {
         hub.poker.state.lock().casino.players.clear();
         let chips = hub.db.poker_record("alice").0.chips;
         assert_eq!((open(&hub, "alice").chips, open(&hub, "alice").chips), (chips + hand, chips + hand), "all that was in hand, once");
+    }
+
+    /// (0.18.1) Whoever hosts a slot is taken out of the cast: it's closed. A bonus of mine that waits there is played to its end for me and paid, once, as soon as I'm back in the casino; what the
+    /// machine keeps for me is kept; and all the others are open. Put back before I look in again, it's still mine to play.
+    #[test]
+    fn a_slot_closes_with_its_host() {
+        use pyr_poker::net::CmsReq;
+        use pyr_poker::roster::HOSTS;
+        let hub = hub();
+        let _ = hub.poker.home_for_tests.set(hub.fingerprint);
+        hub.db.insert_user("blue", "Olive", pyr_proto::control::Role::Owner).unwrap();
+        with_chips(&hub, "alice", 100_000_000);
+        // (So far along that nothing of this is a level's worth.)
+        let mut rec = hub.db.poker_record("alice").0;
+        rec.xp = pyr_poker::levels::xp_for(100) + 10;
+        hub.db.set_poker_record("alice", &rec, 0).unwrap();
+        let cast = |key: &str, on: bool| hub.poker.handle(&hub, "blue", false, ToServer::Cms { req: CmsReq::Cast { key: key.into(), on } }).unwrap();
+        let chips = || hub.db.poker_record("alice").0.chips;
+        let waits = || open(&hub, "alice").shows.iter().map(|o| o.bet.machine).collect::<Vec<_>>();
+        let of = |id: &str| show::FIRST + show::MACHINES.iter().position(|m| m.id == id).unwrap() as u8;
+        let zeus = of("zeus");
+        let mut dear = 0;
+        for (id, host) in HOSTS {
+            let m = of(id);
+            let name = show::MACHINES[(m - show::FIRST) as usize].name;
+            // One that's bought and asks for a word, there and on Zeus on Tilt.
+            for n in [m, zeus] {
+                let play = (0..show::MACHINES[(n - show::FIRST) as usize].plays.len() as u8).filter(|p| !show::MACHINES[(n - show::FIRST) as usize].plays[*p as usize].spins);
+                let begun = play.into_iter().any(|p| waits().contains(&n) || matches!(ask_new(&hub, "alice", begins(&hub, "alice", n, p)), Ok(CasinoRes::Show { .. })));
+                assert!(begun, "{id}: one of them asks for a word");
+            }
+            let mut all = waits();
+            all.sort();
+            let mut both = vec![m, zeus];
+            both.sort();
+            assert_eq!(all, both, "{id}");
+            // Out and in again, before I've looked: it's still there.
+            cast(host, false);
+            assert!(Poker::slot_closed(&hub, m) && show::MACHINES.iter().zip(show::FIRST..).filter(|(_, n)| Poker::slot_closed(&hub, *n)).count() == 1, "{id} alone");
+            cast(host, true);
+            assert_eq!((waits(), Poker::slot_closed(&hub, m)), (all, false), "{id}");
+            // Out: what it comes to, the first way there is each time.
+            let mut round = hub.poker.state.lock().casino.players["alice"].shows[&m].clone();
+            let (had, kept) = (chips(), Poker::kept(&hub, "alice").into_iter().filter(|k| k.0 == m).collect::<Vec<_>>());
+            let said = begins(&hub, "alice", m, 0);
+            let word = say(&hub, "alice", m, 1);
+            let o = loop {
+                round.said.push(0);
+                if let Ok(o) = show::Outcome::of(&round.bet, &round.round_seed(), &round.said).unwrap() {
+                    break o;
+                }
+            };
+            cast(host, false);
+            assert_eq!((waits(), chips()), (vec![zeus], had + o.paid), "{id}: paid");
+            assert_eq!((waits(), chips()), (vec![zeus], had + o.paid), "{id}: once");
+            dear += o.paid;
+            // (A Pyr of mine that knows nothing of it yet, and says how it goes on: it's told how it ended.)
+            assert!(matches!(ask_new(&hub, "alice", word).unwrap(), CasinoRes::Round { round } if round.again && round.outcome.paid() == o.paid), "{id}");
+            // Nobody plays there, and nothing's paid for it; elsewhere they do.
+            for req in [said, begins(&hub, "alice", m, 0)] {
+                assert_eq!(ask_new(&hub, "alice", req).unwrap_err(), format!("{name} is closed for now: the other slots are open"));
+            }
+            assert_eq!(chips(), had + o.paid);
+            assert!(matches!(ask_new(&hub, "alice", begins(&hub, "alice", of("candy"), 0)), Ok(_)), "{id}");
+            // Whatever it had kept is there when it's open again.
+            cast(host, true);
+            assert!(kept.is_empty() || Poker::kept(&hub, "alice").into_iter().filter(|k| k.0 == m).eq(kept), "{id}");
+            assert!(ask_new(&hub, "alice", begins(&hub, "alice", m, 0)).is_ok(), "{id}");
+            hub.poker.state.lock().casino.players.clear();
+            hub.db.set_meta(&format!("{SHOWS}alice"), "[]").unwrap();
+        }
+        assert!(dear > 0, "one of thirteen's worth something");
     }
 
     /// A round on Zeus on Tilt from the bet to its end: the bonus waits for a word whatever happens meanwhile, the server stopping too; nothing of what's to come is told; it's

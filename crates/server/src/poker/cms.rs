@@ -1,8 +1,13 @@
 //! Pyr Casino's control room (0.13.5), as 0.13.28 has it: the casino at a glance, every player
 //! (look them up, give or take chips: always in the log, with the balance before and after),
 //! the whole log, a word to everyone in the casino, and who else may open it. It's the Owner of
-//! the Game's, and whoever they let in (`cms_access`, kept as 0.13.28 keeps it).
+//! the Game's, and whoever they let in (`cms_access`, kept as 0.13.28 keeps it). Who can be played
+//! as is said here too (0.18.1).
 
+use std::sync::Arc;
+
+use pyr_poker::casino::show;
+use pyr_poker::roster::{self, Roster};
 use pyr_poker::{avatars, levels};
 use pyr_poker::net::{CmsOverview, CmsPlayer, CmsReq, CmsRes, PeriodStats, StaffLog, ToApp};
 use tracing::info;
@@ -14,6 +19,8 @@ use crate::hub::Hub;
 const ACCESS: &str = "cms_access";
 /// Who has the front seat in the lobby, by their key (0.16.31).
 const FACE: &str = "casino_face";
+/// Who can be played as (0.18.1; a `roster::Cast`).
+const CAST: &str = "casino_cast";
 /// What the overview shows of the biggest wins and of the log, and the most players a look-up
 /// lists (most chips first).
 const BIG_WINS: usize = 8;
@@ -39,9 +46,46 @@ impl Poker {
         Self::is_game_owner(hub, uid) || Self::cms_people(hub).iter().any(|p| p == uid)
     }
 
-    /// Who has the front seat in the lobby (empty: the casino's own).
+    /// Who can be played as here, and who's been taken out. (Looked up once: from then on it's changed here alone, [`CmsReq::Cast`].)
+    pub(super) fn roster(hub: &Hub) -> Arc<Roster> {
+        let mut known = hub.poker.roster.lock();
+        if let Some(r) = &*known {
+            return r.clone();
+        }
+        let misread = hub.db.misread();
+        let r = Arc::new(Roster::of(&hub.db.meta_json(CAST).unwrap_or_default()));
+        // (If it can't be read just now, it's looked up again the next time.)
+        if hub.db.misread() == misread {
+            *known = Some(r.clone());
+        }
+        r
+    }
+
+    /// Whether a slot's closed here: whoever hosts it has been taken out of the cast.
+    pub(super) fn slot_closed(hub: &Hub, machine: u8) -> bool {
+        show::machine(machine).is_some_and(|m| Self::roster(hub).closed(m.id))
+    }
+
+    /// Who has the front seat in the lobby (empty: the casino's own). (Whoever's been picked, while they're in the cast; an older Pyr shows anybody it's told, so it's told of somebody who is.)
     pub(super) fn face(hub: &Hub) -> String {
+        let who = Self::roster(hub).front_seat(&Self::face_picked(hub)).key;
+        if who == avatars::FACE { String::new() } else { who.into() }
+    }
+
+    fn face_picked(hub: &Hub) -> String {
         hub.db.meta_json(FACE).unwrap_or_default()
+    }
+
+    /// `key` was taken out of the cast, or put back. Whoever plays as them looks like themselves at every table, or like them again; a pack in the store has other people in it, so it's shown
+    /// anew before anybody opens one; and everybody's Pyr hears at once who's here.
+    fn cast_changed(&self, hub: &Hub, st: &mut State, key: &str) {
+        let now = self.now();
+        for (them, rec, _) in hub.db.poker_records().into_iter().filter(|(_, rec, _)| rec.avatar == key) {
+            self.relook(hub, st, &them, &Self::look(hub, &rec), now);
+        }
+        st.store.shown_anew();
+        let st = &*st;
+        hub.send_poker_each(&|them| self.lobby(hub, st, them));
     }
 
     fn the_log(hub: &Hub) -> Vec<StaffLog> {
@@ -134,15 +178,33 @@ impl Poker {
             }
             // (Everybody's lobby asks how it stands every few seconds: there's nobody to tell.)
             CmsReq::Face { key } => {
-                let who = if key.is_empty() { avatars::find(avatars::FACE) } else { avatars::playable(&key) }.ok_or("there's nobody called that on this server's Pyr")?;
+                let here = Self::roster(hub);
+                let who = if key.is_empty() { Some(here.front_seat("")) } else { here.playable(&key) }.ok_or("there's nobody called that on this server's Pyr")?;
                 // (The casino's own is nobody's pick: who that is may change with a new version.)
                 let key = if key == avatars::FACE { String::new() } else { key };
-                if key != Self::face(hub) {
+                if key != Self::face_picked(hub) {
                     hub.db.set_meta(FACE, &serde_json::to_string(&key).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
                     // (After whoever did it, as everything in the log is.)
                     self.log_staff(hub, uid, format!("put {} in the lobby's front seat", who.name));
                 }
                 Ok(CmsRes::Done { what: format!("{} has the front seat in the lobby", who.name) })
+            }
+            // (Blue, Dec 30: "allow me to delete characters that can be played with deleted from added in the the CMS menu". They're kept: put back, it's all as it was.)
+            CmsReq::Cast { key, on } => {
+                let here = Self::roster(hub);
+                let who = here.ever().iter().copied().find(|a| a.key == key).ok_or("there's nobody called that on this server's Pyr")?;
+                let mut cast = here.cast().clone();
+                if !cast.puts(&key, on)? {
+                    return Ok(CmsRes::Done { what: format!("{} is {} already", who.name, if on { "in the casino" } else { "out of the casino" }) });
+                }
+                hub.db.amend_meta(CAST, &serde_json::to_string(&cast).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                *hub.poker.roster.lock() = Some(Arc::new(Roster::of(&cast)));
+                // (Their slot closes with them, and opens again.)
+                let slot = roster::hosts(&key).and_then(|id| show::MACHINES.iter().find(|m| m.id == id)).map(|m| m.name);
+                let and = slot.map(|s| format!(", and {s} is {}", if on { "open again" } else { "closed" })).unwrap_or_default();
+                self.log_staff(hub, uid, if on { format!("put {} back in the casino{and}", who.name) } else { format!("took {} out of the casino{and}", who.name) });
+                self.cast_changed(hub, st, &key);
+                Ok(CmsRes::Done { what: format!("{} is {}{and}", who.name, if on { "back in the casino" } else { "out of the casino" }) })
             }
             CmsReq::Access => Ok(Self::cms_access_view(hub, uid)),
             CmsReq::SetAccess { uid: them, on } => {

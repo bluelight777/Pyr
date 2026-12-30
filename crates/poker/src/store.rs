@@ -11,13 +11,20 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::avatars::{self, Avatar};
+use crate::avatars;
 use crate::fair::Stream;
+use crate::roster::Roster;
 
 /// Which edition of all this it is: what there is, what it costs, what may be in it and how often, and who there is to be on a card. My Pyr writes on a chest
 /// what it knows itself, and opens it again itself, so whoever sells it to me has to know the same: another edition's nothing sold, and one of the two to be
 /// updated. **A number changed in here, or somebody new in `avatars::ALL`, is another edition** (`its_the_edition_it_says` says so).
 pub const EDITION: u32 = 2;
+
+/// The edition as it's asked for: one more where somebody's been taken out of the casino's cast (0.18.1; `people`: who's still in, [`StoreView::people`]). A Pyr from before
+/// that knows everybody's card, and would find such a house crooked: it's told to be updated instead.
+pub fn edition(people: &[String]) -> u32 {
+    EDITION + u32::from(!people.is_empty())
+}
 
 /// How seldom something is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -345,8 +352,10 @@ pub fn seed(house: &[u8; 32], mine: &[u8; 32], nth: u64) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// What's in one, by its seed. (Looks as if I had none of them: what comes back for one I have is worked out as it's given, [`give`].)
-pub fn open(of: &Case, seed: [u8; 32]) -> Vec<Thing> {
+/// What's in one, by its seed. (Looks as if I had none of them: what comes back for one I have is worked out as it's given, [`give`]. `people`: whose cards there are, by
+/// their keys, as the store says it; empty, everybody's.)
+pub fn open(of: &Case, seed: [u8; 32], people: &[String]) -> Vec<Thing> {
+    let everybody: Vec<&str> = if people.is_empty() { avatars::all().iter().map(|a| a.key).collect() } else { people.iter().map(|k| k.as_str()).collect() };
     let mut s = Stream::new(seed);
     let mut out: Vec<Thing> = Vec::with_capacity(of.things());
     for d in of.draws {
@@ -365,10 +374,11 @@ pub fn open(of: &Case, seed: [u8; 32]) -> Vec<Thing> {
             out.push(match may {
                 May::Chips(n) => Thing::Chips(n),
                 May::Card(finish) => {
-                    // (Nobody's in one twice.)
-                    let there = |a: &Avatar, out: &[Thing]| out.iter().any(|t| matches!(t, Thing::Card { who, .. } if who == a.key));
-                    let free: Vec<&Avatar> = avatars::ALL.iter().filter(|a| !there(a, &out)).collect();
-                    Thing::Card { who: free[s.below(free.len() as u32) as usize].key.to_string(), finish }
+                    // (Nobody's in one twice, but where there are fewer of them than cards.)
+                    let there = |a: &str, out: &[Thing]| out.iter().any(|t| matches!(t, Thing::Card { who, .. } if who == a));
+                    let free: Vec<&str> = everybody.iter().copied().filter(|a| !there(a, &out)).collect();
+                    let free = if free.is_empty() { &everybody } else { &free };
+                    Thing::Card { who: free[s.below(free.len() as u32) as usize].to_string(), finish }
                 }
                 May::Look(rarity) => {
                     let there = |w: &Ware, out: &[Thing]| out.iter().any(|t| matches!(t, Thing::Look { id, .. } if id == w.id));
@@ -404,10 +414,10 @@ pub fn odds(of: &Case) -> Vec<(May, f64)> {
     all.into_iter().map(|m| (m, chance(m))).collect()
 }
 
-/// How likely it is that there's somebody new in a pack, for whoever has a card of so many (`have`) of them already.
-pub fn somebody_new(of: &Case, have: usize) -> f64 {
-    // (Everybody in one's somebody else, and anybody's as likely as anybody.)
-    let (all, cards) = (avatars::ALL.len(), of.things());
+/// How likely it is that there's somebody new in a pack, for whoever has a card of so many (`have`) of them already, out of so many (`all`).
+pub fn somebody_new(of: &Case, have: usize, all: usize) -> f64 {
+    // (Everybody in one's somebody else, and anybody's as likely as anybody. Once there's nobody left, it's anybody again: that one's nobody new.)
+    let cards = of.things().min(all);
     1.0 - (0..cards).map(|i| have.saturating_sub(i) as f64 / (all - i) as f64).product::<f64>()
 }
 
@@ -464,6 +474,9 @@ pub struct StoreView {
     /// on another PC), or the price. Here they are as they are now; it can be asked for again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale: Option<u64>,
+    /// Whose cards there are here, by their keys, once somebody's been taken out of the casino's cast (0.18.1); empty, everybody's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
 }
 
 /// What I was shown as I asked for something, and agreed to: it's sold like that or not at all. My own Pyr keeps it, to look over what comes by.
@@ -478,6 +491,8 @@ pub struct Asked {
     pub nth: u64,
     pub first: bool,
     pub price: Price,
+    /// Whose cards there were.
+    pub people: Vec<String>,
 }
 
 impl Asked {
@@ -485,7 +500,7 @@ impl Asked {
     pub fn of(good: Good, v: &StoreView, once: u64, mine: [u8; 32]) -> Option<Asked> {
         let what = good.id();
         let price = v.prices.iter().find(|p| p.0 == what)?.1;
-        Some(Asked { what, once, mine, commit: v.commit, nth: v.purse.opened, first: good.is_first(&v.purse), price })
+        Some(Asked { what, once, mine, commit: v.commit, nth: v.purse.opened, first: good.is_first(&v.purse), price, people: v.people.clone() })
     }
 
     /// The same, of what's shown now: the price has to be the one that was agreed to. (Whether it's on the house goes with that.)
@@ -526,7 +541,7 @@ impl Opened {
         }
         let of = Good::from_id(&self.what).and_then(|g| g.opened_as(self.first)).ok_or("this Pyr doesn't know what was opened")?;
         let plain = |t: &Thing| if let Thing::Look { id, .. } = t { Thing::Look { id: id.clone(), back: 0 } } else { t.clone() };
-        if open(of, seed(&self.house, &self.mine, self.nth)) != self.things.iter().map(plain).collect::<Vec<_>>() {
+        if open(of, seed(&self.house, &self.mine, self.nth), &asked.people) != self.things.iter().map(plain).collect::<Vec<_>>() {
             return Err("what was in it isn't what its seeds say".into());
         }
         Ok(())
@@ -574,15 +589,21 @@ impl Purse {
         Ok(next)
     }
 
-    /// Whether I've a card of everybody in a company, however it's finished.
-    pub fn has_company(&self, set: u8) -> bool {
-        avatars::ALL.iter().filter(|a| a.set == Some(set)).all(|a| self.cards_of(a.key).iter().any(|n| *n > 0))
+    /// Whether I've a card of everybody who's here in a company, however it's finished.
+    pub fn has_company(&self, here: &Roster, set: u8) -> bool {
+        let them = here.of_company(set);
+        !them.is_empty() && them.iter().all(|a| self.cards_of(a.key).iter().any(|n| *n > 0))
     }
 
-    /// How many of the people I've a card of, of how many; and how many of those are gold.
-    pub fn album(&self) -> (usize, usize, usize) {
-        let have = |i: usize| avatars::ALL.iter().filter(|a| self.cards_of(a.key)[i..].iter().any(|n| *n > 0)).count();
-        (have(0), avatars::ALL.len(), have(2))
+    /// How many of the people who are here I've a card of, of how many; and how many of those are gold.
+    pub fn album(&self, here: &Roster) -> (usize, usize, usize) {
+        let have = |i: usize| here.everybody().iter().filter(|a| self.cards_of(a.key)[i..].iter().any(|n| *n > 0)).count();
+        (have(0), here.everybody().len(), have(2))
+    }
+
+    /// The people whose cards I've not looked at yet, of those who are here.
+    pub fn fresh_here(&self, here: &Roster) -> Vec<String> {
+        self.fresh.iter().filter(|k| !here.is_out(k)).cloned().collect()
     }
 }
 
@@ -626,7 +647,7 @@ mod tests {
             let mut seen: HashMap<String, u64> = HashMap::new();
             let key = |m: &May| format!("{m:?}");
             for n in 0..N {
-                let out = open(of, seed(&seed_from(n), &seed_from(n + 7), n));
+                let out = open(of, seed(&seed_from(n), &seed_from(n + 7), n), &[]);
                 assert_eq!(out.len(), of.things());
                 let kinds: BTreeSet<String> = out
                     .iter()
@@ -682,7 +703,7 @@ mod tests {
     #[test]
     fn whats_sure_is_sure() {
         for n in 0..3_000 {
-            let at = |b: &Case| open(b, seed(&seed_from(n), &seed_from(1), n));
+            let at = |b: &Case| open(b, seed(&seed_from(n), &seed_from(1), n), &[]);
             let looks = |all: &[Thing], least: Rarity| all.iter().filter(|t| matches!(t, Thing::Look { .. }) && t.rarity() >= least).count();
             let cards = |all: &[Thing], least: Finish| all.iter().filter(|t| matches!(t, Thing::Card { finish, .. } if *finish >= least)).count();
             assert!(looks(&at(&CHESTS[1]), Rarity::Rare) >= 1 && looks(&at(&CHESTS[2]), Rarity::Epic) >= 1 && looks(&at(&FIRST), Rarity::Rare) >= 1);
@@ -696,19 +717,19 @@ mod tests {
     fn my_pyr_opens_it_again() {
         let (house, mine) = (seed_from(11), seed_from(12));
         let commit = crate::fair::commit(&house);
-        let mut o = Opened { what: "pack1".into(), once: 5, nth: 3, first: false, things: open(&PACKS[1], seed(&house, &mine, 3)), house, mine };
-        let asked = Asked { what: "pack1".into(), once: 5, mine, commit, nth: 3, first: false, price: Price::Lux(200) };
+        let mut o = Opened { what: "pack1".into(), once: 5, nth: 3, first: false, things: open(&PACKS[1], seed(&house, &mine, 3), &[]), house, mine };
+        let asked = Asked { what: "pack1".into(), once: 5, mine, commit, nth: 3, first: false, price: Price::Lux(200), people: Vec::new() };
         assert_eq!(o.check(&asked), Ok(()));
         assert!(o.check(&Asked { commit: crate::fair::commit(&seed_from(13)), ..asked.clone() }).is_err(), "another seed than it said");
         // (A house that tried others till it liked one: another of them, another pack, another place in the row.)
         for (n, what, first) in [(4, "pack1", false), (3, "pack0", false), (3, "pack1", true)] {
             let of = Good::from_id(what).unwrap().opened_as(first).unwrap();
-            let other = Opened { what: what.into(), nth: n, first, things: open(of, seed(&house, &mine, n)), ..o.clone() };
+            let other = Opened { what: what.into(), nth: n, first, things: open(of, seed(&house, &mine, n), &[]), ..o.clone() };
             assert!(other.check(&asked).is_err(), "{n} {what} {first}");
         }
         assert!(Opened { once: 6, ..o.clone() }.check(&asked).is_err());
         // (A look I had already came back as Lux: it's still what was in it.)
-        let mut chest = Opened { what: "chest2".into(), things: open(&CHESTS[2], seed(&house, &mine, 3)), ..o.clone() };
+        let mut chest = Opened { what: "chest2".into(), things: open(&CHESTS[2], seed(&house, &mine, 3), &[]), ..o.clone() };
         for t in &mut chest.things {
             if let Thing::Look { back, .. } = t {
                 *back = 280;
@@ -730,8 +751,8 @@ mod tests {
         assert_eq!((FIRST.name, FIRST.things()), (CHESTS[0].name, CHESTS[0].things()));
         assert_eq!(Good::Chest(1).opened_as(true), Some(&CHESTS[1]));
         let (house, mine) = (seed_from(21), seed_from(22));
-        let it = |first: bool, of: &Case| Opened { what: "chest0".into(), once: 1, nth: 3, first, things: open(of, seed(&house, &mine, 3)), house, mine };
-        let asked = |first: bool| Asked { what: "chest0".into(), once: 1, mine, commit: crate::fair::commit(&house), nth: 3, first, price: Price::Lux(0) };
+        let it = |first: bool, of: &Case| Opened { what: "chest0".into(), once: 1, nth: 3, first, things: open(of, seed(&house, &mine, 3), &[]), house, mine };
+        let asked = |first: bool| Asked { what: "chest0".into(), once: 1, mine, commit: crate::fair::commit(&house), nth: 3, first, price: Price::Lux(0), people: Vec::new() };
         assert_eq!((it(true, &FIRST).check(&asked(true)), it(false, &CHESTS[0]).check(&asked(false))), (Ok(()), Ok(())));
         assert!(it(true, &CHESTS[0]).check(&asked(true)).is_err(), "not the one it said it was");
         assert!(it(false, &CHESTS[0]).check(&asked(true)).is_err(), "the free one was asked for");
@@ -742,14 +763,14 @@ mod tests {
     /// Whoever has nobody meets somebody in every pack, whoever has everybody meets nobody new, and in between it's as often as it's said.
     #[test]
     fn how_likely_it_is_to_meet_somebody() {
-        let all = avatars::ALL.len();
-        assert_eq!((somebody_new(&PACKS[0], 0), somebody_new(&PACKS[0], all)), (1.0, 0.0));
+        let all = avatars::all().len();
+        assert_eq!((somebody_new(&PACKS[0], 0, all), somebody_new(&PACKS[0], all, all)), (1.0, 0.0));
         // (All but one: as many in a pack, of as many.)
-        assert!((somebody_new(&PACKS[0], all - 1) - 5.0 / all as f64).abs() < 1e-9);
-        let have: BTreeSet<&str> = avatars::ALL.iter().take(50).map(|a| a.key).collect();
+        assert!((somebody_new(&PACKS[0], all - 1, all) - 5.0 / all as f64).abs() < 1e-9);
+        let have: BTreeSet<&str> = avatars::all().iter().take(50).map(|a| a.key).collect();
         const N: u64 = 40_000;
-        let new = (0..N).filter(|n| open(&PACKS[0], seed(&seed_from(*n), &seed_from(9), *n)).iter().any(|t| matches!(t, Thing::Card { who, .. } if !have.contains(who.as_str())))).count();
-        let (was, says) = (new as f64 / N as f64, somebody_new(&PACKS[0], 50));
+        let new = (0..N).filter(|n| open(&PACKS[0], seed(&seed_from(*n), &seed_from(9), *n), &[]).iter().any(|t| matches!(t, Thing::Card { who, .. } if !have.contains(who.as_str())))).count();
+        let (was, says) = (new as f64 / N as f64, somebody_new(&PACKS[0], 50, all));
         assert!((was - says).abs() < 4.5 * (says * (1.0 - says) / N as f64).sqrt(), "{was} of the time, and it says {says}");
     }
 
@@ -772,7 +793,7 @@ mod tests {
     #[test]
     fn its_the_edition_it_says() {
         use sha2::{Digest, Sha256};
-        let all = format!("{CHESTS:?}{FIRST:?}{PACKS:?}{WARES:?}{LUX:?}{CHIPS:?}{:?}", avatars::ALL.iter().map(|a| a.key).collect::<Vec<_>>());
+        let all = format!("{CHESTS:?}{FIRST:?}{PACKS:?}{WARES:?}{LUX:?}{CHIPS:?}{:?}", avatars::all().iter().map(|a| a.key).collect::<Vec<_>>());
         let sum = Sha256::digest(all.as_bytes());
         let sum: String = sum[..6].iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!((EDITION, sum.as_str()), (2, "3a376a73d7be"));
@@ -816,7 +837,7 @@ mod tests {
         assert_eq!((chips, &shown, purse.lux), (500, &things, 0));
         let (_, shown) = give(&mut purse, &mut |id| !mine.insert(id.into()), things);
         assert_eq!((shown[2].clone(), purse.lux), (Thing::Look { id: "fire_azure".into(), back: Rarity::Rare.back() }, Rarity::Rare.back()));
-        assert_eq!((purse.cards_of("granite"), purse.fresh.len(), purse.album()), ([0, 2, 0], 1, (1, avatars::ALL.len(), 0)));
+        assert_eq!((purse.cards_of("granite"), purse.fresh.len(), purse.album(&Roster::default())), ([0, 2, 0], 1, (1, avatars::all().len(), 0)));
     }
 
     /// Four of a kind make one that's finer, till it's gold.
@@ -840,12 +861,13 @@ mod tests {
     #[test]
     fn a_whole_company() {
         let mut p = Purse::default();
-        let them: Vec<&Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(3)).collect();
+        let here = Roster::default();
+        let them = here.of_company(3);
         for (i, a) in them.iter().enumerate() {
-            assert!(!p.has_company(3), "{i}");
+            assert!(!p.has_company(&here, 3), "{i}");
             p.add(a.key, Finish::ALL[i % 3]);
         }
-        assert!(p.has_company(3) && !p.has_company(4));
+        assert!(p.has_company(&here, 3) && !p.has_company(&here, 4));
     }
 
     /// A click that's sent twice buys once, however long ago the first was, as far back as forty things.
@@ -858,5 +880,49 @@ mod tests {
             assert!(p.has_had(n));
         }
         assert_eq!((p.log.len(), p.log[0].once), (KEPT, 20));
+    }
+
+    /// Somebody's taken out of the casino's cast: they're in no pack, however many are opened, and my Pyr finds the house as honest as before, knowing who's left; it wouldn't, of a
+    /// house that said nothing of it. What I have of them stays mine, unseen, till they're back.
+    #[test]
+    fn whoevers_out_is_in_no_pack() {
+        let out = |keys: &[&str]| Roster::of(&crate::roster::Cast { out: keys.iter().map(|k| k.to_string()).collect() });
+        let here = out(&["shark", "fox"]);
+        let people = here.people();
+        assert_eq!((people.len(), edition(&people), edition(&[])), (63, EDITION + 1, EDITION));
+        let (mine, mut usual) = (seed_from(3), 0);
+        for n in 0..20_000 {
+            let house = seed_from(n + 100);
+            let things = open(&PACKS[2], seed(&house, &mine, n), &people);
+            let who: Vec<&str> = things.iter().filter_map(|t| if let Thing::Card { who, .. } = t { Some(who.as_str()) } else { None }).collect();
+            assert!(!who.contains(&"shark") && !who.contains(&"fox") && who.iter().collect::<BTreeSet<_>>().len() == who.len(), "{who:?}");
+            if n < 200 {
+                let o = Opened { what: "pack2".into(), once: 1, nth: n, first: false, things, house, mine };
+                let asked = Asked { what: "pack2".into(), once: 1, mine, commit: crate::fair::commit(&house), nth: n, first: false, price: Price::Lux(1), people: people.clone() };
+                assert_eq!(o.check(&asked), Ok(()));
+                usual += usize::from(o.check(&Asked { people: Vec::new(), ..asked }).is_ok());
+            }
+        }
+        assert!(usual < 5, "{usual} of 200 are what they'd be with everybody in");
+        // (Everybody but three gone: a pack of five has somebody in it twice, and none of the others.)
+        let three: Vec<String> = ["owl", "fox", "toad"].map(String::from).to_vec();
+        for n in 0..200 {
+            let things = open(&PACKS[2], seed(&seed_from(n), &mine, n), &three);
+            assert!(things.len() == PACKS[2].things() && things.iter().all(|t| matches!(t, Thing::Card { who, .. } if three.contains(who))));
+        }
+        assert_eq!((somebody_new(&PACKS[2], 0, 3), somebody_new(&PACKS[2], 3, 3)), (1.0, 0.0));
+        let mut p = Purse::default();
+        for k in ["shark", "owl"] {
+            p.add(k, Finish::Gold);
+        }
+        assert_eq!((p.album(&here), p.fresh_here(&here)), ((1, 63, 1), vec!["owl".to_string()]));
+        assert_eq!((p.album(&Roster::default()), p.fresh_here(&Roster::default()).len()), ((2, 65, 2), 2));
+        // The rest of a company's all of it, with one of them out; and nobody of it here is no company.
+        for a in here.of_company(3) {
+            p.add(a.key, Finish::Plain);
+        }
+        assert!(p.has_company(&here, 3) && p.cards_of("fox") == [0, 0, 0] && !p.has_company(&Roster::default(), 3));
+        let gone: Vec<&str> = Roster::default().of_company(3).iter().map(|a| a.key).collect();
+        assert!(!p.has_company(&out(&gone), 3));
     }
 }

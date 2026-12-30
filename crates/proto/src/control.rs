@@ -817,6 +817,8 @@ pub const PARLAYS_CAP: &str = "prop_parlays";
 pub const STORE_FEATURE: &str = "casino_store";
 /// Who has the front seat in the casino's lobby is the control room's to pick (0.16.31).
 pub const FRONT_SEAT_FEATURE: &str = "casino_front_seat";
+/// Who can be played as in the casino is the control room's to say (0.18.1; `pyr_poker::roster`): the lobby tells who's been taken out.
+pub const CAST_FEATURE: &str = "casino_cast";
 pub const STORE_CAP: &str = "casino_store";
 /// The slots made anew (0.18; `pyr_poker::casino::show`): Reel Row's machines from number 12 on, played a part at a time. A server says how many of them it has after this
 /// ("casino_show:16"), so that an app from after it offers no others. Apps say [`SHOW_CAP`]: the house plays them with no other.

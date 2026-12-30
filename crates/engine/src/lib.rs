@@ -1719,7 +1719,7 @@ impl Engine {
     /// answered with what it was, and not sold twice. (Until Dec 25 that said "The house says no", with the Lux gone; and pressed again, it was paid for again.)
     pub fn store_buy(&self, key: &str, good: pyr_poker::store::Good, v: &pyr_poker::store::StoreView) -> u64 {
         use pyr_poker::net::{ToApp, ToServer};
-        use pyr_poker::store::{Asked, EDITION};
+        use pyr_poker::store::{Asked, edition};
         let (mut seed, mut once) = ([0u8; 32], [0u8; 8]);
         let _ = getrandom::getrandom(&mut seed);
         let _ = getrandom::getrandom(&mut once);
@@ -1730,7 +1730,7 @@ impl Engine {
             self.poker_later(key, move |p| p.store_refused(once, "Not connected to that server right now."));
             return once;
         };
-        let buy = |a: &Asked| Request::Poker { msg: ToServer::StoreBuy { what: a.what.clone(), once: a.once, seed: a.mine, commit: a.commit, price: a.price, edition: EDITION } };
+        let buy = |a: &Asked| Request::Poker { msg: ToServer::StoreBuy { what: a.what.clone(), once: a.once, seed: a.mine, commit: a.commit, price: a.price, edition: edition(&a.people) } };
         let mut reply = h.request(buy(&asked));
         let (shared, k) = (self.shared.clone(), key.to_string());
         self.shared.rt.spawn(async move {

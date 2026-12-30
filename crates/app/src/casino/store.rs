@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, pos2, vec2};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
-use pyr_poker::avatars::{self, Avatar};
+use pyr_poker::avatars::Avatar;
 use pyr_poker::net::{RecordView, ToServer};
 use pyr_poker::progress::{self, Kind, Unlock};
 use pyr_poker::store::{self, CHIPS, Case, Finish, Good, LUX, May, Price, Rarity, StoreView, WARES, Ware};
@@ -542,7 +542,7 @@ impl PyrApp {
 
     /// Who a look's shown on: whoever I play as; whoever has the front seat here, for whoever hasn't picked anybody.
     pub(super) fn worn_by(&self, s: &ServerView) -> &'static Avatar {
-        self.plays_as(s).flatten().unwrap_or_else(|| avatars::front_seat(&s.poker.face))
+        self.plays_as(s).flatten().unwrap_or_else(|| s.poker.cast.front_seat(&s.poker.face))
     }
 
     /// How it stands, asked for now and then while it's shown.
@@ -662,12 +662,13 @@ impl PyrApp {
                     self.poker.casino.store.to = Some(Part::Lux);
                 }
             }
-            let (have, of, _) = v.purse.album();
+            let here = cast::here();
+            let (have, of, _) = v.purse.album(&here);
             b = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(190.0, 44.0));
             if look::dark_button(ui, b, "album", &format!("My album, {have} of {of}"), 16.0).clicked() {
                 self.open_album(v);
             }
-            if !v.purse.fresh.is_empty() {
+            if !v.purse.fresh_here(&here).is_empty() {
                 fresh(&p, b.right_top());
             }
         });
@@ -774,7 +775,7 @@ impl PyrApp {
         let mut said: Vec<(String, Color32, f64)> = best(of).into_iter().map(|(m, k)| (may_words(m).0, may_light(m), k)).collect();
         // (A pack's for meeting people: how likely it is that there's somebody new in it, for me.)
         if matches!(g, Good::Pack(_)) {
-            said.push(("Somebody you haven't met".into(), VIOLET, store::somebody_new(of, v.purse.album().0)));
+            said.push(("Somebody you haven't met".into(), VIOLET, store::somebody_new(of, v.purse.album(&cast::here()).0, cast::here().everybody().len())));
         }
         for (words, ink, k) in said {
             p.circle_filled(pos2(x + 5.0, y), 4.5, ink);
@@ -793,7 +794,8 @@ impl PyrApp {
 
     /// Over the packs: the album they fill.
     fn album_band(&mut self, ui: &mut egui::Ui, v: &StoreView) {
-        let (have, of, gold) = v.purse.album();
+        let here = cast::here();
+        let (have, of, gold) = v.purse.album(&here);
         let mut open = false;
         room(ui, 78.0, |ui, r| {
             let resp = ui.interact(r, ui.id().with("album band"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -810,7 +812,7 @@ impl PyrApp {
             p.text(pos2(r.left() + 22.0, r.center().y + 14.0), Align2::LEFT_CENTER, words, theme::font(15.0), look::QUIET);
             let b = Rect::from_min_max(pos2(r.right() - 16.0 - 132.0, r.center().y - 21.0), pos2(r.right() - 16.0, r.center().y + 21.0));
             open = look::dark_button(ui, b, "open album", "Look at it", 16.0).clicked() || resp.clicked();
-            if !v.purse.fresh.is_empty() {
+            if !v.purse.fresh_here(&here).is_empty() {
                 fresh(&p, b.right_top());
             }
             let bar = Rect::from_min_max(pos2(r.left() + r.width() * 0.40, r.center().y - 7.0), pos2(b.left() - 96.0, r.center().y + 7.0));
@@ -1393,11 +1395,11 @@ mod tests {
                     let p = ui.painter().clone();
                     for (k, w) in WARES.iter().enumerate() {
                         let size = [vec2(40.0, 30.0), vec2(142.0, 116.0), vec2(508.0, 350.0)][(i + k) % 3];
-                        look_shown(&p, Rect::from_min_size(pos2(10.0 + 60.0 * k as f32, 20.0), size), w.id, &avatars::ALL[k], 0.5, t as f32);
+                        look_shown(&p, Rect::from_min_size(pos2(10.0 + 60.0 * k as f32, 20.0), size), w.id, cast::here().everybody()[k], 0.5, t as f32);
                     }
                     for (k, f) in Finish::ALL.into_iter().enumerate() {
                         let r = Rect::from_min_size(pos2(20.0 + 200.0 * k as f32, 400.0), vec2(150.0, 219.0));
-                        super::super::album::card(&p, r, &avatars::ALL[k * 9], f, t as f32, 0.4);
+                        super::super::album::card(&p, r, cast::here().everybody()[k * 9], f, t as f32, 0.4);
                         super::super::album::back(&p, r.translate(vec2(620.0, 0.0)), tint(Rarity::ALL[k + 1]), k as f32 / 2.0, t as f32);
                     }
                     for (k, lux) in [0u64, 80, 1_234_567].into_iter().enumerate() {

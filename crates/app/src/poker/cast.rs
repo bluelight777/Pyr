@@ -8,7 +8,7 @@
 //! their shoes, their story beside them.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, ColorImage, Key, Mesh, Modifiers, Order, Painter, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2, pos2, vec2};
@@ -18,6 +18,7 @@ use pyr_engine::state::ServerView;
 use pyr_poker::avatars::{self, Avatar, SETS, WORLD};
 use pyr_poker::bots::Level;
 use pyr_poker::net::{SeatView, TableId, ToServer};
+use pyr_poker::roster::Roster;
 
 use crate::app::PyrApp;
 use super::looks::{self, flames, hash, sm};
@@ -26,6 +27,38 @@ use crate::casino::{col, look};
 use crate::theme;
 
 include!("cast_art.rs");
+
+// ---- Who there is ----
+
+thread_local! {
+    static HERE: std::cell::RefCell<Arc<Roster>> = std::cell::RefCell::default();
+}
+
+/// What's drawn from here on is this server's casino: who there is in it is its own.
+pub(crate) fn comes_to(s: &ServerView) {
+    HERE.with(|h| {
+        if !Arc::ptr_eq(&h.borrow(), &s.poker.cast) {
+            *h.borrow_mut() = s.poker.cast.clone();
+        }
+    });
+}
+
+/// Who there is in the casino that's being drawn: everybody, but whoever's been taken out of its cast in the control room (0.18.1; `pyr_poker::roster`). Whatever shows somebody asks this: who
+/// there is to pick, a bot's face, a card's, whose story. (Blue, Dec 30: "when a character is removed, I want no evidence of them in Pyr Casino other than in the CMS".)
+pub(crate) fn here() -> Arc<Roster> {
+    HERE.with(|h| h.borrow().clone())
+}
+
+/// `n` of them, or as many as there are: where `at` says each is to be looked for, or after that, and nobody twice.
+pub(crate) fn some_of(all: &[&'static Avatar], n: usize, at: impl Fn(usize) -> usize) -> Vec<&'static Avatar> {
+    let mut out: Vec<&'static Avatar> = Vec::new();
+    for i in 0..n.min(all.len()) {
+        let from = at(i);
+        let who = (0..all.len()).map(|k| all[(from + k) % all.len()]).find(|a| !out.iter().any(|b| b.key == a.key));
+        out.extend(who);
+    }
+    out
+}
 
 // ---- Their pictures ----
 
@@ -40,6 +73,8 @@ enum Cut {
     Waist(u32),
     /// Further down: whoever deals, whom the table's rail is before.
     Hip(u32),
+    /// From hat to shoes, this many pixels high: a list of them, side by side.
+    Stands(u32),
     /// All of them.
     Whole,
 }
@@ -135,7 +170,7 @@ fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
         None => {}
     }
     s.slots.insert((key, cut), Slot::Reading);
-    if matches!(cut, Cut::Small(_)) { s.todo.push_back((key, cut)) } else { s.todo.push_front((key, cut)) }
+    if matches!(cut, Cut::Small(_) | Cut::Stands(_)) { s.todo.push_back((key, cut)) } else { s.todo.push_front((key, cut)) }
     if s.hands < HANDS {
         s.hands += 1;
         let ctx = ctx.clone();
@@ -179,6 +214,7 @@ fn make(key: &str, cut: Cut) -> Option<ColorImage> {
         Cut::Small(r) => bust(img, *at, r, false),
         Cut::Waist(h) => down_to(img, WAIST, h),
         Cut::Hip(h) => down_to(img, HIP, h),
+        Cut::Stands(h) => down_to(img, 1.0, h),
         Cut::Whole => ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()),
     })
 }
@@ -304,8 +340,8 @@ pub struct Mood {
 /// Who's in a seat, if it's anybody but themselves: who they've picked, or who a bot is.
 pub fn seated(seat: &SeatView) -> Option<&'static Avatar> {
     match seat.bot {
-        Some(_) => Some(avatars::of_bot(&seat.name)),
-        None => avatars::playable(&seat.avatar),
+        Some(_) => Some(here().of_bot(&seat.name)),
+        None => here().playable(&seat.avatar),
     }
 }
 
@@ -501,6 +537,43 @@ fn figure(p: &Painter, who: &Avatar, there: f32, foot: Pos2, full: f32, lean: f3
     Some(Rect::from_min_max(pos2(foot.x - w / 2.0, foot.y - h), pos2(foot.x + w / 2.0, foot.y)))
 }
 
+/// All of somebody, from their hat to their shoes, standing at `foot` in so much room: big enough to be judged beside the others (0.18.1, the control room's list of them). A little more light on them
+/// as they're pointed at (`near`, 0 to 1), and hardly any once they've been taken out (`out`). Where they are.
+pub fn from_head_to_toe(p: &Painter, who: &'static Avatar, foot: Pos2, room: Vec2, near: f32, out: f32) -> Option<Rect> {
+    let ctx = p.ctx();
+    glow(p, foot - vec2(0.0, room.y * 0.46), room.y * 0.50, [0.96, 0.60, 0.28], (0.15 + 0.09 * near) * (1.0 - 0.85 * out));
+    floor(p, foot, room.x * 0.44);
+    let cut = stands(ctx, room.y);
+    let tex = tex(ctx, who.key, cut)?;
+    let size = tex.size_vec2();
+    let high = room.y.min(room.x * size.y / size.x);
+    let r = Rect::from_min_max(foot - vec2(high * size.x / size.y / 2.0, high), foot + vec2(high * size.x / size.y / 2.0, 0.0));
+    let all = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    let shown = come_in(ctx, who.key, cut);
+    let light = crate::casino::mix(Color32::WHITE, Color32::from_gray(78), out);
+    p.image(tex.id(), r, all, light.gamma_multiply(shown));
+    if plated(who) && out < 0.5 {
+        let t = ctx.input(|i| i.time);
+        shine(p, tex.id(), |x, y| r.min + vec2(x, y) * r.size(), all, look::gleam(t, 6.0, 0.0), 0.5 + 0.34 * (t as f32 * 0.6).sin(), &CAUGHT_WHOLE, high * 0.036, shown);
+    }
+    Some(r)
+}
+
+/// Which picture that is, `high` of the page's points high.
+fn stands(ctx: &egui::Context, high: f32) -> Cut {
+    Cut::Stands(((high * ctx.pixels_per_point() / 32.0).ceil() as u32 * 32).clamp(64, 1_088))
+}
+
+/// The same got ready, for somebody a little further down than what's in sight.
+pub fn stands_soon(ctx: &egui::Context, who: &Avatar, high: f32) {
+    let _ = tex(ctx, who.key, stands(ctx, high));
+}
+
+/// Somebody that's pointed at: all of them's got ready, to be there when they're clicked.
+pub fn whole_soon(ctx: &egui::Context, who: &Avatar) {
+    let _ = tex(ctx, who.key, Cut::Whole);
+}
+
 /// A small one of somebody, in a ring of their own (`r0` across the half), a little bigger as they're pointed at (`near`, 0 to 1).
 pub fn small(p: &Painter, who: &Avatar, at: Pos2, r0: f32, ring: Color32, near: f32) {
     framed(p, who, at, r0, ring, 4.0, near);
@@ -514,7 +587,8 @@ fn small_cut(ctx: &egui::Context, r0: f32) -> Cut {
 /// Everybody's small picture got ready for the list of them, in every frame somebody may be about to open it. (Blue, of the Skins page: "can you make them there
 /// before I get there, so it just looks smooth".)
 pub fn everybody_ready(ctx: &egui::Context) {
-    for who in &avatars::ALL {
+    let all = here();
+    for who in all.everybody() {
         let _ = tex(ctx, who.key, small_cut(ctx, 47.0));
     }
 }
@@ -546,7 +620,7 @@ pub fn bot_face(p: &Painter, at: Pos2, r: f32, name: &str, level: Level) {
         super::table::bot_face(p, at, r, name, level);
         return;
     }
-    small(p, avatars::of_bot(name), at, r, if level == Level::Genius { SHARK } else { Color32::from_rgb(0x4a, 0x3d, 0x3a) }, 0.0);
+    small(p, here().of_bot(name), at, r, if level == Level::Genius { SHARK } else { Color32::from_rgb(0x4a, 0x3d, 0x3a) }, 0.0);
 }
 
 /// The ring round a Shark (the best of the bots), as its own face has it.
@@ -583,6 +657,8 @@ pub struct One {
     pub who: &'static Avatar,
     /// Somebody playing as them ("Gonz"), when it's from a seat they were clicked.
     pub played_by: Option<String>,
+    /// Looked at in the control room (0.18.1): the next and the one before are out of these, everybody there ever was, and they're taken out or put back from here.
+    pub among: Option<Arc<[&'static Avatar]>>,
     since: Instant,
     /// How near, and where to: what's in the middle, from the middle of the whole (in points, at no nearer).
     near: f32,
@@ -593,7 +669,24 @@ pub struct One {
 
 impl One {
     pub fn new(who: &'static Avatar, played_by: Option<String>) -> One {
-        One { who, played_by, since: Instant::now(), near: 1.0, off: Vec2::ZERO, to_near: 1.0, to_off: Vec2::ZERO }
+        One { who, played_by, among: None, since: Instant::now(), near: 1.0, off: Vec2::ZERO, to_near: 1.0, to_off: Vec2::ZERO }
+    }
+
+    /// As the control room looks at them: the next and the one before are out of `all`, everybody there ever was.
+    pub fn out_of(all: Arc<[&'static Avatar]>, who: &'static Avatar) -> One {
+        One { among: Some(all), ..One::new(who, None) }
+    }
+
+    /// The one after them, or before (`by`: 1 or -1), round and round.
+    fn beside(&self, by: i32) -> &'static Avatar {
+        let Some(all) = &self.among else { return here().beside(self.who, by) };
+        let i = all.iter().position(|a| a.key == self.who.key).map_or(0, |i| i as i32);
+        all[(i + by).rem_euclid(all.len() as i32) as usize]
+    }
+
+    /// Their story: as it's told in this casino, or, in the control room, as it was written.
+    fn story(&self) -> std::borrow::Cow<'static, str> {
+        if self.among.is_some() { self.who.story.into() } else { here().story(self.who) }
     }
 
     /// Nearer or further (`to`), what's under `at` (from the stage's middle) staying under it. (`fig`: their size at no nearer; `view`:
@@ -647,13 +740,6 @@ impl One {
 /// How near they can be looked at, and how near a click goes.
 const NEAREST: f32 = 3.2;
 const CLOSE: f32 = 2.2;
-
-/// Whether the one before (`by` -1) or after (1) `who`, in the order they're shown: round and round.
-fn beside(who: &Avatar, by: i32) -> &'static Avatar {
-    let n = avatars::ALL.len() as i32;
-    let i = avatars::ALL.iter().position(|a| a.key == who.key).map_or(if by > 0 { -1 } else { 0 }, |i| i as i32);
-    &avatars::ALL[(i + by).rem_euclid(n) as usize]
-}
 
 /// A button of the casino's: gold, or its lacquer.
 fn button(ui: &mut egui::Ui, r: Rect, id: impl std::hash::Hash, words: &str, gold: bool) -> egui::Response {
@@ -711,7 +797,7 @@ impl PyrApp {
             Some((k, at)) if at.elapsed() < Duration::from_secs(4) => k,
             _ => kept,
         };
-        Some(avatars::playable(key))
+        Some(s.poker.cast.playable(key))
     }
 
     /// From here on I play as them (or, nobody, as myself).
@@ -734,7 +820,8 @@ impl PyrApp {
 
     /// Either window, over everything on the page.
     pub(crate) fn cast_windows(&mut self, ctx: &egui::Context, s: &ServerView, whole: Rect) {
-        if let Some(one) = self.poker.cast.one.take() {
+        // (Taken out of the cast while I was looking at them: that's over.)
+        if let Some(one) = self.poker.cast.one.take().filter(|o| o.among.is_some() || !here().is_out(o.who.key)) {
             self.look_at_one(ctx, s, whole, one);
         } else if self.poker.cast.all {
             self.everybody(ctx, s, whole);
@@ -772,8 +859,7 @@ impl PyrApp {
                 ui.painter().galley(r.min + vec2(0.0, 6.0), words, col::TEXT);
                 let cols = ((w + 10.0) / 138.0).floor().clamp(3.0, 8.0) as usize;
                 let cw = w / cols as f32;
-                for (i, set) in SETS.iter().enumerate() {
-                    let them: Vec<&'static Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).collect();
+                for (i, (set, them)) in here().companies().into_iter().enumerate() {
                     // (One more than a row holds sits in it with the rest, a little closer, not on a row of their own.)
                     let (cols, cw) = if them.len() == cols + 1 && w / them.len() as f32 >= 118.0 { (them.len(), w / them.len() as f32) } else { (cols, cw) };
                     ui.add_space(if i == 0 { 4.0 } else { 16.0 });
@@ -923,21 +1009,21 @@ impl PyrApp {
             // The next and the one before.
             let go_by = |ui: &mut egui::Ui, by: i32, x: f32| {
                 let r = Rect::from_center_size(pos2(x, view.center().y), vec2(38.0, 64.0));
-                button(ui, r, ("by", by), if by < 0 { "‹" } else { "›" }, false).on_hover_text(beside(who, by).name).clicked()
+                button(ui, r, ("by", by), if by < 0 { "‹" } else { "›" }, false).on_hover_text(one.beside(by).name).clicked()
             };
             let (back, on) = (go_by(ui, -1, view.left() + 26.0), go_by(ui, 1, view.right() - 26.0));
             // (Both of them are got ready while this one's looked at: the stage was empty for a moment each time.)
             if art.is_some() {
                 for by in [-1, 1] {
-                    let _ = tex(ctx, beside(who, by).key, Cut::Whole);
+                    let _ = tex(ctx, one.beside(by).key, Cut::Whole);
                 }
                 everybody_ready(ctx);
             }
             let (left, right) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowLeft), i.consume_key(Modifiers::NONE, Key::ArrowRight)));
             if back || left {
-                go = Some(beside(who, -1));
+                go = Some(one.beside(-1));
             } else if on || right {
-                go = Some(beside(who, 1));
+                go = Some(one.beside(1));
             }
             // How to look at them, till they've been looked at.
             let hint = 1.0 - sm((since - 5.0) / 1.0);
@@ -952,7 +1038,7 @@ impl PyrApp {
             let ways = if wide { 102.0 } else { 48.0 };
             // (On a server that hasn't got them yet the button's there all the same, and under it what it's waiting for. Blue, Dec 25, on a page with nothing to
             // press: "How do I select a character?")
-            let why = (who.set.is_some() && mine.is_none()).then(|| p.layout(not_yet(&s.name, &s.version, s.poker.me.is_some()), theme::font(15.0), col::GOLD2, col_r.width() - 6.0));
+            let why = (who.set.is_some() && mine.is_none() && one.among.is_none()).then(|| p.layout(not_yet(&s.name, &s.version, s.poker.me.is_some()), theme::font(15.0), col::GOLD2, col_r.width() - 6.0));
             let said = why.as_ref().map_or(0.0, |g| g.size().y + 14.0);
             let read = Rect::from_min_max(col_r.min, pos2(col_r.right(), (col_r.bottom() - ways - said - 14.0).max(col_r.top() + 40.0)));
             let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(read));
@@ -982,7 +1068,7 @@ impl PyrApp {
                     ui.label(egui::RichText::new(format!("At the table tonight: {by}")).font(theme::font(13.5)).color(col::MUTED));
                 }
                 ui.add_space(14.0);
-                ui.label(egui::RichText::new(who.story).font(theme::font(16.0)).color(Color32::from_rgb(0xe6, 0xdd, 0xcf)).line_height(Some(25.0)));
+                ui.label(egui::RichText::new(one.story()).font(theme::font(16.0)).color(Color32::from_rgb(0xe6, 0xdd, 0xcf)).line_height(Some(25.0)));
                 ui.add_space(18.0);
                 for (what, words) in [("From", who.from), ("Brought", who.brought), ("Plays", who.plays)] {
                     if words.is_empty() {
@@ -995,6 +1081,10 @@ impl PyrApp {
                 }
                 let about = if who.set.is_none() {
                     "One of the five who deal here. Whoever's free takes a new table, so you never know who you'll get."
+                } else if let Some(what) = one.among.as_ref().and_then(|_| super::cms::goes_too(who)) {
+                    ui.add_space(16.0);
+                    ui.label(egui::RichText::new(what).font(theme::font(15.0)).color(super::cms::SLOT));
+                    return;
                 } else {
                     return;
                 };
@@ -1010,7 +1100,14 @@ impl PyrApp {
                 ui.painter().galley(if wide { r.left_bottom() + vec2(0.0, 10.0) } else { at }, why, col::GOLD2);
                 at = if wide { r.left_bottom() + vec2(0.0, 10.0 + said) } else { r.right_top() + vec2(12.0, 0.0) };
             }
-            if let (Some(_), Some(mine)) = (who.set, mine) {
+            if one.among.is_some() {
+                let r = Rect::from_min_size(at, vec2(w, if wide { 50.0 } else { ways }));
+                let on = self.poker.cms.in_the_cast(s, who.key);
+                if button(ui, r, "cast puts", if on { "Take out of the casino" } else { "Put back in the casino" }, !on).clicked() {
+                    self.cast_puts(s, who, !on);
+                }
+                at = if wide { r.left_bottom() + vec2(0.0, 12.0) } else { r.right_top() + vec2(12.0, 0.0) };
+            } else if let (Some(_), Some(mine)) = (who.set, mine) {
                 let r = Rect::from_min_size(at, vec2(w, if wide { 50.0 } else { ways }));
                 if mine.is_some_and(|m| m.key == who.key) {
                     look::quiet_button(ui.painter(), r, "This is you tonight", 16.5);
@@ -1025,7 +1122,9 @@ impl PyrApp {
                 at = if wide { r.left_bottom() + vec2(0.0, 12.0) } else { r.right_top() + vec2(12.0, 0.0) };
             }
             let r = Rect::from_min_size(at, vec2(w.min(col_r.right() - at.x), if wide { 40.0 } else { ways }));
-            if self.poker.cast.all {
+            if one.among.is_some() {
+                close |= button(ui, r, "back", "Control room", false).clicked();
+            } else if self.poker.cast.all {
                 close |= button(ui, r, "back", "Everybody", false).clicked();
             } else if button(ui, r, "all", "See everybody", false).clicked() {
                 self.poker.cast.all = true;
@@ -1038,7 +1137,7 @@ impl PyrApp {
             }
         });
         if let Some(next) = go {
-            self.poker.cast.one = Some(One::new(next, None));
+            self.poker.cast.one = Some(One { among: one.among, ..One::new(next, None) });
         } else if !close {
             self.poker.cast.one = Some(one);
         }
@@ -1062,14 +1161,14 @@ impl PyrApp {
                 let day = (pyr_proto::now_ms().max(0) as u64 / 86_400_000) as u32;
                 // (As many as leave room to ask who I'll be: "Who will yo…".)
                 let n = ((w - 32.0 - 138.0 - 300.0) / 56.0).clamp(2.0, 5.0) as u32;
-                for i in 0..n {
-                    let who = &avatars::ALL[(hash(day * 13 + i * 5) * 7.99) as usize + (i as usize * 8 + (day as usize % 8) * 8) % 64];
+                let few = some_of(here().everybody(), n as usize, |i| (hash(day * 13 + i as u32 * 5) * 7.99) as usize + (i * 8 + (day as usize % 8) * 8) % 64);
+                for (i, who) in few.iter().enumerate() {
                     small(&p, who, pos2(r.left() + 46.0 + i as f32 * 56.0, r.center().y + 7.0), 25.0, Color32::from_rgb(0x6e, 0x52, 0x3c), near);
                 }
-                r.left() + 32.0 + 56.0 * n as f32
+                r.left() + 32.0 + 56.0 * few.len() as f32
             }
         };
-        let all = avatars::ALL.len();
+        let all = here().everybody().len();
         let (head, line) = match mine {
             Some(me) => (vec![format!("Tonight you're {}", me.name), me.name.to_string()], vec![me.line.to_string()]),
             None => (
@@ -1168,7 +1267,7 @@ mod tests {
     /// "Who are you tonight?" (and somebody being looked at) gives way to a table that's come by itself; at the table I'm at, or with none, it stays.
     #[test]
     fn a_table_that_comes_by_itself_is_seen() {
-        let open = || Cast { all: true, one: Some(One::new(&avatars::ALL[0], None)), asked: None };
+        let open = || Cast { all: true, one: Some(One::new(Roster::default().everybody()[0], None)), asked: None };
         for (was, is, stays) in [(None, None, true), (Some(4), Some(4), true), (Some(4), None, true), (None, Some(4), false), (Some(4), Some(7), false)] {
             let mut c = open();
             c.give_way(was, is);
@@ -1180,9 +1279,10 @@ mod tests {
     /// middle, nothing outside its foot, nothing cut straight across the top.
     #[test]
     fn everybody_has_their_picture() {
-        assert_eq!(ART.len(), avatars::ALL.len() + avatars::DEALERS.len());
+        let all = Roster::default();
+        assert_eq!(ART.len(), all.ever().len() + avatars::DEALERS.len());
         let mut heavy = 0;
-        for a in avatars::ALL.iter().chain(&avatars::DEALERS) {
+        for a in all.ever().iter().copied().chain(&avatars::DEALERS) {
             let (_, data, at) = art(a.key).unwrap_or_else(|| panic!("{} has no picture", a.name));
             heavy += data.len();
             let img = image::load_from_memory(data).unwrap().into_rgba8();
@@ -1231,7 +1331,8 @@ mod tests {
     #[test]
     fn they_can_be_looked_at_from_head_to_toe() {
         let (fig, view) = (vec2(400.0, 760.0), vec2(720.0, 880.0));
-        let mut o = One::new(&avatars::ALL[0], None);
+        let who = Roster::default().everybody()[0];
+        let mut o = One::new(who, None);
         let at = vec2(20.0, -120.0);
         o.zoom(1.5, Vec2::ZERO, fig, view);
         let point = |o: &One| (at - o.to_off) / o.to_near;
@@ -1245,7 +1346,7 @@ mod tests {
         // Down the rail: where their hat and their shoes are on the stage.
         let ends = |o: &One| (o.to_off.y - fig.y * o.to_near / 2.0 + view.y / 2.0, o.to_off.y + fig.y * o.to_near / 2.0 - view.y / 2.0);
         for near in [1.0, 1.7, 2.6, NEAREST] {
-            let mut o = One::new(&avatars::ALL[0], None);
+            let mut o = One::new(who, None);
             o.zoom(near, Vec2::ZERO, fig, view);
             for down in [0.0, 0.3, 0.5, 0.8, 1.0] {
                 o.look_at(down, fig, view);
@@ -1279,7 +1380,7 @@ mod tests {
     fn no_ring_is_drawn_over_anybody() {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx, None);
-        let who = avatars::playable("oracle").unwrap();
+        let who = Roster::default().playable("oracle").unwrap();
         let (at, r0) = (pos2(200.0, 200.0), 49.0);
         let frame = |m: Mood, t: f64| -> Vec<Shape> {
             let mut drawn = false;
@@ -1312,17 +1413,53 @@ mod tests {
         assert!((0..100).all(|i| seen(i as f32 / 100.0) <= seen((i + 1) as f32 / 100.0)));
     }
 
+    /// The next and the one before go round and round: out of whoever's here; and in the control room out of everybody there ever was, whoever's out too, whose stories are as they were written there.
     #[test]
     fn the_next_one_goes_round() {
-        let (first, last) = (&avatars::ALL[0], &avatars::ALL[avatars::ALL.len() - 1]);
-        assert_eq!((beside(last, 1).key, beside(first, -1).key), (first.key, last.key));
-        let mut a = first;
-        for _ in 0..avatars::ALL.len() {
-            a = beside(a, 1);
+        let ever: Arc<[&'static Avatar]> = Roster::default().ever().into();
+        let mut s = ServerView::new("k".into(), "S".into(), String::new());
+        s.poker.cast = Arc::new(Roster::of(&pyr_poker::roster::Cast { out: vec!["fox".into(), "genie".into()] }));
+        comes_to(&s);
+        for (among, n) in [(None, 63), (Some(ever), 65)] {
+            let first = here().everybody()[0];
+            let mut o = One { among: among.clone(), ..One::new(first, None) };
+            let mut seen = Vec::new();
+            for _ in 0..n {
+                assert!(!seen.contains(&o.who.key), "{} twice", o.who.name);
+                seen.push(o.who.key);
+                let (is, next) = (o.who, o.beside(1));
+                o = One { among: among.clone(), ..One::new(next, None) };
+                assert_eq!(o.beside(-1).key, is.key);
+            }
+            assert_eq!((o.who.key, seen.len()), (first.key, n));
+            assert_eq!(["fox", "genie"].map(|k| seen.contains(&k)), [among.is_some(); 2]);
+            let fish = One { among: among.clone(), ..One::new(here().playable("fish").unwrap(), None) };
+            assert_eq!(fish.story().contains("genie"), among.is_some());
         }
-        assert_eq!(a.key, first.key);
-        // (from a dealer: the first, or the last)
-        assert_eq!((beside(&avatars::DEALERS[2], 1).key, beside(&avatars::DEALERS[2], -1).key), (first.key, last.key));
+        comes_to(&ServerView::new("k".into(), "S".into(), String::new()));
+    }
+
+    /// (Dec 30) Whoever's been taken out of the cast is seen in the control room and nowhere else. Only there is everybody there ever was asked for; anything else that shows somebody asks who's here
+    /// (`avatars` hands nobody out by itself, so it wouldn't compile).
+    #[test]
+    fn only_the_control_room_knows_whoevers_out() {
+        fn look(dir: &std::path::Path, found: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    look(&path, found);
+                } else if path.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let code = text.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+                    if code.contains(".ever()") {
+                        found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        look(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        assert_eq!(found, ["cms.rs"]);
     }
 
     /// Winning: nothing till the chips are nearly there, then the light and a hop or two; and it goes.

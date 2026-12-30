@@ -180,12 +180,39 @@ const NAMES: [&str; 18] = [
     "ZEUS", "THOR", "FROSTBEARD", "MINER", "MOLE", "GOLEM", "WITCH", "DIVA", "FREYA", "GARY", "EMBER", "RONIN", "LAMPLIGHTER", "GRINDER", "PHARAOH", "ASTRONAUT", "BANDIT", "LOKI",
 ];
 
+/// Which of them play at the casino's tables as well, by the key they have there: whoever runs it may take them out (0.18.1).
+const KEYS: [&str; NAMES.len()] = ["", "", "viking", "", "", "golem", "witch", "diva", "", "shark", "dragon", "ronin", "lamplighter", "grinder", "pharaoh", "astronaut", "bandit", ""];
+
+/// Who of all eighteen comes to a seat, as the first, the second or the third who may.
+type Comes = [[usize; 3]; SEATS];
+
+/// Who comes, with some of them taken out of the casino: whoever always did, while they're in; for one who's out another of those who may sit there; and to a seat whose own are all out somebody from
+/// the seat that has the most left, who's here then and not there. So nobody's ever at the table twice.
+fn comes(away: &[&str]) -> Comes {
+    let first = |seat: usize| GUESTS[..seat].iter().map(|n| *n as usize).sum::<usize>();
+    let mut own: [Vec<usize>; SEATS] = std::array::from_fn(|s| (first(s)..first(s) + GUESTS[s] as usize).filter(|n| !away.contains(&KEYS[*n])).collect());
+    for seat in 0..SEATS {
+        if own[seat].is_empty()
+            && let Some(from) = (0..SEATS).filter(|i| own[*i].len() > 1).max_by_key(|i| (own[*i].len(), SEATS - i))
+        {
+            let who = own[from].pop();
+            own[seat].extend(who);
+        }
+    }
+    std::array::from_fn(|s| {
+        std::array::from_fn(|i| {
+            let me = first(s) + i.min(GUESTS[s] as usize - 1);
+            if own[s].is_empty() || own[s].contains(&me) { me } else { own[s][i % own[s].len()] }
+        })
+    })
+}
+
 /// How the drums stand before the first spin: nothing's won, and nobody comes.
 const SHOW: [u8; REELS] = [12, 20, 16];
 
 /// Whoever's `who` at that seat (1 is the first who may sit there), of all eighteen.
-fn whose(seat: usize, who: u8) -> usize {
-    GUESTS[..seat].iter().map(|n| *n as usize).sum::<usize>() + who.max(1) as usize - 1
+fn whose(comes: &Comes, seat: usize, who: u8) -> usize {
+    comes[seat][(who.max(1) as usize - 1).min(2)]
 }
 
 // ---------------------------------------------------------------------- where everything is
@@ -529,6 +556,8 @@ pub struct Bluff {
     said: Option<(f64, &'static [f32])>,
     speaks: f32,
     seats: [Seat; SEATS],
+    /// Who comes to each of them, by who's in the casino's cast just now.
+    comes: Comes,
     kept: (u64, u8),
     /// How many have come in this spin.
     arrived: usize,
@@ -1393,7 +1422,7 @@ impl Bluff {
                 let keeps = if on && line { 1.0 } else { 1.0 - 0.56 * lit } * quiet;
                 let pulse = if on && line { 1.0 + lit * (0.045 + 0.030 * (now as f32 * 7.0).sin()) } else { 1.0 };
                 let what = if self.faced { self.faces[n.rem_euclid(FACES as i64) as usize] } else { picture(i, n.rem_euclid(STOPS as i64) as u8, 0) };
-                let face = (self.faced && what < CAUGHT).then(|| (what as usize, whose(what as usize, self.seats[what as usize].who)));
+                let face = (self.faced && what < CAUGHT).then(|| (what as usize, whose(&self.comes, what as usize, self.seats[what as usize].who)));
                 let folded = face.is_some_and(|(s, _)| self.seats[s].folds.is_some_and(|f| clock - f > 0.6));
                 let c = |a: f32| move |turn: f32| ink(Color32::from_gray((255.0 * shade(turn) * keeps * if folded && !(on && line) { 0.45 } else { 1.0 }) as u8), a);
                 match face {
@@ -1699,7 +1728,7 @@ impl Bluff {
             let size = vec2(wide / squash.sqrt(), wide * squash);
             let mid = foot - vec2(0.0, size.y * (438.0 / 448.0 - 0.5));
             let own = Color32::from_gray((255.0 - 135.0 * folded) as u8);
-            let q = guest_uv(whose(i, s.who));
+            let q = guest_uv(whose(&self.comes, i, s.who));
             if laughs < 1.0 || merry.is_none() {
                 pic(p, plain.id(), q, mid, size, 0.0, own);
             }
@@ -1764,7 +1793,7 @@ impl Bluff {
             let words = match (self.party.is_some(), there) {
                 (true, true) if s.folds.is_some() => "FOLDED".to_owned(),
                 (true, true) if s.pile > 0 => commas(k.chips(s.pile)),
-                (_, true) => NAMES[whose(i, s.who)].to_owned(),
+                (_, true) => NAMES[whose(&self.comes, i, s.who)].to_owned(),
                 _ => "RESERVED".to_owned(),
             };
             let dim = !there || self.party.is_some() && s.folds.is_some();
@@ -1916,6 +1945,7 @@ impl Scene for Bluff {
             said: None,
             speaks: 0.0,
             seats: [NOBODY; SEATS],
+            comes: comes(&[]),
             kept: (0, 0),
             arrived: 0,
             tosses: Vec::new(),
@@ -2683,6 +2713,10 @@ impl Scene for Bluff {
         }
     }
 
+    fn without(&mut self, away: &[&'static str]) {
+        self.comes = comes(away);
+    }
+
     fn quips(&self) -> &'static [&'static str] {
         &[
             "It's my birthday. It's on the hat.",
@@ -2765,7 +2799,8 @@ mod tests {
                 assert!(bird.left() > ball.x && bird.top() > s.logo.bottom() - 14.0 * u && bird.right() < area.right(), "{size:?}: the phoenix's at {bird:?}, the logo's to {}", s.logo.bottom());
                 assert!(s.logo.left() > r.on(HAT_AT).x + WIDE.hat * f * 0.5, "{size:?}: the logo's on his hat");
                 // Nobody's hat is over the jackpot, not even while they hop about laughing.
-                for (i, whole) in (0..SEATS).flat_map(|i| (1..=GUESTS[i]).map(move |who| (i, who))).map(|(i, who)| (i, people[whose(i, who)])) {
+                // (Nor that of anybody who's there in the place of somebody who's been taken out.)
+                for (i, whole) in ever_there().into_iter().map(|(i, who)| (i, people[who])) {
                     let own = Rect::from_center_size(pos2(r.seat(i), 0.0), Vec2::splat(r.wide));
                     if own.left() + own.width() * whole.right() < s.plate.left() || own.left() + own.width() * whole.left() > s.plate.right() {
                         continue;
@@ -2844,7 +2879,61 @@ mod tests {
                 assert_eq!(all[b.finds(what, reel) as usize], what);
             }
         }
-        assert_eq!(whose(SEATS - 1, 2), NAMES.len() - 1);
+        assert_eq!(whose(&comes(&[]), SEATS - 1, 2), NAMES.len() - 1);
+    }
+
+    /// Everybody who may ever be at a seat, whoever's been taken out of the casino: at which, and which of all eighteen.
+    fn ever_there() -> std::collections::BTreeSet<(usize, usize)> {
+        use pyr_poker::roster;
+        (0..1u32 << roster::GUESTS.len())
+            .flat_map(|out| {
+                let away: Vec<&str> = roster::GUESTS.iter().enumerate().filter(|(i, _)| out >> i & 1 != 0).map(|(_, k)| *k).collect();
+                // (With all of them out there's no party: the slot's closed.)
+                let c = if away.len() == roster::GUESTS.len() { comes(&[]) } else { comes(&away) };
+                (0..SEATS).flat_map(move |s| c[s][..GUESTS[s] as usize].to_vec().into_iter().map(move |who| (s, who)))
+            })
+            .collect()
+    }
+
+    /// (Dec 30) Whoever's been taken out of the casino's cast doesn't come: somebody else sits there, whoever's in stays where they always were, and nobody's ever at the table twice. Whichever of the
+    /// twelve are out, and whoever the round has sit where.
+    #[test]
+    fn whoevers_out_doesnt_come() {
+        use pyr_poker::roster;
+        let mut theirs: Vec<&str> = KEYS.iter().copied().filter(|k| !k.is_empty()).collect();
+        assert!(theirs.iter().all(|k| roster::Roster::default().playable(k).is_some()));
+        theirs.sort();
+        let mut guests = roster::GUESTS;
+        guests.sort();
+        assert_eq!(theirs, guests, "who may come here and who the casino says may");
+        let usual = comes(&[]);
+        assert_eq!((usual[0], usual[4], usual[6]), ([0, 1, 2], [12, 13, 13], [16, 17, 17]));
+        for out in 0..(1u32 << guests.len()) - 1 {
+            let away: Vec<&str> = guests.iter().enumerate().filter(|(i, _)| out >> i & 1 != 0).map(|(_, k)| *k).collect();
+            let c = comes(&away);
+            let mut at: Vec<(usize, usize)> = Vec::new();
+            for s in 0..SEATS {
+                for w in 0..GUESTS[s] as usize {
+                    let who = c[s][w];
+                    assert!(!away.contains(&KEYS[who]), "{} is out, and sits at seat {s} with {away:?} out", NAMES[who]);
+                    at.push((who, s));
+                }
+            }
+            at.sort();
+            at.dedup();
+            assert!(at.windows(2).all(|x| x[0].0 != x[1].0), "somebody has two chairs, with {away:?} out");
+            // (Nobody's moved but to a chair that's empty without them.)
+            let moved = at.iter().filter(|(who, s)| !usual[*s].contains(who)).count();
+            assert_eq!(moved, (0..SEATS).filter(|s| usual[*s].iter().all(|n| away.contains(&KEYS[*n]))).count(), "with {away:?} out");
+        }
+        // On the stage too: by name, on their plates and on the drums.
+        let mut b = Bluff::new();
+        let away = ["shark", "dragon", "ronin"];
+        assert!((1..=3).all(|who| away.contains(&KEYS[whose(&b.comes, 3, who)])));
+        b.without(&away);
+        assert!((1..=3).all(|who| !away.contains(&KEYS[whose(&b.comes, 3, who)])));
+        b.without(&[]);
+        assert_eq!(b.comes, usual);
     }
 
     /// All that's written can be cut into its plate, and can be read there.

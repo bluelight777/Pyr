@@ -922,18 +922,21 @@ const ACHIEVEMENT: f32 = 300.0;
 fn to_be_had(s: &ServerView, mine: &[String]) -> Vec<&'static Achievement> {
     use pyr_poker::casino::show::feats;
     let own: Vec<&str> = super::show::here(s).filter_map(|(m, _)| feats::of(m)).collect();
+    // (A slot that's closed is told of nowhere: what I've earned on it is mine still, and comes back with it.)
+    let shut: Vec<&str> = (pyr_poker::casino::show::FIRST..).zip(&pyr_poker::casino::show::MACHINES).filter(|(_, m)| s.poker.cast.closed(m.id)).filter_map(|(n, _)| feats::of(n)).collect();
     let dragon = !super::show::made_anew(s, "dragon");
     let reels = super::reel_themes::THEMES.iter().any(|t| !super::show::made_anew(s, t.id));
     ACHIEVEMENTS
         .iter()
         .filter(|a| {
-            mine.iter().any(|m| m == a.id)
-                || match a.id {
-                    id if feats::FEATS.contains(&id) => own.contains(&id),
-                    id if DRAGONS.contains(&id) => dragon,
-                    id if REEL_ROWS.contains(&id) => reels,
-                    _ => true,
-                }
+            !shut.contains(&a.id)
+                && (mine.iter().any(|m| m == a.id)
+                    || match a.id {
+                        id if feats::FEATS.contains(&id) => own.contains(&id),
+                        id if DRAGONS.contains(&id) => dragon,
+                        id if REEL_ROWS.contains(&id) => reels,
+                        _ => true,
+                    })
         })
         .collect()
 }
@@ -1050,6 +1053,16 @@ mod tests {
         let mine = ids(&on(MACHINES.len()), &["grand".into(), "elder".into(), "from_a_newer_pyr".into()]);
         assert_eq!(mine.len(), new.len() + 2);
         assert!(mine.contains(&"grand") && mine.contains(&"elder"));
+        // (A slot whose host was taken out is closed: what there is to earn on it isn't listed, whether I have it or not, and it's back with them.)
+        for (machine, who) in pyr_poker::roster::HOSTS {
+            let mut s = on(MACHINES.len());
+            let i = MACHINES.iter().position(|m| m.id == machine).unwrap();
+            let of = feats::of(pyr_poker::casino::show::FIRST + i as u8).unwrap();
+            assert!(ids(&s, &[]).contains(&of));
+            s.poker.cast = std::sync::Arc::new(pyr_poker::roster::Roster::of(&pyr_poker::roster::Cast { out: vec![who.into()] }));
+            assert!(!ids(&s, &[]).contains(&of) && !ids(&s, &[of.into()]).contains(&of), "{of}, with {who} out");
+            assert_eq!(ids(&s, &[]).len(), new.len() - 1);
+        }
     }
 
     /// Its name and what it takes can be read whole on its card, as narrow as they get, and what it's worth stands clear of both.

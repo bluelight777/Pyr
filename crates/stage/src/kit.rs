@@ -687,6 +687,8 @@ pub struct Kit {
     pub alone: bool,
     /// Nothing's being shown, and nothing's asked: it's waiting for the next spin.
     pub still: bool,
+    /// Whoever's been taken out of the casino's cast ([`Game::away`]).
+    pub away: Vec<&'static str>,
 }
 
 impl Kit {
@@ -743,6 +745,7 @@ impl Kit {
             joins: None,
             alone: false,
             still: true,
+            away: Vec::new(),
         }
     }
 
@@ -1561,6 +1564,12 @@ pub trait Scene: Sized + 'static {
     fn badge(&self, way: u8) -> usize;
     /// What there is to say with nothing going on.
     fn quips(&self) -> &'static [&'static str];
+    /// Which of those tell of somebody who plays at the casino's tables, and who that is (by their key there): with them taken out that one's left out too.
+    fn tells_of(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+    /// Somebody's been taken out of the casino's cast, or put back: whoever's away now.
+    fn without(&mut self, _away: &[&'static str]) {}
 }
 
 /// How what there is to take hold of is held: that far from where it was taken; let go of, after that; or no more than pressed.
@@ -2098,6 +2107,13 @@ impl<S: Scene> Game for Show<S> {
         self.kit.pots = since;
     }
 
+    fn away(&mut self, who: &[&'static str]) {
+        if self.kit.away != who {
+            self.kit.away = who.to_vec();
+            self.scene.without(who);
+        }
+    }
+
     fn calls(&mut self) -> Option<u8> {
         self.kit.calls.take()
     }
@@ -2195,8 +2211,10 @@ impl<S: Scene> Game for Show<S> {
     }
 
     fn quip(&self, now: f64) -> &'static str {
-        let all = self.scene.quips();
-        all[(now / 9.0) as usize % all.len()]
+        let (all, of) = (self.scene.quips(), self.scene.tells_of());
+        let at = (now / 9.0) as usize;
+        let told = |q: &str| of.iter().any(|(words, who)| *words == q && self.kit.away.contains(who));
+        (0..all.len()).map(|i| all[(at + i) % all.len()]).find(|q| !told(q)).unwrap_or(all[at % all.len()])
     }
 }
 

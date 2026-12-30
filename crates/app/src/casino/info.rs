@@ -441,7 +441,11 @@ fn sticky_own() -> Own {
         earns: &[],
         how: vec![
             format!("A wall of {} deposit boxes. Every spin, some of their doors spring open. Three alike or more, wherever they are, and he grabs them. They stick, every other door shuts and opens again, and that goes on for as long as it brings him one more. Then he's paid for how many he has.", l::BOXES),
-            "The raccoon goes for anything, and each one he has makes the lot worth once more: twice with one, three times with two. And with a bowl of the old lady's soup in one of the boxes, he has another go when he comes up empty.".into(),
+            // (The soup's Grandma Aces', while she's in the cast.)
+            format!(
+                "The raccoon goes for anything, and each one he has makes the lot worth once more: twice with one, three times with two. And with a bowl of {} in one of the boxes, he has another go when he comes up empty.",
+                if crate::poker::cast::here().is_out("grandma") { "hot soup" } else { "the old lady's soup" }
+            ),
             format!("All he's grabbed goes in the sack, and it stays there, from one spin to the next and from one day to the next. (Each bet has a sack of its own, and so does each way to spin.) At {} it tears, in that same spin, and {} or {} of a kind pour out into the boxes. They're his to begin with.", r.sack, r.tear / 1_000, r.tear / 1_000 + 1),
             format!(
                 "Three keys are the heist, and what he's after is yours to say. {}, {}, and {}. What he grabs stays stuck till morning, and every spin pays for all of it. A key is a spin more. Once the whole wall's his, everything behind the next one is worth twice as much, then three times, and so on. All three are worth the same over a long run: what's different is how wild they are.",
@@ -611,8 +615,8 @@ fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
     paragraphs.push("It pays back 99% of what's bet over a long run, however it's played: worked out by playing it hundreds of millions of times. What comes of a round is decided by the house's secret seed and yours before anything moves, and then it only plays out.".into());
     About {
         name: m.name,
-        cover: super::floor::poster(&format!("tile-{}", m.id)).into(),
-        art: format!("tile-{}", m.id),
+        cover: super::floor::poster(&super::floor::tile(m.id)).into(),
+        art: super::floor::tile(m.id),
         focus: 0.5,
         by: "Pyr Originals",
         tags: vec![rtp_tag(&key).unwrap_or_default(), "Slots".into(), own.tags[0].into(), own.tags[1].into(), format!("Up to {}×", chips_text(m.most)), "Bonus buy".into(), "Provably fair".into(), "Only on Pyr".into()],

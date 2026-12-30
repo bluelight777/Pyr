@@ -166,6 +166,8 @@ pub struct PokerState {
     pub lobby: Option<Vec<TableSummary>>,
     /// Who has the front seat in the lobby, by their key (0.16.31; nobody: the casino's own).
     pub face: String,
+    /// Who can be played as here (0.18.1): everybody, but whoever's been taken out in the control room. (Told with the lobby; a server from before that says nothing of it.)
+    pub cast: std::sync::Arc<pyr_poker::roster::Roster>,
     pub me: Option<RecordView>,
     pub tables: BTreeMap<TableId, TableLive>,
     pub leaderboard: Option<Vec<LeaderRow>>,
@@ -733,9 +735,9 @@ impl PokerState {
                 self.later.push((me, gains));
                 return None;
             }
-            ToApp::Lobby { tables, me, face } if mine && self.me.is_some() => {
+            ToApp::Lobby { tables, me, face, cast } if mine && self.me.is_some() => {
                 self.later.push((me, None));
-                ToApp::Lobby { tables, me: self.me.clone()?, face }
+                ToApp::Lobby { tables, me: self.me.clone()?, face, cast }
             }
             // (Asked for again every few seconds.)
             ToApp::Leaderboard { .. } if mine && self.leaderboard.is_some() => return None,
@@ -879,10 +881,13 @@ impl PokerState {
             self.heard += 1;
         }
         match msg {
-            ToApp::Lobby { tables, me, face } => {
+            ToApp::Lobby { tables, me, face, cast } => {
                 self.lobby = Some(tables);
                 self.me = Some(me);
                 self.face = face;
+                if *self.cast.cast() != cast {
+                    self.cast = std::sync::Arc::new(pyr_poker::roster::Roster::of(&cast));
+                }
             }
             ToApp::Snapshot { table } => {
                 let id = table.id;
@@ -1881,7 +1886,7 @@ mod tests {
         let shown = StoreView { prices: vec![("chest1".into(), Price::Lux(300))], commit: fair::commit(&house), purse: store::Purse { opened: 4, first: true, ..Default::default() }, ..Default::default() };
         let of = Good::from_id("chest1").unwrap();
         let asked = |once: u64| Asked::of(of, &shown, once, mine).unwrap();
-        let it = |once: u64, nth: u64| Opened { what: "chest1".into(), once, nth, first: false, things: store::open(of.opened().unwrap(), store::seed(&house, &mine, nth)), house, mine };
+        let it = |once: u64, nth: u64| Opened { what: "chest1".into(), once, nth, first: false, things: store::open(of.opened().unwrap(), store::seed(&house, &mine, nth), &[]), house, mine };
         let after = |o: Opened| StoreView { commit: [9; 32], opened: Some(o), ..shown.clone() };
         let mut ps = PokerState::default();
         ps.apply(ToApp::Store { view: after(it(6, 4)) }, Instant::now());
@@ -2978,8 +2983,11 @@ mod tests {
         // What I have by then comes with it, and is told when the hand has been shown; how the lobby stands is told now, without that. What I win meanwhile at
         // another game is newer than either.
         ps.apply(ToApp::Record { me: had(5_000, 2_000), gains: Some(GainsView::default()) }, t0);
-        ps.apply(ToApp::Lobby { tables: Vec::new(), me: had(5_000, 2_000), face: String::new() }, t0);
+        // (Who's been taken out of the casino's cast is, too.)
+        let out = pyr_poker::roster::Cast { out: vec!["fox".into()] };
+        ps.apply(ToApp::Lobby { tables: Vec::new(), me: had(5_000, 2_000), face: String::new(), cast: out }, t0);
         assert_eq!((told(&ps), ps.lobby.as_ref().map(Vec::len)), (Some((5_000, 1_000)), Some(0)));
+        assert!(ps.cast.is_out("fox") && ps.cast.playable("fox").is_none() && ps.cast.everybody().len() == 64);
         ps.casino.open = true;
         ps.apply(ToApp::Casino { res: pyr_poker::net::CasinoRes::Craps { table: Default::default(), chips: 7_000 } }, t0);
         assert_eq!((told(&ps), ps.gains.new_since(&mut 0).len()), (Some((7_000, 1_000)), 0));

@@ -2026,6 +2026,11 @@ impl Scene for Ember {
             "Find me the next number, and stand back.",
         ]
     }
+
+    // (The Salamander, who sees to the casino's books and to him.)
+    fn tells_of(&self) -> &'static [(&'static str, &'static str)] {
+        &[("My mother does the books.", "salamander"), ("She's written it all down.", "salamander")]
+    }
 }
 
 #[cfg(test)]

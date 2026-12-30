@@ -23,6 +23,11 @@ fn secret() -> [u8; 32] {
 }
 
 impl StoreState {
+    /// What it was shown as is over, for everybody: whatever's clicked on next is shown as it is now, and nothing's opened with it.
+    pub(super) fn shown_anew(&mut self) {
+        self.seeds.clear();
+    }
+
     fn seed(&mut self, uid: &str) -> [u8; 32] {
         *self.seeds.entry(uid.to_string()).or_insert_with(secret)
     }
@@ -40,11 +45,14 @@ impl Poker {
         }
         let (mut rec, held) = hub.db.poker_record(uid);
         let (mut opened, mut stale) = (None, None);
+        let here = Self::roster(hub);
+        let people = here.people();
+        let ours = store::edition(&people);
         match msg {
             // (A click that's been seen to: what was opened with it once more, for whoever's never heard. Nothing's paid.)
             ToServer::StoreBuy { once, .. } if rec.store.has_had(once) => opened = rec.store.last.clone().filter(|o| o.once == once),
-            ToServer::StoreBuy { edition, .. } if edition != store::EDITION => {
-                return Err(if edition < store::EDITION { "there's more in the store than this Pyr knows: update Pyr, and it's yours to open".into() } else { "this server's store is an older one than your Pyr's: it has to be updated first".into() });
+            ToServer::StoreBuy { edition, .. } if edition != ours => {
+                return Err(if edition < ours { "there's more in the store than this Pyr knows: update Pyr, and it's yours to open".into() } else { "this server's store is an older one than your Pyr's: it has to be updated first".into() });
             }
             ToServer::StoreBuy { what, once, seed: mine, commit: shown, price, .. } => {
                 let good = Good::from_id(&what).ok_or("the store doesn't have that")?;
@@ -77,7 +85,7 @@ impl Poker {
                     Good::Chest(_) | Good::Pack(_) => {
                         let (house, nth, first) = (st.store.seed(uid), rec.store.opened, good.is_first(&rec.store));
                         let of = good.opened_as(first).ok_or("the store doesn't have that")?;
-                        let things = store::open(of, store::seed(&house, &mine, nth));
+                        let things = store::open(of, store::seed(&house, &mine, nth), &people);
                         rec.store.opened += 1;
                         rec.store.first |= first;
                         let gifts = &mut rec.gifts;
@@ -99,7 +107,8 @@ impl Poker {
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
             }
             ToServer::StoreSeen if !rec.store.fresh.is_empty() => {
-                rec.store.fresh.clear();
+                // (Whoever's out of the cast wasn't there to be looked at.)
+                rec.store.fresh.retain(|k| here.is_out(k));
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
             }
             _ => {}
@@ -107,7 +116,7 @@ impl Poker {
         let me = Self::view(hub, uid, &rec, st.held(uid));
         let prices = Good::all().map(|g| (g.id(), g.price_for(&rec.store))).collect();
         // (What was opened last is told when it's asked for, not every time.)
-        let view = StoreView { purse: Purse { last: None, ..rec.store }, prices, commit: commit(&st.store.seed(uid)), opened, stale };
+        let view = StoreView { purse: Purse { last: None, ..rec.store }, prices, commit: commit(&st.store.seed(uid)), opened, stale, people };
         hub.send_poker(uid, ToApp::Record { me, gains: None });
         Ok(Some(ToApp::Store { view }))
     }
@@ -154,6 +163,42 @@ mod tests {
     fn buy(hub: &Hub, what: &str, once: u64) -> Result<StoreView, String> {
         let v = ask(hub, "blue", ToServer::Store)?;
         ask(hub, "blue", click(&asked(&v, what, once)))
+    }
+
+    /// (0.18.1) Somebody's taken out of the casino's cast: they're in no pack from then on, and my Pyr finds the house as honest as ever, since it's told who's left. A click on what was shown before
+    /// that opens nothing; and a Pyr that knows nothing of it is told to be updated.
+    #[test]
+    fn whoevers_out_is_in_no_pack_that_is_opened() {
+        use pyr_poker::net::CmsReq;
+        let hub = home();
+        let mut rec = hub.db.poker_record("blue").0;
+        rec.store.lux = 1_000_000;
+        hub.db.set_poker_record("blue", &rec, 0).unwrap();
+        let before = ask(&hub, "blue", ToServer::Store).unwrap();
+        assert!(before.people.is_empty());
+        let old = asked(&before, "pack2", 1);
+        // (Everybody but five of them, so that whoever's out would be seen in a pack or two.)
+        let all: Vec<&str> = pyr_poker::roster::Roster::default().everybody().iter().map(|a| a.key).collect();
+        for key in &all[5..] {
+            hub.poker.handle(&hub, "blue", false, ToServer::Cms { req: CmsReq::Cast { key: key.to_string(), on: false } }).unwrap();
+        }
+        assert!(ask(&hub, "blue", click(&old)).unwrap_err().contains("update Pyr"));
+        let new = |a: &Asked| ToServer::StoreBuy { what: a.what.clone(), once: a.once, seed: a.mine, commit: a.commit, price: a.price, edition: store::edition(&a.people) };
+        let stale = ask(&hub, "blue", new(&Asked { people: all[..5].iter().map(|k| k.to_string()).collect(), ..old })).unwrap();
+        assert_eq!((stale.stale, stale.opened.is_none(), stale.purse.lux, stale.people.len()), (Some(1), true, 1_000_000, 5));
+        for once in 10..30 {
+            let a = asked(&ask(&hub, "blue", ToServer::Store).unwrap(), "pack2", once);
+            assert_eq!(a.people, all[..5]);
+            let o = ask(&hub, "blue", new(&a)).unwrap().opened.unwrap();
+            assert_eq!(o.check(&a), Ok(()));
+            assert!(o.things.iter().all(|t| matches!(t, Thing::Card { who, .. } if all[..5].contains(&who.as_str()))), "{:?}", o.things);
+        }
+        // Everybody back: it's as it always was.
+        for key in &all[5..] {
+            hub.poker.handle(&hub, "blue", false, ToServer::Cms { req: CmsReq::Cast { key: key.to_string(), on: true } }).unwrap();
+        }
+        let a = asked(&ask(&hub, "blue", ToServer::Store).unwrap(), "pack2", 90);
+        assert_eq!((a.people.len(), ask(&hub, "blue", click(&a)).unwrap().opened.unwrap().check(&a)), (0, Ok(())));
     }
 
     /// What's bought is paid for once, what's too dear isn't sold, and what comes out of a chest is what its two seeds say, the house's the one whose fingerprint

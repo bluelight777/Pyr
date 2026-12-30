@@ -642,12 +642,15 @@ impl Default for BuyIn {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ToApp {
-    /// (`face`, 0.16.31: who has the front seat in it, picked in the control room; nobody: the casino's own, `avatars::FACE`.)
+    /// (`face`, 0.16.31: who has the front seat in it, picked in the control room; nobody: the casino's own, `avatars::FACE`. `cast`, 0.18.1: who's been taken out of it
+    /// there; not said while everybody's in.)
     Lobby {
         tables: Vec<TableSummary>,
         me: RecordView,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         face: String,
+        #[serde(default, skip_serializing_if = "crate::roster::Cast::is_usual")]
+        cast: crate::roster::Cast,
     },
     Snapshot { table: TableView },
     /// Something at a table (hole cards only to their owner).
@@ -936,8 +939,8 @@ pub struct SeatView {
     /// Their chosen looks (card back and frame).
     pub card_back: String,
     pub frame: String,
-    /// Who they're playing as (0.16.29, `avatars::find`); none, as themselves, their own picture. (Who a bot is follows from its name:
-    /// `avatars::of_bot`.)
+    /// Who they're playing as (0.16.29, `roster::Roster::playable`); none, as themselves, their own picture. (Who a bot is follows from its name:
+    /// `roster::Roster::of_bot`.)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub avatar: String,
     /// Their fire when they're all in, and the light on them as they win (0.16.32, from the store); none, everybody's.
@@ -1286,6 +1289,8 @@ pub enum CmsReq {
     SetAccess { uid: String, on: bool },
     /// Who has the front seat in the lobby, by their key; nobody's: the casino's own (0.16.31, servers with `FRONT_SEAT_FEATURE`).
     Face { key: String },
+    /// Somebody taken out of the casino's cast, or put back (0.18.1, servers with `CAST_FEATURE`).
+    Cast { key: String, on: bool },
 }
 
 /// The control room's answers (0.13.5), as 0.13.28 sends them.
@@ -1441,7 +1446,7 @@ pub struct RecordView {
     pub felt: String,
     pub chip_set: String,
     pub frame: String,
-    /// Who I play poker as (0.16.29: `avatars::find`, or nobody but myself). `None`: the server's from before there was anyone to be.
+    /// Who I play poker as (0.16.29: `roster::Roster::playable`, or nobody but myself). `None`: the server's from before there was anyone to be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
     /// My fire and my light (0.16.32): see [`SeatView`].

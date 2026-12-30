@@ -117,7 +117,7 @@ fn entry(g: Game, art: &str, pill: Option<(&'static str, Color32)>) -> Entry {
 /// The games this server has, by column.
 fn columns(s: &ServerView) -> [(Chapter, Vec<Entry>); 4] {
     let reel_row = s.has(pyr_proto::control::CASINO_012_FEATURE);
-    let new = |(m, th): (u8, &'static pyr_poker::casino::show::Machine)| Entry { name: th.name, art: format!("tile-{}", th.id), focus: 0.5, sub: "Play now", pill: Some(("NEW", col::GREEN)), opens: Opens::Machine(m) };
+    let new = |(m, th): (u8, &'static pyr_poker::casino::show::Machine)| Entry { name: th.name, art: super::floor::tile(th.id), focus: 0.5, sub: "Play now", pill: Some(("NEW", col::GREEN)), opens: Opens::Machine(m) };
     let mut slots: Vec<Entry> = super::show::here(s).map(new).collect();
     if !super::show::made_anew(s, "sevens") {
         slots.push(entry(Game::Slots, "tile-sevens", Some(("JACKPOT", col::EMBER))));

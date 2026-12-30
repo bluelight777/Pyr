@@ -8,6 +8,9 @@
 //! (`crates/app/assets/avatars`, painted head to toe with Higgsfield). A story's half of something, more often than not: the other half's
 //! somebody else's. What somebody plays as is kept in their record by its key and goes round with their seat ([`crate::net::SeatView`]);
 //! who a bot is and who deals at a table follow from the bot's name and the table's number, so everyone sees the same without being told.
+//!
+//! **Who's here to be played as is [`crate::roster::Roster`]'s to say** (0.18.1): whoever runs the casino can take somebody out of it. So those who can be aren't handed out
+//! from here; the five who deal are.
 
 use crate::net::TableId;
 
@@ -36,18 +39,12 @@ pub struct Avatar {
     pub plays: &'static str,
 }
 
-/// How a look's id starts when it's one of these (`ToServer::Equip`: "avatar_grandma"; "avatar_" alone, their own picture again). A
-/// server from before them says there's no such look.
 /// The casino's own face: in the front seat of its lobby till somebody's picked who else is. (Blue, Dec 25, 2026, of Golden Fatso, who had it: "Choose a better
 /// Mascot than Gold Fatty"; and then, "Salamander is cool". He's what lives in the fire, and he keeps the house's books.)
 pub const FACE: &str = "salamander";
 
-/// Who has that seat, by what the server says: whoever was picked in the control room, or the casino's own. (A newer server's may be somebody this Pyr doesn't
-/// know.)
-pub fn front_seat(picked: &str) -> &'static Avatar {
-    playable(picked).or_else(|| find(FACE)).unwrap_or(&ALL[0])
-}
-
+/// How a look's id starts when it's one of these (`ToServer::Equip`: "avatar_grandma"; "avatar_" alone, their own picture again). A
+/// server from before them says there's no such look.
 pub const EQUIP: &str = "avatar_";
 
 /// The place they all came to.
@@ -68,7 +65,7 @@ pub const SETS: [Set; 8] = [
 ];
 
 /// Everyone, eight to a company (nine High Rollers: the last of them came a day later), in the order they're shown.
-pub static ALL: [Avatar; 65] = [
+static ALL: [Avatar; 65] = [
     Avatar {
         key: "granite",
         set: Some(0),
@@ -802,9 +799,9 @@ const BOTS: [(&str, &str); 21] = [
     ("Wren", "luck"),
 ];
 
-/// The one called `key` (nobody, for one this Pyr doesn't know: a newer Pyr's).
-pub fn find(key: &str) -> Option<&'static Avatar> {
-    ALL.iter().chain(&DEALERS).find(|a| a.key == key)
+/// Everybody there is to be played as, for the roster (who's here of them is its to say).
+pub(crate) fn all() -> &'static [Avatar] {
+    &ALL
 }
 
 /// Who's dealing at a table as it's sent: whoever its server picked, or by its number, from a server that hasn't.
@@ -812,13 +809,8 @@ pub fn dealing(key: &str, table: TableId) -> &'static Avatar {
     DEALERS.iter().find(|a| a.key == key).unwrap_or_else(|| dealer(table))
 }
 
-/// One that can be played as.
-pub fn playable(key: &str) -> Option<&'static Avatar> {
-    ALL.iter().find(|a| a.key == key)
-}
-
 /// Somebody or other, the same for the same `n`.
-fn mixed(n: u64) -> u64 {
+pub(crate) fn mixed(n: u64) -> u64 {
     let mut x = n ^ 0x9e37_79b9_7f4a_7c15;
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -843,17 +835,22 @@ pub fn is_bot(name: &str) -> bool {
     BOTS.iter().any(|(n, _)| n.eq_ignore_ascii_case(first))
 }
 
-/// Who the bot called `name` is ("Ace"; "Ace 2", at a tournament with more bots than names, is somebody else who's free).
-pub fn of_bot(name: &str) -> &'static Avatar {
-    let mut words = name.split_whitespace();
-    let first = words.next().unwrap_or(name);
-    if words.next().is_none()
-        && let Some(a) = BOTS.iter().find(|(n, _)| n.eq_ignore_ascii_case(first)).and_then(|(_, k)| playable(k))
-    {
-        return a;
-    }
-    let others: Vec<&'static Avatar> = ALL.iter().filter(|a| !BOTS.iter().any(|(_, k)| *k == a.key)).collect();
-    others[(mixed(name.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))) % others.len() as u64) as usize]
+/// A number that's a name's own.
+pub(crate) fn by_letters(name: &str) -> u64 {
+    name.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64))
+}
+
+/// Who each of the bots is among those who are here: whoever they always were; and for one who's been taken out, somebody who's nobody's face (the same for everybody,
+/// and nobody twice while there's anybody free).
+pub(crate) fn bots_among(here: &[&'static Avatar]) -> Vec<(&'static str, &'static Avatar)> {
+    let mut free: Vec<&'static Avatar> = here.iter().copied().filter(|a| !BOTS.iter().any(|(_, k)| *k == a.key)).collect();
+    BOTS.iter()
+        .map(|(name, key)| {
+            let n = mixed(by_letters(name));
+            let who = here.iter().copied().find(|a| a.key == *key).unwrap_or_else(|| if free.is_empty() { here[(n % here.len() as u64) as usize] } else { free.remove((n % free.len() as u64) as usize) });
+            (*name, who)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -878,10 +875,7 @@ mod tests {
             if a.set.is_some() {
                 assert!([a.from, a.brought, a.plays].iter().all(|x| !x.is_empty() && x.len() <= 40), "{}", a.name);
             }
-            assert_eq!(find(a.key), Some(a));
-            assert_eq!(playable(a.key).is_some(), a.set.is_some(), "{}", a.name);
         }
-        assert!(find("nobody").is_none() && find("").is_none());
     }
 
     /// Any of the five can turn up, about as often as each other, and at one table it's always the same one.
@@ -903,12 +897,17 @@ mod tests {
     fn every_bot_is_somebody_and_nobody_twice() {
         let names: Vec<&str> = crate::bots::persona::ALL.iter().map(|p| p.name).collect();
         assert_eq!(names, BOTS.iter().map(|b| b.0).collect::<Vec<_>>(), "a bot isn't anybody");
+        let here = crate::roster::Roster::default();
+        let of_bot = |name: &str| here.of_bot(name);
         assert_eq!(names.iter().map(|n| of_bot(n).key).collect::<HashSet<_>>().len(), names.len(), "two bots are the same person");
+        assert!(BOTS.iter().all(|(n, k)| of_bot(n).key == *k));
         assert_eq!((of_bot("Flint").key, of_bot("flint").key), ("granite", "granite"));
         assert!(is_bot("Flint") && is_bot("Ace 2") && !is_bot("?") && !is_bot("Papito") && !is_bot(""));
         // A second Ace isn't the first's double, and is always who they were.
         assert_ne!(of_bot("Ace 2").key, of_bot("Ace").key);
         assert_eq!(of_bot("Ace 2").key, of_bot("Ace 2").key);
         assert!(!BOTS.iter().any(|b| b.1 == of_bot("Rook 3").key));
+        // (As 0.18.0's Pyrs have them, who can't be told otherwise.)
+        assert_eq!(["Ace 2", "Rook 3", "Hex 2", "Wren 4"].map(|n| of_bot(n).key), ["grandma", "bones", "grinder", "ashqueen"]);
     }
 }

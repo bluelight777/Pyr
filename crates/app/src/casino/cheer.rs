@@ -67,6 +67,7 @@ impl PyrApp {
             let mine = s.me.as_ref().map(|m| m.name.clone());
             if let Some(w) = c.big_wins.first()
                 && Some(&w.name) != mine.as_ref()
+                && !super::show::closed(s, &w.key)
             {
                 let text = format!("{} just won {} {}", w.name, chips_text(w.paid), where_and_what(w));
                 self.poker.casino.win_banner = Some(WinBanner { since: Instant::now(), text, cheer: w.cheer });

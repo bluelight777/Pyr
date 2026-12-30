@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use parking_lot::Mutex;
 use pyr_poker::avatars;
+use pyr_poker::roster::Roster;
 use pyr_poker::net::{LeaderRow, PrizeView, RecordView, Role, StaffLog, StaffMember, StaffView, TableId, TableRef, ToApp, ToServer, TourneyId};
 use pyr_poker::levels;
 use pyr_poker::progress::{self, COSMETICS, Kind, Record};
@@ -148,11 +149,13 @@ pub struct Poker {
     /// Some parlay may be behind its props (`props::parlay::catch_up` looks at the next
     /// sweep): when the server starts, and after a parlay's step failed.
     parlays_behind: std::sync::atomic::AtomicBool,
+    /// Who can be played as here, once it's been looked up ([`Poker::roster`]).
+    roster: Mutex<Option<std::sync::Arc<Roster>>>,
 }
 
 impl Default for Poker {
     fn default() -> Self {
-        Poker { state: Mutex::new(State::default()), next_tourney: AtomicU64::new(1), next_id: AtomicU64::new(1), start: Instant::now(), last_people: Mutex::new(HashMap::new()), gm_proofs: Mutex::new(HashMap::new()), home_for_tests: std::sync::OnceLock::new(), props_swept: AtomicU64::new(0), props_feed: Mutex::new(props::FeedSeen::default()), props_followed: Mutex::new(HashMap::new()), parlays_behind: std::sync::atomic::AtomicBool::new(true) }
+        Poker { state: Mutex::new(State::default()), next_tourney: AtomicU64::new(1), next_id: AtomicU64::new(1), start: Instant::now(), last_people: Mutex::new(HashMap::new()), gm_proofs: Mutex::new(HashMap::new()), home_for_tests: std::sync::OnceLock::new(), props_swept: AtomicU64::new(0), props_feed: Mutex::new(props::FeedSeen::default()), props_followed: Mutex::new(HashMap::new()), parlays_behind: std::sync::atomic::AtomicBool::new(true), roster: Mutex::new(None) }
     }
 }
 
@@ -217,7 +220,7 @@ impl Poker {
             felt: rec.felt.clone(),
             chip_set: rec.chip_set.clone(),
             frame: rec.frame.clone(),
-            avatar: Some(rec.avatar.clone()),
+            avatar: Some(Self::plays_as(hub, rec)),
             fire: rec.fire.clone(),
             light: rec.light.clone(),
             flushes: Some(rec.flushes),
@@ -238,8 +241,13 @@ impl Poker {
         }
     }
 
-    fn look(rec: &Record) -> Look {
-        Look { level: rec.level(), card_back: rec.card_back.clone(), frame: rec.frame.clone(), hide_title: rec.hide_title, avatar: rec.avatar.clone(), fire: rec.fire.clone(), light: rec.light.clone() }
+    /// Who somebody plays as here: whoever they picked, or themselves while that one's out of the cast. (Their pick stays in their record: it's theirs again as soon as that one's back.)
+    fn plays_as(hub: &Hub, rec: &Record) -> String {
+        if Self::roster(hub).is_out(&rec.avatar) { String::new() } else { rec.avatar.clone() }
+    }
+
+    fn look(hub: &Hub, rec: &Record) -> Look {
+        Look { level: rec.level(), card_back: rec.card_back.clone(), frame: rec.frame.clone(), hide_title: rec.hide_title, avatar: Self::plays_as(hub, rec), fire: rec.fire.clone(), light: rec.light.clone() }
     }
 
     /// Someone's look changed: every table they sit at (poker, tournaments, blackjack,
@@ -272,6 +280,11 @@ impl Poker {
         for out in rl {
             self.flush_rl(hub, st, out);
         }
+    }
+
+    /// The lobby as somebody sees it.
+    fn lobby(&self, hub: &Hub, st: &State, uid: &str) -> ToApp {
+        ToApp::Lobby { tables: st.rooms.values().map(|r| r.summary()).collect(), me: self.me(hub, st, uid), face: Self::face(hub), cast: Self::roster(hub).cast().clone() }
     }
 
     fn me(&self, hub: &Hub, st: &State, uid: &str) -> RecordView {
@@ -554,8 +567,7 @@ impl Poker {
         }
         match msg {
             ToServer::Lobby => {
-                let tables = st.rooms.values().map(|r| r.summary()).collect();
-                Ok(Some(ToApp::Lobby { tables, me: self.me(hub, st, uid), face: Self::face(hub) }))
+                Ok(Some(self.lobby(hub, st, uid)))
             }
             ToServer::Create { name, rules, bots, buy_in, who } => {
                 if st.rooms.len() >= MAX_TABLES {
@@ -599,7 +611,7 @@ impl Poker {
                     return Err(format!("you have {} chips (take the daily chips in the lobby)", rec.chips));
                 }
                 let name = Self::name_of(hub, uid);
-                let look = Self::look(&rec);
+                let look = Self::look(hub, &rec);
                 let room = room!(table);
                 // Taken from the record first; given back if they can't sit.
                 rec.chips -= chips;
@@ -706,7 +718,7 @@ impl Poker {
                 let (mut rec, held) = hub.db.poker_record(uid);
                 rec.hide_title = hide;
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
-                self.relook(hub, st, uid, &Self::look(&rec), now);
+                self.relook(hub, st, uid, &Self::look(hub, &rec), now);
                 Ok(Some(ToApp::Record { me: Self::view(hub, uid, &rec, st.held(uid)), gains: None }))
             }
             ToServer::ClaimEmber => {
@@ -734,13 +746,14 @@ impl Poker {
             // (0.16.29) Who they play poker as: anyone, from the start; or themselves again.
             ToServer::Equip { id } if id.starts_with(avatars::EQUIP) => {
                 let key = &id[avatars::EQUIP.len()..];
-                if !key.is_empty() && avatars::playable(key).is_none() {
+                // (Somebody who's been taken out of the cast, too: an older Pyr still shows them.)
+                if !key.is_empty() && Self::roster(hub).playable(key).is_none() {
                     return Err("there's nobody called that to play as on this server's Pyr".into());
                 }
                 let (mut rec, held) = hub.db.poker_record(uid);
                 rec.avatar = key.into();
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
-                self.relook(hub, st, uid, &Self::look(&rec), now);
+                self.relook(hub, st, uid, &Self::look(hub, &rec), now);
                 Ok(Some(ToApp::Record { me: Self::view(hub, uid, &rec, st.held(uid)), gains: None }))
             }
             ToServer::Equip { id } => {
@@ -765,7 +778,7 @@ impl Poker {
                 // Where they're sitting, their seat shows it now: a card back picked at a table
                 // came only with the next sit down, so their cards were dealt in the old one
                 // (Blue's green cards after picking red).
-                self.relook(hub, st, uid, &Self::look(&rec), now);
+                self.relook(hub, st, uid, &Self::look(hub, &rec), now);
                 Ok(Some(ToApp::Record { me: Self::view(hub, uid, &rec, st.held(uid)), gains: None }))
             }
             ToServer::Leaderboard => {
@@ -1156,7 +1169,7 @@ impl Poker {
                     return Err(format!("the buy-in is {fee} chips and you have {}", rec.chips));
                 }
                 let mut out = Output::default();
-                t.register(uid, &Self::name_of(hub, uid), Self::look(&rec), fee, wall, &mut out)?;
+                t.register(uid, &Self::name_of(hub, uid), Self::look(hub, &rec), fee, wall, &mut out)?;
                 rec.chips -= fee;
                 let held = st.held(uid);
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
@@ -1207,7 +1220,7 @@ impl Poker {
                 };
                 let t = st.tourneys.get_mut(&id).expect("just found or made");
                 let mut out = Output::default();
-                t.register(uid, &Self::name_of(hub, uid), Self::look(&rec), buy_in, wall, &mut out)?;
+                t.register(uid, &Self::name_of(hub, uid), Self::look(hub, &rec), buy_in, wall, &mut out)?;
                 rec.chips -= buy_in;
                 let held = st.held(uid);
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
@@ -1244,7 +1257,7 @@ impl Poker {
                 };
                 let t = st.tourneys.get_mut(&id).expect("just found or made");
                 let mut out = Output::default();
-                t.register(uid, &Self::name_of(hub, uid), Self::look(&rec), buy_in, wall, &mut out)?;
+                t.register(uid, &Self::name_of(hub, uid), Self::look(hub, &rec), buy_in, wall, &mut out)?;
                 rec.chips -= buy_in;
                 let held = st.held(uid);
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
@@ -1513,6 +1526,75 @@ mod tests {
         assert_eq!((here("erin", 0), hub.db.poker_record("erin").0.avatar), (String::new(), String::new()));
     }
 
+    /// (0.18.1) Blue, Dec 30: "allow me to delete characters that can be played with", and "when a character is removed, I want no evidence of them in Pyr Casino other than in the CMS". Taken out
+    /// in the control room, they're nobody's: whoever plays as them looks like themselves at once, wherever they sit, and nobody picks them. Put back, it's all as it was.
+    #[test]
+    fn whoevers_taken_out_is_gone_and_comes_back_whole() {
+        use pyr_poker::net::{CmsReq, CmsRes};
+        use pyr_proto::control::Role as UserRole;
+        let hub = hub();
+        let p = &hub.poker;
+        let _ = p.home_for_tests.set(hub.fingerprint);
+        for (id, name, role) in [("blue", "Olive", UserRole::Owner), ("erin", "Erin", UserRole::Member), ("wren", "Wren", UserRole::Member)] {
+            hub.db.insert_user(id, name, role).unwrap();
+        }
+        let cast = |uid: &str, key: &str, on: bool| match p.handle(&hub, uid, false, ToServer::Cms { req: CmsReq::Cast { key: key.into(), on } })? {
+            Some(ToApp::Cms { res: CmsRes::Done { what } }) => Ok(what),
+            other => Err(format!("{other:?}")),
+        };
+        let equip = |uid: &str, id: &str| p.handle(&hub, uid, false, ToServer::Equip { id: id.into() });
+        let lobby = |uid: &str| {
+            let Some(ToApp::Lobby { me, face, cast, .. }) = p.handle(&hub, uid, false, ToServer::Lobby).unwrap() else { panic!() };
+            (me.avatar.unwrap(), face, cast.out)
+        };
+        let mut tables = Vec::new();
+        for (uid, who) in [("erin", "reaper"), ("wren", "fox")] {
+            equip(uid, &format!("avatar_{who}")).unwrap();
+            let made = ToServer::Create { name: "Late".into(), rules: Rules::holdem(10, 20, 6), bots: vec![], buy_in: BuyIn::default(), who: vec![] };
+            let Some(ToApp::Snapshot { table }) = p.handle(&hub, uid, false, made).unwrap() else { panic!() };
+            p.handle(&hub, uid, false, ToServer::Sit { table: table.id, seat: 0, chips: 2000 }).unwrap();
+            tables.push(table.id);
+        }
+        let seat = |i: usize| p.state.lock().rooms[&tables[i]].view(Some("somebody watching")).seats[0].as_ref().unwrap().avatar.clone();
+        assert_eq!((seat(0), seat(1), lobby("erin")), ("reaper".into(), "fox".into(), ("reaper".into(), String::new(), vec![])));
+        // Who may, and who there is to be taken out.
+        assert!(cast("erin", "reaper", false).is_err() && cast("blue", "nobody", false).is_err() && cast("blue", "jade", false).is_err());
+        assert_eq!(cast("blue", "reaper", false).unwrap(), "The Reaper is out of the casino");
+        assert_eq!((seat(0), seat(1), lobby("erin")), (String::new(), "fox".into(), (String::new(), String::new(), vec!["reaper".to_string()])));
+        assert_eq!(cast("blue", "reaper", false).unwrap(), "The Reaper is out of the casino already");
+        // (Nobody picks them, an older Pyr that shows them still neither; and it isn't said who they are.)
+        for uid in ["erin", "wren"] {
+            let no = equip(uid, "avatar_reaper").unwrap_err();
+            assert!(!no.contains("Reaper"), "{no}");
+        }
+        // The next table's the same, and the server stopping and starting again changes nothing: it's written down. What they picked is, too.
+        p.handle(&hub, "wren", false, ToServer::Sit { table: tables[0], seat: 1, chips: 2000 }).unwrap();
+        *p.roster.lock() = None;
+        assert_eq!((seat(0), lobby("wren").2, hub.db.poker_record("erin").0.avatar), (String::new(), vec!["reaper".to_string()], "reaper".to_string()));
+        // Somebody else meanwhile's a pick of its own; but theirs is theirs again when they're back, at the table too.
+        assert_eq!(cast("blue", "reaper", true).unwrap(), "The Reaper is back in the casino");
+        assert_eq!((seat(0), lobby("erin")), ("reaper".into(), ("reaper".into(), String::new(), vec![])));
+        equip("wren", "avatar_reaper").unwrap();
+        // The front seat's told as somebody who's here: whoever was picked for it, or the casino's own; and it's theirs again.
+        p.handle(&hub, "blue", false, ToServer::Cms { req: CmsReq::Face { key: "fox".into() } }).unwrap();
+        assert_eq!(lobby("erin").1, "fox");
+        cast("blue", "fox", false).unwrap();
+        assert_eq!(lobby("erin").1, "", "the casino's own");
+        cast("blue", avatars::FACE, false).unwrap();
+        let seen = lobby("erin").1;
+        assert!(!seen.is_empty() && seen != avatars::FACE && seen != "fox", "{seen}");
+        assert!(p.handle(&hub, "blue", false, ToServer::Cms { req: CmsReq::Face { key: "fox".into() } }).is_err());
+        cast("blue", avatars::FACE, true).unwrap();
+        cast("blue", "fox", true).unwrap();
+        assert_eq!((lobby("erin").1, lobby("erin").2.len()), ("fox".into(), 0));
+        // It's in the log, each of them once. And whoever hosts a slot takes it with them, which is said.
+        let log = hub.db.meta_json::<Vec<StaffLog>>(STAFF_LOG).unwrap();
+        let said = |s: &str| log.iter().filter(|l| l.what == s).count();
+        assert_eq!((said("took The Reaper out of the casino"), said("put The Reaper back in the casino")), (1, 1));
+        assert_eq!(cast("blue", "shark", false).unwrap(), "Gary the Shark is out of the casino, and Fish & Chips is closed");
+        assert_eq!(cast("blue", "shark", true).unwrap(), "Gary the Shark is back in the casino, and Fish & Chips is open again");
+    }
+
     #[test]
     fn held_chips_return_when_the_server_starts() {
         let hub = hub();
@@ -1724,7 +1806,7 @@ mod tests {
         // once).
         p.handle(&hub, "gm", false, ToServer::HideTitle { hide: true }).unwrap();
         assert_eq!(badges(), want(None));
-        let shown = pyr_poker::room::Look { hide_title: false, ..Poker::look(&hub.db.poker_record("gm").0) };
+        let shown = pyr_poker::room::Look { hide_title: false, ..Poker::look(&hub, &hub.db.poker_record("gm").0) };
         assert!(p.state.lock().rooms.get_mut(&table.id).unwrap().relook("gm", &shown).is_some());
         p.handle(&hub, "gm", false, ToServer::HideTitle { hide: false }).unwrap();
         assert_eq!(badges()[1].1, Some(Badge::GameMaster));
@@ -1849,7 +1931,7 @@ mod tests {
             cms("blue", CmsReq::Face { key: own.into() }).unwrap();
             assert_eq!(face("pro"), "");
         }
-        assert_eq!(avatars::front_seat(&face("pro")).key, avatars::FACE);
+        assert_eq!(Roster::default().front_seat(&face("pro")).key, avatars::FACE);
         cms("blue", CmsReq::SetAccess { uid: "car".into(), on: false }).unwrap();
         assert!(cms("car", CmsReq::Overview).is_err());
         let Some(ToApp::StaffLogAll { log }) = p.handle(&hub, "blue", false, ToServer::StaffLogAll).unwrap() else { panic!() };

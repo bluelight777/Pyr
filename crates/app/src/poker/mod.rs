@@ -331,6 +331,9 @@ impl PyrApp {
     }
 
     pub fn poker_page(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
+        // (Who there is in this server's casino: whatever's drawn from here on goes by it. 0.18.1)
+        cast::comes_to(s);
+        self.leaves_a_closed_slot(s);
         // (The one light over it all moves, while Pyr's in front.)
         if self.ui.anim_on {
             crate::casino::look::move_light(ui.ctx(), ui.max_rect());

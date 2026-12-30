@@ -4,11 +4,13 @@
 //! open it. Everything that moves a chip is in the log.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, pos2, vec2};
 use pyr_engine::state::ServerView;
-use pyr_poker::{avatars, levels};
+use pyr_engine::poker_sfx::Cue;
+use pyr_poker::avatars::{self, Avatar};
+use pyr_poker::{levels, roster};
 use pyr_poker::net::{CmsOverview, CmsPlayer, CmsReq, StaffLog, ToServer};
 
 use super::cards::{chips_short, chips_text, count};
@@ -45,14 +47,42 @@ pub enum CmsPage {
     Log,
     Announce,
     Face,
+    Cast,
     Access,
 }
 
-/// The pages there are here: who has the front seat's only picked where the server keeps it.
+/// Which of the cast its list has.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum CastShow {
+    #[default]
+    Everybody,
+    In,
+    Out,
+}
+
+/// How long somebody's shown as I've just asked for them to be, taken out or put back, till the server's said so.
+const CAST_SOON: Duration = Duration::from_secs(4);
+/// The colour of what goes with somebody: the slot they host.
+pub(super) const SLOT: Color32 = Color32::from_rgb(0xff, 0xb4, 0x5e);
+
+/// What goes with somebody who's taken out, besides themselves: the slot they host.
+pub(super) fn goes_too(who: &Avatar) -> Option<String> {
+    slot_of(who.key).map(|slot| format!("Hosts {slot}. Taken out, their slot closes for everybody till they're put back."))
+}
+
+fn slot_of(key: &str) -> Option<&'static str> {
+    let id = roster::hosts(key)?;
+    pyr_poker::casino::show::MACHINES.iter().find(|m| m.id == id).map(|m| m.name)
+}
+
+/// The pages there are here: who has the front seat, and who's in the cast, only where the server keeps it.
 fn pages(s: &ServerView) -> Vec<(CmsPage, &'static str)> {
     let mut all = vec![(CmsPage::Overview, "Overview"), (CmsPage::Players, "Players"), (CmsPage::Log, "Chips log"), (CmsPage::Announce, "Announce")];
     if s.has(pyr_proto::control::FRONT_SEAT_FEATURE) {
         all.push((CmsPage::Face, "Front seat"));
+    }
+    if s.has(pyr_proto::control::CAST_FEATURE) {
+        all.push((CmsPage::Cast, "Characters"));
     }
     all.push((CmsPage::Access, "Access"));
     all
@@ -82,6 +112,16 @@ pub struct CmsUi {
     pub grant: Option<String>,
     /// The "done" lines already said.
     pub done_seen: usize,
+    /// Which of the cast are listed; and whoever I've just taken out or put back, till the server's said so.
+    pub cast_show: CastShow,
+    cast_asked: Vec<(&'static str, bool, Instant)>,
+}
+
+impl CmsUi {
+    /// Whether somebody's in the cast here: as the server says, or as I've only just asked.
+    pub(super) fn in_the_cast(&self, s: &ServerView, key: &str) -> bool {
+        self.cast_asked.iter().find(|(k, _, at)| *k == key && at.elapsed() < CAST_SOON).map_or(!s.poker.cast.is_out(key), |(_, on, _)| *on)
+    }
 }
 
 /// Which log a download is: the staff page's or the control room's (they say it their own way).
@@ -165,6 +205,40 @@ fn form(ui: &mut egui::Ui, inside: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+/// So many of them in each row of at most `room`, as full as they get, `gap` between them.
+fn in_rows(wide: &[f32], gap: f32, room: f32) -> Vec<usize> {
+    let mut rows = vec![0];
+    let mut x = 0.0;
+    for w in wide {
+        if *rows.last().unwrap() > 0 && x + gap + w > room {
+            rows.push(0);
+            x = 0.0;
+        }
+        x += w + if x > 0.0 { gap } else { 0.0 };
+        *rows.last_mut().unwrap() += 1;
+    }
+    rows
+}
+
+/// How big somebody's card is on the list of the cast: so many in a row, as wide as fills it, and as tall as shows all of them well.
+struct CastCard {
+    cols: usize,
+    fig: f32,
+}
+
+impl CastCard {
+    fn across(w: f32) -> CastCard {
+        let cols = ((w + GAP) / (184.0 + GAP)).floor().clamp(2.0, 8.0) as usize;
+        let each = (w - (cols - 1) as f32 * GAP) / cols as f32;
+        CastCard { cols, fig: (each * 1.5).clamp(276.0, 400.0).round() }
+    }
+
+    fn high(&self) -> f32 {
+        // (Over their head, them, their name, two lines, and the button.)
+        16.0 + self.fig + 12.0 + 24.0 + 40.0 + 8.0 + 50.0
+    }
+}
+
 impl PyrApp {
     /// The control room's tab: it's asked for afresh.
     pub(crate) fn cms_opened(&mut self) {
@@ -184,7 +258,7 @@ impl PyrApp {
                     self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::Players { query: c.query_sent.clone() } });
                 }
                 CmsPage::Log => self.engine.poker(&s.key, ToServer::StaffLogAll),
-                CmsPage::Announce | CmsPage::Face => {}
+                CmsPage::Announce | CmsPage::Face | CmsPage::Cast => {}
                 CmsPage::Access => self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::Access }),
             }
         }
@@ -275,6 +349,7 @@ impl PyrApp {
             CmsPage::Log => self.cms_log(ui, s),
             CmsPage::Announce => self.cms_announce(ui, s),
             CmsPage::Face => self.cms_face(ui, s),
+            CmsPage::Cast => self.cms_cast(ui, s),
             CmsPage::Access => self.cms_access(ui, s),
         }
     }
@@ -284,9 +359,13 @@ impl PyrApp {
         let pages = pages(s);
         let wide = |p: &egui::Painter| -> Vec<f32> { pages.iter().map(|(_, n)| p.layout_no_wrap(n.to_string(), theme::bold_font(15.5), Color32::WHITE).size().x + 32.0).collect() };
         // (The pages beside its name, or under it in a narrow window.)
-        let total = wide(ui.painter()).iter().sum::<f32>() + 8.0 * (pages.len() - 1) as f32;
-        let beside = ui.available_width() - 2.0 * SIDE >= total + 340.0;
-        room(ui, if beside { 116.0 } else { 166.0 }, |ui, r| {
+        let each = wide(ui.painter());
+        let total = each.iter().sum::<f32>() + 8.0 * (pages.len() - 1) as f32;
+        let all = (ui.available_width() - 2.0 * SIDE).max(320.0);
+        let beside = all >= total + 340.0;
+        // (In two rows where one's too narrow for them all at their own size.)
+        let rows = if beside { vec![pages.len()] } else { in_rows(&each, 8.0, all - 44.0) };
+        room(ui, if beside { 116.0 } else { 116.0 + 50.0 * rows.len() as f32 }, |ui, r| {
             let p = ui.painter().clone();
             look::shadow(&p, r, look::ROUND, 0.8);
             look::panel(&p, r, look::ROUND, BLUE, 0.35);
@@ -294,17 +373,22 @@ impl PyrApp {
             text(&p, x, r.top() + 27.0, Align2::LEFT_CENTER, "PYR CASINO", theme::display_font("bebas", 17.0), crate::casino::mix(BLUE, Color32::WHITE, 0.25));
             look::metal(&p, pos2(x, r.top() + 58.0), Align2::LEFT_CENTER, "CONTROL ROOM", theme::display_font("anton", 33.0), &look::GOLD, 0.6, None);
             text(&p, x, r.top() + 92.0, Align2::LEFT_CENTER, "Everything that moves a chip is in the log.", theme::font(15.0), col::MUTED);
-            let mut at = if beside { pos2(r.right() - 22.0 - total, r.center().y - 21.0) } else { pos2(r.left() + 22.0, r.bottom() - 56.0) };
-            // (On a quarter of a small window they're all a little smaller.)
-            let k = ((r.width() - 44.0) / total).min(1.0);
-            for ((page, name), w) in pages.iter().zip(wide(&p)) {
-                let tab = Rect::from_min_size(at, vec2(w * k, 42.0));
-                let on = self.poker.cms.page == *page;
-                let hit = if on { look::gold_button(ui, tab, ("cms", *name), name, 15.5 * k) } else { look::dark_button(ui, tab, ("cms", *name), name, 15.5 * k) };
-                if hit.clicked() && !on {
-                    self.poker.cms.page = *page;
+            let from = if beside { pos2(r.right() - 22.0 - total, r.center().y - 21.0) } else { pos2(r.left() + 22.0, r.bottom() - 6.0 - 50.0 * rows.len() as f32) };
+            let mut i = 0;
+            for (down, n) in rows.iter().enumerate() {
+                let mut at = from + vec2(0.0, 50.0 * down as f32);
+                // (On a quarter of a small window they're all a little smaller.)
+                let k = ((r.width() - 44.0) / (each[i..i + n].iter().sum::<f32>() + 8.0 * (n - 1) as f32)).min(1.0);
+                for (w, (page, name)) in each[i..i + n].iter().zip(&pages[i..]) {
+                    let tab = Rect::from_min_size(at, vec2(w * k, 42.0));
+                    let on = self.poker.cms.page == *page;
+                    let hit = if on { look::gold_button(ui, tab, ("cms", *name), name, 15.5 * k) } else { look::dark_button(ui, tab, ("cms", *name), name, 15.5 * k) };
+                    if hit.clicked() && !on {
+                        self.poker.cms.page = *page;
+                    }
+                    at.x += (w + 8.0) * k;
                 }
-                at.x += (w + 8.0) * k;
+                i += n;
             }
         });
     }
@@ -576,8 +660,8 @@ impl PyrApp {
     /// everybody. (0.16.31. It was part of the program, and a new face took a release: "You're telling me it takes you about 1 hour to move one character
     /// around?")
     fn cms_face(&mut self, ui: &mut egui::Ui, s: &ServerView) {
-        let now = avatars::front_seat(&s.poker.face);
-        let house = avatars::front_seat("");
+        let now = s.poker.cast.front_seat(&s.poker.face);
+        let house = s.poker.cast.front_seat("");
         let mut pick: Option<&'static str> = None;
         room(ui, 230.0, |ui, r| {
             let p = ui.painter().clone();
@@ -606,10 +690,9 @@ impl PyrApp {
         let w = ui.available_width() - 2.0 * SIDE;
         let cols = ((w + 10.0) / 128.0).floor().clamp(3.0, 10.0) as usize;
         let cw = w / cols as f32;
-        for (i, set) in avatars::SETS.iter().enumerate() {
+        for (set, them) in s.poker.cast.companies() {
             ui.add_space(20.0);
             lobby::part_head(ui, set.name, set.line, None);
-            let them: Vec<&'static avatars::Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).collect();
             for row in them.chunks(cols) {
                 room(ui, 148.0, |ui, r| {
                     for (k, who) in row.iter().enumerate() {
@@ -631,6 +714,124 @@ impl PyrApp {
         }
         if let Some(key) = pick {
             self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::Face { key: key.into() } });
+        }
+    }
+
+    /// Somebody's taken out of the casino's cast, or put back: the server's asked, and they're shown so at once.
+    pub(super) fn cast_puts(&mut self, s: &ServerView, who: &'static Avatar, on: bool) {
+        let c = &mut self.poker.cms;
+        c.cast_asked.retain(|(k, _, at)| *k != who.key && at.elapsed() < CAST_SOON);
+        c.cast_asked.push((who.key, on, Instant::now()));
+        self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::Cast { key: who.key.into(), on } });
+        self.poker.casino.sound_in(0.0, Cue::Card, 0.0, 0.5);
+    }
+
+    /// Who's in the casino's cast here, and who's been taken out of it (0.18.1). Blue, Dec 30, 2026: "allow me to delete characters that can be played with deleted from added in the the CMS menu", and
+    /// "when a character is removed, I want no evidence of them in Pyr Casino other than in the CMS". Everybody there ever was stands here from hat to shoes, by their company, with a button each: it takes
+    /// them out of the whole casino but this page, or puts them back as they were. What goes with them, the slot they host, is on their card before it's pressed. A click on somebody shows them as big as
+    /// the window, the arrow keys the next.
+    fn cms_cast(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        let all: std::sync::Arc<[&'static Avatar]> = s.poker.cast.ever().into();
+        let is_in: Vec<bool> = all.iter().map(|a| self.poker.cms.in_the_cast(s, a.key)).collect();
+        let out = is_in.iter().filter(|x| !**x).count();
+        let w = (ui.available_width() - 2.0 * SIDE).max(320.0);
+        let about = "Take somebody out and they leave the whole casino: the picker, the tables, the bots, the album, the store's packs and everybody else's stories. This page keeps them, and one click puts them back as they were. Click anybody to look at them from head to toe.";
+        let about = ui.painter().layout(about.into(), theme::font(15.5), look::SAID, (w - 52.0).min(1_000.0));
+        room(ui, 162.0 + about.size().y, |ui, r| {
+            let p = ui.painter().clone();
+            look::shadow(&p, r, look::ROUND, 0.8);
+            look::panel(&p, r, look::ROUND, ORANGE, 0.45);
+            let x = r.left() + 26.0;
+            text(&p, x, r.top() + 27.0, Align2::LEFT_CENTER, "WHO CAN BE PLAYED AS", theme::display_font("bebas", 17.0), crate::casino::mix(ORANGE, Color32::WHITE, 0.25));
+            let head = if out == 0 { format!("ALL {} ARE IN", all.len()) } else { format!("{} IN, {out} TAKEN OUT", all.len() - out) };
+            look::metal(&p, pos2(x, r.top() + 58.0), Align2::LEFT_CENTER, &head, theme::display_font("anton", 33.0), &look::GOLD, 0.6, None);
+            p.galley(pos2(x, r.top() + 84.0), about, look::SAID);
+            let mut at = pos2(x, r.bottom() - 58.0);
+            for (which, words) in [(CastShow::Everybody, format!("Everybody {}", all.len())), (CastShow::In, format!("In {}", all.len() - out)), (CastShow::Out, format!("Taken out {out}"))] {
+                let wide = p.layout_no_wrap(words.clone(), theme::bold_font(15.0), Color32::WHITE).size().x + 34.0;
+                let b = Rect::from_min_size(at, vec2(wide, 40.0));
+                let on = self.poker.cms.cast_show == which;
+                let hit = if on { look::gold_button(ui, b, ("cast shows", which as u8), &words, 15.0) } else { look::dark_button(ui, b, ("cast shows", which as u8), &words, 15.0) };
+                if hit.clicked() {
+                    self.poker.cms.cast_show = which;
+                }
+                at.x += wide + 8.0;
+            }
+        });
+        let show = self.poker.cms.cast_show;
+        let card = CastCard::across(w);
+        let mut any = false;
+        for (i, set) in avatars::SETS.iter().enumerate() {
+            let them: Vec<(&'static Avatar, bool)> = all.iter().copied().zip(is_in.iter().copied()).filter(|(a, on)| a.set == Some(i as u8) && (show == CastShow::Everybody || (show == CastShow::In) == *on)).collect();
+            if them.is_empty() {
+                continue;
+            }
+            any = true;
+            ui.add_space(20.0);
+            lobby::part_head(ui, set.name, set.line, None);
+            for row in them.chunks(card.cols) {
+                room(ui, card.high(), |ui, r| {
+                    for (k, (who, on)) in row.iter().enumerate() {
+                        self.cast_card(ui, s, who, *on, side_by_side(r, card.cols, k), &card, &all);
+                    }
+                });
+                ui.add_space(GAP);
+            }
+        }
+        if !any {
+            waiting(ui, "Everybody's in. Whoever you take out waits here till you put them back.");
+        }
+    }
+
+    /// One of them on that list.
+    #[allow(clippy::too_many_arguments)]
+    fn cast_card(&mut self, ui: &mut egui::Ui, s: &ServerView, who: &'static Avatar, on: bool, c: Rect, card: &CastCard, all: &std::sync::Arc<[&'static Avatar]>) {
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().clone();
+        if look::off(&p, c, 40.0) {
+            // (The next ones down are got ready: they're there as they come in sight.)
+            if !look::off(&p, c, 900.0) {
+                super::cast::stands_soon(&ctx, who, card.fig);
+            }
+            return;
+        }
+        let resp = ui.interact(c, ui.id().with(("cast card", who.key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let near = ctx.animate_bool_with_time(resp.id.with("near"), resp.hovered(), 0.12);
+        let dark = ctx.animate_bool_with_time(resp.id.with("out"), !on, 0.25);
+        look::panel(&p, c, 14.0, if on { col::GOLD } else { col::MUTED }, 0.15 + 0.45 * near);
+        let inside = p.with_clip_rect(c.shrink(2.0).intersect(p.clip_rect()));
+        super::cast::from_head_to_toe(&inside, who, pos2(c.center().x, c.top() + 16.0 + card.fig), vec2(c.width() - 20.0, card.fig), near, dark);
+        if near > 0.6 {
+            super::cast::whole_soon(&ctx, who);
+        }
+        if dark > 0.0 {
+            let g = p.layout_no_wrap("TAKEN OUT".into(), theme::display_font("bebas", 17.0), Color32::WHITE);
+            let tag = Rect::from_min_size(c.left_top() + vec2(12.0, 12.0), g.size() + vec2(18.0, 6.0));
+            p.rect_filled(tag, theme::r(8), Color32::from_rgb(0x7c, 0x24, 0x22).gamma_multiply(dark));
+            p.galley_with_override_text_color(tag.min + vec2(9.0, 4.0), g, Color32::WHITE.gamma_multiply(dark));
+        }
+        let (x, wide) = (c.left() + 14.0, c.width() - 28.0);
+        let name = fitted(&p, who.name, theme::bold_font(17.0), if on { col::GOLD2 } else { look::SAID }, wide, 1);
+        let under = c.top() + 16.0 + card.fig + 12.0;
+        p.galley(pos2(x, under), name, look::SAID);
+        // (What goes with them, for whoever hosts a slot; for the others what they're like.)
+        let slot = slot_of(who.key);
+        let line = match slot {
+            Some(slot) if on => format!("{slot} closes with them"),
+            Some(slot) => format!("{slot} is closed till they're back"),
+            None => who.line.to_string(),
+        };
+        let ink = if slot.is_some() { SLOT } else { col::MUTED };
+        let line = fitted(&p, &line, theme::font(14.0), ink, wide, 2);
+        p.galley(pos2(x, under + 24.0), line, ink);
+        let b = Rect::from_min_max(pos2(c.left() + 12.0, c.bottom() - 50.0), c.right_bottom() - vec2(12.0, 12.0));
+        let hit = if on { look::dark_button(ui, b, ("cast out", who.key), "Take out", 15.5) } else { look::gold_button(ui, b, ("cast in", who.key), "Put back", 15.5) };
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}", if on { "Take out" } else { "Put back" }, who.name)));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, who.name));
+        if hit.clicked() {
+            self.cast_puts(s, who, !on);
+        } else if resp.on_hover_text("Look at them from head to toe").clicked() {
+            self.poker.cast.one = Some(super::cast::One::out_of(all.clone(), who));
         }
     }
 

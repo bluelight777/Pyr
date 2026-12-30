@@ -89,7 +89,7 @@ impl Poker {
                 let (rec, _) = hub.db.poker_record(uid);
                 let name = Self::name_of(hub, uid);
                 let t = st.bj.tables.get_mut(&table).ok_or(CLOSED)?;
-                let out = t.sit(uid, &name, Self::look(&rec), seat, now)?;
+                let out = t.sit(uid, &name, Self::look(hub, &rec), seat, now)?;
                 self.flush_bj(hub, st, out);
                 Ok(None)
             }

@@ -296,7 +296,7 @@ fn place(key: &str) -> Option<(String, &'static str, Color32, Opens)> {
     if let Some(m) = key.strip_prefix(Game::Reels.id()).and_then(|k| k.strip_prefix(':')) {
         let m: u8 = m.parse().ok()?;
         if let Some(th) = pyr_poker::casino::show::machine(m) {
-            return Some((th.name.to_string(), super::floor::poster(&format!("tile-{}", th.id)), Chapter::Slots.color(), Opens::Machine(m)));
+            return Some((th.name.to_string(), super::floor::poster(&super::floor::tile(th.id)), Chapter::Slots.color(), Opens::Machine(m)));
         }
         let th = THEMES.get(m as usize)?;
         return Some((th.name.to_string(), super::floor::poster(&format!("reels-{}-tile", th.id)), Chapter::Slots.color(), Opens::Machine(m)));
@@ -461,27 +461,33 @@ pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String,
 }
 
 /// Where the lobby's three big cards go in `w`, from their top left: the Poker Room, the Bonfire (nowhere, on a server that has none)
-/// and the Phoenix. Poker's the biggest, the others one over the other beside it; in a narrower window under it, side by side while
-/// there's room for that.
-fn heroes_at(w: f32, fire: bool) -> [Rect; 3] {
+/// and the Phoenix (nowhere, while the slot it's won on is closed). Poker's the biggest, the others one over the other beside it, or one of them by itself in the place of both; in a narrower
+/// window under it, side by side while there's room for that. With neither of them it has it all.
+fn heroes_at(w: f32, fire: bool, bird: bool) -> [Rect; 3] {
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+    let two = |first: Rect, second: Rect, alone: Rect| match (fire, bird) {
+        (true, true) => (first, second),
+        (true, false) => (alone, Rect::NOTHING),
+        (false, true) => (Rect::NOTHING, alone),
+        (false, false) => (Rect::NOTHING, Rect::NOTHING),
+    };
     if w >= 980.0 {
         let h = (w * 0.335).clamp(392.0, 500.0).round();
-        let a = ((w - GAP) * 0.62).round();
+        let a = if fire || bird { ((w - GAP) * 0.62).round() } else { w };
         let (x, b) = (a + GAP, w - a - GAP);
         let half = ((h - GAP) / 2.0).round();
-        return [at(0.0, 0.0, a, h), if fire { at(x, 0.0, b, half) } else { Rect::NOTHING }, if fire { at(x, half + GAP, b, h - half - GAP) } else { at(x, 0.0, b, h) }];
+        let (f, p) = two(at(x, 0.0, b, half), at(x, half + GAP, b, h - half - GAP), at(x, 0.0, b, h));
+        return [at(0.0, 0.0, a, h), f, p];
     }
     let h = (w * 0.52).clamp(350.0, 420.0).round();
     let y = h + GAP;
-    match (fire, w >= 680.0) {
-        (true, true) => {
-            let half = ((w - GAP) / 2.0).round();
-            [at(0.0, 0.0, w, h), at(0.0, y, half, 206.0), at(half + GAP, y, w - half - GAP, 206.0)]
-        }
-        (true, false) => [at(0.0, 0.0, w, h), at(0.0, y, w, 206.0), at(0.0, y + 206.0 + GAP, w, 206.0)],
-        (false, _) => [at(0.0, 0.0, w, h), Rect::NOTHING, at(0.0, y, w, 206.0)],
-    }
+    let (f, p) = if w >= 680.0 {
+        let half = ((w - GAP) / 2.0).round();
+        two(at(0.0, y, half, 206.0), at(half + GAP, y, w - half - GAP, 206.0), at(0.0, y, w, 206.0))
+    } else {
+        two(at(0.0, y, w, 206.0), at(0.0, y + 206.0 + GAP, w, 206.0), at(0.0, y, w, 206.0))
+    };
+    [at(0.0, 0.0, w, h), f, p]
 }
 
 /// `n` posters in rows of at most `most`, shared out evenly, the fuller rows first.
@@ -663,15 +669,18 @@ impl PyrApp {
         self.bonfire_keep(s);
         ui.horizontal(|ui| {
             ui.add_space(SIDE);
-            let [room, fire, bird] = heroes_at(w, s.poker.bonfire.is_some());
-            let all = room.union(bird).size();
+            // (Nobody can win the phoenix while the slot it's on is closed: then there's nothing said of it.)
+            let [room, fire, bird] = heroes_at(w, s.poker.bonfire.is_some(), !s.poker.cast.closed("bluff"));
+            let all = room.union(fire).union(bird).size();
             let (r, _) = ui.allocate_exact_size(all, Sense::hover());
             let by = r.min.to_vec2();
             self.poker_hero(ui, s, room.translate(by));
             if fire.is_positive() {
                 self.bonfire_hero(ui, s, fire.translate(by));
             }
-            self.jackpot_hero(ui, s, bird.translate(by));
+            if bird.is_positive() {
+                self.jackpot_hero(ui, s, bird.translate(by));
+            }
         });
         if let Some((v, at)) = s.poker.bonfire.clone() {
             self.bonfire_panel(ui.ctx(), s, &v, at);
@@ -758,9 +767,10 @@ impl PyrApp {
         let day = pyr_proto::now_ms().max(0) as u64 / 86_400_000;
         let tables = s.poker.lobby.clone().unwrap_or_default();
         let stats = &s.poker.casino.stats;
-        let recent: Vec<String> = self.casino_recent.iter().filter(|k| super::show::has(&s.features, k)).cloned().collect();
+        let recent: Vec<String> = self.casino_recent.iter().filter(|k| super::show::has(&s.features, k) && !super::show::closed(s, k)).cloned().collect();
+        let busy: std::collections::BTreeMap<String, Vec<String>> = s.poker.casino.here.iter().filter(|(k, _)| !super::show::closed(s, k)).map(|(k, who)| (k.clone(), who.clone())).collect();
         let slots: Vec<String> = super::show::here(s).map(|(m, _)| pyr_poker::casino::reels_key(m)).collect();
-        let cards = quick(&recent, &s.poker.casino.here, &tables, |k| stats.contains_key(k), &me, |u| s.member_name(u), day, if cols == 1 { 2 } else { 4 }, &slots);
+        let cards = quick(&recent, &busy, &tables, |k| stats.contains_key(k), &me, |u| s.member_name(u), day, if cols == 1 { 2 } else { 4 }, &slots);
         if cards.is_empty() {
             return;
         }
@@ -1009,7 +1019,7 @@ fn face(art: &str) -> Option<f32> {
         "poster-sticky" => 0.28,
         "poster-moon" | "poster-garden" => 0.29,
         "poster-high" | "poster-grinder" => 0.31,
-        "poster-bluff" => 0.34,
+        "poster-bluff" | "poster-bluff-own" => 0.34,
         "poster-light" | "poster-double" => 0.36,
         "poster-ember" => 0.47,
         "poster-candy" => 0.50,
@@ -1130,10 +1140,10 @@ mod tests {
     #[test]
     fn poker_comes_first() {
         for w in (320..2_600).step_by(7).map(|w| w as f32) {
-            for has in [true, false] {
-                let [room, fire, bird] = heroes_at(w, has);
-                assert_eq!((room.min, fire.is_positive()), (pos2(0.0, 0.0), has), "{w}");
-                let all = room.union(bird);
+            for (has, jackpot) in [(true, true), (false, true), (true, false), (false, false)] {
+                let [room, fire, bird] = heroes_at(w, has, jackpot);
+                assert_eq!((room.min, fire.is_positive(), bird.is_positive()), (pos2(0.0, 0.0), has, jackpot), "{w}");
+                let all = room.union(fire).union(bird);
                 assert!((all.width() - w).abs() < 0.6 && all.min == pos2(0.0, 0.0), "{w}: {all:?}");
                 let them: Vec<Rect> = [room, fire, bird].into_iter().filter(|r| r.is_positive()).collect();
                 for (i, a) in them.iter().enumerate() {

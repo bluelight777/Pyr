@@ -124,6 +124,8 @@ pub trait Game {
     }
     /// Where it has jackpots that grow: how many spins there have been at this bet since each was last taken, or had been when I set out for them, while I'm on my way.
     fn pots(&mut self, _since: [u64; 3]) {}
+    /// Whoever's been taken out of the casino's cast, by their keys there (`pyr_poker::roster`): nothing's said of them here, and somebody else comes where they were a guest.
+    fn away(&mut self, _who: &[&'static str]) {}
     /// Which of the ways to spin I've just picked on the machine itself, once.
     fn calls(&mut self) -> Option<u8> {
         None
