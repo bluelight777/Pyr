@@ -104,9 +104,14 @@ impl<T> Telling<T> {
         self.here.push(it);
     }
 
+    /// How many there have ever been.
+    pub fn count(&self) -> u64 {
+        self.gone + self.here.len() as u64
+    }
+
     /// Those that haven't been told, `told` having been (it's all of them after).
     pub fn new_since(&self, told: &mut u64) -> &[T] {
-        let all = self.gone + self.here.len() as u64;
+        let all = self.count();
         // (Another count's: the server's been connected to again, and everything here is new.)
         if *told < self.gone || *told > all {
             *told = self.gone;

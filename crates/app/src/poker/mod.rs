@@ -75,6 +75,17 @@ impl PokerUi {
             self.tab = Tab::Floor;
         }
     }
+
+    /// Whether what I've been given (`count` of them so far, by the server at `key`) is to be told of on this picture: not while a round's still being shown (`showing`), nor on the
+    /// very picture it's come on. At a table it's the page itself, drawn after this, that finds a round of mine is over and puts the win aside till it's been seen: a mission's
+    /// 1,800 chips were told of before that, and came off my chips for as long as the dealer took to turn their cards.
+    fn may_tell(&mut self, key: &str, count: u64, showing: bool) -> bool {
+        let seen = self.came.as_ref().is_some_and(|(k, n)| k == key && *n == count);
+        if !seen {
+            self.came = Some((key.to_string(), count));
+        }
+        seen && !showing
+    }
 }
 
 impl Default for NewTable {
@@ -200,6 +211,8 @@ pub struct PokerUi {
     pub muck_sent: std::collections::HashMap<TableId, bool>,
     /// How many of each server's celebrations, and of its news, have been shown; and whether its error has been.
     pub told: std::collections::HashMap<String, (u64, u64)>,
+    /// How many of a server's celebrations there had been when this page was last drawn (see [`PokerUi::may_tell`]).
+    pub came: Option<(String, u64)>,
     /// The suits I'd won with a flush in, on each server, as last looked at (a new one's told of; 0.16.32).
     pub flushes: std::collections::HashMap<String, u8>,
     pub error_shown: bool,
@@ -348,7 +361,8 @@ impl PyrApp {
         // (And a hand that's still being shown keeps what came of it: a flush that's new to me was told of with two cards of it still to come, and a level
         // with the river face down. Wherever I am: at four tables it's another page that tells. 0.16.32.)
         let casino_playing = casino_playing || s.poker.playing_out();
-        let new = if casino_playing { &[][..] } else { s.poker.gains.new_since(&mut gains) };
+        let may = self.poker.may_tell(&s.key, s.poker.gains.count(), casino_playing);
+        let new = if may { s.poker.gains.new_since(&mut gains) } else { &[][..] };
         // (At a poker table, once it's been seen who won the hand and with what; in a game, once it's been seen how the round came out.)
         let just_over = s.poker.tables.values().any(|t| t.view.my_seat.is_some() && t.ended_at.is_some_and(|at| at.elapsed() < crate::casino::rise::AFTER_A_HAND));
         let after = if self.poker.table.is_some() || just_over {
@@ -1119,6 +1133,21 @@ pub fn arc(p: &egui::Painter, c: egui::Pos2, r: f32, frac: f32, stroke: Stroke) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a round brought me besides its win is told of once the round's been seen, and never on the picture it comes on: a table's own page finds only then that its round's over.
+    #[test]
+    fn a_reward_waits_till_its_rounds_been_seen() {
+        let mut u = PokerUi::default();
+        // (As the casino's opened: what there was already.)
+        assert!(!u.may_tell("home", 0, false) && u.may_tell("home", 0, false));
+        // The round's over and a mission done with it, both since the last picture: this page hasn't seen either, and by the next one it's putting the win aside.
+        assert!(!u.may_tell("home", 1, false));
+        assert!((0..200).all(|_| !u.may_tell("home", 1, true)));
+        assert!(u.may_tell("home", 1, false) && u.may_tell("home", 1, false));
+        // In the lobby it's one picture later. And another server's are another count.
+        assert!(!u.may_tell("home", 3, false) && u.may_tell("home", 3, false));
+        assert!(!u.may_tell("away", 3, false) && u.may_tell("away", 3, false));
+    }
 
     /// (0.16.31) Of my tables beside each other, which is which.
     #[test]

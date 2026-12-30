@@ -83,7 +83,7 @@ pub(crate) fn on(resp: Response, tip: &str) -> Response {
     if is_card(tip) { over(resp, tip) } else { resp.on_hover_text(tip) }
 }
 
-fn first_up(s: &str) -> String {
+pub(crate) fn first_up(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }

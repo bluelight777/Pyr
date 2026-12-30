@@ -885,7 +885,9 @@ impl PyrApp {
             let r = Rect::from_min_size(tip_at(of, ui.ctx().pointer_hover_pos().unwrap_or(of.center()).x, size, screen), size);
             // (Over the chat button and whatever else is on the page.)
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.id().with("crt-tip")));
-            p.rect_filled(r, theme::r(8), Color32::from_black_alpha(220));
+            // (Nothing's to be read through it: the names on the seats' plates were.)
+            p.rect_filled(r, theme::r(8), Color32::from_rgb(16, 10, 11));
+            p.rect_stroke(r, theme::r(8), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.45)), StrokeKind::Inside);
             p.galley(r.min + vec2(8.0, 5.0), g, col::GOLD2);
         }
     }

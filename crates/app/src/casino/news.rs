@@ -166,7 +166,7 @@ pub fn of_no(why: &str) -> News {
     if pyr_engine::server::only_lost(why) {
         return News::new(Kind::Closed, "Lost touch with the casino", "Getting you back in").about("Your chips are safe with the house.");
     }
-    News::new(Kind::No, "A word from the house", why)
+    News::new(Kind::No, "A word from the house", crate::tips::first_up(why))
 }
 
 /// Something the casino has told me.
@@ -292,7 +292,8 @@ fn laid(p: &egui::Painter, n: &News) -> Laid {
     });
     let w = WIDE - WORDS - 16.0 - paid;
     let over = lobby::fitted(p, &n.over, theme::display_font("bebas", 16.0), mix(n.kind.ink(), Color32::WHITE, 0.25), w, 1);
-    let name = even(p, &n.name, theme::bold_font(17.5), look::SAID, w, 2);
+    // (All of what the house says: "your bets are as the table shows …", it said.)
+    let name = even(p, &n.name, theme::bold_font(17.5), look::SAID, w, if n.kind == Kind::No { 5 } else { 2 });
     // (What's said to everybody is said whole, or as much of it as anybody would read there.)
     let about = (!n.about.is_empty()).then(|| even(p, &n.about, theme::font(14.5), look::QUIET, w, if n.kind == Kind::Said { 6 } else { 2 }));
     let words = over.size().y + name.size().y + about.as_ref().map_or(0.0, |a| 2.0 + a.size().y);
@@ -459,6 +460,26 @@ mod tests {
             assert!(n.kind != Kind::No && !said.split_whitespace().any(|w| ["no", "connected", "connection"].contains(&w)), "{why}: {n:?}");
         }
         assert_eq!(of_no("That's more chips than you have."), News::new(Kind::No, "A word from the house", "That's more chips than you have."));
+    }
+
+    /// Whatever the house says to me is said whole, and as a sentence is. (The longest there are, as its server has them.)
+    #[test]
+    fn the_house_is_heard_out() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            for why in [
+                "the dice rolled just then: your bets are as the table shows them",
+                "only the game's owner and Game Masters light the Bonfire early: it lights itself when its time comes",
+                "That parlay would pay no more than its stake: these picks are all but sure, or the stake is far past what their markets take.",
+            ] {
+                let n = of_no(why);
+                let l = laid(&p, &n);
+                assert!(!l.name.elided && l.name.rows.len() <= 5 && l.tall < 170.0, "{why}: {} rows, {} high", l.name.rows.len(), l.tall);
+                assert!(n.name.starts_with(char::is_uppercase) && n.name[1..] == why[1..], "{}", n.name);
+            }
+        });
     }
 
     /// They come one after another, three at once at the most, the next as one goes; a click sends one off, the mouse keeps it, and none come
