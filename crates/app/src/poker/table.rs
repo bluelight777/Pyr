@@ -187,6 +187,13 @@ fn arranged(full: Rect, top: f32, log_w: f32, seats: usize, bottom: usize, grown
     (Layout { c: area.center() + vec2(0.0, -4.0), a, b, n: seats, bottom, k, w, round: round(a + 16.0, b + 14.0, seats), page: area, held: 2 }, area, bar_h)
 }
 
+/// How far down the page is clear where the casino's news comes, at its `right`: to the face of whoever sits there.
+fn clear_to(lay: &Layout, right: f32, there: impl Fn(usize) -> bool) -> f32 {
+    let from = right - crate::casino::news::SIDE - crate::casino::news::WIDE;
+    let faces = (0..lay.n).filter(|i| there(*i)).map(|i| Rect::from_center_size(lay.seat(i) - vec2(0.0, 5.0 * lay.k), vec2(80.0, 80.0) * lay.k));
+    faces.filter(|f| f.right() > from).map(|f| f.top()).fold(f32::INFINITY, f32::min)
+}
+
 /// What's looked for a place at the table: what sort of thing, whose, whether they're there (or it's me), and who else is, a bit for each.
 type Wanted = (u8, usize, bool, u16);
 
@@ -819,6 +826,7 @@ impl PyrApp {
         lay.held = v.rules.hole_cards();
         let k = lay.k;
         self.poker.foot = bar_h;
+        self.poker.right = Some(clear_to(&lay, area.right(), |i| v.seats[i].is_some()) - full.top());
         let felt_id = me.as_ref().map(|m| m.felt.clone()).unwrap_or_default();
         let (lamp, _) = super::felt::cloth(&felt_id);
         super::felt::room(&p, full, lay.c, mix(Color32::from_rgb(0x0b, 0x0a, 0x0c), lamp, 0.22));
@@ -3245,6 +3253,22 @@ mod tests {
                         assert!((0..i).all(|j| !plates[i].intersects(plates[j])), "{w} by {h} at {percent}%, {n} seats: {i}'s name is on another");
                     }
                 }
+            }
+        }
+    }
+
+    /// The casino's news comes at the page's top right with room for it over whoever sits there: more than one card at once is never on anybody.
+    #[test]
+    fn news_leaves_everybody_to_be_seen() {
+        for (w, h) in [(860.0, 640.0), (860.0, 764.0), (968.0, 664.0), (1100.0, 700.0), (1290.0, 976.0), (1500.0, 720.0), (1900.0, 1060.0), (2392.0, 1350.0)] {
+            for n in 2..=9 {
+                let full = Rect::from_min_size(pos2(90.0, 30.0), vec2(w, h));
+                let (lay, area, _) = arranged(full, full.top() + 56.0, 0.0, n, 0, grown(100, n));
+                let clear = clear_to(&lay, area.right(), |_| true) - full.top();
+                let many = crate::casino::news::at_once(clear);
+                assert!((1..=3).contains(&many) && (many == 1 || 70.0 + many as f32 * 108.0 - 10.0 <= clear), "{w} by {h}, {n} seats: {many} over {clear}");
+                // (An empty seat has nobody to be seen.)
+                assert!(clear_to(&lay, area.right(), |i| i == 0) >= clear + full.top());
             }
         }
     }

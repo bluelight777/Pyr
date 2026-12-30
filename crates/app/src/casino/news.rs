@@ -27,10 +27,12 @@ const APART: Duration = Duration::from_millis(450);
 const COMES: f32 = 0.36;
 const GOES: f32 = 0.30;
 /// How wide they are, how far from the page's side, and from its top (its bar's over them).
-const WIDE: f32 = 356.0;
-const SIDE: f32 = 16.0;
+pub(crate) const WIDE: f32 = 356.0;
+pub(crate) const SIDE: f32 = 16.0;
 const TOP: f32 = 70.0;
 const BETWEEN: f32 = 10.0;
+/// How high most of them are.
+const TALL: f32 = 98.0;
 const ROUND: f32 = 14.0;
 /// Its seal's middle from its left, and how big it is; where its words begin.
 const SEAL: f32 = 40.0;
@@ -201,6 +203,18 @@ pub struct Desk {
     count: u64,
 }
 
+/// How many are up at once where the page's right side is clear `to` so far down from its top: one whatever's there, and more where there's room for them.
+/// (Dec 29: in a small window two of them hid whoever sat at a poker table's top right, and what they did, as I was to play.)
+pub(crate) fn at_once(to: f32) -> usize {
+    1 + ((to - TOP - TALL) / (TALL + BETWEEN)).clamp(0.0, MOST as f32 - 1.0) as usize
+}
+
+/// How long one's up before it makes room for the next that's waiting: as long as its words take to read.
+fn read_in(n: &News) -> f32 {
+    let words = [&n.over, &n.name, &n.about].into_iter().flat_map(|t| t.split_whitespace()).count();
+    (1.8 + 0.24 * words as f32).clamp(3.2, STAYS - GOES)
+}
+
 impl Desk {
     /// Something to say, `after` so long.
     pub fn tell(&mut self, news: News, after: Duration) {
@@ -228,8 +242,8 @@ impl Desk {
         }
     }
 
-    /// `dt` seconds on: those whose time's up go, and the next comes, if there's room for it (and not while they're `held`). What came.
-    fn step(&mut self, now: Instant, dt: f32, held: bool) -> Option<Kind> {
+    /// `dt` seconds on: those whose time's up go, and the next comes, if there's room for it (`most` at once; and not while they're `held`). What came.
+    fn step(&mut self, now: Instant, dt: f32, held: bool, most: usize) -> Option<Kind> {
         for u in &mut self.up {
             // (Under the mouse it's read: it waits, once it's in.)
             if !(u.pointed && (COMES..STAYS - GOES).contains(&u.age)) {
@@ -238,7 +252,14 @@ impl Desk {
         }
         self.up.retain(|u| u.age < STAYS);
         let ready = self.waiting.front().is_some_and(|(_, at)| *at <= now) && self.last.is_none_or(|at| now >= at + APART);
-        if held || !ready || self.up.len() >= MOST {
+        if held || !ready {
+            return None;
+        }
+        if self.up.len() >= most {
+            // (The first of them that's been read makes room for it.)
+            if let Some(u) = self.up.iter_mut().find(|u| !u.pointed && (read_in(&u.news)..STAYS - GOES).contains(&u.age)) {
+                u.age = STAYS - GOES;
+            }
             return None;
         }
         let (news, _) = self.waiting.pop_front()?;
@@ -391,15 +412,15 @@ impl PyrApp {
         self.poker.news.tell(news, Duration::ZERO);
     }
 
-    /// Those that are up, at the top right of the casino's `page`. None come while they're `held` (something bigger's on it).
-    pub(crate) fn casino_news(&mut self, ctx: &egui::Context, page: Rect, held: bool) {
+    /// Those that are up, at the top right of the casino's `page`, `most` at once. None come while they're `held` (something bigger's on it).
+    pub(crate) fn casino_news(&mut self, ctx: &egui::Context, page: Rect, held: bool, most: usize) {
         // (`PYR_DEV_NEWS=1`: one of every kind, to look at.)
         #[cfg(debug_assertions)]
         if self.poker.news.count == 0 && self.poker.news.waiting.is_empty() && std::env::var_os("PYR_DEV_NEWS").is_some() {
             one_of_each().into_iter().for_each(|n| self.poker.news.tell(n, Duration::from_secs(2)));
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        let came = self.poker.news.step(Instant::now(), dt, held);
+        let came = self.poker.news.step(Instant::now(), dt, held, most);
         if came.is_some_and(Kind::won) && !self.poker.casino.mute {
             self.engine.play_poker(Cue::Earned, 0.25, 0.55);
         }
@@ -488,6 +509,32 @@ mod tests {
         assert_eq!(of_no("That's more chips than you have."), News::new(Kind::No, "A word from the house", "That's more chips than you have."));
     }
 
+    /// Where there's less room at the page's right they're up two or one at a time; and none keeps the next waiting longer than it takes to read.
+    #[test]
+    fn they_leave_the_table_to_be_seen() {
+        assert_eq!([0.0, 150.0, 275.0, 276.5, 383.0, 384.5, 2_000.0, f32::INFINITY].map(at_once), [1, 1, 1, 2, 2, 3, 3, 3]);
+        let mut d = Desk::default();
+        for i in 0..5 {
+            d.tell(some(&i.to_string()), Duration::ZERO);
+        }
+        let (t0, mut most, mut last, mut seen) = (Instant::now() + Duration::from_secs(1), 0, String::new(), Vec::new());
+        for i in 0..1_200 {
+            d.step(t0 + Duration::from_millis(50 * i), 0.05, false, 1);
+            most = most.max(d.up.len());
+            if let Some(u) = d.up.first()
+                && u.news.name != last
+            {
+                last = u.news.name.clone();
+                seen.push(i as f32 * 0.05);
+            }
+        }
+        assert_eq!((most, last.as_str(), d.up.len()), (1, "4", 0));
+        assert!(seen.windows(2).all(|w| (3.2..4.2).contains(&(w[1] - w[0]))), "each is up long enough to be read, and no longer while others wait: {seen:?}");
+        // (More words take longer, and never longer than it'd be up by itself.)
+        let long = of_notice(&Notice::Said { from: "Windowlicker".into(), text: "Friday's tournament starts in ten minutes. The winner takes the golden chair, and everybody who sits down gets a drink.".into() });
+        assert!(read_in(&long) > read_in(&some("Play 20 hands of poker")) + 1.0 && read_in(&long) < STAYS);
+    }
+
     /// Whatever the house says to me is said whole, and as a sentence is. (The longest there are, as its server has them.)
     #[test]
     fn the_house_is_heard_out() {
@@ -522,7 +569,7 @@ mod tests {
         let mut run = |d: &mut Desk, secs: f32, held: bool| {
             for _ in 0..(secs / 0.05).round() as usize {
                 t += Duration::from_millis(50);
-                d.step(t, 0.05, held);
+                d.step(t, 0.05, held, MOST);
             }
         };
         run(&mut d, 0.3, true);
@@ -558,7 +605,7 @@ mod tests {
         let mut d = Desk::default();
         let no = News::new(Kind::No, "A word from the house", "That's more than you have.");
         d.tell(no.clone(), Duration::ZERO);
-        d.step(t0, 0.0, false);
+        d.step(t0, 0.0, false, MOST);
         for _ in 0..5 {
             d.tell(no.clone(), Duration::ZERO);
         }

@@ -76,7 +76,9 @@ fn set_out(area: Rect) -> Out {
     let bar = Rect::from_min_max(pos2(area.left() + 16.0, area.bottom() - BAR_H + 6.0), pos2(area.right() - 16.0, area.bottom() - 10.0));
     let cloth = Rect::from_min_max(pos2(area.left() + 50.0, area.top() + STRIP_H + 46.0), pos2(area.right() - 50.0, bar.top() - 2.0));
     let room = Rect::from_min_max(cloth.min + vec2(16.0, 12.0), pos2(cloth.right() - 16.0, bar.top() - 30.0));
-    let cw = ((room.width() - 12.0) / 14.0).min(room.height() * 0.5 / 3.68).min(86.0);
+    // (Never more than half of the page's height, the wheel's having the rest. It stopped growing at 86: in a window over the whole of a 4K screen it was a small
+    // thing at the foot of a great empty cloth.)
+    let cw = ((room.width() - 12.0) / 14.0).min(room.height() * 0.5 / 3.68).min(124.0);
     let lay = Rect::from_min_size(pos2(room.center().x - cw * 7.0, room.bottom() - cw * 3.68), vec2(cw * 14.0, cw * 3.68));
     let above = Rect::from_min_max(room.min, pos2(room.right(), Board::new(lay).felt.top() - 30.0));
     let seats_w = (above.width() * 0.3).clamp(240.0, 340.0);

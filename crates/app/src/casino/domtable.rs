@@ -414,7 +414,8 @@ fn table_in(room: Rect) -> Rect {
     let side = room.height().min(room.width() - 2.0 * 190.0).min(across).min(TABLE * 1.6).max(160.0);
     let beside = side / 2.0 + aside(side / TABLE) + PLATE.x / 2.0;
     let x = room.center().x.min(room.right() - clear - beside);
-    Rect::from_center_size(pos2(x, room.top() + side / 2.0), vec2(side, side))
+    // (In the middle of a page with more room than it takes: over the whole of a 4K screen it hung under the strip, with nothing below it.)
+    Rect::from_center_size(pos2(x, room.center().y), vec2(side, side))
 }
 
 /// Where the card by the table is, with the ante or the pot on it (and the cube): up at its left, over whoever sits there, and no further left than `from`. (Dec 29:
@@ -423,6 +424,20 @@ fn info_at(table: Rect, k: f32, from: f32, cube: bool) -> Rect {
     let size = vec2(172.0, if cube { 114.0 } else { 60.0 });
     let under = plate_at(table, k, 3).y - PLATE.y / 2.0 - 8.0;
     Rect::from_min_size(pos2((table.left() - 22.0 * k - size.x).max(from), (table.top() + 53.0 * k).min(under - size.y)), size)
+}
+
+/// Where the `n` tiles lie of whoever's plate is at `c`, across from me (or along the bottom, while I'm watching): beside it on the table's edge, in one line
+/// or in two. (Dec 29: in a low window ten in a line hung off the table, over the wall; and so did two dozen in Solo at any size.)
+fn beside_their_plate(table: Rect, k: f32, c: Pos2, n: usize) -> Vec<Rect> {
+    let tile = vec2(11.0, 23.0) * k;
+    let from = c.x + PLATE.x / 2.0 + 11.5 * k;
+    // (Its first to its last: as far as 0.13.28's went.)
+    let room = table.right() + 8.5 * k - from - tile.x;
+    let rows = if (n as f32 - 1.0) * 13.4 * k <= room { 1 } else { 2 };
+    let each = n.div_ceil(rows).max(1);
+    let pitch = (13.4 * k).min(room / (each as f32 - 1.0).max(1.0));
+    let at = |j: usize| vec2((j % each) as f32 * pitch, ((j / each) as f32 - (rows as f32 - 1.0) / 2.0) * (tile.y + 2.0 * k) - tile.y / 2.0);
+    (0..n).map(|j| Rect::from_min_size(pos2(from, c.y) + at(j), tile)).collect()
 }
 
 /// How big a tile of mine is; and how much room there is at either end of them for what's said there, at the least: its two lines'.
@@ -919,9 +934,10 @@ impl PyrApp {
         let (long, short) = (23.0 * k, 11.0 * k);
         let pitch = 13.4 * k;
         let total = (n as f32 - 1.0) * pitch + short;
+        let beside = beside_their_plate(table, k, c, n);
         for j in 0..n {
             let r = match place {
-                0 | 2 => Rect::from_min_size(pos2(plate.right() + 11.5 * k + j as f32 * pitch, c.y - long / 2.0), vec2(short, long)),
+                0 | 2 => beside[j],
                 1 => Rect::from_min_size(pos2(table.right() - (THEIRS_IN + 0.5) * k - long, table.center().y - total / 2.0 + j as f32 * pitch), vec2(long, short)),
                 _ => Rect::from_min_size(pos2(table.left() + THEIRS_IN * k, table.center().y - total / 2.0 + j as f32 * pitch), vec2(long, short)),
             };
@@ -1428,6 +1444,16 @@ mod tests {
                 assert!(left.left() >= room.left() + 7.9, "{w} by {h}: {left:?}");
                 // (Their tiles beside them are off their plates.)
                 assert!(left.right() + 3.0 <= table.left() + THEIRS_IN * k && right.left() - 3.0 >= table.right() - THEIRS_IN * k, "{w} by {h}: {left:?}, {right:?} by {table:?}");
+                // (And those of whoever's across from me are on the table, whether they've ten or, in Solo, two dozen; and their pips can be seen at the end.)
+                for (n, place) in (1..=24).flat_map(|n| [(n, 0), (n, 2)]) {
+                    let c = plate_at(table, k, place);
+                    let lie = beside_their_plate(table, k, c, n);
+                    assert_eq!(lie.len(), n);
+                    let on = Rect::from_min_max(pos2(c.x + PLATE.x / 2.0 + 3.0, table.top()), pos2(table.right() + 8.6 * k, table.bottom()));
+                    assert!(lie.iter().all(|r| on.contains_rect(*r)), "{w} by {h}: {n} at {place}: {lie:?} on {on:?}");
+                    assert!(n > 10 || lie.iter().enumerate().all(|(i, a)| lie[..i].iter().all(|b| !a.shrink(0.01).intersects(*b))), "{w} by {h}: {n} at {place}: {lie:?}");
+                    assert!(k < 1.0 || n > 10 || lie.iter().all(|r| r.top() == lie[0].top()), "{w} by {h}: a line of them where there's room for it");
+                }
                 // (And the card with the pot and the cube is over the left one, under the strip of tables, on the page.)
                 for cube in [false, true] {
                     let card = info_at(table, k, room.left() + 8.0, cube);

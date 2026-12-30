@@ -168,6 +168,9 @@ pub struct PokerUi {
     pub rested: Option<Instant>,
     /// How tall the bar at the foot of the page is (a poker table's, with what I'm betting with; 0 with none).
     pub foot: f32,
+    /// How far down from its top the page's right side is clear, for what the casino has to say there: at a poker table to whoever sits there. (None where the page
+    /// that's drawn doesn't say.)
+    pub right: Option<f32>,
     /// A level reached, bursting onto the screen.
     pub burst: Option<crate::casino::levels::Burst>,
     /// A table of my own was just asked for (when): it's opened when it comes.
@@ -471,7 +474,9 @@ impl PyrApp {
             page.max.x -= table::LOG_W;
         }
         let bigger = self.poker.burst.is_some() && !my_turn || self.poker.casino.store.opening() && self.store_shows();
-        self.casino_news(ui.ctx(), page, bigger);
+        // (No more of it at once than leaves the table to be seen; in the lobby there's nothing that can't wait.)
+        let clear = self.poker.right.take().unwrap_or(if self.poker.casino.game.is_some() { page.height() * 0.32 } else { f32::INFINITY });
+        self.casino_news(ui.ctx(), page, bigger, crate::casino::news::at_once(clear));
         self.what_is_open(ui, st, s, acts);
     }
 
