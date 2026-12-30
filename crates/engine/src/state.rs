@@ -824,8 +824,8 @@ pub struct BackupStatus {
     /// When the last one finished (ms since 1970).
     pub last_ok: Option<i64>,
     pub error: Option<String>,
-    /// It's been said that the last one is over a day old.
-    pub said_old: bool,
+    /// When it was last said that they go wrong (ms since 1970), while they do.
+    pub said: Option<i64>,
 }
 
 /// How the last bug report I sent went (the Report a bug window shows it).
@@ -856,6 +856,21 @@ pub struct Toast {
     pub friend: Option<UserId>,
     /// It's of a message (0.17.2): which server's, and which conversation there. A click on it goes there.
     pub to: Option<(String, ChannelId)>,
+    /// (0.18.1) What's written over an error's words, where that's not "Something went wrong".
+    pub title: Option<&'static str>,
+    /// (0.18.1) What it's about, where it goes by itself once that's over (`AppState::trouble`).
+    pub about: Option<String>,
+}
+
+/// What's over the words of an error that's only this PC's drive being full (`drive_is_full`).
+pub const DRIVE_FULL: &str = "This PC's drive is full";
+
+/// Whether an error comes of there being no room left on a drive of this PC's: that's no bug, and nothing to send in as one.
+/// (By what Windows and Linux call it, which is at the end of whatever was being written then. What a server says of a drive
+/// of its own begins with whose it is.)
+pub fn drive_is_full(text: &str) -> bool {
+    let codes: &[&str] = if cfg!(windows) { &["(os error 112)", "(os error 39)"] } else { &["(os error 28)"] };
+    codes.iter().any(|c| text.contains(c)) && !text.contains("The server couldn't")
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1091,7 +1106,28 @@ impl AppState {
         if error {
             self.toasts.retain(|t| !(t.error && t.text == text));
         }
-        self.push_toast(text, error, report, None, None);
+        let full = error && drive_is_full(&text);
+        self.push_toast(text, error, report && !full, None, None);
+        if let Some(t) = self.toasts.last_mut().filter(|_| full) {
+            t.title = Some(DRIVE_FULL);
+        }
+    }
+
+    /// (0.18.1) Something that's wrong till it's right again, a server of mine that can't be backed up say: shown as an error,
+    /// one for each thing it can be `about`, till it's closed or that's over (`over`). `bug`: it's one, and reported.
+    pub fn trouble(&mut self, about: &str, title: Option<&'static str>, text: impl Into<String>, bug: bool) {
+        self.over(about);
+        self.toast_as(text.into(), true, bug);
+        if let Some(t) = self.toasts.last_mut() {
+            (t.title, t.about) = (title.or(t.title), Some(about.to_string()));
+        }
+    }
+
+    /// That's over: what's said of it goes. Whether anything was still up.
+    pub fn over(&mut self, about: &str) -> bool {
+        let before = self.toasts.len();
+        self.toasts.retain(|t| t.about.as_deref() != Some(about));
+        self.toasts.len() < before
     }
 
     /// Somebody's written to me, or of me: what they said, and which conversation a click on it goes to.
@@ -1115,7 +1151,7 @@ impl AppState {
     fn push_toast(&mut self, text: String, error: bool, report: bool, friend: Option<UserId>, to: Option<(String, ChannelId)>) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.toasts.push(Toast { id, text, error, at: Instant::now(), report, friend, to });
+        self.toasts.push(Toast { id, text, error, at: Instant::now(), report, friend, to, title: None, about: None });
         // Keep a few: passing notices go first, then the oldest of those that stay.
         while self.toasts.len() > 8 {
             let i = self.toasts.iter().position(|t| !t.error && t.friend.is_none()).unwrap_or(0);
@@ -1179,7 +1215,30 @@ pub type SharedFrame = Arc<VideoFrame>;
 
 #[cfg(test)]
 mod tests {
-    use super::{Fresh, ServerView, has_mention};
+    use super::{AppState, DRIVE_FULL, Fresh, ServerView, has_mention};
+
+    /// (0.18.1) What's wrong till it's right again is up once, and goes by itself when it's over; and a drive with no room is
+    /// called that and isn't sent in as a bug of Pyr's.
+    #[test]
+    fn trouble_goes_when_its_over() {
+        let mut st = AppState::default();
+        st.toast("Something else", true);
+        st.trouble("backup:k", Some("No room for a backup"), "Ember Hall wasn't backed up", false);
+        st.trouble("backup:k", Some("No room for a backup"), "Ember Hall wasn't backed up, still", false);
+        st.trouble("backup:j", None, "Couldn't back up Pine Camp", true);
+        let up = |st: &AppState| st.toasts.iter().map(|t| (t.text.clone(), t.title, t.error, t.report)).collect::<Vec<_>>();
+        let other = ("Something else".to_string(), None, true, true);
+        let pine = ("Couldn't back up Pine Camp".to_string(), None, true, true);
+        assert_eq!(up(&st), [other.clone(), ("Ember Hall wasn't backed up, still".into(), Some("No room for a backup"), true, false), pine.clone()]);
+        assert!(st.over("backup:k") && !st.over("backup:k"));
+        assert_eq!(up(&st), [other, pine]);
+        st.toasts.clear();
+        let code = if cfg!(windows) { 112 } else { 28 };
+        let full = format!("Couldn't save your settings: writing config.json: No room (os error {code})");
+        st.toast(full.clone(), true);
+        st.toast("Couldn't save your settings: Access is denied. (os error 5)", true);
+        assert_eq!(st.toasts.iter().map(|t| (t.title, t.report)).collect::<Vec<_>>(), [(Some(DRIVE_FULL), false), (None, true)]);
+    }
 
     /// How many are new is said where it's known, and never guessed at.
     #[test]

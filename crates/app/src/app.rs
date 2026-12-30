@@ -1979,6 +1979,13 @@ impl eframe::App for PyrApp {
         let _timed = crate::dev_times::frame(ctx, frame.info().cpu_usage);
         #[cfg(debug_assertions)]
         crate::dev_film::step(ctx);
+        // Development builds only: `PYR_DEV_ROOM=<file>`, as if the drive had as many megabytes left as the file says, while there
+        // is one (a server's backups, 0.18.1).
+        #[cfg(debug_assertions)]
+        if let Some(f) = pyr_proto::env_var("DEV_ROOM") {
+            let mb = std::fs::read_to_string(f).ok().and_then(|t| t.trim().parse::<u64>().ok());
+            pyr_engine::backup::ROOM_LEFT.store(mb.map_or(u64::MAX, |mb| mb << 20), std::sync::atomic::Ordering::Relaxed);
+        }
         // Development builds only: `PYR_DEV_GPU_LOST=<seconds>` takes the graphics card away from the
         // window every so many seconds, for real, to see it opened again.
         #[cfg(debug_assertions)]
@@ -5208,7 +5215,7 @@ impl PyrApp {
                                 ui.label(RichText::new(&t.text).color(theme::TEXT()));
                                 return;
                             }
-                            ui.label(RichText::new("Something went wrong").font(theme::bold_font(13.0)).color(theme::TEXT()));
+                            ui.label(RichText::new(t.title.unwrap_or("Something went wrong")).font(theme::bold_font(13.0)).color(theme::TEXT()));
                             ui.add_space(2.0);
                             ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT())).selectable(true));
                             ui.add_space(6.0);
@@ -5227,10 +5234,18 @@ impl PyrApp {
                                         dismiss = Some(t.id);
                                     }
                                 } else if pyr_engine::bugs::can_report()
+                                    && t.title.is_none()
                                     && ui.button("Report").on_hover_text("Tell Pyr's developers about this").clicked()
                                 {
                                     report = Some(t.text.clone());
                                     dismiss = Some(t.id);
+                                }
+                                // (0.18.1: of a server's backups, there: how they are, and where they're kept, which can be
+                                // another drive.)
+                                if let Some(s) = backups_of(t, st)
+                                    && ui.button("Backups").on_hover_text("When it was last backed up, and where backups are kept").clicked()
+                                {
+                                    self.ui.dialog = Some(Dialog::ServerSettings { key: s.key.clone(), name: s.info.name.clone(), tab: 3 });
                                 }
                             });
                         });
@@ -5277,6 +5292,12 @@ impl PyrApp {
         }
         let _ = self.started;
     }
+}
+
+/// The server whose backups a notice is about, if it's about that and I'm still there.
+fn backups_of<'a>(t: &pyr_engine::state::Toast, st: &'a AppState) -> Option<&'a ServerView> {
+    let about = t.about.as_deref()?;
+    st.servers.iter().find(|s| pyr_engine::backup::about(&s.key) == about)
 }
 
 /// Server Mute and Server Deafen, in red like Discord's, for a moderator
@@ -5411,6 +5432,20 @@ pub(crate) fn person_menu(ui: &mut egui::Ui, st: &AppState, uid: &str, acts: &mu
 
 #[cfg(test)]
 mod tests {
+    /// (0.18.1) A notice of a server's backups has a button to that server's; a notice of anything else hasn't, nor one of a
+    /// server I'm not on any more.
+    #[test]
+    fn a_notice_of_backups_leads_to_them() {
+        use pyr_engine::state::{AppState, ServerView};
+        let mut st = AppState::default();
+        st.servers = ["one", "two"].map(|k| ServerView::new(k.into(), format!("Camp {k}"), String::new())).into();
+        st.trouble(&pyr_engine::backup::about("two"), Some("No room for a backup"), "Camp two wasn't backed up", false);
+        st.trouble(&pyr_engine::backup::about("gone"), None, "Couldn't back up Camp gone", true);
+        st.toast("Something else", true);
+        let to: Vec<_> = st.toasts.iter().map(|t| super::backups_of(t, &st).map(|s| s.name.clone())).collect();
+        assert_eq!(to, [Some("Camp two".to_string()), None, None]);
+    }
+
     /// The owner's Bug reports window, of reports the server counts and its list hasn't got.
     /// Blue, of a voice channel: "Bongo's name doesn't line up". However long a name is, with a shield or without, with the meters on or
     /// off: it's level with the picture, on a row as high as everybody's, unless there's something to see under it; and then the two

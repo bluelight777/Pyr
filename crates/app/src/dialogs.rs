@@ -1631,7 +1631,8 @@ impl PyrApp {
     fn backups_tab(&mut self, ui: &mut egui::Ui, st: &AppState, key: &str) {
         let folder = self.engine.backup_folder(key);
         let status = st.backups.get(key).cloned().unwrap_or_default();
-        let last = status.last_ok.or_else(|| pyr_engine::backup::info(&folder).map(|i| i.last_backup));
+        let info = pyr_engine::backup::info(&folder);
+        let last = status.last_ok.or_else(|| info.as_ref().map(|i| i.last_backup));
         field_label(ui, "Backups on this PC");
         ui.label(
             RichText::new(
@@ -1652,13 +1653,17 @@ impl PyrApp {
             "Backing up now…".to_string()
         } else {
             match last {
-                Some(t) => format!("Last backed up {}", when(t)),
+                // (How much room they take, 0.18.1: once one's been made that says so.)
+                Some(t) => match info.map_or(0, |i| i.takes) {
+                    0 => format!("Last backed up {}", when(t)),
+                    n => format!("Last backed up {}. All its backups take {}.", when(t), pyr_engine::backup::size(n)),
+                },
                 None => "Not backed up yet".to_string(),
             }
         };
         ui.label(RichText::new(line).color(theme::TEXT()));
         if let Some(e) = &status.error {
-            ui.label(RichText::new(format!("The last try failed: {e}")).color(theme::LIVE()));
+            ui.label(RichText::new(format!("The last try failed: {}.", e.trim_end_matches('.'))).color(theme::LIVE()));
         }
         ui.add_space(4.0);
         ui.label(RichText::new(folder.display().to_string()).size(12.0).color(theme::DIM()));

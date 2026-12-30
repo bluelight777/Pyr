@@ -650,9 +650,11 @@ up in `hosted-servers.json` there.
 The owner's Pyr backs up their server to their PC every hour: the database (channels,
 messages, roles, emoji), every picture, and the server's own identity. They go to
 `Documents\Pyr Server Backups` unless you choose another folder in **Server settings →
-Backups**, which also shows the last backup and has **Back up now** (a OneDrive, Dropbox or
-Google Drive folder keeps a copy online too). A backup includes direct messages: keep the
-folder to yourself. The server's private key in it is locked to your Pyr identity, so
+Backups**, which also shows the last backup and how much room they all take, and has
+**Back up now** (a OneDrive, Dropbox or Google Drive folder keeps a copy online too). If the
+drive has no room left for the next one, Pyr tells you, leaves the last one as it is, and
+tries again every few minutes. A backup includes direct messages: keep the folder to
+yourself. The server's private key in it is locked to your Pyr identity, so
 someone who gets hold of the folder can't pass for your server, and only your Pyr (or a
 copy of your `identity.key`, see [Your data](#your-data)) can bring the server back as
 itself. Keep a copy of `identity.key` somewhere safe and separate, a USB stick say, not in

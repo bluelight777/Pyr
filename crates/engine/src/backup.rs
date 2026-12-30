@@ -25,9 +25,16 @@
 //! (0.16.28) It's made beside whatever else is going on, a call above all: every hour, and it can be a hundred megabytes.
 //! Nothing here waits for the disk on the threads everything from the network comes in on (`on_disk`), what comes goes
 //! straight there without being held in memory, and in a call it comes no faster than leaves room for voices (`IN_CALL`).
+//!
+//! (0.18.1) A drive with no room left (Blue, Dec 30: "Couldn't back up ... There is not enough space on the disk. (os error 112)",
+//! in a red box that stayed after the next backup had worked): what's due to go goes first, whether there's room is looked at
+//! before anything's asked for (`has_room`), what's wrong is said in words, and that goes by itself once a backup has worked
+//! (`say`, `run`). The newest copy is made first, and the one that's kept by its time from it (`by_its_time`): no backup fails
+//! for want of room for a second one. The last whole one is never touched before the next is on the disk, as ever.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -46,6 +53,10 @@ pub const EVERY: Duration = Duration::from_secs(60 * 60);
 /// screen share does.
 const PART: usize = 256 * 1024;
 const IN_CALL: f64 = 1_500_000.0;
+/// What's still to be free on the drive once a backup's on it: the PC needs some itself.
+const SPARE: u64 = 200 << 20;
+/// How often it's said that backups go wrong, while they do (ms).
+const SAY_AGAIN: i64 = 24 * 60 * 60 * 1000;
 
 /// A backup's `server.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -60,6 +71,108 @@ pub struct BackupInfo {
     pub files: usize,
     pub bytes: u64,
     pub server_version: String,
+    /// (0.18.1) How much of the drive the whole folder takes, older copies and all.
+    pub takes: u64,
+}
+
+/// There's no room for a backup on the drive they're on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoRoom {
+    /// What has to be free for one, and what is.
+    pub needs: u64,
+    pub left: u64,
+    pub at: PathBuf,
+}
+
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // (Rounded up to tens of megabytes: how much more a database will be by then isn't known to the last one.)
+        let needs = self.needs.div_ceil(10 << 20) * (10 << 20);
+        write!(f, "a backup needs about {} free on {}, and there's {}", size(needs), drive(&self.at), size(self.left))
+    }
+}
+
+impl std::error::Error for NoRoom {}
+
+/// A size as the PC's own windows give it.
+pub fn size(bytes: u64) -> String {
+    let mb = bytes >> 20;
+    match mb {
+        0 => "less than 1 MB".into(),
+        1..1000 => format!("{mb} MB"),
+        _ => format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64),
+    }
+}
+
+/// What the drive a folder's on is called: by its letter on Windows, where people know it by that.
+fn drive(at: &Path) -> String {
+    match at.components().next() {
+        Some(std::path::Component::Prefix(p)) => match p.kind() {
+            std::path::Prefix::Disk(c) | std::path::Prefix::VerbatimDisk(c) => format!("drive {}", c as char),
+            _ => "the drive they're on".into(),
+        },
+        _ => "the drive they're on".into(),
+    }
+}
+
+/// For tests: as if this much were left on the drive (`u64::MAX`: what really is).
+#[doc(hidden)]
+pub static ROOM_LEFT: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// How much room there is for me on the drive `dir` is on (or will be, once it's made); `None` where that can't be told.
+pub fn room(dir: &Path) -> Option<u64> {
+    match ROOM_LEFT.load(Ordering::Relaxed) {
+        u64::MAX => {}
+        n => return Some(n),
+    }
+    let dir = dir.ancestors().find(|d| d.is_dir())?;
+    room_at(dir)
+}
+
+#[cfg(windows)]
+fn room_at(dir: &Path) -> Option<u64> {
+    let mut free = 0u64;
+    // SAFETY: the path ends in a nought and lives through the call, as `free` does.
+    unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&windows::core::HSTRING::from(dir.as_os_str()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
+#[cfg(target_os = "linux")]
+fn room_at(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `s` is plain numbers, which the call fills in; the path ends in a nought and lives through it.
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(dir.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn room_at(_: &Path) -> Option<u64> {
+    None
+}
+
+/// Whether `bytes` more fit on the drive `dir` is on, with some to spare. (Where it can't be told, they may.)
+fn has_room(dir: &Path, bytes: u64) -> std::result::Result<(), NoRoom> {
+    let needs = bytes + SPARE;
+    match room(dir) {
+        Some(left) if left < needs => Err(NoRoom { needs, left, at: dir.to_path_buf() }),
+        _ => Ok(()),
+    }
+}
+
+/// What went wrong, if that's the drive being full: it can fill up while a backup's being written, too.
+fn no_room(e: &anyhow::Error, dir: &Path) -> Option<NoRoom> {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    if let Some(n) = e.downcast_ref::<NoRoom>() {
+        return Some(n.clone());
+    }
+    let full = e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|e| matches!(e.kind(), StorageFull | QuotaExceeded));
+    full.then(|| NoRoom { needs: newest(dir) + SPARE, left: room(dir).unwrap_or(0), at: dir.to_path_buf() })
+}
+
+/// How big the newest copy of the database is here (0: there's none).
+fn newest(dir: &Path) -> u64 {
+    std::fs::metadata(dir.join("database").join("latest.db")).map_or(0, |m| m.len())
 }
 
 /// Where backups go: the setting, or "Pyr Server Backups" in Documents.
@@ -99,6 +212,53 @@ pub fn can_back_up(shared: &Shared, key: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// What a notice about a server's backups is about (`AppState::trouble`).
+pub fn about(key: &str) -> String {
+    format!("backup:{key}")
+}
+
+/// What's said when one didn't work: what's wrong, that the last one's safe, and that it's tried again. (What's wrong comes
+/// first and in the same words each time: that's what a report goes by.)
+fn words(name: &str, why: &str, no_room: bool, last: Option<i64>, now: chrono::DateTime<chrono::Local>) -> String {
+    let begins = if no_room { format!("{name} wasn't backed up") } else { format!("Couldn't back up {name}") };
+    let kept = match last.and_then(chrono::DateTime::from_timestamp_millis).map(|t| t.with_timezone(&chrono::Local)) {
+        Some(t) if t.date_naive() == now.date_naive() => format!(" The last backup, from {} today, is safe.", t.format("%-I:%M %p")),
+        Some(t) => format!(" The last backup, from {}, is safe.", t.format("%b %-d at %-I:%M %p")),
+        None => String::new(),
+    };
+    format!("{begins}: {}.{kept} Pyr tries again every few minutes.", why.trim_end_matches('.'))
+}
+
+/// Says that a backup didn't work: it stays up till it's closed, or one has worked.
+pub async fn say(shared: &Arc<Shared>, key: &str, e: anyhow::Error) {
+    let full = e.downcast_ref::<NoRoom>().is_some();
+    let last = last_whole(shared, key).await;
+    let said = words(&name(shared, key), &format!("{e:#}"), full, last, chrono::Local::now());
+    say_as(shared, key, full.then_some("No room for a backup"), said, !full);
+}
+
+fn say_as(shared: &Shared, key: &str, title: Option<&'static str>, said: String, bug: bool) {
+    let mut st = shared.state.write();
+    st.backups.entry(key.to_string()).or_default().said = Some(pyr_proto::now_ms());
+    st.trouble(&about(key), title, said, bug);
+    drop(st);
+    (shared.repaint)();
+}
+
+/// When the last whole backup was made, if there's one: since Pyr started, or as the backup itself says.
+async fn last_whole(shared: &Arc<Shared>, key: &str) -> Option<i64> {
+    let last = shared.state.read_recursive().backups.get(key).and_then(|b| b.last_ok);
+    if last.is_some() {
+        return last;
+    }
+    let (s, k) = (shared.clone(), key.to_string());
+    on_disk(move || Ok(info(&folder(&s, &k, &name(&s, &k))).map(|i| i.last_backup).filter(|t| *t > 0))).await.ok().flatten()
+}
+
+fn name(shared: &Shared, key: &str) -> String {
+    shared.state.read_recursive().server(key).map(|s| s.info.name.clone()).unwrap_or_default()
+}
+
 /// Back up `key` now (if I own it); the result also shows in `AppState::backups`.
 pub async fn run(shared: Arc<Shared>, key: String) -> Result<BackupInfo> {
     if !can_back_up(&shared, &key) {
@@ -113,7 +273,11 @@ pub async fn run(shared: Arc<Shared>, key: String) -> Result<BackupInfo> {
         b.running = true;
     }
     let conn = shared.servers.lock().get(&key).and_then(|h| h.connection());
-    let r = run_inner(&shared, &key).await;
+    let mut r = run_inner(&shared, &key).await;
+    if let Err(e) = r {
+        let (s, k) = (shared.clone(), key.clone());
+        r = on_disk(move || Err(no_room(&e, &folder(&s, &k, &name(&s, &k))).map_or(e, anyhow::Error::new))).await;
+    }
     // (One the connection cut short is made again once there's a connection: it says nothing of how backups go, and what was
     // wrong before it still is.)
     let cut = conn.is_some_and(|c| c.close_reason().is_some());
@@ -125,6 +289,9 @@ pub async fn run(shared: Arc<Shared>, key: String) -> Result<BackupInfo> {
             Ok(i) => {
                 b.last_ok = Some(i.last_backup);
                 b.error = None;
+                // (What was said of one that didn't work is over.)
+                b.said = None;
+                st.over(&about(&key));
             }
             Err(_) if cut => {}
             Err(e) => b.error = Some(format!("{e:#}")),
@@ -148,12 +315,20 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
         .and_then(|h| h.connection())
         .ok_or_else(|| anyhow!("Not connected to the server right now."))?;
     let (s, k, n) = (shared.clone(), key.to_string(), name.clone());
-    let dir = on_disk(move || {
+    let (dir, database) = on_disk(move || {
         let dir = folder(&s, &k, &n);
         for d in [dir.clone(), dir.join("identity"), dir.join("files"), dir.join("database")] {
             private_dir(&d).with_context(|| format!("making the backup folder {}", dir.display()))?;
         }
-        Ok(dir)
+        // (What's due to go goes first: there may be no room for the next copy otherwise.)
+        prune(&dir.join("database"));
+        for d in ["", "identity", "files", "database"] {
+            sweep(&dir.join(d));
+        }
+        // Another database about as big as the last has to fit: the server isn't asked for anything before one does.
+        let database = newest(&dir);
+        has_room(&dir, database)?;
+        Ok((dir, database))
     })
     .await?;
     let manifest: BackupManifest =
@@ -175,10 +350,12 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
         let _ = std::fs::remove_file(at.join("identity").join(BACKUP_KEY));
         let id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
         let here = |id: &str, size: u64| std::fs::metadata(at.join("files").join(id)).is_ok_and(|m| m.len() == size);
-        Ok(files.into_iter().filter(|(f, size)| id(f) && !here(f, *size)).map(|(f, _)| f).collect::<Vec<_>>())
+        let new: Vec<(String, u64)> = files.into_iter().filter(|(f, size)| id(f) && !here(f, *size)).collect();
+        has_room(&at, new.iter().map(|(_, size)| size).sum::<u64>() + database)?;
+        Ok(new)
     })
     .await?;
-    for id in &new {
+    for (id, _) in &new {
         match fetch(shared, &conn, &format!("{BACKUP_FILE_PREFIX}{id}"), &dir.join("files").join(id), b"").await {
             Ok(_) => {}
             // Deleted on the server meanwhile: fine. (As it says so, `conn::backup_item`.)
@@ -187,21 +364,16 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
         }
     }
     // The database, last (so it never points at files the backup doesn't have yet).
-    let now = chrono::Local::now();
-    let stamp = now.format("%Y-%m-%d %H-%M").to_string();
-    let newest = dir.join("database").join(format!("{stamp}.db"));
-    bytes_total += fetch(shared, &conn, BACKUP_DATABASE, &newest, b"SQLite format 3\0").await.context("the database")?;
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M").to_string();
+    let latest = dir.join("database").join("latest.db");
+    bytes_total += fetch(shared, &conn, BACKUP_DATABASE, &latest, b"SQLite format 3\0").await.context("the database")?;
     let at = dir.clone();
-    on_disk(move || {
-        let latest = at.join("database").join("latest.db");
-        let tmp = coming(&latest);
-        let copied = std::fs::copy(&newest, &tmp).and_then(|_| Ok(flush(&std::fs::OpenOptions::new().write(true).open(&tmp)?)));
-        done(&tmp, &latest, copied.with_context(|| format!("writing {}", latest.display())))?;
-        prune(&at.join("database"));
-        for d in ["", "identity", "files", "database"] {
-            sweep(&at.join(d));
+    let takes = on_disk(move || {
+        // (The backup's whole without it.)
+        if let Err(e) = by_its_time(&latest, &latest.with_file_name(format!("{stamp}.db"))) {
+            tracing::warn!("this backup has no copy that's kept by its time: {e:#}");
         }
-        Ok(())
+        Ok(takes(&at))
     })
     .await?;
 
@@ -214,6 +386,7 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
         files: manifest.files.len(),
         bytes: bytes_total,
         server_version: manifest.version.clone(),
+        takes,
     };
     let (at, said) = (dir.clone(), serde_json::to_vec_pretty(&info)?);
     on_disk(move || {
@@ -232,6 +405,23 @@ const READ_ME: &[u8] = b"This is a backup of a Pyr server you own: every message
          To put the server back (on a new VPS, say): in Pyr, + (Add a server) > Create my own > Restore from a backup,\n\
          and pick this folder. Or by hand, as a server with a new identity (everyone needs a new invite link then), before\n\
          the server first starts: copy database/latest.db to <data folder>/pyr.db and files/ to <data folder>/files/.\n";
+
+/// The newest copy of the database, kept by its time as well: a copy of its own, or, where there's no room for a second one,
+/// the same file under another name, which takes none.
+fn by_its_time(latest: &Path, to: &Path) -> Result<()> {
+    let tmp = coming(to);
+    let made = match has_room(latest.parent().unwrap_or(latest), std::fs::metadata(latest)?.len()) {
+        Ok(()) => std::fs::copy(latest, &tmp).and_then(|_| Ok(flush(&std::fs::OpenOptions::new().write(true).open(&tmp)?))),
+        Err(_) => std::fs::hard_link(latest, &tmp),
+    };
+    done(&tmp, to, made.with_context(|| format!("writing {}", to.display())))
+}
+
+/// How much the files in a backup's folder come to.
+fn takes(dir: &Path) -> u64 {
+    let of = |d: PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum::<u64>();
+    ["", "identity", "files", "database"].iter().map(|d| of(dir.join(d))).sum()
+}
 
 /// Does `f` on a thread that may wait for the disk.
 async fn on_disk<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
@@ -305,7 +495,11 @@ async fn fetch(shared: &Shared, conn: &quinn::Connection, item: &str, to: &Path,
 /// What comes, into a new file at `tmp`, a part at a time.
 async fn take_in(shared: &Shared, mut recv: quinn::RecvStream, size: u64, tmp: &Path, starts: &[u8]) -> Result<()> {
     let at = tmp.to_path_buf();
-    let mut file = on_disk(move || new_private(&at)).await?;
+    let mut file = on_disk(move || {
+        has_room(at.parent().unwrap_or(&at), size)?;
+        new_private(&at)
+    })
+    .await?;
     let (mut part, mut done) = (Vec::with_capacity(PART), 0u64);
     loop {
         // (Nothing at all for a minute: it isn't coming.)
@@ -433,6 +627,13 @@ fn prune(dir: &Path) {
     }
 }
 
+/// Whether it's said that a backup didn't work: once as they begin to go wrong and once a day while they do, not every few
+/// minutes. One the connection cut short is made again once there's a connection (`run`): that's said only when there has been
+/// no whole one for a day. (`last`, `said`: how long ago the last whole one was, and since it was last said, in ms.)
+fn worth_saying(cut: bool, last: Option<i64>, said: Option<i64>) -> bool {
+    (!cut || last.is_some_and(|t| t > SAY_AGAIN)) && said.is_none_or(|t| t >= SAY_AGAIN)
+}
+
 /// While connected to a server I own: back it up now and then every hour.
 pub fn spawn_schedule(shared: Arc<Shared>, key: String, conn: quinn::Connection) {
     shared.rt.clone().spawn(async move {
@@ -445,28 +646,28 @@ pub fn spawn_schedule(shared: Arc<Shared>, key: String, conn: quinn::Connection)
             // (Not while one's being made already, by hand say.)
             let making = shared.state.read_recursive().backups.get(&key).is_some_and(|b| b.running);
             if can_back_up(&shared, &key) && !making {
-                let (mut last, name) = {
-                    let st = shared.state.read_recursive();
-                    (st.backups.get(&key).and_then(|b| b.last_ok), st.server(&key).map(|s| s.info.name.clone()).unwrap_or_default())
-                };
-                // (Not since Pyr started: what the backup itself says.)
-                if last.is_none() {
-                    let (s, k) = (shared.clone(), key.clone());
-                    last = on_disk(move || Ok(info(&folder(&s, &k, &name)).map(|i| i.last_backup))).await.ok().flatten();
-                }
+                let last = last_whole(&shared, &key).await;
                 if last.is_none_or(|t| pyr_proto::now_ms() - t >= EVERY.as_millis() as i64) {
-                    let failing = shared.state.read_recursive().backups.get(&key).map(|b| b.error.is_some()).unwrap_or(false);
-                    if let Err(e) = run(shared.clone(), key.clone()).await {
-                        tracing::warn!("backup failed: {e:#}");
-                        // Said once per run of failures, not every few minutes. One the connection cut short isn't one of
-                        // them (`run`): but if there's been no whole one for a day, that's said, once.
-                        let cut = conn.close_reason().is_some();
-                        let old = last.is_some_and(|t| pyr_proto::now_ms() - t > 24 * 60 * 60 * 1000);
-                        let name = || shared.state.read_recursive().server(&key).map(|s| s.info.name.clone()).unwrap_or_default();
-                        if !failing && !cut {
-                            crate::errors::report(format!("Couldn't back up {}: {e:#}", name()));
-                        } else if cut && old && !std::mem::replace(&mut shared.state.write().backups.entry(key.clone()).or_default().said_old, true) {
-                            crate::errors::report(format!("{} hasn't been backed up for over a day: the connection's cut each time.", name()));
+                    let said = || shared.state.read_recursive().backups.get(&key).map_or((None, false), |b| (b.said, b.running));
+                    let before = said().0;
+                    match run(shared.clone(), key.clone()).await {
+                        // (It had been said that they go wrong: they don't any more.)
+                        Ok(i) if before.is_some() => {
+                            shared.state.write().toast(format!("{} is backed up again.", i.name), false);
+                            (shared.repaint)();
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!("backup failed: {e:#}");
+                            let (now, cut, (said, running)) = (pyr_proto::now_ms(), conn.close_reason().is_some(), said());
+                            // (One's being made by hand since a moment ago: that one says how it goes.)
+                            if running || !worth_saying(cut, last.map(|t| now - t), said.map(|t| now - t)) {
+                            } else if cut {
+                                let text = format!("{} hasn't been backed up for over a day: the connection's cut each time.", name(&shared, &key));
+                                say_as(&shared, &key, None, text, true);
+                            } else {
+                                say(&shared, &key, e).await;
+                            }
                         }
                     }
                 }
@@ -511,6 +712,97 @@ mod tests {
         let mut kept: Vec<String> = [at(4, 10), at(3, 15), at(1, 9), at(1, 15)].iter().map(|n| format!("{n}.db")).chain(["coming.partial".into(), "latest.db".into()]).collect();
         kept.sort();
         assert_eq!(left, kept);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// (0.18.1) What a server's owner reads when there's no room: how much is wanted, where, and how much there is; that the
+    /// last backup's safe; and that it's tried again. No code of Windows' or Linux's.
+    #[test]
+    fn no_room_is_said_in_words() {
+        use chrono::TimeZone;
+        let at = |d: u32, h: u32, m: u32| chrono::Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap();
+        let docs = if cfg!(windows) { r"C:\Users\kit\Documents\Pyr Server Backups" } else { "/home/kit/Documents/Pyr Server Backups" };
+        let on = if cfg!(windows) { "drive C" } else { "the drive they're on" };
+        let full = NoRoom { needs: 92_700_672 + SPARE, left: 88 << 20, at: docs.into() }.to_string();
+        assert_eq!(full, format!("a backup needs about 290 MB free on {on}, and there's 88 MB"));
+        let said = |last| words("Ember Hall", &full, true, last, at(30, 1, 32));
+        let ends = "Pyr tries again every few minutes.";
+        assert_eq!(said(Some(at(30, 0, 30).timestamp_millis())), format!("Ember Hall wasn't backed up: {full}. The last backup, from 12:30 AM today, is safe. {ends}"));
+        assert_eq!(said(Some(at(29, 23, 28).timestamp_millis())), format!("Ember Hall wasn't backed up: {full}. The last backup, from Dec 29 at 11:28 PM, is safe. {ends}"));
+        assert_eq!(said(None), format!("Ember Hall wasn't backed up: {full}. {ends}"), "there's none to speak of");
+        // Anything else that's wrong comes first, as it was told: a report's by that.
+        assert_eq!(words("Ember Hall", "the server didn't answer.", false, None, at(30, 1, 32)), format!("Couldn't back up Ember Hall: the server didn't answer. {ends}"));
+        let sizes: Vec<String> = [0, 5 << 20, 999 << 20, 1000 << 20, 1_600 << 20, 98 << 30].map(size).into();
+        assert_eq!(sizes, ["less than 1 MB", "5 MB", "999 MB", "1.0 GB", "1.6 GB", "98.0 GB"]);
+    }
+
+    /// The drive can fill up while a backup's being written, too: that's the same trouble, however deep in what went wrong it's told.
+    #[test]
+    fn a_full_drive_is_known_for_one() {
+        let code = if cfg!(windows) { 112 } else { 28 };
+        let io = || std::io::Error::from_raw_os_error(code);
+        let e = anyhow::Error::new(io()).context("writing latest.db").context("the database");
+        assert!(crate::state::drive_is_full(&format!("Couldn't save your settings: {e:#}")), "{e:#}");
+        let dir = std::env::temp_dir();
+        assert_eq!(no_room(&e, &dir).map(|n| (n.needs, n.at)), Some((SPARE, dir.clone())));
+        let told = NoRoom { needs: 7, left: 3, at: dir.clone() };
+        assert_eq!(no_room(&anyhow::Error::new(told.clone()).context("the database"), &dir), Some(told), "as it was found");
+        assert_eq!(no_room(&anyhow!("the server didn't answer"), &dir), None);
+        assert_eq!(no_room(&anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied)), &dir), None);
+        // (A server that has no room says so of itself: this PC's drive has nothing to do with it.)
+        assert!(!crate::state::drive_is_full(&format!("The server couldn't read its database: {}", io())));
+        assert!(!crate::state::drive_is_full("Couldn't open it: Access is denied. (os error 5)"));
+        // How much there really is can be told, here and in a folder that isn't made yet.
+        assert!(room(&dir).is_some_and(|n| n > 0) && room(&dir.join("not").join("yet")).is_some());
+    }
+
+    /// Said as they begin to go wrong and once a day while they do; one the connection cut short only when there has been no
+    /// whole one for a day.
+    #[test]
+    fn its_said_once_a_day_at_most() {
+        let (minute, day) = (60_000, SAY_AGAIN);
+        for (cut, last, said, want) in [
+            (false, Some(65 * minute), None, true),
+            (false, None, None, true),
+            (false, Some(70 * minute), Some(5 * minute), false),
+            (false, Some(2 * day), Some(day - minute), false),
+            (false, Some(2 * day), Some(day), true),
+            (true, Some(65 * minute), None, false),
+            (true, None, None, false),
+            (true, Some(day + minute), None, true),
+            (true, Some(day + 6 * minute), Some(5 * minute), false),
+        ] {
+            assert_eq!(worth_saying(cut, last, said), want, "cut {cut}, the last {last:?} ago, said {said:?} ago");
+        }
+    }
+
+    /// The copy that's kept by its time is one of its own where there's room for it, and the newest one under another name where
+    /// there isn't; what's in it is the same, and stays as the next backup takes the newest one's place.
+    #[test]
+    fn a_copy_by_its_time_never_wants_for_room() {
+        let dir = std::env::temp_dir().join(format!("pyr-by-its-time-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (latest, one, two) = (dir.join("latest.db"), dir.join("2026-12-30 01-37.db"), dir.join("2026-12-30 02-37.db"));
+        std::fs::write(&latest, b"as it was at 1:37").unwrap();
+        by_its_time(&latest, &one).unwrap();
+        // (The same file or another: what's written to the one is in the other, or isn't.)
+        let same = |a: &Path, b: &Path| {
+            let was = std::fs::read(a).unwrap();
+            std::fs::write(a, b"written to").unwrap();
+            let r = std::fs::read(b).unwrap() == b"written to";
+            std::fs::write(a, was).unwrap();
+            r
+        };
+        assert!(!same(&latest, &one), "there's room: a copy of its own");
+        std::fs::hard_link(&latest, &two).unwrap();
+        assert!(same(&latest, &two), "one file, two names");
+        // The next backup: a new file under the newest one's name.
+        let tmp = coming(&latest);
+        std::fs::write(&tmp, b"as it was at 2:37").unwrap();
+        done(&tmp, &latest, Ok(())).unwrap();
+        assert_eq!(std::fs::read(&two).unwrap(), b"as it was at 1:37");
+        assert_eq!(std::fs::read(&latest).unwrap(), b"as it was at 2:37");
+        assert_eq!(takes(dir.parent().unwrap().join("nowhere").as_path()), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

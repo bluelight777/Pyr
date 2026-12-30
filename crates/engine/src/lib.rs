@@ -4066,9 +4066,16 @@ impl Engine {
     pub fn backup_now(&self, key: &str) {
         let (shared, key) = (self.shared.clone(), key.to_string());
         self.shared.rt.spawn(async move {
-            match backup::run(shared.clone(), key).await {
-                Ok(i) => shared.state.write().toast(format!("Backed up {} ({} file{}).", i.name, i.files, if i.files == 1 { "" } else { "s" }), false),
-                Err(e) => shared.state.write().toast(format!("Couldn't back up the server: {e:#}"), true),
+            match backup::run(shared.clone(), key.clone()).await {
+                Ok(i) => {
+                    let files = match i.files {
+                        0 => String::new(),
+                        1 => ", with the file on it".into(),
+                        n => format!(", with the {n} files on it"),
+                    };
+                    shared.state.write().toast(format!("Backed up {}{files}.", i.name), false);
+                }
+                Err(e) => backup::say(&shared, &key, e).await,
             }
             (shared.repaint)();
         });
