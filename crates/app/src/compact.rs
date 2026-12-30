@@ -1866,7 +1866,8 @@ impl PyrApp {
         } else if let Some(t) = says {
             crate::emoji::paint_text(ui.painter(), pos2(left, line(9.5)), Align2::LEFT_CENTER, t, theme::font(12.0), theme::MUTED(), Some((x - left - 4.0).max(30.0)));
         }
-        if resp.clicked() && !wrote {
+        // (0.18.1: two clicks open the screen they're sharing, as Watch does.)
+        if self.one_click(&resp, st, s, &uid, open, acts) && !wrote {
             self.ui.profile_card = if open { None } else { Some((s.key.clone(), uid.clone(), r)) };
         }
         self.voice_person_menu(&resp, st, s, &uid, r, acts);
@@ -2251,7 +2252,7 @@ impl PyrApp {
                     let named = crate::emoji::label_line(ui, &name, theme::bold_font(15.0), theme::TEXT(), room - shield - 6.0, &mut |_| None);
                     crate::trust::badge(ui, st, w, &name, 14.0);
                     let named = named.interact(Sense::click());
-                    self.profile_toggle(&resp.union(named), &s.key, w);
+                    self.profile_toggle(&resp.union(named), st, s, w, acts);
                 } else if let Some(g) = &group {
                     let p = ui.painter().clone();
                     crate::calls::group_picture(self, &p, ui.ctx(), s, g, &st.my_uid, r.center(), 13.0, theme::MAIN());

@@ -150,9 +150,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - **Go Live**: share a whole screen or one window, with a live preview before you start,
   from 720p30 to 1080p60, or 1440p30 for sharp text. Viewers opt in with **Watch Stream**
   (on the stream, or from the person's profile when you click their name in the channel
-  list: **Join and Watch** from anywhere else), so a stream only uses bandwidth for the
-  people watching it. Several people can stream at
-  once, and a sound plays when someone starts watching.
+  list: **Join and Watch** from anywhere else), or by double-clicking the person's name,
+  which does the same at once. So a stream only uses bandwidth for the people watching it.
+  Several people can stream at once, and a sound plays when someone starts watching.
 - **Stream sound** (Windows): a whole-screen share sends everything your PC plays *except
   the call itself*, so viewers never hear themselves; a window share sends just that app's
   sound. If a program like Voicemeeter or SteelSeries Sonar plays your PC's sound again,
@@ -540,7 +540,7 @@ in the link).
    name.
 4. **Talk.** Click a voice channel to join. The buttons under the call turn your mic and
    camera on and off, share your screen, deafen you and leave. Click **Watch Stream** on
-   someone's screen share to watch it.
+   someone's screen share to watch it, or double-click their name.
 
 As the owner, click the server's name for **Server settings**: its name and icon, GIF
 search, **Roles**, **Emoji** and **Backups**.

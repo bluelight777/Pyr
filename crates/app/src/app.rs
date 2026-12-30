@@ -617,6 +617,8 @@ pub struct UiState {
     pub stream_stage: bool,
     /// A click on a video tile, acted on once it's clearly not a double-click.
     pub pending_click: Option<(VideoKey, Instant)>,
+    /// (0.18.1) The last click on the name of someone who's sharing their screen: two of them open that.
+    pub name_click: Option<crate::by_name::Click>,
     /// The share picker's live preview: what it shows, and its picture (with when it came).
     pub preview_source: Option<String>,
     pub preview_tex: Option<(egui::TextureHandle, Instant)>,
@@ -2676,12 +2678,20 @@ impl PyrApp {
         self.ui.fullscreen.is_some() || self.films.covering() || self.tube.as_ref().is_some_and(crate::tube::Tube::covering) || self.poker.casino.fullscreen
     }
 
-    /// The call's page, somebody's screen being asked for: the stage, or (in the slim window) its first page.
-    fn show_call(&mut self) {
-        self.ui.call_view = true;
+    /// The call's page, somebody's screen being asked for: the stage, or (in the slim window) its first page. (0.18.1: from
+    /// wherever that is, a conversation too; a call of one is on its own page.)
+    pub(crate) fn show_call(&mut self, st: &AppState, key: &str, channel: ChannelId) {
         if self.compact.on() {
+            self.ui.call_view = true;
             self.compact.show_call();
             self.ui.home = false;
+        } else if st.is_dm_call(key, channel) {
+            self.show_dm(key.to_string(), channel);
+        } else {
+            self.ui.home = false;
+            self.ui.plugins_open = false;
+            self.ui.server = Some(key.to_string());
+            self.ui.call_view = true;
         }
     }
 
@@ -3415,7 +3425,9 @@ impl PyrApp {
         let joined = st.call.as_ref().is_some_and(|c| c.server_key == key && c.channel_id == channel);
         if joined && sharing {
             acts.push(Act::Watch { session, track: track::SCREEN, on: true });
-            self.show_call();
+            // (0.18.1) In the big spot at once: by the act alone it's there a picture later, after one of everybody side by side.
+            self.ui.focus = Some(VideoKey { session, track: track::SCREEN });
+            self.show_call(st, &key, channel);
             self.ui.watch_after_join = None;
         } else if !sharing || asked.elapsed() > Duration::from_secs(20) {
             self.ui.watch_after_join = None;
@@ -3543,13 +3555,7 @@ impl PyrApp {
                     let where_ = s.channels.iter().find(|c| c.id == channel).map(|c| c.name.clone()).unwrap_or_default();
                     let b = if here { b } else { b.on_hover_text(format!("Joins {where_} and watches {name}'s stream")) };
                     if b.clicked() {
-                        if here {
-                            acts.push(Act::Watch { session, track: track::SCREEN, on: true });
-                            self.show_call();
-                        } else {
-                            acts.push(Act::Join { key: s.key.clone(), channel });
-                            self.ui.watch_after_join = Some((s.key.clone(), channel, session, Instant::now()));
-                        }
+                        self.open_share(st, s, channel, session, acts);
                         chose = true;
                     }
                 }
@@ -3580,14 +3586,14 @@ impl PyrApp {
     }
 
     /// Someone's picture or name, clickable: their profile opens beside it (and closes again),
-    /// like Discord's.
-    pub(crate) fn profile_toggle(&mut self, resp: &egui::Response, key: &str, uid: &str) {
+    /// like Discord's. (0.18.1: and two clicks open the screen they're sharing.)
+    pub(crate) fn profile_toggle(&mut self, resp: &egui::Response, st: &AppState, s: &ServerView, uid: &str, acts: &mut Vec<Act>) {
         if resp.hovered() {
             resp.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if resp.clicked() {
-            let open = self.ui.profile_card.as_ref().is_some_and(|(k, u, r)| k == key && u == uid && *r == resp.rect);
-            self.ui.profile_card = if open { None } else { Some((key.to_string(), uid.to_string(), resp.rect)) };
+        let open = self.ui.profile_card.as_ref().is_some_and(|(k, u, r)| *k == s.key && u == uid && *r == resp.rect);
+        if self.one_click(resp, st, s, uid, open, acts) {
+            self.ui.profile_card = if open { None } else { Some((s.key.clone(), uid.to_string(), resp.rect)) };
         }
     }
 
@@ -4299,18 +4305,25 @@ impl PyrApp {
                         if let Some(w) = meter {
                             self.meters.show(ui.painter(), Rect::from_min_max(pos2(right - w + 4.0, marks_y - 7.0), pos2(right - 4.0, marks_y + 7.0)), style, p.session, false);
                         }
+                        let mut live_at = None;
+                        let mut mark = |m: &VoiceMark, x: f32| {
+                            m.paint(ui.painter(), pos2(x, marks_y));
+                            if matches!(m, VoiceMark::Live) {
+                                live_at = Some(Rect::from_min_max(pos2(x + 3.0, marks_y - 8.0), pos2(x + 37.0, marks_y + 8.0)));
+                            }
+                        };
                         let x = if laid.under.is_some() {
                             // Under the name, left to right.
                             let mut mx = indent + 36.0;
                             for m in marks.iter().rev() {
-                                m.paint(ui.painter(), pos2(mx, marks_y));
+                                mark(m, mx);
                                 mx += m.width();
                             }
                             right
                         } else {
                             for m in &marks {
                                 mx -= m.width();
-                                m.paint(ui.painter(), pos2(mx, marks_y));
+                                mark(m, mx);
                             }
                             mx
                         };
@@ -4344,8 +4357,13 @@ impl PyrApp {
                                 dm_clicked = true;
                             }
                         }
-                        // Left-click: their profile. Right-click: what you can do.
-                        if presp.clicked() && !dm_clicked {
+                        // (0.18.1) On LIVE: how to watch it.
+                        let presp = match live_at.filter(|r| uid != st.my_uid && ui.rect_contains_pointer(*r)) {
+                            Some(_) => presp.on_hover_text("Double-click to watch their screen"),
+                            None => presp,
+                        };
+                        // Left-click: their profile; twice, their screen while they share it (0.18.1). Right-click: what you can do.
+                        if self.one_click(&presp, st, s, &uid, card_open, acts) && !dm_clicked {
                             self.ui.profile_card = if card_open { None } else { Some((s.key.clone(), uid.clone(), row)) };
                         }
                         self.voice_person_menu(&presp, st, s, &uid, row, acts);
@@ -4930,7 +4948,11 @@ impl PyrApp {
                         hover.push_str(&format!("\nRoles: {}", their_roles.join(", ")));
                     }
                     let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&uid);
-                    if can_dm && resp.clicked() {
+                    // (0.18.1: two clicks open the screen they're sharing.)
+                    if !me && crate::by_name::sharing_in(st, s, &uid).is_some() {
+                        hover.push_str("\nSharing their screen: double-click to watch it");
+                    }
+                    if self.one_click(&resp, st, s, &uid, false, acts) && can_dm {
                         acts.push(Act::OpenDm { key: key.clone(), uid: uid.clone() });
                     }
                     // (Open till it's clicked outside of, as the voice channels' is: there's a volume in it to drag.)

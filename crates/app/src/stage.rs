@@ -195,6 +195,21 @@ pub(crate) fn on_pixels(r: Rect, ppp: f32) -> (Rect, [u32; 2]) {
     (Rect::from_min_size((corner / ppp).to_pos2(), size / ppp), [size.x as u32, size.y as u32])
 }
 
+/// As much of a channel's name as comes before what else a call's header says (points).
+const NAME_FIRST: f32 = 240.0;
+
+/// What a call's header says beside the channel's name, in the `room` there is beside that: whether the encryption's in full (that wide) or in
+/// short, and whether there's the question if it's really them.
+fn said_beside(room: f32, full: f32, short: f32, asks: f32) -> (bool, bool) {
+    if full + asks <= room {
+        (true, true)
+    } else if short + asks <= room {
+        (false, true)
+    } else {
+        (full <= room, false)
+    }
+}
+
 /// Whether they're as big as each other, as good as.
 pub(crate) fn same_size(a: Rect, b: Rect) -> bool {
     (a.size() - b.size()).abs().max_elem() < 0.01
@@ -249,16 +264,30 @@ impl PyrApp {
                         // Everyone else here made sure of: their Pyrs sign their keys, so nobody
                         // else can be given the call's (the code has nothing more to say).
                         let all_sure = !others.is_empty() && others.iter().all(|u| st.verified.contains_key(u));
+                        // In a call with one other person you haven't made sure of: talking
+                        // already, it's the easiest time to compare words.
+                        let busy = others.first().is_some_and(|u| st.handshakes.iter().any(|h| &h.with == u));
+                        let asks = (others.len() == 1 && !all_sure && wide && !busy && s.has(pyr_proto::control::HANDSHAKE_FEATURE)).then(|| format!("Make sure it's {}", s.member_name(&others[0])));
+                        let (in_full, in_short) = if all_sure && call.e2ee_ready {
+                            ("End-to-end encrypted · you made sure of everyone here".to_string(), "Made sure of all".to_string())
+                        } else {
+                            (format!("End-to-end encrypted · call code {}", call.call_code), call.call_code.clone())
+                        };
+                        // (0.18.1) The channel's name comes first: what's beside it is said in full where there's room for all of that name too.
+                        let says = |t: &str, font| ui.painter().layout_no_wrap(t.to_string(), font, Color32::WHITE).size().x;
+                        let gap = ui.spacing().item_spacing.x;
+                        let name_w = (crate::emoji::text_width(ui.painter(), &channel_name, theme::bold_font(15.5)) + 1.0).min(NAME_FIRST) + 28.0 + 3.0 * gap;
+                        let pill = |t: &str| says(t, theme::font(12.5)) + 36.0 + 2.0 * gap;
+                        let asks_w = asks.as_ref().map_or(0.0, |t| says(t, egui::TextStyle::Button.resolve(ui.style())) + 2.0 * ui.spacing().button_padding.x + 6.0 + 2.0 * gap);
+                        let (full, asks) = match said_beside(ui.available_width() - name_w, pill(&in_full), pill(&in_short), asks_w) {
+                            (full, true) => (full && wide, asks),
+                            (full, false) => (full && wide, None),
+                        };
                         let (fill, stroke, text) = if call.e2ee_ready || others.is_empty() {
                             (
                                 Color32::from_rgba_unmultiplied(0x6c, 0xc0, 0x70, 26),
                                 Color32::from_rgba_unmultiplied(0x6c, 0xc0, 0x70, 70),
-                                match (all_sure && call.e2ee_ready, wide) {
-                                    (true, true) => "End-to-end encrypted · you made sure of everyone here".to_string(),
-                                    (true, false) => "Made sure of all".to_string(),
-                                    (false, true) => format!("End-to-end encrypted · call code {}", call.call_code),
-                                    (false, false) => call.call_code.clone(),
-                                },
+                                if full { in_full } else { in_short },
                             )
                         } else {
                             (theme::ELEV(), theme::LINE(), if wide { "Exchanging encryption keys…".to_string() } else { "Keys…".to_string() })
@@ -290,13 +319,9 @@ impl PyrApp {
                         if resp.on_hover_text(tip).clicked() {
                             acts.push(Act::Copy(call.call_code.clone()));
                         }
-                        // In a call with one other person you haven't made sure of: talking
-                        // already, it's the easiest time to compare words.
-                        let busy = others.first().is_some_and(|u| st.handshakes.iter().any(|h| &h.with == u));
-                        if others.len() == 1 && !all_sure && wide && !busy && s.has(pyr_proto::control::HANDSHAKE_FEATURE) {
+                        if let Some(asks) = asks {
                             ui.add_space(6.0);
-                            let who = s.member_name(&others[0]);
-                            if ui.button(format!("Make sure it's {who}")).on_hover_text("Compare six words out loud: ten seconds, and Pyr remembers").clicked() {
+                            if ui.button(asks).on_hover_text("Compare six words out loud: ten seconds, and Pyr remembers").clicked() {
                                 acts.push(Act::CompareWords { key: s.key.clone(), uid: others[0].clone() });
                             }
                         }
@@ -587,7 +612,11 @@ impl PyrApp {
                 }
             }
             None => {
-                if t.screen {
+                if t.screen && t.watching && !t.is_me {
+                    // (0.18.1) Asked for, by two clicks on their name say: it's on its way, and there's nothing to press any more.
+                    p.rect_filled(rect, crate::theme::r(12), Color32::from_rgb(0x16, 0x12, 0x10));
+                    on_its_way(ui, &p, rect, &t.name);
+                } else if t.screen {
                     p.rect_filled(rect, crate::theme::r(12), Color32::from_rgb(0x16, 0x12, 0x10));
                     // LIVE, who's sharing and Watch Stream, stacked in the room above the name
                     // label; a small tile (the row under the big one) keeps what fits.
@@ -745,7 +774,18 @@ impl PyrApp {
         }
         // A click on it (once it's surely not the start of a double-click).
         let mut clicked = false;
-        if can_full && resp.double_clicked() && !pen {
+        // (0.18.1) Two open the screen they're sharing: on their own tile (where their camera's on, two make that fill the screen as
+        // they did, but on their name), and on the one that says they are, before it's watched.
+        let on_name = resp.interact_pointer_pos().or_else(|| resp.hover_pos()).is_some_and(|p| lr.contains(p));
+        let shares = if t.screen { !t.is_me && !t.watching } else { t.streaming && (!can_full || on_name) };
+        let asked = st.server(&t.server).filter(|_| !pen && (shares || self.ui.name_click.is_some_and(|c| c.waits(resp.id))));
+        if let Some(s) = asked {
+            if resp.clicked() && self.ui.pending_click.is_some_and(|(k, _)| k == t.key) {
+                self.ui.pending_click = None;
+            }
+            let open = self.ui.profile_card.as_ref().is_some_and(|(k, u, r)| *k == t.server && *u == t.user_id && *r == rect);
+            clicked = self.one_click(&resp, st, s, &t.user_id, open, acts);
+        } else if can_full && resp.double_clicked() && !pen {
             go_full = true;
             self.ui.pending_click = None;
         } else if resp.clicked() && !go_full && !pen {
@@ -1145,9 +1185,67 @@ fn afk_line(ui: &mut egui::Ui, deaf: bool) {
     }
 }
 
+/// In the middle of a share's tile from when it's asked for till its first picture is there: a ring that goes round, and what's on its way,
+/// where there's room for that.
+fn on_its_way(ui: &egui::Ui, p: &egui::Painter, rect: Rect, name: &str) {
+    let words = [format!("Opening {name}'s screen…"), "Opening their screen…".to_string()]
+        .into_iter()
+        .map(|w| p.layout_no_wrap(w, theme::font(14.0), theme::TEXT()))
+        .find(|g| g.size().x <= rect.width() - 32.0 && rect.height() >= 130.0);
+    let ring = (rect.height() * 0.24).clamp(14.0, 28.0);
+    let at = rect.center() - vec2(0.0, if words.is_some() { 16.0 } else { 0.0 });
+    egui::Spinner::new().color(theme::MUTED()).paint_at(ui, Rect::from_center_size(at, egui::Vec2::splat(ring)));
+    if let Some(g) = words {
+        p.galley(pos2(rect.center().x - g.size().x / 2.0, at.y + ring / 2.0 + 12.0), g, theme::TEXT());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (0.18.1) A share that's been asked for says so till it's there: whole words inside its tile, clear of the name in its corner, in the big
+    /// spot, in the row under it and in the compact window, whoever's it is.
+    #[test]
+    fn a_share_on_its_way_says_so() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for (w, h) in [(1290.0, 720.0), (640.0, 360.0), (356.0, 200.0), (280.0, 158.0), (232.0, 130.0), (160.0, 90.0), (120.0, 67.0)] {
+            for name in ["Mara", "Bartholomew of the Long Winters"] {
+                let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(w, h));
+                let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 800.0))), ..Default::default() };
+                let page = |ctx: &egui::Context| {
+                    egui::CentralPanel::default().show(ctx, |ui| on_its_way(ui, &ui.painter_at(rect), rect, name));
+                };
+                let _ = ctx.run(raw(), page);
+                let out = ctx.run(raw(), page);
+                let said: Vec<(String, Rect)> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
+                let case = format!("{name}, {w} by {h}: {said:?}");
+                assert_eq!(said.len(), usize::from(h >= 130.0 && w >= 200.0), "{case}");
+                for (words, at) in said {
+                    assert!(words.starts_with("Opening ") && words.ends_with(" screen…"), "{case}");
+                    assert!(rect.shrink(8.0).contains_rect(at) && at.bottom() < rect.bottom() - 34.0, "{case}");
+                    assert!(name != "Mara" || w < 250.0 || words.contains("Mara's"), "{case}");
+                }
+                assert!(out.shapes.iter().any(|s| matches!(s.shape, egui::Shape::Path(_))), "{case}: something goes round");
+            }
+        }
+    }
+
+    /// (0.18.1) A call's header leaves the channel's name whole: the encryption's in short before that's cut, and the question goes before it is.
+    #[test]
+    fn a_calls_name_comes_first() {
+        let (full, short, asks) = (380.0, 210.0, 140.0);
+        for room in 0..900 {
+            let (in_full, asked) = said_beside(room as f32, full, short, asks);
+            let takes = if in_full { full } else { short } + if asked { asks } else { 0.0 };
+            assert!(takes <= room as f32 || !in_full && !asked, "{room}: {takes}");
+        }
+        assert_eq!(said_beside(520.0, full, short, asks), (true, true));
+        assert_eq!(said_beside(519.0, full, short, asks), (false, true));
+        assert_eq!(said_beside(349.0, full, short, asks), (false, false));
+        assert_eq!(said_beside(400.0, full, short, 0.0), (true, true), "with no question there's room again");
+    }
 
     /// (0.17.3) In the slim window a share's on whole pixels, at any of the sizes a screen's things can have, and never none.
     #[test]

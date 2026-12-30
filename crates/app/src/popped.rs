@@ -183,11 +183,13 @@ impl Popped {
         self.wish.insert(key, out);
     }
 
-    /// Something in Pyr's own window says it's out, and was clicked: here it is.
-    pub(crate) fn shows_where(&self, key: VideoKey) {
-        if let Some(o) = self.out.iter().find(|o| o.key == key) {
+    /// Something in Pyr's own window says it's out, and was clicked: here it is. (`false`: it isn't out.)
+    pub(crate) fn shows_where(&self, key: VideoKey) -> bool {
+        let out = self.out.iter().find(|o| o.key == key);
+        if let Some(o) = out {
             hands::front(o.id);
         }
+        out.is_some()
     }
 
     /// Push to talk's key is held down in one of them. (On Wayland nobody else hears it there.)

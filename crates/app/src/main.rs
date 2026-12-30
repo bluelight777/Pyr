@@ -7,6 +7,7 @@ mod appearance;
 mod autostart;
 mod board_art;
 mod board_volume;
+mod by_name;
 mod calls;
 mod casino;
 mod chat;

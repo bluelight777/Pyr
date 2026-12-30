@@ -299,7 +299,7 @@ impl PyrApp {
                             let face = self.face(ui.ctx(), s, w);
                             avatar(ui.painter(), r.center(), 12.0, w, &s.member_name(w), false, theme::MAIN(), face);
                             let named = ui.add(egui::Label::new(RichText::new(s.member_name(w)).font(theme::bold_font(15.5)).color(theme::TEXT())).sense(Sense::click()));
-                            self.profile_toggle(&pic.union(named), &s.key, w);
+                            self.profile_toggle(&pic.union(named), st, s, w, acts);
                             crate::trust::badge(ui, st, w, &s.member_name(w), 15.0);
                             let presence = crate::app::Presence::in_server(s, w);
                             if presence.here() {
@@ -1026,7 +1026,7 @@ impl PyrApp {
                 let (r, pic) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                 let face = self.face_moving(ui.ctx(), s, &m.author, pic.hovered());
                 avatar(ui.painter(), r.center(), 20.0, &m.author, &name, false, theme::MAIN(), face);
-                self.profile_toggle(&pic, &key, &m.author);
+                self.profile_toggle(&pic, st, s, &m.author, acts);
                 // Right-click: what you can do with them, as in the voice channel.
                 egui::Popup::context_menu(&pic).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     crate::menu::style(ui);
@@ -1042,7 +1042,7 @@ impl PyrApp {
                     ui.horizontal(|ui| {
                         let col = author.map(|a| name_color(s, &m.author, a.role)).unwrap_or(theme::TEXT());
                         let named = ui.add(egui::Label::new(RichText::new(&name).font(theme::bold_font(14.5)).color(col)).sense(Sense::click()));
-                        self.profile_toggle(&named, &key, &m.author);
+                        self.profile_toggle(&named, st, s, &m.author, acts);
                         egui::Popup::context_menu(&named).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                             crate::menu::style(ui);
                             if self.person_options(ui, st, s, &m.author, acts) {
