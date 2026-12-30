@@ -29,14 +29,23 @@ pub(super) fn room_for(game: Option<Game>) -> Vec2 {
     match game {
         None => vec2(860.0, 640.0),
         Some(Game::Blackjack | Game::Baccarat | Game::Domino) => vec2(860.0, 670.0),
-        Some(Game::Roulette | Game::Craps) => vec2(880.0, 700.0),
-        Some(Game::Keno) => vec2(850.0, 660.0),
+        Some(Game::Roulette) => vec2(880.0, 700.0),
+        // (Dec 29: in a low, wide window craps' felt came to a third of the page's height, its chips on its words, and keno's balls to eight points a number.)
+        Some(Game::Craps) => vec2(880.0, 776.0),
+        Some(Game::Keno) => vec2(850.0, 716.0),
         Some(Game::Plinko) => vec2(760.0, 560.0),
-        Some(Game::Dice) => vec2(760.0, 580.0),
+        Some(Game::Dice) => vec2(760.0, 664.0),
         // (Pyr Sevens has more on its bar than the other machines.)
         Some(Game::Slots) => vec2(940.0, 720.0),
         Some(Game::Reels | Game::Dragon) => vec2(760.0, 600.0),
     }
+}
+
+/// The casino's bar along the top of a game's page, and the least there is under it for the game's own things.
+pub(super) const BAR: f32 = 56.0;
+#[cfg(test)]
+pub(super) fn least_page(game: Game) -> Vec2 {
+    room_for(Some(game)) - vec2(0.0, BAR)
 }
 
 /// How many times its size everything's drawn on `area`, with `percent` picked, on a page that needs so much room: that, or as much as there's room for.
@@ -427,7 +436,7 @@ mod tests {
         assert_eq!(page(628.0, 480.0, 200), 1.0);
         assert_eq!((page(9_000.0, 9_000.0, 5_000), page(900.0, 900.0, 0)), (2.0, 1.0));
         // A game never has less room than it needs, in any window that isn't tiny, whatever's picked; and it's its own size in Pyr's as it first opens.
-        for game in [None, Some(Game::Roulette), Some(Game::Keno), Some(Game::Plinko), Some(Game::Slots)] {
+        for game in [None, Some(Game::Roulette), Some(Game::Craps), Some(Game::Blackjack), Some(Game::Keno), Some(Game::Dice), Some(Game::Plinko), Some(Game::Slots)] {
             let least = room_for(game);
             for (x, y) in [(628.0, 536.0), (700.0, 560.0), (968.0, 776.0), (1288.0, 976.0), (2200.0, 1300.0)] {
                 for percent in SIZES {

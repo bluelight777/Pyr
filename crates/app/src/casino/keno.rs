@@ -69,8 +69,24 @@ fn there(i: usize, gap: f32) -> f32 {
     lets(i, gap) + THERE * roll(gap)
 }
 
+/// The buttons along its foot, from the right (Play, Auto, Turbo, Quick pick, Clear, twice the bet, a chip more, a chip less, half of it), as wide as each is where
+/// there's room, with this much between them.
+const BUTTONS: [f32; 9] = [130.0, 96.0, 96.0, 110.0, 80.0, 56.0, 86.0, 86.0, 52.0];
+const BETWEEN: f32 = 10.0;
+
+/// The tray of controls along a page's foot, how much of their own width its buttons have, and where the first of them begins: the chips go before it.
+fn controls(area: Rect) -> (Rect, f32, f32) {
+    let bar = Rect::from_min_max(pos2(area.left() + 20.0, area.bottom() - CONTROLS), pos2(area.right() - 20.0, area.bottom() - 14.0));
+    // (Narrower where there isn't the room for all nine. The first two were off the page.)
+    let squeeze = ((bar.width() - 32.0 - BETWEEN * BUTTONS.len() as f32) / BUTTONS.iter().sum::<f32>()).min(1.0);
+    (bar, squeeze, bar.right() - 16.0 - BUTTONS.iter().map(|w| (w * squeeze).floor() + BETWEEN).sum::<f32>())
+}
+
+/// How many chips there are in a row where they've a panel of their own.
+const ACROSS: usize = 4;
+
 /// Where a page's things are: the board's numbers, each `cell` big; under it a tray its balls roll into, a place for one every `step`; and under that, what's come
-/// of them.
+/// of them. Beside the board there's room for what catches pay (`side`), and under that, on a page too narrow for them along its foot, for my chips.
 struct Fit {
     board: Rect,
     cell: f32,
@@ -78,12 +94,15 @@ struct Fit {
     tray: Rect,
     step: f32,
     said: Rect,
+    side: Rect,
+    chips: Option<Rect>,
 }
 
 impl Fit {
     /// (The balls were on the bare picture under the board, 16 across the half, with their numbers 12 high; and what came of them was over the board's numbers,
-    /// just when I'd look which were caught.)
-    fn new(area: Rect) -> Fit {
+    /// just when I'd look which were caught.) `chips`: how many have to have a place beside the board. (They were on a tray over the controls, and that was over what
+    /// a round had come to.)
+    fn new(area: Rect, chips: Option<usize>) -> Fit {
         // (As big as leaves the tray, and two lines of words, their room under it.)
         let wide = (0.62 * area.width()).min(1.183 * (area.height() - 212.0));
         let board = Rect::from_min_size(area.left_top() + vec2(30.0, 24.0), vec2(wide, 0.8 * wide));
@@ -93,7 +112,16 @@ impl Fit {
         let foot = (area.bottom() - CONTROLS - 12.0).min(tray.bottom() + 112.0);
         let under = Rect::from_min_max(pos2(frame.left(), frame.bottom() + 12.0), pos2(frame.right(), foot));
         let said = Rect::from_min_max(pos2(under.left() + 14.0, tray.bottom() + 4.0), under.right_bottom() - vec2(14.0, 7.0));
-        Fit { board, cell: wide / 10.0, under, tray, step, said }
+        let beside = Rect::from_min_max(pos2(board.right() + 34.0, board.top() - 12.0), pos2(area.right() - 24.0, area.bottom() - CONTROLS - 12.0));
+        let chips = chips.map(|n| Rect::from_min_max(pos2(beside.left(), beside.bottom() - 54.0 - super::CELL * n.div_ceil(ACROSS) as f32), beside.max));
+        let side = Rect::from_min_max(beside.min, pos2(beside.right(), chips.map_or(beside.bottom(), |c| c.top() - 12.0)));
+        Fit { board, cell: wide / 10.0, under, tray, step, said, side, chips }
+    }
+
+    /// Where the first of my chips goes on their panel, under what I bet, all of them in its middle.
+    fn chips_from(&self, n: usize) -> Option<Pos2> {
+        let row = n.min(ACROSS) as f32 * super::CELL - 8.0;
+        self.chips.map(|c| pos2(c.center().x - row / 2.0, c.top() + 44.0))
     }
 
     /// The cap at the tray's right end, which its balls come out from under.
@@ -243,8 +271,13 @@ impl PyrApp {
         let now = Instant::now();
         let p = ui.painter().clone();
         vgrad(&p, area, Color32::from_rgb(0x18, 0x0a, 0x0c), Color32::from_rgb(0x08, 0x05, 0x06));
+        // (The most a draw takes: 100,000 where the house does, 0.13.2, the 25K chip the biggest on the rack, 0.13.6.)
+        let big = s.has(pyr_proto::control::CASINO_100K_FEATURE);
+        let (most, rack) = if big { (100_000, (1, 25_000)) } else { (1_000, (1, 500)) };
+        let (cb, squeeze, chips_to) = controls(area);
+        let apart = super::rack_is_apart(&p, cb, chips_to, rack, &format!("Bet {}", chips_text(most)));
         // The board: 8 rows of 10.
-        let fit = Fit::new(area);
+        let fit = Fit::new(area, apart.then(|| super::chips_in(rack)));
         let (board, cell) = (fit.board, fit.cell);
         // (The machine the balls come from is in the middle of what's beside the board. It was half behind it.)
         let middle = ((board.right() + 12.0 + area.right()) / 2.0 - area.left()) / area.width();
@@ -368,16 +401,16 @@ impl PyrApp {
         // (As high as what's in it, down to the controls: the machine the balls come from is over it. It grew by a hand's breadth for each round, over the
         // machine's balls.)
         let paid = if np == 0 { 0 } else { PAYS[np - 1].iter().take(np + 1).filter(|m| **m > 0).count() };
-        let (from, to, foot) = (board.right() + 34.0, area.right() - 24.0, area.bottom() - CONTROLS - 12.0);
+        let (from, to, foot) = (fit.side.left(), fit.side.right(), fit.side.bottom());
         // (How to play, as tall as it comes to: on a narrow page its last line was under the panel.)
         let how = (np == 0).then(|| {
             let words = "Click numbers on the board, or Quick pick. Twenty balls come out; the more of yours they catch, the more you win.\n\nPick 1 and catch it: 3.8 times your bet.\nPick 5 and catch all five: 800 times.\nPick 10 and catch all ten: 100,000 times.";
             let lay = |size: f32| p.layout(words.to_string(), theme::font(size), col::TEXT, to - from - 36.0);
             let g = lay(16.0);
-            if g.size().y + 66.0 > foot - board.top() + 12.0 { lay(14.5) } else { g }
+            if g.size().y + 66.0 > fit.side.height() { lay(14.5) } else { g }
         });
         let high = how.as_ref().map_or(48.0 + 34.0 * paid as f32, |g| g.size().y + 66.0);
-        let side = Rect::from_min_max(pos2(from, (foot - high).max(board.top() - 12.0)), pos2(to, foot));
+        let side = Rect::from_min_max(pos2(from, (foot - high).max(fit.side.top())), pos2(to, foot));
         look::shadow(&p, side, 16.0, 0.7);
         look::fill(&p, side, 16.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
         look::gold_rim(&p, side, 16.0, 1.5, 0.1);
@@ -428,18 +461,16 @@ impl PyrApp {
             self.keno_play(s);
         }
         // The controls.
-        let cb = Rect::from_min_max(pos2(area.left() + 20.0, area.bottom() - CONTROLS), pos2(area.right() - 20.0, area.bottom() - 14.0));
         look::tray(&p, cb);
         let bet = self.poker.casino.keno.chips;
         let picked = self.poker.casino.chip;
         let auto = self.poker.casino.keno.auto;
         let mut x = cb.right() - 16.0;
-        // (Nine buttons, 882 wide with what's between them: narrower where there isn't that. The first two were off the page.)
-        let squeeze = ((cb.width() - 32.0 - 90.0) / 792.0).min(1.0);
-        let mut button_resp = |ui: &mut egui::Ui, text: &str, w: f32, primary: bool, enabled: bool| -> egui::Response {
-            let w = (w * squeeze).floor();
+        let mut widths = BUTTONS.into_iter();
+        let mut button_resp = |ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool| -> egui::Response {
+            let w = (widths.next().unwrap_or(BUTTONS[8]) * squeeze).floor();
             let r = Rect::from_min_size(pos2(x - w, cb.center().y - 22.0), vec2(w, 44.0));
-            x -= w + 10.0;
+            x -= w + BETWEEN;
             let resp = ui.interact(r, ui.id().with(("kn", text)), Sense::click());
             look::face_of(ui.painter(), &resp, r, text, primary, enabled);
             resp
@@ -447,29 +478,29 @@ impl PyrApp {
         let space = super::keys::pressed(ui.ctx(), super::keys::Move::KenoPlay);
         let ok = !picks.is_empty() && bet > 0 && bet <= super::chips_now(s) && !busy;
         macro_rules! button {
-            ($ui:expr, $t:expr, $w:expr, $p:expr, $e:expr) => {{
+            ($ui:expr, $t:expr, $p:expr, $e:expr) => {{
                 let en = $e;
-                button_resp($ui, $t, $w, $p, en).clicked() && en
+                button_resp($ui, $t, $p, en).clicked() && en
             }};
         }
         if auto.on() {
-            if button!(ui, &format!("Stop ({})", auto.left_text()), 130.0, true, true) {
+            if button!(ui, &format!("Stop ({})", auto.left_text()), true, true) {
                 self.poker.casino.keno.auto.stop();
             }
-        } else if button!(ui, &super::keys::with_key("Play", super::keys::Move::KenoPlay), 130.0, true, ok) || (space && ok) {
+        } else if button!(ui, &super::keys::with_key("Play", super::keys::Move::KenoPlay), true, ok) || (space && ok) {
             self.keno_play(s);
         }
         // Playing by itself: 10 to 1,000 rounds, or until it's stopped (its menu).
-        let resp = button_resp(ui, "Auto ⌄", 96.0, false, !auto.on() && ok);
+        let resp = button_resp(ui, "Auto ⌄", false, !auto.on() && ok);
         if !auto.on() && ok && let Some(n) = super::auto::menu(&resp, &mut self.poker.casino.keno.auto) {
             self.poker.casino.keno.auto.left = n;
             self.poker.casino.keno.next_at = Some(now);
         }
         let turbo = self.poker.casino.keno.turbo;
-        if button!(ui, if turbo { "Turbo on" } else { "Turbo" }, 96.0, false, true) {
+        if button!(ui, if turbo { "Turbo on" } else { "Turbo" }, false, true) {
             self.poker.casino.keno.turbo = !turbo;
         }
-        if button!(ui, "Quick pick", 110.0, false, !busy) {
+        if button!(ui, "Quick pick", false, !busy) {
             // Ten numbers (or as many as are picked now) at random.
             let ui_s = &mut self.poker.casino.keno;
             let want = if ui_s.picks.is_empty() { 10 } else { ui_s.picks.len() };
@@ -487,29 +518,37 @@ impl PyrApp {
             ui_s.seed = x;
             ui_s.show = None;
         }
-        if button!(ui, "Clear", 80.0, false, !busy && !picks.is_empty()) {
+        if button!(ui, "Clear", false, !busy && !picks.is_empty()) {
             self.poker.casino.keno.picks.clear();
             self.poker.casino.keno.show = None;
         }
-        // Twice the bet, a chip more, a chip less, half (0.13.4), to the most a draw takes: 100,000
-        // where the house takes it (0.13.2), the 25K chip the biggest on the rack (0.13.6).
-        let big = s.has(pyr_proto::control::CASINO_100K_FEATURE);
-        let (most, top_chip) = if big { (100_000, 25_000) } else { (1_000, 500) };
-        if button!(ui, "2×", 56.0, false, !busy) {
+        // Twice the bet, a chip more, a chip less, half (0.13.4), to the most a draw takes.
+        if button!(ui, "2×", false, !busy) {
             self.poker.casino.keno.chips = (bet * 2).clamp(1, most);
         }
-        if button!(ui, &format!("+{}", chips_text(picked.min(most))), 86.0, false, !busy) {
+        if button!(ui, &format!("+{}", chips_text(picked.min(most))), false, !busy) {
             self.poker.casino.keno.chips = (bet + picked).min(most);
         }
-        if button!(ui, &format!("−{}", chips_text(picked.min(most))), 86.0, false, !busy) {
+        if button!(ui, &format!("−{}", chips_text(picked.min(most))), false, !busy) {
             self.poker.casino.keno.chips = bet.saturating_sub(picked).max(1);
         }
-        if button!(ui, "½", 52.0, false, !busy) {
+        if button!(ui, "½", false, !busy) {
             self.poker.casino.keno.chips = (bet / 2).max(1);
         }
         // The bet (right-click it for the least).
         let color = if bet > super::chips_now(s) { col::LOSE } else { col::GOLD2 };
-        let br = self.rack_and_bet(ui, cb, x, top_chip, format!("Bet {}", chips_text(bet)), color);
+        let words = format!("Bet {}", chips_text(bet));
+        let br = match (fit.chips, fit.chips_from(super::chips_in(rack))) {
+            // (On their own panel beside the board, under what catches pay.)
+            (Some(on), Some(from)) => {
+                look::shadow(&p, on, 16.0, 0.7);
+                look::fill(&p, on, 16.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
+                look::gold_rim(&p, on, 16.0, 1.5, 0.1);
+                self.chip_rows(ui, from, rack, super::CELL, ACROSS);
+                p.text(on.left_top() + vec2(18.0, 21.0), Align2::LEFT_CENTER, words.to_uppercase(), theme::display_font("bebas", 21.0), color)
+            }
+            _ => self.rack_and_bet_from(ui, cb, x, rack, words, color),
+        };
         let bresp = ui.interact(br.expand2(vec2(6.0, 4.0)), ui.id().with("kn-bet"), Sense::click());
         if bresp.on_hover_text("Right-click: back to 1").secondary_clicked() && !busy {
             self.poker.casino.keno.chips = 1;
@@ -523,7 +562,7 @@ mod tests {
 
     /// The pages Keno's given, from the smallest there is.
     fn pages() -> Vec<Rect> {
-        let least = super::super::size::room_for(Some(pyr_poker::casino::Game::Keno));
+        let least = super::super::size::least_page(pyr_poker::casino::Game::Keno);
         [least, vec2(860.0, 670.0), vec2(1032.0, 736.0), vec2(1290.0, 920.0), vec2(1000.0, 1000.0), vec2(1500.0, 700.0), vec2(2300.0, 1300.0)].map(|size| Rect::from_min_size(pos2(310.0, 80.0), size)).to_vec()
     }
 
@@ -534,7 +573,7 @@ mod tests {
             assert_eq!(lets(0, gap), 0.0);
             assert!((there(DRAWN - 1, gap) - 19.0 * gap).abs() < 1e-4 && there(DRAWN - 1, gap) + 0.25 * roll(gap) < 20.0 * gap + 0.2);
             for page in pages() {
-                let fit = Fit::new(page);
+                let fit = Fit::new(page, None);
                 for n in 0..700 {
                     let k = n as f32 * 0.005;
                     let them: Vec<Option<(Pos2, f32)>> = (0..DRAWN).map(|i| fit.rolls(i, k, gap)).collect();
@@ -565,9 +604,23 @@ mod tests {
         theme::install(&ctx);
         let _ = ctx.run(Default::default(), |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
-            for page in pages() {
-                let fit = Fit::new(page);
+            for (page, rack) in pages().into_iter().flat_map(|page| [(page, (1, 25_000)), (page, (1, 500))]) {
+                // (My chips, on the page's foot or on their own panel: all eight of them, or the five there are at an older house.)
+                let (bar, squeeze, to) = controls(page);
+                let n = super::super::chips_in(rack);
+                let apart = super::super::rack_is_apart(&p, bar, to, rack, "Bet 100,000");
+                let fit = Fit::new(page, apart.then_some(n));
                 let what = format!("a page of {:?}: board {:?}, under it {:?}", page.size(), fit.board, fit.under);
+                assert!(squeeze > 0.8, "{what}: {squeeze}");
+                assert_eq!(fit.chips.is_some(), page.width() < if n == 8 { 1140.0 } else { 1060.0 }, "{what}: {n} chips");
+                if let (Some(on), Some(from)) = (fit.chips, fit.chips_from(n)) {
+                    let across = n.min(ACROSS) as f32 * super::super::CELL - 8.0;
+                    let all = Rect::from_min_size(from, vec2(across, n.div_ceil(ACROSS) as f32 * super::super::CELL - 8.0));
+                    assert!(on.shrink2(vec2(10.0, 9.0)).contains_rect(all) && on.bottom() <= bar.top() - 11.9 && all.top() >= on.top() + 40.0, "{what}: {n} chips at {all:?} on {on:?}");
+                    assert!(on.left() >= fit.under.right() + 20.0 && on.right() <= page.right() - 23.9 && fit.side.bottom() <= on.top() - 11.9, "{what}: {on:?}");
+                }
+                // (And what catches pay has its room over them, whatever's picked: six lines at the most.)
+                assert!(fit.side.top() >= page.top() + 11.0 && fit.side.height() >= 48.0 + 34.0 * 6.0 && (0..MAX_PICKS).all(|i| PAYS[i].iter().filter(|m| **m > 0).count() <= 6), "{what}: {:?}", fit.side);
                 assert!(fit.board.expand(12.0).bottom() + 11.9 <= fit.under.top() && fit.under.bottom() <= page.bottom() - CONTROLS - 11.9, "{what}");
                 assert!(fit.under.contains_rect(fit.tray) && fit.under.contains_rect(fit.said) && fit.tray.bottom() < fit.said.top(), "{what}");
                 assert!(fit.under.shrink(7.0).contains_rect(fit.cap()) && fit.cap().bottom() < fit.said.top(), "{what}: the cap's at {:?}", fit.cap());
@@ -628,7 +681,7 @@ mod tests {
             let p = ctx.layer_painter(egui::LayerId::background());
             let width = |words: &str, size: f32| p.layout_no_wrap(words.to_string(), theme::bold_font(size), Color32::WHITE).size().x;
             // (The panel at the narrowest page Keno's given (`size::room_for`), and up.)
-            let least = super::super::size::room_for(Some(pyr_poker::casino::Game::Keno)).x * 0.38 - 88.0 - 48.0;
+            let least = super::super::size::least_page(pyr_poker::casino::Game::Keno).x * 0.38 - 88.0 - 48.0;
             for wide in [least, 220.0, 260.0, 320.0, 420.0] {
                 for chips in [1u64, 25, 100, 5_000, 25_001, 100_000] {
                     for picks in 1..=MAX_PICKS {

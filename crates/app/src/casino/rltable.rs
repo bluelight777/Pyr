@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::poker_sfx::roulette as rt;
@@ -61,6 +61,129 @@ fn button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, sub: Option<String>,
     super::look::action(ui, r, ("rlt", id), text, sub.as_deref(), fill, enabled)
 }
 
+/// Where a page's things are, under the strip of tables: the controls, the cloth, what's laid on it, the layout along its foot, and over that the wheel (its middle,
+/// and how wide it is), what's said beside it, and the seats.
+struct Out {
+    bar: Rect,
+    cloth: Rect,
+    lay: Rect,
+    wheel: (Pos2, f32),
+    side: Rect,
+    seats: Rect,
+}
+
+fn set_out(area: Rect) -> Out {
+    let bar = Rect::from_min_max(pos2(area.left() + 16.0, area.bottom() - BAR_H + 6.0), pos2(area.right() - 16.0, area.bottom() - 10.0));
+    let cloth = Rect::from_min_max(pos2(area.left() + 50.0, area.top() + STRIP_H + 46.0), pos2(area.right() - 50.0, bar.top() - 2.0));
+    let room = Rect::from_min_max(cloth.min + vec2(16.0, 12.0), pos2(cloth.right() - 16.0, bar.top() - 30.0));
+    let cw = ((room.width() - 12.0) / 14.0).min(room.height() * 0.5 / 3.68).min(86.0);
+    let lay = Rect::from_min_size(pos2(room.center().x - cw * 7.0, room.bottom() - cw * 3.68), vec2(cw * 14.0, cw * 3.68));
+    let above = Rect::from_min_max(room.min, pos2(room.right(), Board::new(lay).felt.top() - 30.0));
+    let seats_w = (above.width() * 0.3).clamp(240.0, 340.0);
+    let seats = Rect::from_min_max(pos2(above.right() - seats_w, above.top()), above.max);
+    let wide = above.height().min((above.width() - seats_w) * 0.5);
+    let middle = pos2(above.left() + wide / 2.0 + 6.0, above.center().y);
+    let side = Rect::from_min_max(pos2(middle.x + wide / 2.0 + 34.0, above.top() + 4.0), pos2(seats.left() - 20.0, above.bottom()));
+    Out { bar, cloth, lay, wheel: (middle, wide), side, seats }
+}
+
+/// What a number is besides itself, in fewer and fewer words.
+fn traits(n: u8) -> Vec<String> {
+    if n == 0 {
+        return ["Only straight up, splits and the like win", "Only bets on zero itself win"].map(str::to_string).to_vec();
+    }
+    let (even, half, dozen) = (if n % 2 == 0 { "Even" } else { "Odd" }, if n <= 18 { "1 to 18" } else { "19 to 36" }, ["1st", "2nd", "3rd"][((n - 1) / 12) as usize]);
+    vec![format!("{even}  ·  {half}  ·  {dozen} dozen"), format!("{even} · {half} · {dozen} dozen"), format!("{even} · {half} · {dozen} 12"), format!("{even} · {half}")]
+}
+
+/// Beside the wheel: the number called (or what's going on), the last numbers, hot and cold,
+/// and how red and black have fallen. (Its small print was a third as big as what it's under however small that was: under nine points in a small window. It's never
+/// under fourteen now, and says less where there isn't the room.)
+fn beside_the_wheel(p: &egui::Painter, side: Rect, called: Option<u8>, going_on: &str, takes: &[String], hist: &[u8]) {
+    let big = (side.width() / 9.0).clamp(26.0, 46.0);
+    let small = theme::font((big * 0.34).max(14.0));
+    let line = |ways: &[String], at: Pos2, colour: Color32| {
+        let g = super::lobby::whole(p, ways, small.clone(), colour, side.right() - at.x, 1);
+        p.galley(at - vec2(0.0, g.size().y / 2.0), g, colour);
+    };
+    let mut y = side.top() + 4.0;
+    match called {
+        Some(n) => {
+            let r_c = (big * 0.95).round();
+            let cc = pos2(side.left() + r_c, y + r_c);
+            p.circle_filled(cc + vec2(2.0, 4.0), r_c, Color32::from_black_alpha(120));
+            p.circle_filled(cc, r_c, number_color(n));
+            p.circle_stroke(cc, r_c, Stroke::new(3.0f32, col::GOLD));
+            glow_text(p, cc, Align2::CENTER_CENTER, &n.to_string(), theme::bold_font(big * 0.95), Color32::WHITE, Color32::from_black_alpha(120));
+            let x = cc.x + r_c + 16.0;
+            let name = if n == 0 { "ZERO".to_string() } else { format!("{n} {}", rl::color_name(n).to_uppercase()) };
+            let ways = traits(n);
+            // (What else it is goes under its name; under them both where it's too long for that, and there's a line to spare.)
+            let beside = p.layout_no_wrap(ways[0].clone(), small.clone(), col::MUTED).size().x <= side.right() - x || side.height() < 210.0;
+            glow_text(p, pos2(x, cc.y - if beside { big * 0.3 } else { 0.0 }), Align2::LEFT_CENTER, &name, theme::bold_font(big * 0.8), Color32::WHITE, number_color(n).gamma_multiply(0.8));
+            y = cc.y + r_c + 16.0;
+            if beside {
+                line(&ways, pos2(x, cc.y + big * 0.32), col::MUTED);
+            } else {
+                line(&ways, pos2(side.left(), y), col::MUTED);
+                y += 25.0;
+            }
+        }
+        None => {
+            glow_text(p, pos2(side.left(), y + big * 0.6), Align2::LEFT_CENTER, going_on, theme::bold_font(big * 0.8), col::GOLD2, Color32::from_black_alpha(140));
+            line(takes, pos2(side.left(), y + big * 1.35), col::MUTED);
+            y += big * 1.95 + 14.0;
+        }
+    }
+    p.text(pos2(side.left(), y), Align2::LEFT_CENTER, "LAST NUMBERS", theme::display_font("bebas", 19.0), col::GOLD2);
+    y += 12.0;
+    let ball = (side.width() / 16.0).clamp(14.0, 22.0);
+    let step = ball * 2.0 + 6.0;
+    let per_row = (((side.width() + 6.0) / step).floor() as usize).max(4);
+    // (Two rows of them, if there's room for the second above the layout.)
+    let rows = if y + 2.0 * step + 2.0 < side.bottom() { 2 } else { 1 };
+    for (i, n) in hist.iter().take(per_row * rows).enumerate() {
+        let c = pos2(side.left() + ball + (i % per_row) as f32 * step, y + ball + 2.0 + (i / per_row) as f32 * step);
+        p.circle_filled(c, if i == 0 { ball + 1.0 } else { ball }, number_color(*n));
+        if i == 0 {
+            p.circle_stroke(c, ball + 1.0, Stroke::new(2.5f32, col::GOLD));
+        }
+        p.text(c, Align2::CENTER_CENTER, n.to_string(), theme::bold_font(ball * 0.82), Color32::WHITE);
+    }
+    if hist.is_empty() {
+        p.text(pos2(side.left(), y + 16.0), Align2::LEFT_CENTER, "The first spin's coming up", theme::font(15.5), col::MUTED);
+        y += 40.0;
+    } else {
+        y += if hist.len() > per_row { step * rows as f32 } else { step } + 8.0;
+    }
+    if hist.len() >= 5 && y + 30.0 < side.bottom() {
+        let reds = hist.iter().filter(|n| **n != 0 && rl::is_red(**n)).count() as f32;
+        let zeros = hist.iter().filter(|n| **n == 0).count() as f32;
+        let total = hist.len() as f32;
+        let blacks = total - reds - zeros;
+        let bar = Rect::from_min_size(pos2(side.left(), y), vec2((side.width() - 10.0).min(360.0), 12.0));
+        let mut x = bar.left();
+        for (k, c) in [(reds, col::RED), (zeros, col::GREEN), (blacks, Color32::from_rgb(0x30, 0x30, 0x38))] {
+            let w = bar.width() * k / total;
+            if w > 0.0 {
+                p.rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2(w, bar.height())), 0, c);
+            }
+            x += w;
+        }
+        let of = |k: f32| format!("{:.0}%", k / total * 100.0);
+        let all = format!("Red {}  ·  Zero {}  ·  Black {}", of(reds), of(zeros), of(blacks));
+        let ways = [format!("{all}   (last {})", hist.len()), all.clone(), format!("Red {} · Black {}", of(reds), of(blacks))];
+        let g = super::lobby::whole(p, &ways, theme::font(14.5), col::TEXT, side.width(), 1);
+        p.galley(pos2(bar.left(), bar.bottom() + 13.0 - g.size().y / 2.0), g, col::TEXT);
+    }
+}
+
+/// What a table takes, in fewer and fewer words.
+fn takes(name: &str, min: u64, max: u64) -> Vec<String> {
+    let bets = format!("{} to {}", chips_text(min), chips_text(max));
+    vec![format!("{name}  ·  {bets} a place  ·  single zero"), format!("{bets} a place  ·  single zero"), format!("{bets} a place"), bets]
+}
+
 impl PyrApp {
     /// Leaves the roulette table I'm at (standing up first: my chips come back).
     pub fn rl_table_leave(&mut self) {
@@ -103,25 +226,15 @@ impl PyrApp {
         vgrad(&p, area, Color32::from_rgb(0x0c, 0x24, 0x18), Color32::from_rgb(0x04, 0x10, 0x0a));
         radial(&p, area.center(), area.width() * 0.6, Color32::from_rgba_unmultiplied(0x30, 0x90, 0x60, 40), Color32::TRANSPARENT);
         let strip = Rect::from_min_size(area.min, vec2(area.width(), STRIP_H));
-        let bar = Rect::from_min_max(pos2(area.left() + 16.0, area.bottom() - BAR_H + 6.0), pos2(area.right() - 16.0, area.bottom() - 10.0));
         // The table (0.16.29: a real one's picture, its rail round the cloth however wide the window is, its near side under the controls).
-        let cloth = Rect::from_min_max(pos2(area.left() + 50.0, strip.bottom() + 46.0), pos2(area.right() - 50.0, bar.top() - 2.0));
+        // The layout along the bottom; above it the wheel on the left, the seats on the right,
+        // and the number and the last ones between.
+        let Out { bar, cloth, lay, wheel: (wc, wheel_d), side, seats: seats_r, .. } = set_out(area);
         const RAIL: f32 = 0.5;
         let outer = Rect::from_min_max(cloth.min - vec2(167.0, 133.5) * RAIL, pos2(cloth.right() + 167.0 * RAIL, (cloth.bottom() + 135.0 * RAIL).max(area.bottom())));
         let set = super::pics::nine(&p.with_clip_rect(area.intersect(p.clip_rect())), "table-roulette", outer, [253.0, 217.0, 253.0, 217.0], RAIL);
-        let room = Rect::from_min_max(cloth.min + vec2(16.0, 12.0), pos2(cloth.right() - 16.0, bar.top() - 30.0));
         self.rl_tables_strip(ui, s, strip, &tables, at);
-        // The layout along the bottom; above it the wheel on the left, the seats on the right,
-        // and the number and the last ones between.
-        let cw = ((room.width() - 12.0) / 14.0).min(room.height() * 0.5 / 3.68).min(86.0);
-        let lay = Rect::from_min_size(pos2(room.center().x - cw * 7.0, room.bottom() - cw * 3.68), vec2(cw * 14.0, cw * 3.68));
         let board = Board::new(lay);
-        let above = Rect::from_min_max(room.min, pos2(room.right(), board.felt.top() - 30.0));
-        let seats_w = (above.width() * 0.3).clamp(240.0, 340.0);
-        let seats_r = Rect::from_min_max(pos2(above.right() - seats_w, above.top()), above.max);
-        let wheel_d = above.height().min((above.width() - seats_w) * 0.5);
-        let wc = pos2(above.left() + wheel_d / 2.0 + 6.0, above.center().y);
-        let side = Rect::from_min_max(pos2(wc.x + wheel_d / 2.0 + 34.0, above.top() + 4.0), pos2(seats_r.left() - 20.0, above.bottom()));
         // The wheel turns all the time (slowly between spins).
         let push = *self.poker.casino.rlt.wheel_push.get_or_insert((now, 0.0));
         let wheel_a = push.1 + wheel_turn((now - push.0).as_secs_f32());
@@ -189,7 +302,8 @@ impl PyrApp {
         if shown.is_some() && !called && !hist.is_empty() {
             hist.remove(0);
         }
-        self.rl_side(&p, side, shown.as_ref().filter(|_| called), spin.is_some() && !called, v, &hist);
+        let going_on = if spin.is_some() && !called { "No more bets…" } else if v.stage == RlStage::Waiting { "Sit down to play" } else { "Place your bets" };
+        beside_the_wheel(&p, side, shown.as_ref().filter(|_| called).map(|r| r.number), going_on, &takes(&v.name, v.min_bet, v.max_bet), &hist);
         // The seats, down the right.
         let row_h = (seats_r.height() / SEATS as f32).min(58.0);
         for i in 0..SEATS {
@@ -206,83 +320,6 @@ impl PyrApp {
         // Emotes, big over the seat of whoever sent them.
         let size = 96.0;
         super::emotes::pops(&p, ui.ctx(), &s.poker.game_emotes, TableGame::Roulette, v.id, size, |seat| pos2(seats_r.left() - 40.0, seats_r.top() + (seat as f32 + 0.5) * row_h));
-    }
-
-    /// Beside the wheel: the number called (or what's going on), the last numbers, hot and cold,
-    /// and how red and black have fallen.
-    fn rl_side(&self, p: &egui::Painter, side: Rect, called: Option<&RlReveal>, rolling: bool, v: &RlView, hist: &[u8]) {
-        let big = (side.width() / 9.0).clamp(26.0, 46.0);
-        let mut y = side.top() + 4.0;
-        match called {
-            Some(r) => {
-                let n = r.number;
-                let r_c = (big * 0.95).round();
-                let cc = pos2(side.left() + r_c, y + r_c);
-                p.circle_filled(cc + vec2(2.0, 4.0), r_c, Color32::from_black_alpha(120));
-                p.circle_filled(cc, r_c, number_color(n));
-                p.circle_stroke(cc, r_c, Stroke::new(3.0f32, col::GOLD));
-                glow_text(p, cc, Align2::CENTER_CENTER, &n.to_string(), theme::bold_font(big * 0.95), Color32::WHITE, Color32::from_black_alpha(120));
-                let x = cc.x + r_c + 16.0;
-                let name = if n == 0 { "ZERO".to_string() } else { format!("{n} {}", rl::color_name(n).to_uppercase()) };
-                glow_text(p, pos2(x, cc.y - big * 0.3), Align2::LEFT_CENTER, &name, theme::bold_font(big * 0.8), Color32::WHITE, number_color(n).gamma_multiply(0.8));
-                let traits = if n == 0 {
-                    "Only straight up, splits and the like win".to_string()
-                } else {
-                    format!("{}  ·  {}  ·  {} dozen", if n % 2 == 0 { "Even" } else { "Odd" }, if n <= 18 { "1 to 18" } else { "19 to 36" }, ["1st", "2nd", "3rd"][((n - 1) / 12) as usize])
-                };
-                p.text(pos2(x, cc.y + big * 0.32), Align2::LEFT_CENTER, traits, theme::font(big * 0.34), col::MUTED);
-                y = cc.y + r_c + 16.0;
-            }
-            None => {
-                let text = if rolling {
-                    "No more bets…"
-                } else if v.stage == RlStage::Waiting {
-                    "Sit down to play"
-                } else {
-                    "Place your bets"
-                };
-                glow_text(p, pos2(side.left(), y + big * 0.6), Align2::LEFT_CENTER, text, theme::bold_font(big * 0.8), col::GOLD2, Color32::from_black_alpha(140));
-                p.text(pos2(side.left(), y + big * 1.35), Align2::LEFT_CENTER, format!("{}  ·  {} to {} a place  ·  single zero", v.name, chips_text(v.min_bet), chips_text(v.max_bet)), theme::font(big * 0.34), col::MUTED);
-                y += big * 1.95 + 14.0;
-            }
-        }
-        p.text(pos2(side.left(), y), Align2::LEFT_CENTER, "LAST NUMBERS", theme::display_font("bebas", 19.0), col::GOLD2);
-        y += 12.0;
-        let ball = (side.width() / 16.0).clamp(14.0, 22.0);
-        let step = ball * 2.0 + 6.0;
-        let per_row = (((side.width() + 6.0) / step).floor() as usize).max(4);
-        // (Two rows of them, if there's room for the second above the layout.)
-        let rows = if y + 2.0 * step + 2.0 < side.bottom() { 2 } else { 1 };
-        for (i, n) in hist.iter().take(per_row * rows).enumerate() {
-            let c = pos2(side.left() + ball + (i % per_row) as f32 * step, y + ball + 2.0 + (i / per_row) as f32 * step);
-            p.circle_filled(c, if i == 0 { ball + 1.0 } else { ball }, number_color(*n));
-            if i == 0 {
-                p.circle_stroke(c, ball + 1.0, Stroke::new(2.5f32, col::GOLD));
-            }
-            p.text(c, Align2::CENTER_CENTER, n.to_string(), theme::bold_font(ball * 0.82), Color32::WHITE);
-        }
-        if hist.is_empty() {
-            p.text(pos2(side.left(), y + 16.0), Align2::LEFT_CENTER, "The first spin's coming up", theme::font(15.5), col::MUTED);
-            y += 40.0;
-        } else {
-            y += if hist.len() > per_row { step * rows as f32 } else { step } + 8.0;
-        }
-        if hist.len() >= 5 && y + 30.0 < side.bottom() {
-            let reds = hist.iter().filter(|n| **n != 0 && rl::is_red(**n)).count() as f32;
-            let zeros = hist.iter().filter(|n| **n == 0).count() as f32;
-            let total = hist.len() as f32;
-            let blacks = total - reds - zeros;
-            let bar = Rect::from_min_size(pos2(side.left(), y), vec2((side.width() - 10.0).min(360.0), 12.0));
-            let mut x = bar.left();
-            for (k, c) in [(reds, col::RED), (zeros, col::GREEN), (blacks, Color32::from_rgb(0x30, 0x30, 0x38))] {
-                let w = bar.width() * k / total;
-                if w > 0.0 {
-                    p.rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2(w, bar.height())), 0, c);
-                }
-                x += w;
-            }
-            p.text(pos2(bar.left(), bar.bottom() + 13.0), Align2::LEFT_CENTER, format!("Red {:.0}%  ·  Zero {:.0}%  ·  Black {:.0}%   (last {})", reds / total * 100.0, zeros / total * 100.0, blacks / total * 100.0, hist.len()), theme::font(14.5), col::TEXT);
-        }
     }
 
     /// Everyone's chips on the layout: the spin's (riding, then swept or paid once the number's
@@ -676,6 +713,50 @@ impl PyrApp {
             && (*spin != v.spin_no || mine.as_ref().is_some_and(|x| x.chips == *d) || s.poker.error.is_some())
         {
             self.poker.casino.rlt.desired = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (Dec 29, a small window: "Monte Carlo  ·  10 to 1,000 a place  ·  single zero" was under nine points high.) On every page roulette is given, what's said beside
+    /// the wheel can be read, is whole, and is clear of the seats and of each other, whatever's called and however many have been.
+    #[test]
+    fn whats_beside_the_wheel_can_be_read() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let least = super::super::size::least_page(pyr_poker::casino::Game::Roulette);
+        for size in [least, vec2(least.x, 726.0), vec2(968.0, 708.0), vec2(1000.0, 900.0), vec2(1140.0, 880.0), vec2(1290.0, 920.0), vec2(1616.0, 1022.0), vec2(2240.0, 1330.0)] {
+            let page = Rect::from_min_size(pos2(310.0, 92.0), size);
+            let it = set_out(page);
+            assert!(it.wheel.1 > 160.0 && it.side.width() > 190.0 && it.side.right() < it.seats.left() && it.side.bottom() <= Board::new(it.lay).felt.top() - 29.0, "{size:?}: {:?}", it.side);
+            assert!(it.cloth.contains_rect(it.seats) && it.bar.top() > it.cloth.bottom() && it.side.left() > it.wheel.0.x + it.wheel.1 / 2.0, "{size:?}");
+            for called in [None, Some(0u8), Some(8), Some(17), Some(20), Some(36)] {
+                for many in [0usize, 4, 7, 24] {
+                    let hist: Vec<u8> = (0..many).map(|i| ((i * 17 + 20) % 37) as u8).collect();
+                    for (name, min, max, going_on) in [("Monte Carlo", 10, 1_000, "Place your bets"), ("High Rollers", 10_000, 10_000_000, "No more bets…"), ("Blue's table", 500, 100_000, "Sit down to play")] {
+                        let out = ctx.run(Default::default(), |ctx| beside_the_wheel(&ctx.debug_painter(), it.side, called, going_on, &takes(name, min, max), &hist));
+                        let what = format!("{size:?}, {called:?}, {many}, {name}");
+                        let words: Vec<(String, Rect, f32)> = out
+                            .shapes
+                            .iter()
+                            .filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect(), t.galley.job.sections[0].format.font_id.size)) } else { None })
+                            .filter(|w| !w.0.is_empty())
+                            .collect();
+                        assert!(words.len() >= 2, "{what}: {words:?}");
+                        for (i, (text, at, high)) in words.iter().enumerate() {
+                            assert!(it.side.expand2(vec2(2.0, 0.0)).contains_rect(*at), "{what}: {text:?} at {at:?} isn't in {:?}", it.side);
+                            assert!(*high >= if text.parse::<u8>().is_ok() { 11.4 } else { 14.0 } && !text.contains('…') | (text == going_on), "{what}: {text:?} is {high} high");
+                            for (other, there, _) in &words[i + 1..] {
+                                // (What glows is there more than once, in the same place.)
+                                assert!(other == text || !at.shrink(0.5).intersects(*there), "{what}: {text:?} {at:?} and {other:?} {there:?}");
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

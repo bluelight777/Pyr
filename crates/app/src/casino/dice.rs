@@ -305,7 +305,7 @@ mod tests {
     /// own room on the panel, and the panel ends over the controls.
     #[test]
     fn everything_has_its_own_room() {
-        let least = super::super::size::room_for(Some(pyr_poker::casino::Game::Dice));
+        let least = super::super::size::least_page(pyr_poker::casino::Game::Dice);
         for size in [least, vec2(860.0, 640.0), vec2(1032.0, 736.0), vec2(1290.0, 920.0), vec2(1000.0, 1000.0), vec2(1500.0, 700.0), vec2(2300.0, 1300.0)] {
             let page = Rect::from_min_size(pos2(310.0, 80.0), size);
             let fit = Fit::new(page);

@@ -574,13 +574,17 @@ mod tests {
         assert_eq!((d.up.len(), d.waiting.len()), (2, 0));
         // A setting turned on and off and on again: one word on it, the last; and two people invited are two.
         let mut d = Desk::default();
-        [true, false].map(|on| d.tell(of_top_up(on), Duration::ZERO));
+        for on in [true, false] {
+            d.tell(of_top_up(on), Duration::ZERO);
+        }
         run(&mut d, 0.1, false);
         assert_eq!((d.up.len(), d.waiting.len(), names(&d).as_str()), (1, 0, "It's off"));
         d.tell(of_top_up(true), Duration::ZERO);
         assert_eq!((d.up.len(), d.waiting.len()), (1, 0));
         assert!(names(&d).starts_with("On:"));
-        ["Mara", "Theo"].map(|who| d.tell(News::new(Kind::Note, who, "Invited to the table"), Duration::ZERO));
+        for who in ["Mara", "Theo"] {
+            d.tell(News::new(Kind::Note, who, "Invited to the table"), Duration::ZERO);
+        }
         run(&mut d, 2.0, false);
         assert_eq!(d.up.len(), 3);
     }

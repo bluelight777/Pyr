@@ -127,6 +127,34 @@ fn rack_over_words(room: f32, n: f32, words: egui::Vec2) -> Option<(f32, f32, f3
     })
 }
 
+/// Where a bar's chips go: beside the bet's words, each in a cell so wide; over them (as `rack_over_words` has it); or where there's room for neither, apart.
+enum Rack {
+    Beside(f32),
+    Over(f32, f32, f32),
+    Apart,
+}
+
+/// With `room` along the bar for `n` chips and the bet's words, `beside` them so wide or `under` them so big.
+fn rack_in(room: f32, n: f32, beside: f32, under: egui::Vec2) -> Rack {
+    let cell = ((room - 18.0 - beside) / n).min(CELL);
+    if cell >= 33.0 {
+        return Rack::Beside(cell);
+    }
+    rack_over_words(room, n, under).map_or(Rack::Apart, |(cell, up, down)| Rack::Over(cell, up, down))
+}
+
+/// How many chips there are on a rack from `range.0` to `range.1`.
+fn chips_in(range: (u64, u64)) -> usize {
+    CHIPS.iter().filter(|v| (range.0..=range.1).contains(*v)).count().max(1)
+}
+
+/// Whether a rack of these chips has no place along a bar up to `right`, whatever's bet (`most`: the longest its words get). A page that has a place of its own for
+/// them then asks before it's laid out; on the others they're on a tray over the bar.
+fn rack_is_apart(p: &egui::Painter, bar: Rect, right: f32, range: (u64, u64), most: &str) -> bool {
+    let big = |size: f32| p.layout_no_wrap(most.to_string(), theme::bold_font(size), Color32::WHITE).size();
+    matches!(rack_in(right - 10.0 - bar.left() - 16.0, chips_in(range) as f32, big(16.0).x, big(BELOW)), Rack::Apart)
+}
+
 /// The bets Reel Row's and Ember Dragon's spins can be at this house: to 100,000 where it takes
 /// them (`big_slot_bets`, 0.13.4), else to 10,000.
 pub fn slot_bets(s: &ServerView) -> &'static [u64] {
@@ -1053,7 +1081,7 @@ impl PyrApp {
         let full = ui.max_rect();
         let p = ui.painter().clone();
         p.rect_filled(full, 0, col::NIGHT);
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), 56.0));
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), size::BAR));
         let area = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
         curtain::begin();
@@ -1366,23 +1394,25 @@ impl PyrApp {
     pub fn rack_and_bet_from(&mut self, ui: &mut egui::Ui, bar: Rect, right: f32, range: (u64, u64), text: String, color: Color32) -> Rect {
         let at = pos2(bar.left() + 16.0, bar.center().y - 26.0);
         let room = right - 10.0 - at.x;
-        let n = CHIPS.iter().filter(|v| (range.0..=range.1).contains(*v)).count().max(1) as f32;
+        let n = chips_in(range) as f32;
         let galley = ui.painter().layout_no_wrap(text.clone(), theme::bold_font(16.0), color);
         let words = galley.size().x;
-        let beside = ((room - 18.0 - words) / n).min(CELL);
-        if beside >= 33.0 {
-            self.chip_rack(ui, at, range, beside);
-            let r = Rect::from_min_size(pos2(right - 10.0 - words, bar.center().y - galley.size().y / 2.0), galley.size());
-            ui.painter().galley(r.min, galley, color);
-            return r;
-        }
-        // (0.16.29: how much I was betting was said nowhere, here.)
         let below = ui.painter().layout_no_wrap(text, theme::bold_font(BELOW), color);
-        if let Some((cell, up, down)) = rack_over_words(room, n, below.size()) {
-            self.chip_rack(ui, at - vec2(0.0, up), range, cell);
-            let r = Rect::from_min_size(pos2(at.x, bar.center().y + down), below.size());
-            ui.painter().galley(r.min, below, color);
-            return r;
+        match rack_in(room, n, words, below.size()) {
+            Rack::Beside(cell) => {
+                self.chip_rack(ui, at, range, cell);
+                let r = Rect::from_min_size(pos2(right - 10.0 - words, bar.center().y - galley.size().y / 2.0), galley.size());
+                ui.painter().galley(r.min, galley, color);
+                return r;
+            }
+            // (0.16.29: how much I was betting was said nowhere, here.)
+            Rack::Over(cell, up, down) => {
+                self.chip_rack(ui, at - vec2(0.0, up), range, cell);
+                let r = Rect::from_min_size(pos2(at.x, bar.center().y + down), below.size());
+                ui.painter().galley(r.min, below, color);
+                return r;
+            }
+            Rack::Apart => {}
         }
         // The tray: the chips full size, the words beside them.
         let tray = Rect::from_min_size(pos2(bar.left(), bar.top() - 8.0 - 60.0), vec2(16.0 + n * CELL - 8.0 + 18.0 + words + 16.0, 60.0));
@@ -1398,6 +1428,11 @@ impl PyrApp {
     /// left), each chip in a cell `cell` wide (a chip 22/52 of it a side, centered 22 below
     /// `at`). The chip picked is one of them (the nearest).
     pub fn chip_rack(&mut self, ui: &mut egui::Ui, at: Pos2, range: (u64, u64), cell: f32) {
+        self.chip_rows(ui, at, range, cell, CHIPS.len());
+    }
+
+    /// The same in rows, `across` chips to each.
+    pub fn chip_rows(&mut self, ui: &mut egui::Ui, at: Pos2, range: (u64, u64), cell: f32, across: usize) {
         self.poker.casino.chip = self.poker.casino.chip.clamp(range.0, range.1);
         // A smaller or a bigger chip by its key (Left and Right unless changed).
         let step = if keys::pressed(ui.ctx(), keys::Move::ChipSmaller) {
@@ -1411,15 +1446,8 @@ impl PyrApp {
             self.poker.casino.chip = next_chip(self.poker.casino.chip, range, step);
         }
         let r = cell * 22.0 / CELL;
-        let mut x = at.x;
-        for v in CHIPS {
-            if v < range.0 {
-                continue;
-            }
-            if v > range.1 {
-                break;
-            }
-            let c = pos2(x + r, at.y + 22.0);
+        for (i, v) in CHIPS.into_iter().filter(|v| (range.0..=range.1).contains(v)).enumerate() {
+            let c = pos2(at.x + (i % across) as f32 * cell + r, at.y + 22.0 + (i / across) as f32 * cell);
             let hit = Rect::from_center_size(c, vec2(r * 2.0, r * 2.0));
             let resp = ui.interact(hit, ui.id().with(("chip", v)), Sense::click());
             let on = self.poker.casino.chip == v;
@@ -1435,7 +1463,6 @@ impl PyrApp {
             if resp.on_hover_text(format!("Bet {} at a click (right-click a bet to take chips off)", chips_text(v))).clicked() {
                 self.poker.casino.chip = v;
             }
-            x += cell;
         }
     }
 
