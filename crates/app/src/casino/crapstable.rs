@@ -406,6 +406,18 @@ fn print(main: Vec2) -> f32 {
     (main.y / 560.0).min(main.x / 860.0).clamp(1.0, 1.75)
 }
 
+/// A number in its box of `high`, over the chips there (`chip` across the half): how big it is, at most `size`, and how far down its middle is and that of what it
+/// pays (`pays` big), about `at` of the way. One under the other, and clear of each other. (Dec 29, a window over the whole of a 1080 screen: in its low, wide boxes
+/// what a number pays was printed across its foot.)
+fn number_in(high: f32, at: (f32, f32), size: f32, pays: f32, chip: f32) -> (f32, f32, f32) {
+    // (The ink of either is so much of its size: Anton's, and the bold's digits'. The chips' middle is .70 of the way down, `chips_on`.)
+    let (tall, odds, apart) = (0.91, 0.80 * pays, (0.035 * high).max(3.0));
+    let foot = 0.70 * high - 1.33 * chip - 1.0;
+    let size = size.min((foot - odds - 2.0 * apart) / tall);
+    let under = (at.1 * high).min(foot - odds / 2.0);
+    (size, (at.0 * high).min(under - (odds + tall * size) / 2.0 - apart), under)
+}
+
 /// Where the odds go, whether they can be put down now or not.
 fn odds_at(felt: Rect, strips: bool, s: Spot) -> Option<Rect> {
     let (_, dont, pass) = lines_of(numbers_of(felt), strips);
@@ -470,7 +482,8 @@ fn on_a_plate(p: &egui::Painter, plate: Rect, name: &str, down: u64, bot: bool, 
     let from = plate.left_center() + vec2(50.0, 0.0);
     let lay = |words: &str, size: f32| p.layout_no_wrap(words.to_string(), if size > 14.0 { theme::bold_font(size) } else { theme::font(size) }, Color32::PLACEHOLDER);
     let beside = plate.right() - 40.0 - 6.0 - from.x;
-    let little = bot && lay(name, 15.5).size().x > beside;
+    // (The same for every bot at a table, by the longest of their names: Blaze's alone was at his foot, the others' in their corners.)
+    let little = bot && lay(name, 15.5).size().x.max(lay("Cinder", 15.5).size().x) > beside;
     let tag = if little { Rect::from_center_size(pos2(plate.left() + 26.0, plate.bottom() - 8.5), vec2(32.0, 15.0)) } else { Rect::from_min_size(pos2(plate.right() - 40.0, plate.top() + 6.0), vec2(32.0, 15.0)) };
     let room = plate.right() - 5.0 - from.x;
     let named = fitted(p, name, theme::bold_font(15.5), Color32::PLACEHOLDER, if bot && !little { beside } else { room }, 1);
@@ -516,6 +529,7 @@ fn layout(p: &egui::Painter, felt: Rect, table: u64, point: Option<u8>, strips: 
     // (What's written on the felt grows with it: in a big window it was small words in big empty boxes.)
     let g = print(main.size());
     let place_h = main.height() * number_high(strips);
+    let chip = chip_size(main.size(), strips);
     let mut puck = None;
     // (A little smaller in a small box: it stood on the X of SIX.)
     let puck_r = (15.0 * g).min(0.16 * bw);
@@ -528,7 +542,8 @@ fn layout(p: &egui::Painter, felt: Rect, table: u64, point: Option<u8>, strips: 
         let size = (place_h * 0.24).min(bw * 0.22);
         let ink = if *n == 6 || *n == 8 { RED_PRINT } else { col::GOLD2 };
         let pays = ["9:5", "7:5", "7:6", "7:6", "7:5", "9:5"][i];
-        let pays_font = theme::bold_font((bw * 0.13).clamp(12.5, 17.0 * g));
+        let pays_size = (bw * 0.13).clamp(12.5, 17.0 * g);
+        let pays_font = theme::bold_font(pays_size);
         let num = if strips {
             let lay = Rect::from_min_max(r.min, pos2(r.right(), r.top() + place_h * 0.2));
             let buy = Rect::from_min_max(pos2(r.left(), r.top() + place_h * 0.78), r.max);
@@ -543,13 +558,15 @@ fn layout(p: &egui::Painter, felt: Rect, table: u64, point: Option<u8>, strips: 
             let from = vec2((6.0 * g).min(0.045 * bw), 0.0);
             p.text(lay.left_center() + from, Align2::LEFT_CENTER, "LAY", theme::bold_font(13.0 * g), Color32::from_white_alpha(180));
             p.text(buy.left_center() + from, Align2::LEFT_CENTER, "BUY", theme::bold_font(13.0 * g), col::GOLD2);
-            p.text(num.center_top() + vec2(0.0, num.height() * 0.24), Align2::CENTER_CENTER, label, theme::display_font("anton", size * 1.2), ink);
-            p.text(num.center_top() + vec2(0.0, num.height() * 0.44), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
+            let (size, at, pays_at) = number_in(num.height(), (0.24, 0.44), size * 1.2, pays_size, chip);
+            p.text(num.center_top() + vec2(0.0, at), Align2::CENTER_CENTER, label, theme::display_font("anton", size), ink);
+            p.text(num.center_top() + vec2(0.0, pays_at), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
             num
         } else {
             // (A table without buys and lays: the box is all the number's, as 0.13.0's.)
-            p.text(r.center_top() + vec2(0.0, place_h * 0.2), Align2::CENTER_CENTER, label, theme::display_font("anton", size * 1.2), ink);
-            p.text(r.center_top() + vec2(0.0, place_h * 0.38), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
+            let (size, at, pays_at) = number_in(place_h, (0.2, 0.38), size * 1.2, pays_size, chip);
+            p.text(r.center_top() + vec2(0.0, at), Align2::CENTER_CENTER, label, theme::display_font("anton", size), ink);
+            p.text(r.center_top() + vec2(0.0, pays_at), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
             r
         };
         spots.push((Spot::Place(i), num));
@@ -1246,10 +1263,11 @@ impl PyrApp {
 mod tests {
     use super::*;
 
-    /// The pages craps is given, from the smallest there is.
+    /// The pages craps is given, from the smallest there is; and the low, wide ones: the third's a window over the whole of a 1080 screen at 150%, where what a
+    /// number pays was printed across its foot (Dec 29).
     fn pages() -> Vec<Rect> {
         let least = super::super::size::least_page(pyr_poker::casino::Game::Craps);
-        [least, vec2(least.x, 726.0), vec2(968.0, 708.0), vec2(1000.0, 900.0), vec2(1140.0, 880.0), vec2(1290.0, 920.0), vec2(1616.0, 1022.0), vec2(2240.0, 1330.0)].map(|size| Rect::from_min_size(pos2(310.0, 92.0), size)).to_vec()
+        [least, vec2(least.x, 726.0), vec2(1131.0, least.y), vec2(1500.0, least.y), vec2(1131.0, 800.0), vec2(2100.0, 790.0), vec2(968.0, 708.0), vec2(1000.0, 900.0), vec2(1140.0, 880.0), vec2(1290.0, 920.0), vec2(1616.0, 1022.0), vec2(2240.0, 1330.0)].map(|size| Rect::from_min_size(pos2(310.0, 92.0), size)).to_vec()
     }
 
     /// The felt on each of them.
@@ -1297,7 +1315,7 @@ mod tests {
                     assert!(felt.contains_rect(*at), "{felt:?}: {a:?} is at {at:?}");
                     // (The puck stands in the corner of its number's box, over the end of nothing.)
                     for (b, there) in &words[i + 1..] {
-                        assert!(!at.expand2(vec2(2.0, 0.0)).intersects(*there), "{felt:?}, {strips}, {lay_odds}: {a:?} {at:?} and {b:?} {there:?}");
+                        assert!(!at.expand2(vec2(2.0, 0.5)).intersects(*there), "{felt:?}, {strips}, {lay_odds}: {a:?} {at:?} and {b:?} {there:?}");
                     }
                 }
             }
@@ -1334,6 +1352,9 @@ mod tests {
                         }
                     }
                 }
+                // Every bot at a table has its tag in the same place.
+                let tags = ["Ace", "Blaze", "Cinder", "Dusk", "Ember", "Flint", "Gale", "Ivy", "Lux", "Moss", "Nova", "Sage", "Tarn", "Wren"].map(|n| on_a_plate(&p, plate, n, 10, true, false).bot);
+                assert!(tags.iter().all(|t| *t == tags[0]), "a plate of {}: {tags:?}", plate.width());
                 for sitting in [false, true] {
                     let [sit, bot] = open_at(plate, sitting);
                     for (r, word) in [(sit, "Sit"), (bot, "+ Bot")] {
@@ -1368,7 +1389,7 @@ mod tests {
         for felt in felts() {
             for strips in [true, false] {
                 let size = chip_size(numbers_of(felt).size(), strips);
-                assert!(felt.width() < 1100.0 || size > 17.0, "{felt:?}: {size}");
+                assert!(felt.width().min(1.9 * felt.height()) < 1100.0 || size > 17.0, "{felt:?}: {size}");
                 let (spots, words, _) = laid(&ctx, felt, strips, true);
                 assert_eq!(spots.len(), 6 * if strips { 3 } else { 1 } + 11, "{spots:?}");
                 for (spot, r) in &spots {
@@ -1392,7 +1413,7 @@ mod tests {
                     }
                     let c = chips_on(*r, *spot, 0, size);
                     let tag = Rect::from_center_size(tag_on(*r, c, size), vec2(48.0, 19.0));
-                    assert!(r.contains_rect(tag) && (felt.width() < 1100.0 || tag.top() > c.y + 0.3 * size), "{felt:?}, {spot:?}: the tag's at {tag:?}, in {r:?}");
+                    assert!(r.contains_rect(tag) && (felt.width().min(1.9 * felt.height()) < 1100.0 || tag.top() > c.y + 0.3 * size), "{felt:?}, {spot:?}: the tag's at {tag:?}, in {r:?}");
                     for (word, there) in &words {
                         assert!(!tag.shrink(1.5).intersects(*there), "{felt:?}, {spot:?}: the tag is on {word:?}");
                     }

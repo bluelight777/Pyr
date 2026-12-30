@@ -204,12 +204,12 @@ fn cards_aside(i: usize, wide: f32) -> f32 {
 }
 
 /// How far aside from under its circle a plate `w` wide goes, to keep off the cards of the one next to it: at the table's two ends (the rest are lower than those), and
-/// no further than the rail lets it. In the art's units.
+/// onto the rail by no more than a little. In the art's units. (In a low window, the table small and its names as big as ever, a plate's end lay on those cards.)
 fn plate_aside(i: usize, w: f32) -> f32 {
     let clear = CARD.x * 0.75 + 2.0;
     match i {
-        0 => (RINGS[1].at.0 + clear - (RINGS[0].at.0 - w / 2.0)).clamp(0.0, 14.0),
-        6 => -(RINGS[6].at.0 + w / 2.0 - (RINGS[5].at.0 - clear)).clamp(0.0, 14.0),
+        0 => (RINGS[1].at.0 + clear - (RINGS[0].at.0 - w / 2.0)).clamp(0.0, 34.0),
+        6 => -(RINGS[6].at.0 + w / 2.0 - (RINGS[5].at.0 - clear)).clamp(0.0, 34.0),
         _ => 0.0,
     }
 }
@@ -1524,13 +1524,13 @@ mod tests {
     #[test]
     fn an_end_plate_is_clear_of_the_next_ones_cards() {
         let cards = |i: usize| (RINGS[i].at.0 - 0.75 * CARD.x, RINGS[i].at.0 + 0.75 * CARD.x);
-        // (A bot's name of five letters, mine, one of eight.)
-        for w in [70.0f32, 92.0, 104.0] {
+        // (Mine, one of eight letters, a bot's of five and of six at the table's own size; and a bot's of four in a low window, over the whole of a 1080 screen.)
+        for w in [70.0f32, 104.0, 115.0, 123.0, 142.0] {
             let (first, last) = (RINGS[0].at.0 + plate_aside(0, w), RINGS[6].at.0 + plate_aside(6, w));
             assert!(first - w / 2.0 >= cards(1).1 && last + w / 2.0 <= cards(5).0, "{w}: {first}, {last}");
         }
         for w in [70.0f32, 140.0, 200.0] {
-            assert!(plate_aside(0, w) <= 14.0 && plate_aside(6, w) >= -14.0 && (1..6).all(|i| plate_aside(i, w) == 0.0));
+            assert!(plate_aside(0, w) <= 34.0 && plate_aside(6, w) >= -34.0 && (1..6).all(|i| plate_aside(i, w) == 0.0));
         }
     }
 }

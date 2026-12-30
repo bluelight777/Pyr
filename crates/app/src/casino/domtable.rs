@@ -387,14 +387,22 @@ fn lit_text(p: &egui::Painter, at: Pos2, text: &str, glow: Color32) {
     p.text(at, Align2::CENTER_CENTER, text, theme::bold_font(18.0), col::GOLD2);
 }
 
+/// Where the tiles of whoever's at the table's sides stand, in from its edge.
+const THEIRS_IN: f32 = 18.0;
+
+/// How far out from the table's edge the middle is of a plate at its side: clear of their tiles. (In a low window, the table small, those lay on its edge.)
+fn aside(k: f32) -> f32 {
+    (96.0 * k).max(PLATE.x / 2.0 + 4.0 - THEIRS_IN * k)
+}
+
 /// Where each place at the table is on the screen (the bottom mine, or seat 0's when I'm
 /// watching; then round the way play goes: right, top, left).
 fn plate_at(table: Rect, k: f32, place: usize) -> Pos2 {
     match place {
         0 => pos2(table.center().x, table.bottom() - 31.5 * k),
-        1 => pos2(table.right() + 96.0 * k, table.center().y),
+        1 => pos2(table.right() + aside(k), table.center().y),
         2 => pos2(table.center().x, table.top() + 31.0 * k),
-        _ => pos2(table.left() - 96.0 * k, table.center().y),
+        _ => pos2(table.left() - aside(k), table.center().y),
     }
 }
 
@@ -404,9 +412,17 @@ fn table_in(room: Rect) -> Rect {
     let (clear, edge) = (super::chat::BUTTON + 7.0, 8.0);
     let across = (room.width() - edge - clear - PLATE.x) / (1.0 + 2.0 * 96.0 / TABLE);
     let side = room.height().min(room.width() - 2.0 * 190.0).min(across).min(TABLE * 1.6).max(160.0);
-    let beside = side / 2.0 + 96.0 * side / TABLE + PLATE.x / 2.0;
+    let beside = side / 2.0 + aside(side / TABLE) + PLATE.x / 2.0;
     let x = room.center().x.min(room.right() - clear - beside);
     Rect::from_center_size(pos2(x, room.top() + side / 2.0), vec2(side, side))
+}
+
+/// Where the card by the table is, with the ante or the pot on it (and the cube): up at its left, over whoever sits there, and no further left than `from`. (Dec 29:
+/// in a window over the whole of a 1080 screen the table's low, and their plate lay on the cube.)
+fn info_at(table: Rect, k: f32, from: f32, cube: bool) -> Rect {
+    let size = vec2(172.0, if cube { 114.0 } else { 60.0 });
+    let under = plate_at(table, k, 3).y - PLATE.y / 2.0 - 8.0;
+    Rect::from_min_size(pos2((table.left() - 22.0 * k - size.x).max(from), (table.top() + 53.0 * k).min(under - size.y)), size)
 }
 
 /// How big a tile of mine is; and how much room there is at either end of them for what's said there, at the least: its two lines'.
@@ -576,7 +592,7 @@ impl PyrApp {
         if v.stage == DomStage::Playing && in_hand {
             self.poker.casino.domt.playing_chips = Some(chips_now(s));
         }
-        self.dom_info(&p, &v, table, k);
+        self.dom_info(&p, &v, table, k, area.left() + 8.0);
         let base = me.unwrap_or(0) as usize;
         let place_of = |seat: usize| (seat + SEATS - base) % SEATS;
         // The line.
@@ -680,10 +696,10 @@ impl PyrApp {
 
     /// The plate by the table: the kind and the table's name, the ante (the pot in a hand); in a
     /// hand, the doubling cube under it.
-    fn dom_info(&self, p: &egui::Painter, v: &DomView, table: Rect, k: f32) {
+    fn dom_info(&self, p: &egui::Painter, v: &DomView, table: Rect, k: f32, from: f32) {
         // (In a hand that can be doubled, the cube's on it too, under the pot it doubles. It hung by itself on the wall.)
         let cube_there = v.hand.as_ref().filter(|h| h.kind == Kind::Pairs || h.seats.len() <= 2);
-        let r = Rect::from_min_size(pos2(table.left() - 22.0 * k - 172.0, table.top() + 53.0 * k), vec2(172.0, if cube_there.is_some() { 114.0 } else { 60.0 }));
+        let r = info_at(table, k, from, cube_there.is_some());
         super::look::name_plate(p, r, false);
         let kind = if v.kind == Kind::Pairs { "PAIRS" } else { "SOLO" };
         let name = super::lobby::fitted(p, &format!("{kind} · {}", v.name), theme::bold_font(14.0), col::MUTED, r.width() - 24.0, 1);
@@ -906,8 +922,8 @@ impl PyrApp {
         for j in 0..n {
             let r = match place {
                 0 | 2 => Rect::from_min_size(pos2(plate.right() + 11.5 * k + j as f32 * pitch, c.y - long / 2.0), vec2(short, long)),
-                1 => Rect::from_min_size(pos2(table.right() - 41.5 * k, table.center().y - total / 2.0 + j as f32 * pitch), vec2(long, short)),
-                _ => Rect::from_min_size(pos2(table.left() + 18.0 * k, table.center().y - total / 2.0 + j as f32 * pitch), vec2(long, short)),
+                1 => Rect::from_min_size(pos2(table.right() - (THEIRS_IN + 0.5) * k - long, table.center().y - total / 2.0 + j as f32 * pitch), vec2(long, short)),
+                _ => Rect::from_min_size(pos2(table.left() + THEIRS_IN * k, table.center().y - total / 2.0 + j as f32 * pitch), vec2(long, short)),
             };
             match shown.get(j) {
                 Some(t) if h.over.is_some() => {
@@ -1410,6 +1426,14 @@ mod tests {
                 let [right, left] = [1, 3].map(|place| Rect::from_center_size(plate_at(table, k, place), PLATE));
                 assert!(right.right() + 6.9 <= room.right() - super::super::chat::BUTTON, "{w} by {h}: {right:?}");
                 assert!(left.left() >= room.left() + 7.9, "{w} by {h}: {left:?}");
+                // (Their tiles beside them are off their plates.)
+                assert!(left.right() + 3.0 <= table.left() + THEIRS_IN * k && right.left() - 3.0 >= table.right() - THEIRS_IN * k, "{w} by {h}: {left:?}, {right:?} by {table:?}");
+                // (And the card with the pot and the cube is over the left one, under the strip of tables, on the page.)
+                for cube in [false, true] {
+                    let card = info_at(table, k, room.left() + 8.0, cube);
+                    assert!(card.bottom() + 7.9 <= left.top() && card.top() >= room.top() - 9.0, "{w} by {h}: {card:?} by {left:?} in {room:?}");
+                    assert!(card.left() >= room.left() + 7.9 && card.right() <= table.left(), "{w} by {h}: {card:?} beside {table:?}");
+                }
                 // (A high, narrow page has as big a table as goes between the two.)
                 assert!(w < 1250.0 || h > 0.74 * w || (table.center().x - room.center().x).abs() < 0.01, "{w} by {h}: off by {}", table.center().x - room.center().x);
             }
