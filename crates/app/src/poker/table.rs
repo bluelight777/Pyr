@@ -1542,6 +1542,12 @@ impl PyrApp {
             if out {
                 p.circle_filled(at, r0, Color32::from_black_alpha(140));
             }
+            // (What they've won lights the ring round their picture: under the badges and the name. It was drawn with the winnings, last of all, and went through the
+            // top of both. Somebody who's playing as one of the characters has theirs lit behind them: cast.rs.)
+            let lit = won_gold(t, i);
+            if lit > 0.0 {
+                p.circle_stroke(at, r0 + 2.0, Stroke::new(3.0f32, WON.gamma_multiply(lit)));
+            }
         }
         // How far over the ring their head is: what's said over the picture goes over that.
         let over = if who.is_some() { 0.42 * r0 } else { 0.0 };
@@ -1813,7 +1819,6 @@ impl PyrApp {
     /// hand's at 7 s.
     fn winners(&self, p: &egui::Painter, lay: &Layout, t: &TableLive) {
         let z = lay.k;
-        let gold = Color32::from_rgb(0xff, 0xd3, 0x4a);
         let mut busy = false;
         for (at, e) in &t.events {
             let Event::Won { seats, amounts, hand, .. } = e else { continue };
@@ -1831,17 +1836,12 @@ impl PyrApp {
                     let f = ease((k - WIN_HOLD) / WIN_FLY);
                     cards::pile(p, from + (to - from) * f + vec2(0.0, 13.0 * z), *amt, 12.5 * z, 4, "");
                 }
-                // (The ring and "+N" come in as the chips near the picture, and the "+N" rises
-                // slowly for a couple of seconds; both fade out over a second.)
-                let shown = ((k - WIN_TOLD) / 0.5).clamp(0.0, 1.0) * (1.0 - (k - 5.55) / 1.0).clamp(0.0, 1.0);
+                // (The ring, which is the seat's own, and "+N" come in as the chips near the picture,
+                // and the "+N" rises slowly for a couple of seconds.)
+                let shown = gilded(k);
                 if shown > 0.0 {
-                    let r0 = 44.0 * z;
-                    // (Somebody's ring is lit behind them: cast.rs.)
-                    if !stands(t, *s) {
-                        p.circle_stroke(to, r0 + 2.0, Stroke::new(3.0f32, gold.gamma_multiply(shown)));
-                    }
                     let (at, align) = won_at(lay, *s, stands(t, *s), rabbit_there(t), ease((k - 1.6) / 1.9));
-                    won.push((at, align, format!("+{}", chips_text(*amt)), gold.gamma_multiply(shown)));
+                    won.push((at, align, format!("+{}", chips_text(*amt)), WON.gamma_multiply(shown)));
                 }
             }
             for (at, align, text, colour) in won {
@@ -2790,6 +2790,21 @@ const WIN_COUNT: f32 = 0.6;
 /// When how much it was ("+1,179") comes in over whoever's won it.
 const WIN_TOLD: f32 = 1.45;
 
+/// The gold of a win: the ring round a winner's picture, and what it was over them. How much of it there is `k` seconds after it's won: it comes in as the chips
+/// near the picture, and fades out over a second.
+const WON: Color32 = Color32::from_rgb(0xff, 0xd3, 0x4a);
+fn gilded(k: f32) -> f32 {
+    ((k - WIN_TOLD) / 0.5).clamp(0.0, 1.0) * (1.0 - (k - 5.55) / 1.0).clamp(0.0, 1.0)
+}
+
+/// How much of it there is round whoever's in `seat`.
+fn won_gold(t: &TableLive, seat: usize) -> f32 {
+    if !t.theirs(seat) {
+        return 0.0;
+    }
+    t.events.iter().map(|(at, e)| if matches!(e, Event::Won { seats, .. } if seats.contains(&seat)) { gilded(ago(*at)) } else { 0.0 }).fold(0.0, f32::max)
+}
+
 /// What a stack's shown as while what it has won is on its way: without those chips till they've got there, then counted up to all of it. `won`: how long ago
 /// each win of the hand's was, and what came of it.
 fn stack_shown(stack: u64, won: &[(f32, u64)]) -> u64 {
@@ -3492,6 +3507,21 @@ mod tests {
         assert!(all.windows(2).all(|x| x[1] >= x[0]), "{all:?}");
         assert_eq!(at(WIN_HOLD + WIN_FLY + WIN_COUNT + 0.2), 1_750);
         assert!(stack_shown(900, &[]) == 900 && stack_shown(900, &[(1.0, 1_000)]) == 0);
+    }
+
+    /// The gold round a winner's picture is under their badges and their name: drawn with the winnings, last of all, it went through "GAME MASTER" and the top of
+    /// "Blue" for the five seconds it's there.
+    #[test]
+    fn a_winners_ring_is_under_their_name() {
+        let part = |from: &str, to: &str| include_str!("table.rs").split(from).nth(1).and_then(|s| s.split(to).next()).unwrap().to_string();
+        let seat = part("    fn seat(&mut self, ui", "\n    }\n");
+        let ring = seat.find("won_gold(").expect("the seat draws it");
+        for later in ["emblem::paint(", "seat.level.to_string()", "rank::emblem(", "emblem::label(", "level_tag("] {
+            assert!(seat.find(later).is_some_and(|at| at > ring), "{later} is over it");
+        }
+        assert!(!part("    fn winners(&self", "\n    }\n").contains("circle_stroke("), "nothing's drawn round them once their name's there");
+        // (And it comes and goes with what's told over them.)
+        assert!([0.0, WIN_TOLD, 6.55, 9.0].iter().all(|k| gilded(*k) == 0.0) && gilded(WIN_TOLD + 0.5) == 1.0 && gilded(5.5) == 1.0);
     }
 
     /// A table's name and what it is have all their words or fewer of them, never half of one.
