@@ -777,6 +777,15 @@ impl PokerState {
         self.held.iter().any(|(id, q)| !q.is_empty() && self.tables.get(id).is_some_and(|t| t.view.my_seat.is_some()))
     }
 
+    /// A round I'm in at the blackjack or the dominó table is being played: my cards are out, or my tiles, and a clock's on my turns. What I'm given waits till it's
+    /// over: a level that came with the bet burst over my cards while I'd twenty seconds to play them. (At the other tables a round's over as it comes.)
+    pub fn in_a_round(&self) -> bool {
+        use pyr_poker::net::{BjStage, DomStage};
+        let cards = self.bj.as_ref().map(|t| &t.view).filter(|v| v.stage == BjStage::Playing).is_some_and(|v| v.my_seat.zip(v.round.as_ref()).is_some_and(|(me, r)| r.seats.iter().any(|x| x.seat == me)));
+        let tiles = self.dom.as_ref().map(|t| &t.view).filter(|v| v.stage == DomStage::Playing).is_some_and(|v| v.my_seat.zip(v.hand.as_ref()).is_some_and(|(me, h)| h.seats.contains(&me)));
+        cards || tiles
+    }
+
     /// Shows what's held and now due.
     pub fn pump(&mut self, now: Instant) {
         self.settle_rounds(now);
@@ -2643,6 +2652,57 @@ mod tests {
             }
         }
         assert!(rode.iter().all(|n| *n > 5), "{rode:?}");
+    }
+
+    /// Between my bet and the end of its round I'm in one, at blackjack and at dominó; not while I bet, nor once it's over, nor when it's others who play.
+    #[test]
+    fn a_round_of_mine_is_one_im_in() {
+        use pyr_poker::bjroom::BjRoom;
+        use pyr_poker::casino::domino::Kind;
+        use pyr_poker::domroom::DomRoom;
+        use pyr_poker::net::{BjStage, DomStage};
+        let (mut rng, t0) = (Stream::new(fair::seed_from(4)), Instant::now());
+        // Cards: I bet, Ann watches.
+        let mut t = BjRoom::new(2, "Test", 10, 1_000, 0, &mut rng);
+        t.sit("me", "Me", Default::default(), 0, 0).unwrap();
+        let (mut mine, mut anns) = (PokerState::default(), PokerState::default());
+        let mut now = 0;
+        t.bet("me", 50, [7; 32], 0).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        while !seen.contains("Settled") {
+            let v = t.view(Some("me"), now);
+            let stage = v.stage;
+            mine.bj_view(v, t0);
+            anns.bj_view(t.view(Some("ann"), now), t0);
+            assert_eq!((mine.in_a_round(), anns.in_a_round()), (stage == BjStage::Playing, false), "{stage:?}");
+            seen.insert(format!("{stage:?}"));
+            now += 250;
+            t.tick(now, &mut rng);
+            assert!(now < 3_600_000);
+        }
+        assert!(seen.contains("Playing") && seen.contains("Betting"), "{seen:?}");
+        // Tiles: I'm in, Bo sits and isn't.
+        let mut t = DomRoom::new(1, "Test", Kind::Solo, 10, 0, &mut rng);
+        t.sit("me", "Me", Default::default(), 0, 0).unwrap();
+        t.sit("bo", "Bo", Default::default(), 1, 0).unwrap();
+        t.ready("me", 10, [1; 32], 0).unwrap();
+        let (mut mine, mut bos) = (PokerState::default(), PokerState::default());
+        let (mut now, mut played) = (0, false);
+        loop {
+            let v = t.view(Some("me"), now);
+            let stage = v.stage;
+            mine.dom_view(v, t0);
+            bos.dom_view(t.view(Some("bo"), now), t0);
+            assert_eq!((mine.in_a_round(), bos.in_a_round()), (stage == DomStage::Playing, false), "{stage:?}");
+            played |= stage == DomStage::Playing;
+            if stage == DomStage::Settled {
+                break;
+            }
+            now += 250;
+            t.tick(now, &mut rng);
+            assert!(now < 36_000_000);
+        }
+        assert!(played);
     }
 
     /// What lies on a blackjack table as its round's over is what's played again: other cards there than the house's own record has are found out.

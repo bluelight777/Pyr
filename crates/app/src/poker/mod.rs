@@ -77,14 +77,18 @@ impl PokerUi {
     }
 
     /// Whether what I've been given (`count` of them so far, by the server at `key`) is to be told of on this picture: not while a round's still being shown (`showing`), nor on the
-    /// very picture it's come on. At a table it's the page itself, drawn after this, that finds a round of mine is over and puts the win aside till it's been seen: a mission's
-    /// 1,800 chips were told of before that, and came off my chips for as long as the dealer took to turn their cards.
+    /// very picture it's come on, or the round's over. At a table it's the page itself, drawn after this, that finds a round of mine is over and puts the win aside till it's
+    /// been seen: a mission's 1,800 chips were told of before that, and came off my chips for as long as the dealer took to turn their cards.
     fn may_tell(&mut self, key: &str, count: u64, showing: bool) -> bool {
+        if showing {
+            self.came = None;
+            return false;
+        }
         let seen = self.came.as_ref().is_some_and(|(k, n)| k == key && *n == count);
         if !seen {
             self.came = Some((key.to_string(), count));
         }
-        seen && !showing
+        seen
     }
 }
 
@@ -360,7 +364,8 @@ impl PyrApp {
         let casino_playing = self.poker.casino.game.is_some() && (self.poker.casino.hold.is_some() || s.poker.casino.round_seq != self.poker.casino.seen_round) || self.held_elsewhere(0).is_some();
         // (And a hand that's still being shown keeps what came of it: a flush that's new to me was told of with two cards of it still to come, and a level
         // with the river face down. Wherever I am: at four tables it's another page that tells. 0.16.32.)
-        let casino_playing = casino_playing || s.poker.playing_out();
+        // (Nor while I've cards or tiles to play.)
+        let casino_playing = casino_playing || s.poker.playing_out() || s.poker.in_a_round();
         let may = self.poker.may_tell(&s.key, s.poker.gains.count(), casino_playing);
         let new = if may { s.poker.gains.new_since(&mut gains) } else { &[][..] };
         // (At a poker table, once it's been seen who won the hand and with what; in a game, once it's been seen how the round came out.)
@@ -1143,6 +1148,9 @@ mod tests {
         // The round's over and a mission done with it, both since the last picture: this page hasn't seen either, and by the next one it's putting the win aside.
         assert!(!u.may_tell("home", 1, false));
         assert!((0..200).all(|_| !u.may_tell("home", 1, true)));
+        // (And the picture it's over on is as the one it came on: the page has yet to see that. One that came with my bet, twenty seconds ago, is told no sooner.)
+        assert!(!u.may_tell("home", 1, false));
+        assert!(!u.may_tell("home", 1, true) && !u.may_tell("home", 1, false));
         assert!(u.may_tell("home", 1, false) && u.may_tell("home", 1, false));
         // In the lobby it's one picture later. And another server's are another count.
         assert!(!u.may_tell("home", 3, false) && u.may_tell("home", 3, false));
