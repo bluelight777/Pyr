@@ -301,7 +301,8 @@ impl PyrApp {
     /// The casino, as big as I like it (see `casino::size`).
     pub(crate) fn casino_page(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
         // (Or two of it, or four: `casino::split`.)
-        self.casino_pages(ui, st, s, acts);
+        let ctx = ui.ctx().clone();
+        crate::casino::look::dressed(&ctx, || self.casino_pages(ui, st, s, acts));
     }
 
     pub fn poker_page(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {

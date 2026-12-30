@@ -6,6 +6,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::hash::Hash;
+use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Vec2, pos2, vec2};
 
@@ -871,6 +872,42 @@ pub fn dress(ui: &mut egui::Ui) {
     v.slider_trailing_fill = true;
 }
 
+/// What egui opens by itself while `page` is drawn, a few words over a button first of all, is in the casino's colours too, whatever skin the rest of
+/// Pyr's in: with Blue's own on they came up as slabs of dark blue on the brown and gold. Pyr's are back after it.
+pub fn dressed<R>(ctx: &egui::Context, page: impl FnOnce() -> R) -> R {
+    #[derive(Clone)]
+    struct Kept {
+        of: Arc<egui::Style>,
+        ours: Arc<egui::Style>,
+    }
+    let (id, pyrs) = (egui::Id::new("casino-dressed"), ctx.style());
+    let kept = ctx.data(|d| d.get_temp::<Kept>(id)).filter(|k| Arc::ptr_eq(&k.of, &pyrs));
+    let ours = kept.map(|k| k.ours).unwrap_or_else(|| {
+        let ours = Arc::new(over_a_page(&pyrs));
+        ctx.data_mut(|d| d.insert_temp(id, Kept { of: pyrs.clone(), ours: ours.clone() }));
+        ours
+    });
+    ctx.set_style(ours);
+    let out = page();
+    ctx.set_style(pyrs);
+    out
+}
+
+fn over_a_page(of: &egui::Style) -> egui::Style {
+    let mut s = of.clone();
+    s.spacing.menu_margin = egui::Margin::symmetric(13, 10);
+    // (Lines no longer than are easily read.)
+    s.spacing.tooltip_width = 340.0;
+    let v = &mut s.visuals;
+    v.window_fill = c(33, 19, 16);
+    v.window_stroke = egui::Stroke::new(1.25f32, mix(col::GOLD_DARK, col::GOLD, 0.25));
+    v.menu_corner_radius = CornerRadius::same(10);
+    v.popup_shadow = egui::epaint::Shadow { offset: [0, 8], blur: 22, spread: 0, color: Color32::from_black_alpha(190) };
+    v.override_text_color = None;
+    v.widgets.noninteractive.fg_stroke.color = SAID;
+    s
+}
+
 /// A window of the casino's that can be moved, with egui's own pieces in it (`dress`): its name in metal, a cross to shut it (or Esc), and
 /// `inside`, `width` wide. `how`: where it opens, over what.
 pub fn win<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, how: impl FnOnce(egui::Window<'_>) -> egui::Window<'_>, inside: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
@@ -1316,6 +1353,52 @@ mod tests {
             assert!(!code.contains("egui::Window::new(") && !code.contains("egui::Modal::new("), "{name} opens one of its own");
             assert!(!code.contains("primary_button(") && !code.contains("dialogs::title("), "{name} has Pyr's own in it");
         }
+    }
+
+    /// A few words over a button of the casino's come in its colours, whatever skin's on; and Pyr's own are back once its page is drawn.
+    #[test]
+    fn whats_said_over_a_button_is_in_its_colours() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let words = "Fold, call, raise and the rest on keys of your own";
+        let mut seen = [false; 2];
+        for (casinos, seen) in [true, false].into_iter().zip(&mut seen) {
+            for i in 0..40 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1_000.0, 700.0))),
+                    time: Some((i + if casinos { 0 } else { 100 }) as f64 * 0.1),
+                    max_texture_side: Some(8192),
+                    events: if i == 0 { vec![egui::Event::PointerMoved(pos2(400.0, 300.0))] } else { Vec::new() },
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let pyrs = ctx.style();
+                        let button = |ui: &mut egui::Ui| {
+                            let r = Rect::from_center_size(pos2(400.0, 300.0), vec2(120.0, 40.0));
+                            ui.interact(r, egui::Id::new(("a button", casinos)), Sense::click()).on_hover_text(words);
+                        };
+                        if casinos { dressed(ctx, || button(ui)) } else { button(ui) }
+                        assert!(Arc::ptr_eq(&pyrs, &ctx.style()), "Pyr's own are back");
+                    });
+                });
+                // (It comes up softly: looked at once it's there.)
+                if i < 30 {
+                    continue;
+                }
+                let shapes: Vec<_> = out.shapes.iter().map(|s| &s.shape).collect();
+                let Some(t) = shapes.iter().find_map(|s| if let Shape::Text(t) = s { (t.galley.text() == words).then_some(t) } else { None }) else { continue };
+                let ink = if t.galley.job.sections[0].format.color == Color32::PLACEHOLDER { t.fallback_color } else { t.galley.job.sections[0].format.color };
+                // (A card and its shadow are one shape in another.)
+                let cards = shapes.iter().flat_map(|s| if let Shape::Vec(all) = s { all.iter().collect() } else { vec![*s] });
+                let on = cards.filter_map(|s| if let Shape::Rect(r) = s { Some(r) } else { None }).find(|r| r.blur_width == 0.0 && r.rect.width() < 420.0 && r.rect.contains_rect(t.visual_bounding_rect()));
+                let on = on.expect("the words lie on a card");
+                assert_eq!(on.fill == c(33, 19, 16) && ink == SAID, casinos, "{:?} on {:?}", ink, on.fill);
+                assert!(apart(ink, on.fill) > 4.5, "they can be read: {:.1}", apart(ink, on.fill));
+                *seen = true;
+            }
+        }
+        assert_eq!(seen, [true; 2], "they came up");
     }
 
     /// A window comes to rest, whatever's in it and however high the page is. (A part that was opened, and was then higher than there's room for; and a list
