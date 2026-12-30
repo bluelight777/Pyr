@@ -1718,10 +1718,8 @@ impl PyrApp {
         }
         // The hand they showed, as it stands with the board so far (an all-in's board comes a
         // street at a time: "Pair of Aces", then "Two Pair", then "Flush, Ace high").
-        let shown_name = t.events.iter().rev().filter(|_| t.theirs(i)).filter(|_| shown_progress(t, i) >= 1.0).find_map(|(_, e)| if let Event::Shown { seat: si, hand, .. } = e { (*si == i).then(|| hand.clone()) } else { None }).map(|said| {
-            if seat.cards.len() >= 2 { describe_mine(v.rules.variant, &seat.cards, board_seen(t, Instant::now())) } else { said }
-        });
-        if let Some(name) = shown_name.filter(|n| !n.is_empty()) {
+        let shown_name = under_their_plate(t, i, Instant::now());
+        if let Some(name) = shown_name {
             let r = Rect::from_center_size(plate.center_bottom() + vec2(0.0, 12.0 * w), vec2(14.0 + 6.6 * name.len() as f32, 20.0) * w);
             p.rect_filled(r, theme::r(10), Color32::from_rgba_unmultiplied(0x2a, 0x1e, 0x08, 235));
             p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, Color32::from_rgb(0xc8, 0x9a, 0x3a)), StrokeKind::Inside);
@@ -1909,7 +1907,7 @@ impl PyrApp {
             return;
         }
         // What I have now, and (if asked for) my chance of winning.
-        if seat.folded {
+        if !under_my_cards(seat) {
             return;
         }
         let board = board_seen(t, Instant::now());
@@ -2855,6 +2853,27 @@ fn shown_by(t: &TableLive, seat: usize, now: Instant) -> f32 {
     shown.map_or(1.0, |at| now.saturating_duration_since(at).as_secs_f32() / 0.3)
 }
 
+/// The hand seat `i` showed, in words, for under their name plate. Not mine where it's under my own cards already, bigger: "Two Pair, Queens and Sixes" was
+/// said twice at a showdown.
+fn under_their_plate(t: &TableLive, i: usize, now: Instant) -> Option<String> {
+    let v = &t.view;
+    let seat = v.seats[i].as_ref().filter(|_| t.theirs(i))?;
+    if v.my_seat == Some(i) && under_my_cards(seat) {
+        return None;
+    }
+    let said = t.events.iter().rev().find_map(|(_, e)| if let Event::Shown { seat: s, hand, .. } = e { (*s == i).then_some(hand) } else { None })?;
+    if shown_by(t, i, now) < 1.0 {
+        return None;
+    }
+    let name = if seat.cards.len() >= 2 { describe_mine(v.rules.variant, &seat.cards, board_seen(t, now)) } else { said.clone() };
+    (!name.is_empty()).then_some(name)
+}
+
+/// Whether what I have is said under my cards, once they're face up (`my_hand`).
+fn under_my_cards(mine: &SeatView) -> bool {
+    !mine.cards.is_empty() && mine.in_hand && !mine.folded
+}
+
 /// A table's name over its page and what it is under that, in `room` across.
 fn titled(p: &egui::Painter, name: &str, sub: &str, room: f32) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
     use crate::casino::lobby;
@@ -3628,6 +3647,15 @@ mod tests {
         assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS), (5, both.clone()), "{stacks:?}");
         assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS + RUNOUT_WIN_MS - 1), (5, both), "the river's seen before the pot's pushed: {stacks:?}");
         assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS + RUNOUT_WIN_MS), (5, None), "it's over");
+        // (What everybody showed is said once: bob's under his plate, mine under my cards, unless I'd folded and showed what I'd folded.)
+        let mut t = ps.table(1).unwrap().clone();
+        let late = t0 + Duration::from_secs(60);
+        assert_eq!(t.view.my_seat, Some(0));
+        assert_eq!(under_their_plate(&t, 0, late), None, "mine's under my cards");
+        let theirs = under_their_plate(&t, 1, late).expect("bob's");
+        assert_eq!(theirs, describe_mine(Variant::Holdem, &t.view.seats[1].as_ref().unwrap().cards, &t.view.board));
+        t.view.seats[0].as_mut().unwrap().folded = true;
+        assert!(under_their_plate(&t, 0, late).is_some(), "it's nowhere else then");
         // (And what they have is said by the cards that have turned over, not by those still turning. Each street's noted as it's shown.)
         let t = ps.table(1).unwrap();
         let streets: Vec<Instant> = t.events.iter().filter(|(_, e)| matches!(e, Event::Street { .. })).map(|x| x.0).collect();
