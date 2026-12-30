@@ -1036,16 +1036,12 @@ impl PyrApp {
     /// The words on the felt between hands.
     fn dom_welcome(&self, p: &egui::Painter, v: &DomView, table: Rect, k: f32) {
         let c = pos2(table.center().x, table.center().y + 7.0 * k);
-        // (A hand's coming: 0.13.28 says so while it gathers.)
-        let title = if v.stage == DomStage::Gathering { "Next hand: put up your chips" } else if v.my_seat.is_some() { "Put up the ante to play" } else { "Sit down and put up the ante to play" };
+        let up = v.my_seat.map(|me| v.seats.get(me as usize).and_then(|x| x.as_ref()).is_some_and(|x| x.ready));
+        let title = over_the_felt(v.stage == DomStage::Gathering, up);
         let rules = if v.kind == Kind::Pairs { "Two against two, partners facing. Double-nine, ten tiles each." } else { "Each for themselves. Double-nine, ten tiles each; three or fewer draw from the pozo." };
         // (0.16.29: its panel as big as its words, which ran out of 0.13.28's on both sides; and they're cut into lines where the felt's narrow.)
         let room = (table.width() * (FELT.max.x - FELT.min.x) - 48.0).max(240.0);
-        let lay = |text: &str, font: egui::FontId, ink: Color32| {
-            let mut job = egui::text::LayoutJob::simple(text.to_string(), font, ink, room);
-            job.halign = egui::Align::Center;
-            p.layout_job(job)
-        };
+        let lay = |text: &str, font: egui::FontId, ink: Color32| evenly(p, text, font, ink, room);
         let lines = [
             lay(title, theme::bold_font(21.0), col::GOLD2),
             lay(rules, theme::font(15.0), col::TEXT),
@@ -1396,6 +1392,61 @@ fn arc(p: &egui::Painter, c: Pos2, r: f32, frac: f32, stroke: Stroke) {
     p.add(Shape::line(pts, stroke));
 }
 
+/// `text` in the middle, in as many lines no wider than `w` as it takes, cut where they come out most alike. (The rules' last line was "each." by itself.)
+fn evenly(p: &egui::Painter, text: &str, font: egui::FontId, ink: Color32, w: f32) -> std::sync::Arc<egui::Galley> {
+    let lay = |text: String, w: f32| {
+        let mut job = egui::text::LayoutJob::simple(text, font.clone(), ink, w);
+        job.halign = egui::Align::Center;
+        p.layout_job(job)
+    };
+    let usual = lay(text.to_string(), w);
+    let (lines, words) = (usual.rows.len(), text.split(' ').collect::<Vec<_>>());
+    // (what's in lines already stays in them)
+    if lines < 2 || text.contains('\n') {
+        return usual;
+    }
+    // (For the first `to` words in so many lines, the least room left over, a long gap counting for more than two short ones; and where the last of those lines begins.)
+    let n = words.len();
+    let mut least = vec![vec![(f32::INFINITY, 0); n + 1]; lines + 1];
+    least[0][0].0 = 0.0;
+    for to in 1..=n {
+        for from in (0..to).rev() {
+            let left = w - lay(words[from..to].join(" "), f32::INFINITY).size().x;
+            if left < 0.0 {
+                break;
+            }
+            for l in 1..=lines {
+                let all = least[l - 1][from].0 + left * left;
+                if all < least[l][to].0 {
+                    least[l][to] = (all, from);
+                }
+            }
+        }
+    }
+    if !least[lines][n].0.is_finite() {
+        return usual;
+    }
+    let (mut cut, mut to) = (Vec::with_capacity(lines), n);
+    for l in (1..=lines).rev() {
+        let from = least[l][to].1;
+        cut.push(words[from..to].join(" "));
+        to = from;
+    }
+    cut.reverse();
+    lay(cut.join("\n"), f32::INFINITY)
+}
+
+/// What's said over the felt between hands: `gathers`, there's one coming; `up`, whether I've put up my chips for it (none: I've no seat). (Whoever had put them up was asked to all the same,
+/// till the tiles were dealt; and whoever only watched was, with no seat to do it from.)
+fn over_the_felt(gathers: bool, up: Option<bool>) -> &'static str {
+    match up {
+        None => "Sit down and put up the ante to play",
+        Some(true) => "You're in! Tiles coming",
+        Some(false) if gathers => "Next hand: put up your chips",
+        Some(false) => "Put up the ante to play",
+    }
+}
+
 /// What's said on the bar between hands, in fewer and fewer words: what a hand takes, and the question how far I'd cover its doubles; or, once I'm in (`up` is what I've put up), how far I have.
 /// (It went on asking, with nothing there to answer by.)
 fn before_the_deal(ante: u64, up: Option<u64>) -> Vec<String> {
@@ -1429,6 +1480,27 @@ mod tests {
             assert!(said[0] == told && said.iter().all(|x| !x.ends_with(':')) && said.windows(2).all(|x| x[1].len() < x[0].len()), "{said:?}");
         }
         assert_eq!(before_the_deal(0, Some(0)), ["Ante 0"]);
+        // (In lines about as long as one another, and as many as it takes anyhow.)
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let p = ctx.debug_painter();
+            for (text, size) in [("Two against two, partners facing. Double-nine, ten tiles each.", 15.0), ("Sit down and put up the ante to play", 21.0), ("Each for themselves. Double-nine, ten tiles each; three or fewer draw from the pozo.", 15.0)] {
+                for w in [240.0, 262.0, 300.0, 420.0, 900.0] {
+                    let usual = p.layout(text.into(), theme::font(size), col::TEXT, w).rows.len();
+                    let g = evenly(&p, text, theme::font(size), col::TEXT, w);
+                    let wide: Vec<f32> = g.rows.iter().map(|r| r.rect().width()).collect();
+                    assert!(g.rows.len() == usual && g.size().x <= w + 0.5, "{text:?} in {w}: {} lines", g.rows.len());
+                    assert!(wide.iter().all(|x| usual == 1 || *x > 0.45 * wide.iter().fold(0.0f32, |a, b| a.max(*b))), "{text:?} in {w}: {wide:?}");
+                    assert_eq!(g.text().replace('\n', " "), text, "in {w}");
+                }
+            }
+        });
+        // (Nor over the felt: whoever's in isn't asked for anything, a hand coming or not.)
+        for gathers in [true, false] {
+            assert!(!over_the_felt(gathers, Some(true)).contains("ut up"), "{gathers}");
+            assert!(over_the_felt(gathers, Some(false)).contains("ut up") && over_the_felt(gathers, None).starts_with("Sit down"), "{gathers}");
+        }
     }
 
     /// The numbers at the line's ends step back with it in one set of letters, however many pictures that takes.

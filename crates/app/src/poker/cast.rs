@@ -665,9 +665,17 @@ fn button(ui: &mut egui::Ui, r: Rect, id: impl std::hash::Hash, words: &str, gol
 fn house(ui: &mut egui::Ui, r: Rect, a: f32) -> egui::Response {
     let resp = ui.allocate_rect(r, Sense::click_and_drag());
     let p = ui.painter();
-    p.rect_filled(r, 0, Color32::from_rgba_unmultiplied(0x0c, 0x09, 0x0b, (255.0 * a) as u8));
+    p.rect_filled(r, 0, Color32::from_rgba_unmultiplied(HOUSE[0], HOUSE[1], HOUSE[2], (255.0 * a) as u8));
     glow(p, pos2(r.center().x, r.bottom() + r.height() * 0.10), r.width() * 0.62, [0.62, 0.25, 0.08], 0.55 * a);
     resp
+}
+
+/// What it's dark with, away from the fire.
+const HOUSE: [u8; 3] = [0x0c, 0x09, 0x0b];
+
+/// Where everybody is on their page: all of it under its title, `w` wide from `left`, and as wide again as the scroll bar.
+fn under_the_title(whole: Rect, left: f32, w: f32) -> Rect {
+    Rect::from_min_max(pos2(left, whole.top() + 72.0), pos2(left + w + 14.0, whole.bottom()))
 }
 
 /// Why nobody can be played as here yet: the server's on an older Pyr, and on which, if it says (since 0.16.25). `heard`: it's told me of myself.
@@ -741,13 +749,13 @@ impl PyrApp {
                     self.play_as(s, None);
                 }
             }
-            // (A line that's easy to read on a wide page, and all of a narrow one.)
-            let words = p.layout(WORLD.join("\n"), theme::font(16.0), col::TEXT, (w - 330.0).max(w.min(640.0)));
-            let list_top = top + 54.0 + words.size().y + 16.0;
-            p.galley(pos2(left, top + 52.0), words, col::TEXT);
-            let list = Rect::from_min_max(pos2(left, list_top), pos2(left + w + 14.0, whole.bottom()));
+            let list = under_the_title(whole, left, w);
             let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(list));
-            self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("cast-list").auto_shrink([false, false])).show(&mut ui2, |ui| {
+            let out = self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("cast-list").auto_shrink([false, false])).show(&mut ui2, |ui| {
+                // (The town's story goes up with them: it stayed where it was, over two fifths of a small window. A line of it's easy to read on a wide page, and all of a narrow one.)
+                let words = ui.painter().layout(WORLD.join("\n"), theme::font(16.0), col::TEXT, (w - 330.0).max(w.min(640.0)));
+                let (r, _) = ui.allocate_exact_size(vec2(w, words.size().y + 22.0), Sense::hover());
+                ui.painter().galley(r.min + vec2(0.0, 6.0), words, col::TEXT);
                 let cols = ((w + 10.0) / 138.0).floor().clamp(3.0, 8.0) as usize;
                 let cw = w / cols as f32;
                 for (i, set) in SETS.iter().enumerate() {
@@ -801,6 +809,12 @@ impl PyrApp {
                 everybody_ready(ctx);
                 self.ui.glide.here(ui, "cast");
             });
+            // (What goes up under the title fades out there; it was cut straight across.)
+            let up = (out.state.offset.y / 20.0).clamp(0.0, 1.0);
+            if up > 0.0 {
+                let edge = Rect::from_min_size(list.min - vec2(2.0, 1.0), vec2(list.width() - 12.0, 20.0));
+                crate::casino::vgrad(&p, edge, Color32::from_rgba_unmultiplied(HOUSE[0], HOUSE[1], HOUSE[2], (255.0 * up) as u8), Color32::TRANSPARENT);
+            }
         });
     }
 
@@ -1093,6 +1107,19 @@ mod tests {
         assert!(not_yet("The Tavern", "", true).starts_with("The Tavern is still on an older Pyr."));
         // (Nothing's said of its Pyr before it's told me of myself.)
         assert_eq!(not_yet("The Tavern", "0.16.29", false), "Asking the server…");
+    }
+
+    /// They have nearly all of their page, in a small window too. (The town's story stayed over them, and took two fifths of it.)
+    #[test]
+    fn they_have_the_page_to_themselves() {
+        for page in [vec2(648.0, 576.0), vec2(968.0, 664.0), vec2(1290.0, 976.0), vec2(2248.0, 1368.0)] {
+            let whole = Rect::from_min_size(pos2(312.0, 24.0), page);
+            let w = (page.x - 60.0).min(1180.0);
+            let list = under_the_title(whole, whole.center().x - w / 2.0, w);
+            assert!(whole.contains_rect(list) && list.height() > 0.87 * page.y, "{page:?}: {list:?}");
+            // (and under the title, which is 36 high from 26 down)
+            assert!(list.top() > whole.top() + 26.0 + 36.0, "{page:?}");
+        }
     }
 
     /// "Who are you tonight?" (and somebody being looked at) gives way to a table that's come by itself; at the table I'm at, or with none, it stays.

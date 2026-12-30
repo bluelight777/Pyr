@@ -2124,13 +2124,13 @@ mod tests {
         assert_eq!((its.news(), its.news()), (News { errors: vec!["and wrong".into()], log: vec!["from the window".into()], ..Default::default() }, News::default()));
         assert_eq!(s.now.lock().tries.iter().map(|t| t.0).collect::<Vec<_>>(), [From::Box]);
         assert_eq!(s.now().went(), Went::Wrong);
-        // Theirs again: with what they had.
+        // Theirs again: with what they had. (Half a minute for it: it writes what they had to the disk, and beside a build it failed at five seconds.)
         its.theirs();
-        s.until(Duration::from_secs(5), |n| (!Stage::starting(n)).then_some(())).unwrap();
+        s.until(Duration::from_secs(30), |n| (!Stage::starting(n)).then_some(())).unwrap();
         // (Asked in that moment, it's no try: another AI had listened between this one's being put apart and its question.)
         assert!(its.ask_plugin(&json!({ "do": "event", "name": "wish" })).unwrap_err().to_string().contains("still starting"));
         let addon = s.now.lock().trying.as_ref().unwrap().addon.clone().unwrap();
-        let r = addon.ask(Request::Did { id: "wish".into(), value: Value::Null, values: json!({}) }, Place::default()).recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        let r = addon.ask(Request::Did { id: "wish".into(), value: Value::Null, values: json!({}) }, Place::default()).recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
         assert_eq!(r.say.as_deref(), Some("wish 8"));
         // Where its panel is it needn't be told twice.
         p.write("plugin.json", br#"{ "name": "Tries", "version": "1.0", "uses": ["panel"] }"#).unwrap();

@@ -574,14 +574,26 @@ fn rolls_plate(p: &egui::Painter, felt: Rect, n: usize) -> (Option<Rect>, f32) {
     (Some(plate), plate.left() - 10.0)
 }
 
-/// The shooter's points in a row, as they're said beside it.
-fn points_said(p: &egui::Painter, streak: u32) -> Arc<egui::Galley> {
-    p.layout_no_wrap(format!("Shooter's points: {streak}"), theme::bold_font(15.0), col::GOLD2)
+/// The plate of how many points the shooter's made in a row, beside that one, its right end at `to`. (They were bare words on the wood, "Shooter's points: 2", with a bright groove of it
+/// right through the middle of them, as if they were struck out.)
+fn points_plate(p: &egui::Painter, felt: Rect, to: f32, streak: u32) -> Rect {
+    let wide = |words: String, size: f32| p.layout_no_wrap(words, theme::bold_font(size), col::GOLD2).size().x;
+    let w = 12.0 + wide(POINTS.into(), 13.0) + 9.0 + wide(streak.to_string(), 15.0) + 12.0;
+    Rect::from_min_max(pos2(to - w, felt.top() - 34.0), pos2(to, felt.top() - 6.0))
+}
+
+const POINTS: &str = "POINTS MADE";
+
+/// A plate on the wall.
+fn on_the_wall(p: &egui::Painter, plate: Rect) {
+    super::look::shadow(p, plate, 9.0, 0.5);
+    super::look::fill(p, plate, 9.0, 1, |_, y| theme::mix(Color32::from_rgb(38, 20, 17), Color32::from_rgb(18, 9, 9), y));
+    super::look::gold_rim(p, plate, 9.0, 1.0, 0.0);
 }
 
 /// How many of the last rolls are up there: a dozen, or as many as there's room for beside the shooter's points and a win of mine being called.
 fn rolls_up(p: &egui::Painter, page: Rect, felt: Rect) -> usize {
-    let taken = points_said(p, 8).size().x + 10.0 + super::called_size(p, page, "YOU WIN 125,000", "").1.x;
+    let taken = points_plate(p, felt, 0.0, 8).width() + 10.0 + super::called_size(p, page, "YOU WIN 125,000", "").1.x;
     let room = rolls_plate(p, felt, 1).1 + ROLL_W - taken - (felt.left() - 8.0);
     ((room / ROLL_W).max(0.0) as usize).clamp(5, ROLLS)
 }
@@ -590,7 +602,7 @@ fn rolls_up(p: &egui::Painter, page: Rect, felt: Rect) -> usize {
 /// and no lower than where the numbers begin, as what a lay has just won lies there. Shorter, where there isn't room for all of it. (It lay over the last roll and the points for as long as it
 /// was up, just when they'd changed.)
 fn win_called(p: &egui::Painter, page: Rect, felt: Rect, n: usize, streak: u32, won: u64) -> (String, (f32, f32)) {
-    let to = rolls_plate(p, felt, n).1 - if streak > 0 { points_said(p, streak).size().x } else { 0.0 } - 10.0;
+    let to = rolls_plate(p, felt, n).1 - if streak > 0 { points_plate(p, felt, 0.0, streak).width() } else { 0.0 } - 10.0;
     let from = felt.left() - 8.0;
     let size = |words: &str| super::called_size(p, page, words, "").1;
     let whole = format!("YOU WIN {}", chips_text(won));
@@ -958,9 +970,7 @@ impl PyrApp {
         let rolls: Vec<u8> = live.rolls.iter().skip(usize::from(flying)).take(rolls_up(&p, area, felt)).map(|(a, b)| a + b).collect();
         let (plate, to) = rolls_plate(&p, felt, rolls.len());
         if let Some(plate) = plate {
-            super::look::shadow(&p, plate, 9.0, 0.5);
-            super::look::fill(&p, plate, 9.0, 1, |_, y| theme::mix(Color32::from_rgb(38, 20, 17), Color32::from_rgb(18, 9, 9), y));
-            super::look::gold_rim(&p, plate, 9.0, 1.0, 0.0);
+            on_the_wall(&p, plate);
             p.text(plate.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "LAST ROLLS", theme::bold_font(13.0), col::GOLD2);
             for (i, n) in rolls.iter().enumerate() {
                 let r = Rect::from_center_size(pos2(plate.right() - 20.0 - ROLL_W * i as f32, plate.center().y), vec2(27.0, 21.0));
@@ -971,8 +981,10 @@ impl PyrApp {
             }
         }
         if seen.streak > 0 {
-            let said = points_said(&p, seen.streak);
-            p.galley(pos2(to - said.size().x, felt.top() - 20.0 - said.size().y / 2.0), said, col::GOLD2);
+            let plate = points_plate(&p, felt, to, seen.streak);
+            on_the_wall(&p, plate);
+            p.text(plate.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, POINTS, theme::bold_font(13.0), col::GOLD2);
+            p.text(plate.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, seen.streak.to_string(), theme::bold_font(15.0), col::TEXT);
         }
         self.crt_controls(ui, s, &seen, live.at, bar, flying);
         // Emotes, big over the plate of whoever sent them.
@@ -1469,7 +1481,8 @@ mod tests {
                 assert!(up >= 5 && (!usual || up == ROLLS), "{page:?}: {up} rolls");
                 for (n, streak) in [0, 1, up].into_iter().flat_map(|n| [0, 1, 12].map(|s| (n, s))) {
                     let (plate, to) = rolls_plate(&p, felt, n);
-                    let points = (streak > 0).then(|| points_said(&p, streak).size()).map(|g| Rect::from_min_size(pos2(to - g.x, felt.top() - 20.0 - g.y / 2.0), g));
+                    let points = (streak > 0).then(|| points_plate(&p, felt, to, streak));
+                    assert!(points.is_none_or(|r| plate.is_none_or(|l| r.right() + 6.0 < l.left() && r.y_range() == l.y_range())), "{page:?}, {n} rolls, {streak} points: {points:?} by {plate:?}");
                     for won in [29, 1_250, 125_000, 2_500_000, 100_000_000] {
                         let (words, (x, y)) = win_called(&p, page, felt, n, streak, won);
                         let call = Rect::from_center_size(page.min + page.size() * vec2(x, y), super::super::called_size(&p, page, &words, "").1);
