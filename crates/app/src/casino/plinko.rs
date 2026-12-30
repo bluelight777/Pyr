@@ -576,6 +576,9 @@ impl PyrApp {
         p.text(pos2(x, y), Align2::LEFT_CENTER, "Difficulty", theme::font(16.0), col::TEXT);
         y += 18.0;
         let (widths, letters) = if w < 276.0 { ([46.0, 68.0, 50.0, 57.0], 13.5) } else { ([58.0, 84.0, 60.0, 72.0], 15.0) };
+        // (Narrower where they'd touch: Low, Medium, High and Expert were one long button in a small window.)
+        let over = (3.0 * 6.0 - (w - widths.iter().sum::<f32>())).max(0.0) / 4.0;
+        let widths = widths.map(|bw: f32| bw - over);
         let gap = (w - widths.iter().sum::<f32>()) / 3.0;
         let mut bx = x;
         for (risk, bw) in Risk::ALL.into_iter().zip(widths) {

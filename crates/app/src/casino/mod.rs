@@ -143,6 +143,13 @@ fn rack_in(room: f32, n: f32, beside: f32, under: egui::Vec2) -> Rack {
     rack_over_words(room, n, under).map_or(Rack::Apart, |(cell, up, down)| Rack::Over(cell, up, down))
 }
 
+/// How wide a table's buttons are, of how wide they'd be (`wide`, all there are at once on a bar `bar` across): less on a narrow page, by a fifth at the most, so that
+/// its `n` chips are big enough to read. (Dec 29: blackjack's five were 26 dots across in a small window, "100" on them two high.)
+fn squeezed(bar: f32, wide: &[f32], n: usize) -> f32 {
+    let between = 16.0 + 14.0 + 12.0 * (wide.len() + 1) as f32;
+    ((bar - between - 40.0 * n as f32) / wide.iter().sum::<f32>()).clamp(0.8, 1.0)
+}
+
 /// How many chips there are on a rack from `range.0` to `range.1`.
 fn chips_in(range: (u64, u64)) -> usize {
     CHIPS.iter().filter(|v| (range.0..=range.1).contains(*v)).count().max(1)
@@ -1890,6 +1897,26 @@ mod rack_tests {
         c.plinko.dropped(o);
         let wait = (c.after_a_round() - rise::AFTER_A_ROUND).as_secs_f32();
         assert!((1.7..2.0).contains(&wait), "{wait}");
+    }
+
+    /// Blackjack's chips are as big over the bet's words as they get, in the smallest window there is, and its buttons are as wide as ever where there's room for both.
+    #[test]
+    fn a_narrow_bars_chips_can_be_read() {
+        let least = size::least_page(Game::Blackjack).x - 32.0;
+        let wide = bjtable::ON_ITS_BAR;
+        for bar in (0..200).map(|i| least + 6.0 * i as f32) {
+            for n in 5..=6 {
+                let k = squeezed(bar, &wide, n);
+                let taken = wide.iter().map(|w| w * k).sum::<f32>() + 14.0 + 12.0 * wide.len() as f32;
+                let room = bar - taken - 16.0 - 10.0;
+                let cell = match rack_in(room, n as f32, 70.0, vec2(52.0, 18.0)) {
+                    Rack::Beside(cell) | Rack::Over(cell, ..) => cell,
+                    Rack::Apart => 0.0,
+                };
+                assert!(cell >= if n == 5 && bar < least + 60.0 { 39.0 } else { 33.0 }, "{n} chips on {bar}: {cell}");
+                assert!(k == 1.0 || bar < 950.0, "{n} chips on {bar}: {k}");
+            }
+        }
     }
 
     /// What the house is said to keep is what it keeps: every game's, and all three that share a number do.

@@ -126,12 +126,13 @@ fn beside_the_wheel(p: &egui::Painter, side: Rect, called: Option<u8>, going_on:
                 line(&ways, pos2(x, cc.y + big * 0.32), col::MUTED);
             } else {
                 line(&ways, pos2(side.left(), y), col::MUTED);
-                y += 25.0;
+                y += 29.0;
             }
         }
         None => {
             glow_text(p, pos2(side.left(), y + big * 0.6), Align2::LEFT_CENTER, going_on, theme::bold_font(big * 0.8), col::GOLD2, Color32::from_black_alpha(140));
-            line(takes, pos2(side.left(), y + big * 1.35), col::MUTED);
+            // (Its letters' tails were on this in a small window.)
+            line(takes, pos2(side.left(), y + (big * 1.35).max(big * 1.12 + 11.0)), col::MUTED);
             y += big * 1.95 + 14.0;
         }
     }

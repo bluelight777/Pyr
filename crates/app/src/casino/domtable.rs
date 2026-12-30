@@ -398,6 +398,51 @@ fn plate_at(table: Rect, k: f32, place: usize) -> Pos2 {
     }
 }
 
+/// The table on its page, as big as fits between the strip of tables and my tiles (`room`): in the middle, or as far left of it as has the seat on the right clear of
+/// the chat's button there. (Dec 29: in a small window that lay on the seat's corner.)
+fn table_in(room: Rect) -> Rect {
+    let (clear, edge) = (super::chat::BUTTON + 7.0, 8.0);
+    let across = (room.width() - edge - clear - PLATE.x) / (1.0 + 2.0 * 96.0 / TABLE);
+    let side = room.height().min(room.width() - 2.0 * 190.0).min(across).min(TABLE * 1.6).max(160.0);
+    let beside = side / 2.0 + 96.0 * side / TABLE + PLATE.x / 2.0;
+    let x = room.center().x.min(room.right() - clear - beside);
+    Rect::from_center_size(pos2(x, room.top() + side / 2.0), vec2(side, side))
+}
+
+/// How big a tile of mine is; and how much room there is at either end of them for what's said there, at the least: its two lines'.
+const MINE: Vec2 = vec2(46.0, 92.0);
+const SAID: f32 = 112.0;
+
+/// Where my `n` tiles are on my rack: beside each other in its middle, and closer where there are too many for that. (Whoever draws in Solo can have two dozen: they
+/// ran off both its ends.)
+fn on_my_rack(rack: Rect, n: usize) -> Vec<Rect> {
+    let gaps = n.max(2) as f32 - 1.0;
+    let pitch = 57.5f32.min((rack.width() - 2.0 * SAID - MINE.x) / gaps).max(20.0);
+    let from = rack.center().x - (pitch * (n.max(1) as f32 - 1.0) + MINE.x) / 2.0;
+    (0..n).map(|i| Rect::from_min_size(pos2(from + i as f32 * pitch, rack.top() + 19.0), MINE)).collect()
+}
+
+/// What's said at an end of them, in `room` across: on a line, or on two where it'd be under them. (Dec 29: with ten tiles in a small window it was, at both ends.)
+fn at_an_end(p: &egui::Painter, at: Pos2, side: Align2, (one, between, two): (&str, &str, &str), room: f32) {
+    let whole = format!("{one}{between}{two}");
+    if p.layout_no_wrap(whole.clone(), theme::bold_font(15.0), col::GOLD2).size().x <= room {
+        p.text(at, side, whole, theme::bold_font(15.0), col::GOLD2);
+        return;
+    }
+    for (i, words) in [one, two].into_iter().enumerate() {
+        p.text(at + vec2(0.0, 20.0 * i as f32), side, words, theme::bold_font(15.0), col::GOLD2);
+    }
+}
+
+/// What I'm to do with them on my turn, in two halves.
+fn whats_next(fits: bool, picked: bool) -> (&'static str, &'static str, &'static str) {
+    match (fits, picked) {
+        (false, _) => ("None of", " ", "yours fits"),
+        (true, true) => ("Now pick", " ", "its end"),
+        (true, false) => ("Your turn:", " ", "pick a tile"),
+    }
+}
+
 /// The names of everyone on one side ("Olive & Yoandri").
 fn side_names(v: &DomView, seats: &[u8]) -> String {
     let names: Vec<String> = seats.iter().filter_map(|s| v.seats.get(*s as usize).cloned().flatten()).map(|x| x.name).collect();
@@ -491,8 +536,8 @@ impl PyrApp {
         vgrad(&p, Rect::from_min_max(pos2(area.left(), area.bottom() - 344.0), area.max), Color32::TRANSPARENT, Color32::from_black_alpha(79));
         // The table, as big as fits between the tables and my tiles.
         let room = Rect::from_min_max(pos2(area.left(), strip.bottom() + 10.0), pos2(area.right(), rack.top() - 6.0));
-        let side_px = room.height().min(area.width() - 2.0 * 190.0).min(TABLE * 1.6).max(160.0);
-        let table = Rect::from_center_size(pos2(area.center().x, room.top() + side_px / 2.0), vec2(side_px, side_px));
+        let table = table_in(room);
+        let side_px = table.width();
         let k = side_px / TABLE;
         // (The table and none of the floor in its picture, standing in the room: a shadow under it, its corners worn a little. It was the whole picture, a strip
         // of tiles over it and another under it.)
@@ -1045,23 +1090,18 @@ impl PyrApp {
             p.text(rack.center(), Align2::CENTER_CENTER, "Your tiles come here when the hand's dealt", theme::font(14.0), col::MUTED);
             return;
         };
-        p.text(rack.left_top() + vec2(18.0, 12.0), Align2::LEFT_TOP, format!("Your tiles · {} pips", pip_count(&mine)), theme::bold_font(15.0), col::GOLD2);
+        let lie = on_my_rack(rack, mine.len());
+        let room = lie[0].left() - rack.left() - 18.0 - 9.0;
+        at_an_end(&p, rack.left_top() + vec2(18.0, 12.0), Align2::LEFT_TOP, ("Your tiles", " · ", &format!("{} pips", pip_count(&mine))), room);
         // (Asked to answer a ¡Doblo! isn't playing a tile: my tiles stay as they are, as
         // 0.13.28's do, side by side.)
         let my_turn = h.to_act == v.my_seat && h.over.is_none() && h.offer.is_none();
         let plays: Vec<Move> = h.allowed.iter().copied().filter(|m| matches!(m, Move::Play { .. })).collect();
         if my_turn && h.offer.is_none() {
             // (What's to be done next, big enough to read: a tile that goes on either end is asked for its end.)
-            let words = if plays.is_empty() { "None of yours fits" } else if self.poker.casino.domt.picked.is_some() { "Now pick its end" } else { "Your turn: pick a tile" };
-            p.text(pos2(rack.right() - 18.0, rack.top() + 12.0), Align2::RIGHT_TOP, words, theme::bold_font(15.0), col::GOLD2);
+            at_an_end(&p, pos2(rack.right() - 18.0, rack.top() + 12.0), Align2::RIGHT_TOP, whats_next(!plays.is_empty(), self.poker.casino.domt.picked.is_some()), room);
         }
-        let (w, ht) = (46.0, 92.0);
-        let pitch = 57.5;
-        let total = mine.len() as f32 * pitch - (pitch - w);
-        let x0 = rack.center().x - total / 2.0;
-        let y = rack.top() + 19.0;
-        for (i, t) in mine.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(x0 + i as f32 * pitch, y), vec2(w, ht));
+        for (i, (t, r)) in mine.iter().zip(lie).enumerate() {
             let ends: Vec<End> = plays.iter().filter_map(|m| if let Move::Play { tile, end } = m { (tile == t).then_some(*end) } else { None }).collect();
             let ok = my_turn && !ends.is_empty();
             let picked = self.poker.casino.domt.picked == Some(*t);
@@ -1070,7 +1110,7 @@ impl PyrApp {
             // for an end higher, ringed orange.)
             let r = r.translate(vec2(0.0, if picked { -14.0 } else if ok { -8.0 } else { 0.0 }));
             if ok {
-                super::radial(&p, r.center(), ht * 0.75, col::GOLD.gamma_multiply(0.16), Color32::TRANSPARENT);
+                super::radial(&p, r.center(), MINE.y * 0.75, col::GOLD.gamma_multiply(0.16), Color32::TRANSPARENT);
             }
             tile(&p, r, false, t[0], t[1], if my_turn && !ok { 1.0 } else { 0.0 });
             if ok {
@@ -1326,6 +1366,55 @@ fn arc(p: &egui::Painter, c: Pos2, r: f32, frac: f32, stroke: Stroke) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What's said at the ends of my tiles is beside them and not under them, however many I have and however narrow the page; and as many as I'm dealt are clear of
+    /// each other.
+    #[test]
+    fn whats_said_beside_my_tiles_can_be_read() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let least = super::super::size::least_page(pyr_poker::casino::Game::Domino).x - 32.0;
+        for wide in (0..40).map(|i| least + 35.0 * i as f32) {
+            let rack = Rect::from_min_size(pos2(330.0, 600.0), vec2(wide, RACK_H));
+            for n in 1..=25 {
+                let lie = on_my_rack(rack, n);
+                assert_eq!(lie.len(), n);
+                assert!(lie.iter().all(|r| rack.shrink(12.0).contains_rect(*r)), "{n} on {wide}: {:?}", lie[0]);
+                assert!(lie.windows(2).all(|w| w[1].left() - w[0].left() >= if n <= 10 { MINE.x + 8.0 } else { 20.0 }), "{n} on {wide}");
+                let room = lie[0].left() - rack.left() - 18.0 - 9.0;
+                for (fits, picked) in [(true, false), (true, true), (false, false)] {
+                    let out = ctx.run(egui::RawInput { max_texture_side: Some(8192), ..Default::default() }, |ctx| {
+                        let p = ctx.debug_painter();
+                        at_an_end(&p, rack.left_top() + vec2(18.0, 12.0), Align2::LEFT_TOP, ("Your tiles", " · ", "128 pips"), room);
+                        at_an_end(&p, pos2(rack.right() - 18.0, rack.top() + 12.0), Align2::RIGHT_TOP, whats_next(fits, picked), room);
+                    });
+                    let said: Vec<Rect> = out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(t.visual_bounding_rect()) } else { None }).collect();
+                    assert!((2..=4).contains(&said.len()) && said.iter().all(|w| rack.contains_rect(*w)), "{n} on {wide}: {said:?}");
+                    // (A tile that goes stands 8 higher, 14 when it's picked, with a ring round it.)
+                    let (a, b) = (lie[0].left() - 5.0, lie[n - 1].right() + 5.0);
+                    assert!(said.iter().all(|w| w.right() <= a || w.left() >= b), "{n} on {wide}, {fits}, {picked}: {said:?}, tiles from {a} to {b}");
+                }
+            }
+        }
+    }
+
+    /// The seats beside the table are on the page and clear of the chat's button, on every page there is; and the table's in the middle wherever there's room for that.
+    #[test]
+    fn the_seats_are_clear_of_the_chats_button() {
+        let least = super::super::size::least_page(pyr_poker::casino::Game::Domino);
+        for w in (0..180).map(|i| least.x + i as f32 * 8.0) {
+            for h in (0..30).map(|i| least.y + i as f32 * 25.0) {
+                let room = Rect::from_min_max(pos2(312.0, 80.0 + STRIP_H + 10.0), pos2(312.0 + w, 80.0 + h - BAR_H - 6.0 - RACK_H - 6.0));
+                let table = table_in(room);
+                let k = table.width() / TABLE;
+                let [right, left] = [1, 3].map(|place| Rect::from_center_size(plate_at(table, k, place), PLATE));
+                assert!(right.right() + 6.9 <= room.right() - super::super::chat::BUTTON, "{w} by {h}: {right:?}");
+                assert!(left.left() >= room.left() + 7.9, "{w} by {h}: {left:?}");
+                // (A high, narrow page has as big a table as goes between the two.)
+                assert!(w < 1250.0 || h > 0.74 * w || (table.center().x - room.center().x).abs() < 0.01, "{w} by {h}: off by {}", table.center().x - room.center().x);
+            }
+        }
+    }
 
     /// The line under a hand's end, as 0.13.28's read on its screen (a Capicúa, a Chiva, both
     /// at ×2, and plain ones).

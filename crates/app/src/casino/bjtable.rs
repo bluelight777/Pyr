@@ -36,6 +36,8 @@ const RINGS: [Ring; SEATS] = [
     Ring { at: (324.4, 339.4), half: (29.5, 26.2), lean: -21.0 },
 ];
 const CIRCLE_R: f32 = 31.0;
+/// How wide what's on its bar is while I bet, my chips aside, from the right: Stand up, the emotes, Bet, Clear (or Rebet) and Auto rebet.
+pub(super) const ON_ITS_BAR: [f32; 5] = [112.0, 56.0, 190.0, 118.0, 128.0];
 /// The dealer's chips, their cards under those, and the shoe the cards come out of.
 const TRAY_AT: (f32, f32) = (688.5, 175.6);
 const DEALER_AT: (f32, f32) = (688.5, 292.0);
@@ -1089,7 +1091,8 @@ impl PyrApp {
         let my_turn = v.stage == BjStage::Playing && rv.is_some_and(|r| r.to_act == Some(me) && r.phase != Phase::Over);
         // Stand up, at the far right. (Not in the middle of my hand on a narrow page: my moves need the room.)
         let crowded = my_turn && bar.width() < 900.0;
-        let up = Rect::from_min_size(pos2(bar.right() - 126.0, bar.center().y - 22.0), vec2(112.0, 44.0));
+        let wide = ON_ITS_BAR.map(|w| w * super::squeezed(bar.width(), &ON_ITS_BAR, super::chips_in(super::table_chips(v.min_bet, v.max_bet))));
+        let up = Rect::from_min_size(pos2(bar.right() - 14.0 - wide[0], bar.center().y - 22.0), vec2(wide[0], 44.0));
         if !crowded && button(ui, up, "stand", "Stand up", None, Color32::from_white_alpha(30), true) {
             self.engine.poker(&s.key, ToServer::BjLeave { table: v.id });
             self.poker.casino.bjt.bet = 0;
@@ -1098,7 +1101,7 @@ impl PyrApp {
             return;
         }
         // Emotes, beside it.
-        let em = Rect::from_min_size(pos2(up.left() - 12.0 - 56.0, bar.center().y - 24.0), vec2(56.0, 48.0));
+        let em = Rect::from_min_size(pos2(up.left() - 12.0 - wide[1], bar.center().y - 24.0), vec2(wide[1], 48.0));
         if !crowded && let Some(e) = super::emotes::button(ui, em, "bj-emotes", &mut self.poker.casino.emote_last) {
             self.engine.poker(&s.key, ToServer::GameEmote { game: TableGame::Blackjack, table: v.id, emote: e });
         }
@@ -1212,7 +1215,7 @@ impl PyrApp {
             BjStage::Betting => (with_key(&format!("Bet {}", chips_text(bet)), Move::BjDeal), Some(format!("{secs}s to bet"))),
             _ => (with_key(&format!("Bet {}", chips_text(bet)), Move::BjDeal), Some("starts the round".to_string())),
         };
-        let r = place(190.0);
+        let r = place(wide[2]);
         if (button(ui, r, "bet", &label, sub, col::GOLD, ok && !queued) || (ok && !queued && keys.4 && !typing)) && bet > 0 {
             let t = &mut self.poker.casino.bjt;
             if open {
@@ -1225,14 +1228,14 @@ impl PyrApp {
                 t.queued = true;
             }
         }
-        let r = place(118.0);
+        let r = place(wide[3]);
         let rebet = bet == 0 && last > 0;
         if button(ui, r, "rebet", if rebet { "Rebet" } else { "Clear" }, rebet.then(|| chips_text(last)), Color32::from_white_alpha(30), rebet || bet > 0) || ((rebet || bet > 0) && keys.5 && !typing) {
             let t = &mut self.poker.casino.bjt;
             t.queued = false;
             t.bet = if rebet { last } else { 0 };
         }
-        let r = place(128.0);
+        let r = place(wide[4]);
         let auto = self.poker.casino.bjt.auto;
         if button(ui, r, "auto", "Auto rebet", Some(if auto { "on".into() } else { "off".into() }), if auto { Color32::from_rgb(0x4a, 0x3a, 0x10) } else { Color32::from_white_alpha(24) }, true) {
             self.poker.casino.bjt.auto = !auto;

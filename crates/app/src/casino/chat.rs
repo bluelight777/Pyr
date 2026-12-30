@@ -42,6 +42,9 @@ fn ago(at_ms: u64) -> String {
     }
 }
 
+/// How much of a page's right edge its button takes, a little above the middle.
+pub(super) const BUTTON: f32 = 54.0;
+
 impl PyrApp {
     /// The chat's button, and the panel when it's open, over `area` (the whole casino page).
     pub(crate) fn casino_chat_ui(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, area: Rect) {
@@ -52,7 +55,7 @@ impl PyrApp {
         let open = self.poker.chat_open;
         let unread = if open { 0 } else { s.poker.chat_unread };
         // The button: a speech bubble on the right edge, a little above the middle.
-        let c = pos2(area.right() - 30.0, area.top() + area.height() * 0.42);
+        let c = pos2(area.right() + 24.0 - BUTTON, area.top() + area.height() * 0.42);
         let mut toggle = false;
         egui::Area::new(super::look::own(&ctx, "casino-chat-button")).order(egui::Order::Foreground).fixed_pos(c - vec2(24.0, 24.0)).show(&ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
