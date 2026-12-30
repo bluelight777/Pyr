@@ -1250,7 +1250,7 @@ impl PyrApp {
             Some("auto top-up") => {
                 self.engine.set_auto_top_up(!auto_top_up);
                 self.poker.auto_topped = None;
-                self.toast(if auto_top_up { "Auto top-up is off" } else { "Auto top-up: your stack's kept at the table's most" }, false);
+                self.casino_says(crate::casino::news::of_top_up(!auto_top_up));
             }
             Some("straddle") => {
                 let key = (s.key.clone(), v.id);
@@ -1264,7 +1264,7 @@ impl PyrApp {
             Some("close") => self.poker.close_ask = Some(v.id),
             Some("title") => {
                 self.engine.poker(&s.key, ToServer::HideTitle { hide: !title_hidden });
-                self.toast(if title_hidden { "Your title shows at the tables again" } else { "Your title's hidden at the tables" }, false);
+                self.casino_says(crate::casino::news::News::new(crate::casino::news::Kind::Note, "Your title", if title_hidden { "It shows at the tables again" } else { "It's hidden at the tables" }));
             }
             _ => {}
         }

@@ -17,7 +17,7 @@ use pyr_poker::net::{RlReveal, RlSeatView, RlStage, RlView, TableGame, ToServer}
 use pyr_poker::rlroom::{self, BET_MS, SEATS, SHOW_MS};
 
 use super::roulette::{Board, ball, ball_at, draw_wheel, hops_by, number_color, wheel_turn};
-use super::{chips_now, col, ease_out, glow_text, radial, vgrad};
+use super::{chips_now, col, ease_out, glow_text, news, radial, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
 use crate::theme;
@@ -555,7 +555,7 @@ impl PyrApp {
     fn rl_send(&mut self, s: &ServerView, v: &RlView, mut chips: Vec<Chip>, ready: bool) {
         // Each place brought into what this table takes first.
         if rlroom::fit(&mut chips, v.min_bet, v.max_bet) {
-            self.toast(format!("Bets here are {} to {} a place: yours set to fit", chips_text(v.min_bet), chips_text(v.max_bet)), false);
+            self.casino_says(news::of_fitted(v.min_bet, v.max_bet, " a place"));
         }
         self.poker.casino.rlt.desired = Some((v.spin_no, chips.clone()));
         self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.45);

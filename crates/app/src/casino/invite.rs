@@ -92,7 +92,7 @@ impl PyrApp {
         });
         if let Some((uid, name)) = chose {
             self.engine.poker(&s.key, ToServer::InviteToTable { uid, table });
-            self.toast(format!("Invited {name} to the table"), false);
+            self.casino_says(super::news::News::new(super::news::Kind::Note, name, "Invited to the table"));
         }
     }
 }

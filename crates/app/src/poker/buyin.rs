@@ -351,7 +351,7 @@ impl PyrApp {
         if auto != auto_was {
             self.engine.set_auto_top_up(auto);
             self.poker.auto_topped = None;
-            self.toast(if auto { "Auto top-up: your stack's kept at the table's most" } else { "Auto top-up is off" }, false);
+            self.casino_says(crate::casino::news::of_top_up(auto));
         }
         if add && much > 0 {
             self.engine.poker(&s.key, ToServer::TopUp { table, chips: much });

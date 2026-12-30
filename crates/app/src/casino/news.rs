@@ -58,6 +58,8 @@ pub enum Kind {
     Flush(u8),
     /// What the house won't do (not enough chips, more than the table takes).
     No,
+    /// A word on what I've just done: a bet brought to what the table takes, a setting of mine, somebody invited (0.18.1).
+    Note,
 }
 
 impl Kind {
@@ -69,7 +71,7 @@ impl Kind {
             Kind::Star | Kind::Back => Color32::from_rgb(255, 146, 58),
             Kind::Gift | Kind::Cheer => Color32::from_rgb(255, 138, 160),
             Kind::Drink => Color32::from_rgb(110, 206, 226),
-            Kind::Said | Kind::Closed => Color32::from_rgb(226, 188, 128),
+            Kind::Said | Kind::Closed | Kind::Note => Color32::from_rgb(226, 188, 128),
             Kind::Flush(suit) => super::pages::LIT[suit as usize & 3],
             Kind::No => Color32::from_rgb(255, 104, 96),
         }
@@ -77,7 +79,7 @@ impl Kind {
 
     /// Whether it's something won (it rings, and a light goes over it).
     fn won(self) -> bool {
-        !matches!(self, Kind::Said | Kind::Closed | Kind::No)
+        !matches!(self, Kind::Said | Kind::Closed | Kind::No | Kind::Note)
     }
 
     fn icon(self, p: &egui::Painter, r: Rect, c: Color32) {
@@ -90,7 +92,7 @@ impl Kind {
             Kind::Gift => icons::gift(p, r, c),
             Kind::Drink => icons::glass(p, r, c),
             Kind::Said => icons::speaker(p, r, c),
-            Kind::Closed => icons::info(p, r, c),
+            Kind::Closed | Kind::Note => icons::info(p, r, c),
             Kind::Flush(suit) => crate::poker::cards::suit(p, r, suit & 3, c),
             Kind::No => icons::block(p, r, c),
         }
@@ -202,6 +204,14 @@ pub struct Desk {
 impl Desk {
     /// Something to say, `after` so long.
     pub fn tell(&mut self, news: News, after: Duration) {
+        // (A setting turned one way and then the other: the last word on it takes the place of the one before.)
+        if news.kind == Kind::Note {
+            self.waiting.retain(|(w, _)| w.kind != Kind::Note || w.over != news.over);
+            if let Some(u) = self.up.iter_mut().find(|u| u.news.kind == Kind::Note && u.news.over == news.over) {
+                (u.news, u.age) = (news, u.age.min(COMES));
+                return;
+            }
+        }
         // (The same "no", or the same word of how things are, again and again, as something's pressed again and again: it's up already, or about to be.)
         if matches!(news.kind, Kind::No | Kind::Said) {
             if let Some(u) = self.up.iter_mut().find(|u| u.news == news) {
@@ -365,7 +375,22 @@ fn slid(age: f32) -> (f32, f32) {
     ((come * 1.8).min(1.0) * go, 74.0 * (1.0 - ease_out(come)) + 26.0 * (1.0 - go))
 }
 
+/// Bets of mine brought to what this table takes, `lo` to `hi`; `more`: which of its places take something else.
+pub fn of_fitted(lo: u64, hi: u64, more: &str) -> News {
+    News::new(Kind::Note, "Your bets", "Set to what this table takes").about(format!("{} to {}{more}", chips_text(lo), chips_text(hi)))
+}
+
+/// Whether my stack's topped up by itself from now on.
+pub fn of_top_up(on: bool) -> News {
+    News::new(Kind::Note, "Auto top-up", if on { "On: your stack's kept at the table's most" } else { "It's off" })
+}
+
 impl PyrApp {
+    /// A word on what I've just done, with the rest of the casino's news: Pyr's own notices are at the foot of the page, over my name and what I'm betting with.
+    pub(crate) fn casino_says(&mut self, news: News) {
+        self.poker.news.tell(news, Duration::ZERO);
+    }
+
     /// Those that are up, at the top right of the casino's `page`. None come while they're `held` (something bigger's on it).
     pub(crate) fn casino_news(&mut self, ctx: &egui::Context, page: Rect, held: bool) {
         // (`PYR_DEV_NEWS=1`: one of every kind, to look at.)
@@ -440,6 +465,7 @@ fn one_of_each() -> Vec<News> {
     all.push(News::new(Kind::Drink, "For your big win", "Mag bought you a drink").paid(5_000, "chips"));
     all.extend(of_flushes(0b1000, 0b1100));
     all.push(News::new(Kind::No, "A word from the house", "That's more chips than you have."));
+    all.push(of_fitted(10, 1_000, ", Tie and pairs up to 100"));
     all
 }
 
@@ -546,6 +572,38 @@ mod tests {
         run(&mut d, 1.5, false);
         d.tell(word.clone(), Duration::ZERO);
         assert_eq!((d.up.len(), d.waiting.len()), (2, 0));
+        // A setting turned on and off and on again: one word on it, the last; and two people invited are two.
+        let mut d = Desk::default();
+        [true, false].map(|on| d.tell(of_top_up(on), Duration::ZERO));
+        run(&mut d, 0.1, false);
+        assert_eq!((d.up.len(), d.waiting.len(), names(&d).as_str()), (1, 0, "It's off"));
+        d.tell(of_top_up(true), Duration::ZERO);
+        assert_eq!((d.up.len(), d.waiting.len()), (1, 0));
+        assert!(names(&d).starts_with("On:"));
+        ["Mara", "Theo"].map(|who| d.tell(News::new(Kind::Note, who, "Invited to the table"), Duration::ZERO));
+        run(&mut d, 2.0, false);
+        assert_eq!(d.up.len(), 3);
+    }
+
+    /// Whatever the casino has to say it says here: Pyr's own notices come at the foot of the page, over my name, my chips and the buttons (Dec 29, at the
+    /// craps table: a blue box over the shooter's plate).
+    #[test]
+    fn the_casino_says_it_itself() {
+        for (file, code) in [
+            ("bactable", include_str!("bactable.rs")),
+            ("bjtable", include_str!("bjtable.rs")),
+            ("crapstable", include_str!("crapstable.rs")),
+            ("domtable", include_str!("domtable.rs")),
+            ("rltable", include_str!("rltable.rs")),
+            ("invite", include_str!("invite.rs")),
+            ("mod", include_str!("mod.rs")),
+            ("show", include_str!("show.rs")),
+            ("poker/table", include_str!("../poker/table.rs")),
+            ("poker/buyin", include_str!("../poker/buyin.rs")),
+            ("poker/mod", include_str!("../poker/mod.rs")),
+        ] {
+            assert!(!code.contains("self.toast("), "{file} has a notice of Pyr's own");
+        }
     }
 
     /// Everything a round can bring is said once, with what it paid; the level's own moment isn't said twice; Ember Back only when it's alone.

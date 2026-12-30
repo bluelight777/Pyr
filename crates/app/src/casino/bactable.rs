@@ -17,7 +17,7 @@ use pyr_poker::cards::Card;
 use pyr_poker::casino::baccarat::{self as bc, Bets, Side};
 use pyr_poker::net::{BacMark, BacReveal, BacSeatView, BacStage, BacView, TableGame, ToServer};
 
-use super::{chip_stack, chips_now, col, ease_back, ease_out, glow_text, hgrad, radial, vgrad};
+use super::{chip_stack, chips_now, col, ease_back, ease_out, glow_text, hgrad, news, radial, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::{self as cards, chips_text};
 use crate::theme;
@@ -840,7 +840,7 @@ impl PyrApp {
         // Each bet brought into what this table takes first (a small chip, or a rebet from
         // another table, would otherwise be turned away).
         if pyr_poker::bacroom::fit(&mut bets, v.min_bet, v.max_bet) {
-            self.toast(format!("Bets here are {} to {} (Tie and pairs up to {}): yours set to fit", chips_text(v.min_bet), chips_text(v.max_bet), chips_text(pyr_poker::bacroom::side_most(v.max_bet))), false);
+            self.casino_says(news::of_fitted(v.min_bet, v.max_bet, &format!(", Tie and pairs up to {}", chips_text(pyr_poker::bacroom::side_most(v.max_bet)))));
         }
         self.poker.casino.bact.desired = Some((v.coup_no, bets.clone()));
         self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.45);

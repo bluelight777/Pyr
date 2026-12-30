@@ -22,7 +22,7 @@ use pyr_poker::casino::craps::{self as cr, Bets, Decided, HARD_NUMBERS, PLACE_NU
 use pyr_poker::crapsroom::{BET_MS, SEATS, SHOW_MS};
 use pyr_poker::net::{CrapsReveal, CrapsSeatView, CrapsStage, CrapsView, TableGame, ToServer};
 
-use super::{art, chip_pile, chip_ring, chip_stack, chips_for, chips_now, chips_place, col, cube, ease_out, glow_text, radial, their_chips, vgrad};
+use super::{art, chip_pile, chip_ring, chip_stack, chips_for, chips_now, chips_place, col, cube, ease_out, glow_text, news, radial, their_chips, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
 use crate::theme;
@@ -844,25 +844,24 @@ impl PyrApp {
                 }
                 // Each bet brought into what this table takes first.
                 let fitted = pyr_poker::crapsroom::fit(&mut want, v.min_bet, v.max_bet);
-                let fit_words = format!("Bets here are {} to {}: yours set to fit", chips_text(v.min_bet), chips_text(v.max_bet));
                 let more = want.total().saturating_sub(have.total());
                 if want == have {
                     // (At the table's most already.)
                     if fitted {
-                        self.toast(fit_words, false);
+                        self.casino_says(news::of_fitted(v.min_bet, v.max_bet, ""));
                     }
                     continue;
                 }
                 if let Err(e) = cr::check_change(&table, &want) {
-                    self.toast(refused(&e), false);
+                    self.casino_says(news::of_no(&e));
                 } else if more > left {
                     // (0.13.24: a bet that's more than I have says so and stays off the table.
                     // Better than 0.13.28: it said to pick a smaller chip when the rack had none.)
                     let smaller = super::table_chips(v.min_bet, v.max_bet).0 < chip;
-                    self.toast(format!("You have {} chips left to put down{}", chips_text(left), if chip > left && smaller { ": pick a smaller chip" } else { "" }), false);
+                    self.casino_says(news::of_no(&format!("You have {} chips left to put down{}", chips_text(left), if chip > left && smaller { ": pick a smaller chip" } else { "" })));
                 } else {
                     if fitted {
-                        self.toast(fit_words, false);
+                        self.casino_says(news::of_fitted(v.min_bet, v.max_bet, ""));
                     }
                     self.poker.casino.crt.pile_add(*spot, before, chip);
                     self.crt_send(s, v, want, false);
@@ -872,7 +871,7 @@ impl PyrApp {
                 *slot(&mut want, *spot) = 0;
                 match cr::check_change(&table, &want) {
                     Ok(()) => self.crt_send(s, v, want, false),
-                    Err(e) => self.toast(refused(&e), false),
+                    Err(e) => self.casino_says(news::of_no(&e)),
                 }
             }
         }
@@ -1160,12 +1159,6 @@ impl PyrApp {
             self.poker.casino.crt.desired = None;
         }
     }
-}
-
-/// Why the rules won't have a bet, as a sentence: theirs begin small, to go on from other words.
-fn refused(why: &str) -> String {
-    let mut c = why.chars();
-    c.next().map(|first| first.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 #[cfg(test)]
