@@ -366,7 +366,12 @@ impl CrapsRoom {
         if s.is_some() {
             return Err("that seat's taken".into());
         }
-        *s = Some(Seat { uid: uid.into(), name: name.into(), bot: false, look, bets: Bets::default(), ready: false, seed: None, idle: 0, bot_bet_at: 0, who: &persona::PLAIN, units: 1, last: None });
+        // (0.18.1: a pass line of theirs that stayed up when they stood up is before them again. It went on working out of sight:
+        // chips of mine that were nowhere on the page.)
+        let (theirs, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.left).into_iter().partition(|(u, _)| u == uid);
+        self.left = others;
+        let bets = theirs.iter().fold(Bets::default(), |a, (_, b)| Bets { pass: a.pass + b.pass, pass_odds: a.pass_odds + b.pass_odds, ..a });
+        *s = Some(Seat { uid: uid.into(), name: name.into(), bot: false, look, bets, ready: false, seed: None, idle: 0, bot_bet_at: 0, who: &persona::PLAIN, units: 1, last: None });
         self.watchers.insert(uid.into());
         self.seen_ms = now;
         if self.shooter.is_none() {
@@ -983,6 +988,59 @@ mod tests {
         assert!(rolls > 300, "{rolls} rolls");
         assert_eq!(kinds.len(), 5, "{kinds:?}");
         assert!(buys > 0 && lays > 0 && lay_odds > 0, "buys {buys}, lays {lays}, lay odds {lay_odds}");
+    }
+
+    /// (0.18.1) Back at the table before it's decided, the pass line that stayed up is theirs again, odds and all, wherever they sit:
+    /// it's on the page, it's paid once, and nobody else's is touched.
+    #[test]
+    fn a_pass_line_left_up_is_before_them_again() {
+        let mut rng = Rng(Stream::new(seed_from(12)));
+        let mut t = CrapsRoom::new(1, "Test", 10, 1_000, 0, &mut rng);
+        for (i, who) in ["alice", "bob", "cleo"].into_iter().enumerate() {
+            t.sit(who, who, Look::default(), i as u8, 0).unwrap();
+        }
+        let mut now = 0;
+        while t.point.is_none() || !matches!(t.stage, Stage::Betting { .. }) {
+            t.tick(now, &mut rng);
+            if matches!(t.stage, Stage::Betting { .. }) && t.point.is_none() && !t.seats[2].as_ref().unwrap().ready {
+                for (who, pass) in [("alice", 50), ("bob", 20), ("cleo", 0)] {
+                    t.place(who, Bets { pass, ..Bets::default() }, rng.seed(), true, now).unwrap();
+                }
+            }
+            now += 250;
+            assert!(now < 1_000_000);
+        }
+        let with_odds = Bets { pass: 50, pass_odds: 50, ..Bets::default() };
+        t.place("alice", with_odds.clone(), rng.seed(), false, now).unwrap();
+        t.leave("alice", now);
+        t.leave("bob", now);
+        assert_eq!((t.at_stake("alice"), t.at_stake("bob"), t.view(Some("alice"), now).left.total()), (100, 20, 100));
+        // In another seat than before: there it is, and it's said once.
+        t.sit("alice", "alice", Look::default(), 4, now).unwrap();
+        let v = t.view(Some("alice"), now);
+        assert_eq!((v.my_seat, v.left.total(), &v.seats[4].as_ref().unwrap().bets), (Some(4), 0, &with_odds));
+        assert_eq!((t.at_stake("alice"), t.at_stake("bob")), (100, 20));
+        // It can't come down, as before, and her odds can.
+        assert!(t.cost("alice", &Bets::default()).is_err());
+        assert_eq!(t.cost("alice", &Bets { pass_odds: 0, ..with_odds.clone() }).unwrap(), -50);
+        // Decided: paid once, or gone.
+        let (p, mut paid) = (t.point.unwrap(), 0);
+        while t.at_stake("alice") > 0 {
+            if matches!(t.stage, Stage::Betting { .. }) {
+                for who in ["alice", "cleo"] {
+                    let bets = t.seats[t.seat_of(who).unwrap() as usize].as_ref().unwrap().bets.clone();
+                    t.place(who, bets, rng.seed(), true, now).unwrap();
+                }
+            }
+            let out = t.tick(now, &mut rng);
+            paid += out.effects.iter().filter_map(|e| if let Effect::Credit { uid, chips } = e { (uid == "alice").then_some(*chips) } else { None }).sum::<u64>();
+            now += 250;
+            assert!(now < 3_000_000);
+        }
+        let dice = t.last.as_ref().unwrap().dice;
+        let due = craps::settle(&Table { point: Some(p), bets: with_odds, streak: 0 }, dice).1.paid;
+        assert_eq!(paid, due, "point {p}, {dice:?}");
+        assert_eq!(t.at_stake("bob"), 0);
     }
 
     /// The pass line can't come off once there's a point; standing up then leaves it working,
