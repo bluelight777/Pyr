@@ -1324,6 +1324,17 @@ mod tests {
     /// under the button.)
     #[test]
     fn whats_read_can_be_read() {
+        whats_read(0);
+    }
+
+    /// (Dec 30) And in nine times as many other rounds: two of Double Trouble's numbers went over the page's edge in rounds this didn't draw. (About four minutes: run it by itself.)
+    #[test]
+    #[ignore]
+    fn whats_read_can_be_read_in_other_rounds() {
+        (1..10).for_each(whats_read);
+    }
+
+    fn whats_read(salt: u8) {
         use pyr_poker::casino::show::{Bet, FIRST, MACHINES, part, part_seed};
         const PAGES: [(f32, f32); 11] = [(640.0, 870.0), (1288.0, 813.0), (1269.0, 768.0), (866.0, 506.0), (1100.0, 620.0), (1900.0, 900.0), (2560.0, 1300.0), (1200.0, 900.0), (640.0, 700.0), (760.0, 475.0), (500.0, 400.0)];
         let only = std::env::var("ONLY").ok();
@@ -1408,7 +1419,7 @@ mod tests {
                 for (chips, play, pays) in rounds {
                     greatest.set(chips > 100_000_000);
                     let price = m.plays[play as usize].price;
-                    let seed = |i: u32| part_seed(&[n; 32], page as u32 * 100_000 + i);
+                    let seed = |i: u32| part_seed(&[n ^ salt; 32], page as u32 * 100_000 + i);
                     // (Some machines hardly ever pay ten times over without a bonus: then it's the most that's come in all of these, at a bet that makes as much of it.)
                     let comes = |i: u32| match part(&Bet { machine: n, bet: chips, play, kept }, &seed(i), None).0 { s if s.asks == 0 => s.paid, _ => 0 };
                     let (first, chips) = (0..20_000).find(|i| play > 0 || pays.contains(&comes(*i))).map_or_else(
@@ -1476,7 +1487,7 @@ mod tests {
             }
         });
         let wrong = wrong.into_inner().unwrap();
-        assert!(wrong.is_empty(), "{} things:\n{}", wrong.len(), wrong.join("\n"));
+        assert!(wrong.is_empty(), "{} things, by rounds {salt}:\n{}", wrong.len(), wrong.join("\n"));
     }
 
     /// Whoever stands beside a frame is there whole or not at all, and there on any page as wide as Pyr's own is as it's opened; the frame's on the page, with what hangs on it, and it's never much smaller for

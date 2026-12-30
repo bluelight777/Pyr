@@ -761,7 +761,11 @@ impl Double {
         if hot > 0.0 {
             pic(p, fx.id(), uv(bit::SOFT), at, vec2(k.glyphs.wide(&text, high) * 2.1, high * 2.7), 0.0, light(mix(SLIME, EMBER, hot), hot * (0.50 + 0.10 * (t * 5.0).sin()) + 0.5 * jump.max(0.0)));
         }
-        k.number(p, &text, at, high * (1.0 + jump), 1.0);
+        // (As it jumps it keeps to the page: on a narrow one her pot stands at its very edge.)
+        let big = high * (1.0 + jump);
+        let half = k.glyphs.wide(&text, big) / 2.0 + 1.0;
+        let at = pos2(at.x.min(lay.area.right() - half).max(lay.area.left() + half), at.y.min(lay.area.bottom() - big / 2.0 - 1.0));
+        k.number(p, &text, at, big, 1.0);
     }
 
     fn herself(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
@@ -1032,10 +1036,13 @@ impl Scene for Double {
                     d.step = 1;
                     let gone: Places = wins.iter().fold(0, |m, w| m | w.at);
                     let won: u64 = wins.iter().map(|w| w.pays as u64 * *times as u64).sum();
-                    let mid = middle(lay, gone);
+                    let mut mid = middle(lay, gone);
                     self.wins.0.clear();
-                    // (What it's worth, and times what: the bigger, the bigger.)
+                    // (What it's worth, and times what: the bigger, the bigger. From the lowest row the two of them stand a little higher: what's under the sum went over the page's foot.)
                     let big = 0.62 + (*times as f32).ln().min(6.0) * 0.045;
+                    if *times > 1 {
+                        mid.y = mid.y.min(lay.area.bottom() - side * big * (0.95 + 0.66 * 0.60) - 2.0);
+                    }
                     k.say(&commas(k.chips(won)), mid, big, GOLD);
                     if *times > 1 {
                         k.say(&format!("x{}", commas(*times as u64)), mid + vec2(0.0, side * big * 0.95), big * 0.66, SLIME);
