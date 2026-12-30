@@ -178,6 +178,16 @@ pub fn on_oval(c: Pos2, a: f32, b: f32, t: f32) -> Pos2 {
     c + vec2(a * cs.signum() * cs.abs().powf(e), b * sn.signum() * sn.abs().powf(e))
 }
 
+/// How high the top of that oval is at `x` (its middle's height, past its ends).
+pub fn top_at(c: Pos2, a: f32, b: f32, x: f32) -> f32 {
+    c.y - b * (1.0 - ((x - c.x) / a).abs().min(1.0).powf(3.2)).powf(1.0 / 3.2)
+}
+
+/// How wide the table's rail is, for cloth `a` across the half.
+pub fn rail(a: f32) -> f32 {
+    (a * 0.075).clamp(22.0, 40.0)
+}
+
 const STEPS: usize = 160;
 
 /// The room round the table: dark, with warm lamplight falling on the table's middle.
@@ -407,7 +417,7 @@ const BRASS: f32 = 4.0;
 
 /// The table: its shadow, the cloth (`tex`), the rail, the trim over where they meet, and the line where bets go.
 pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle) {
-    let rail = (a * 0.075).clamp(22.0, 40.0);
+    let rail = rail(a);
     // A soft shadow on the floor.
     let mut m = Mesh::default();
     band(&mut m, c + vec2(0.0, 18.0), (a + rail + 34.0, b + rail + 38.0), (a + rail - 4.0, b + rail - 2.0), |_| Color32::TRANSPARENT, |_| Color32::from_black_alpha(170));

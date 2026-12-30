@@ -38,6 +38,8 @@ enum Cut {
     Small(u32),
     /// Down to the waist, this many pixels high: somebody standing behind the table.
     Waist(u32),
+    /// Further down: whoever deals, whom the table's rail is before.
+    Hip(u32),
     /// All of them.
     Whole,
 }
@@ -79,6 +81,11 @@ const DOWN: f32 = 2.9;
 const FOOT: f32 = 1.05;
 /// How far down somebody standing behind the table is seen (a share of them).
 const WAIST: f32 = 0.47;
+/// And whoever deals: further, so that what ends there is behind the table at both their sides, in the smallest window too.
+pub(super) const HIP: f32 = 0.66;
+/// How far down each of the five who deal is to be seen over the table's rail: to their collar and tie. (It took as much of one as of another, and three have a
+/// big head or high ears: Mr. Wrinkles was a cat's head lying on the rail. Dec 29.)
+const COLLARS: [(&str, f32); 5] = [("jade", 0.24), ("mrash", 0.275), ("shuffles", 0.337), ("wrinkles", 0.376), ("lou", 0.354)];
 
 fn shelf() -> &'static Mutex<Shelf> {
     static S: OnceLock<Mutex<Shelf>> = OnceLock::new();
@@ -170,7 +177,8 @@ fn make(key: &str, cut: Cut) -> Option<ColorImage> {
     Some(match cut {
         Cut::Seat(r) => bust(img, *at, r, true),
         Cut::Small(r) => bust(img, *at, r, false),
-        Cut::Waist(h) => waist(img, h),
+        Cut::Waist(h) => down_to(img, WAIST, h),
+        Cut::Hip(h) => down_to(img, HIP, h),
         Cut::Whole => ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()),
     })
 }
@@ -228,9 +236,9 @@ fn bust(img: RgbaImage, [cx, cy, side, up]: [f32; 4], r: u32, grey: bool) -> Col
     out
 }
 
-/// Somebody down to the waist, `h` pixels high.
-fn waist(img: RgbaImage, h: u32) -> ColorImage {
-    let tall = img.height() as f32 * WAIST;
+/// Somebody down to there (a share of them), `h` pixels high.
+fn down_to(img: RgbaImage, there: f32, h: u32) -> ColorImage {
+    let tall = img.height() as f32 * there;
     let ow = (img.width() as f32 * h as f32 / tall).round().max(1.0) as u32;
     let cut = part(&img, 0.0, 0.0, img.width() as f32, tall, ow, h);
     ColorImage::new([ow as usize, h as usize], cut.pixels().map(|p| Color32::from_rgba_premultiplied(p[0].min(p[3]), p[1].min(p[3]), p[2].min(p[3]), p[3])).collect())
@@ -444,18 +452,40 @@ pub fn standing(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: 
 
 /// The same, in this light (white: all of it).
 pub fn standing_in(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: u32, light: Color32) -> Option<Rect> {
+    let r = figure(p, who, WAIST, edge + vec2(0.0, h * 0.16), h * 1.16, lean, seed, light)?;
+    Some(Rect::from_min_max(r.min, pos2(r.right(), edge.y)))
+}
+
+/// Whoever deals, behind a table whose rail begins at `rail` there, up to `high` of them over it, at a table drawn `k` as big as its own size. Where they are.
+pub fn dealing(p: &Painter, who: &Avatar, rail: Pos2, high: f32, k: f32, lean: f32, seed: u32) -> Option<Rect> {
+    let (all, _) = dealt_by(who.key, high, k);
+    let r = figure(p, who, HIP, pos2(rail.x, rail.y - high + all * HIP), all * HIP, lean, seed, Color32::WHITE)?;
+    Some(Rect::from_min_max(r.min, pos2(r.right(), rail.y)))
+}
+
+/// How tall all of them would be, head to foot, for so much of them to be over the rail (`dealing`): as tall as everybody else who stands behind one, or less,
+/// for their collar to be in it, and a little under that. And how far down them that is.
+pub(super) fn dealt_by(key: &str, high: f32, k: f32) -> (f32, f32) {
+    let collar = COLLARS.iter().find(|c| c.0 == key).map_or(0.35, |c| c.1);
+    ((301.0 * k).min(high / (collar + 0.035)), collar)
+}
+
+/// Somebody down to `there` (their waist or their hip), that at `foot` and `full` high.
+#[allow(clippy::too_many_arguments)]
+fn figure(p: &Painter, who: &Avatar, there: f32, foot: Pos2, full: f32, lean: f32, seed: u32, light: Color32) -> Option<Rect> {
     let ctx = p.ctx();
-    let (full, under) = (h * 1.16, h * 0.16);
-    let tex = tex(ctx, who.key, Cut::Waist(((full * ctx.pixels_per_point() / 32.0).ceil() as u32 * 32).clamp(64, 512)))?;
+    let px = ((full * ctx.pixels_per_point() / 32.0).ceil() as u32 * 32).clamp(64, 512);
+    let tex = tex(ctx, who.key, if there == HIP { Cut::Hip(px) } else { Cut::Waist(px) })?;
     let t = ctx.input(|i| i.time) as f32 + seed as f32 * 1.7;
     let breath = 0.5 + 0.5 * (t * 1.35).sin();
     let size = tex.size_vec2();
     let (w, h) = (full * size.x / size.y, full * (1.0 + 0.008 * breath));
     // (They go to the side as one piece, whatever moves them. They used to lean, their feet where they were, and that's a picture pulled out of its shape. Blue,
     // Dec 25: "the character images skew a bit and it looks weird, I want a similar effect I just don't want the characters stretching weird angles".)
-    let foot = pos2(edge.x + ((t * 0.5).sin() * 0.008 + lean * 0.03) * full, edge.y + under);
+    let waist = full * WAIST / there;
+    let (middle, foot) = (foot.x, foot + vec2(((t * 0.5).sin() * 0.008 + lean * 0.03) * waist, 0.0));
     // The light they stand in.
-    glow(p, edge - vec2(0.0, full * 0.42), full * 0.85, [0.98, 0.62, 0.30], 0.16);
+    glow(p, pos2(middle, foot.y - full + waist * (1.0 - 0.16 / 1.16 - 0.42)), waist * 0.85, [0.98, 0.62, 0.30], 0.16);
     let mut m = Mesh::with_texture(tex.id());
     let put = |x: f32, y: f32| foot + vec2((x - 0.5) * w, (y - 1.0) * h);
     for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
@@ -465,10 +495,10 @@ pub fn standing_in(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, see
     m.add_triangle(0, 2, 3);
     p.add(Shape::mesh(m));
     if plated(who) && light == Color32::WHITE {
-        let caught: Vec<(f32, f32, f32)> = CAUGHT_WHOLE.iter().filter(|c| c.1 < WAIST).map(|c| (c.0, c.1 / WAIST, c.2)).collect();
-        shine(p, tex.id(), put, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), crate::casino::look::gleam(t as f64, 6.0, 0.0), 0.5 + 0.34 * (t * 0.6).sin(), &caught, full * 0.075, 1.0);
+        let caught: Vec<(f32, f32, f32)> = CAUGHT_WHOLE.iter().filter(|c| c.1 < there).map(|c| (c.0, c.1 / there, c.2)).collect();
+        shine(p, tex.id(), put, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), crate::casino::look::gleam(t as f64, 6.0, 0.0), 0.5 + 0.34 * (t * 0.6).sin(), &caught, waist * 0.075, 1.0);
     }
-    Some(Rect::from_min_max(pos2(foot.x - w / 2.0, foot.y - h), pos2(foot.x + w / 2.0, edge.y)))
+    Some(Rect::from_min_max(pos2(foot.x - w / 2.0, foot.y - h), pos2(foot.x + w / 2.0, foot.y)))
 }
 
 /// A small one of somebody, in a ring of their own (`r0` across the half), a little bigger as they're pointed at (`near`, 0 to 1).
@@ -1117,8 +1147,12 @@ mod tests {
             let sum = |from: usize| (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| { let c = b.pixels[y * 2 * w + from + x]; (c.r() as u64 + c.g() as u64 + c.b() as u64, c.a() as u64) }).fold((0, 0), |s, c| (s.0 + c.0, s.1 + c.1));
             let (bright, grey) = (sum(0), sum(w));
             assert!(grey.1 == bright.1 && grey.0 * 10 < bright.0 * 8, "{}: {grey:?} beside {bright:?}", a.name);
-            assert_eq!(waist(img, 240).size[1], 240);
+            for there in [WAIST, HIP] {
+                assert_eq!(down_to(img.clone(), there, 240).size[1], 240);
+            }
         }
+        // (And how far down whoever deals has their collar is known of each.)
+        assert!(avatars::DEALERS.iter().all(|a| COLLARS.iter().any(|c| c.0 == a.key)));
         assert!(heavy < 9_500_000, "they've come to {heavy} bytes");
     }
 

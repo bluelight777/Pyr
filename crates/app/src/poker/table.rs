@@ -139,6 +139,14 @@ impl Layout {
         super::felt::on_oval(self.c, self.a + 4.0, self.b + 4.0, std::f32::consts::FRAC_PI_2 + round * TAU)
     }
 
+    /// Where they come out from behind it: the rail's far edge over there, and how much of them there's room for over that, under the page's bar. (Only their head
+    /// was over the rail of three of the five: see `cast::dealing`.)
+    fn behind(&self) -> (Pos2, f32) {
+        let (x, rail) = (self.stand().x, super::felt::rail(self.a));
+        let at = pos2(x, super::felt::top_at(self.c, self.a + rail, self.b + rail, x));
+        (at, (98.0 * self.k).min(at.y - self.page.top() - 6.0).max(24.0))
+    }
+
     /// Where the pot is: in the middle, over the board. At a full table with somebody opposite me, so is what they bet; and where there isn't the height for one
     /// over the other, the pot's far enough to one side for the two to be beside each other. (Theirs went past the pot, before the one next to them.)
     fn pot(&self) -> Pos2 {
@@ -1702,7 +1710,7 @@ impl PyrApp {
         if let Some((text, col, age)) = last_action(t, i)
             && age < 2.2
         {
-            let alpha = (1.0 - (age - 1.6).max(0.0) / 0.6).clamp(0.0, 1.0);
+            let alpha = done_still(age, won_since(t, i, age));
             let pop = 0.85 + 0.15 * ease(age * 6.0);
             let r = under_the_bar(lay, Rect::from_center_size(at + vec2(0.0, -r0 - over - (4.0 + 6.0 * ease(age * 4.0)) * k - 12.0 * w), vec2(16.0 + 7.8 * text.len() as f32, 24.0) * pop * w));
             p.rect_filled(r.translate(vec2(0.0, 2.0)), theme::r(12), Color32::from_black_alpha((100.0 * alpha) as u8));
@@ -1778,12 +1786,12 @@ impl PyrApp {
     fn dealer(&mut self, ui: &mut egui::Ui, lay: &Layout, t: &TableLive) {
         let v = &t.view;
         let who = pyr_poker::avatars::dealing(&v.dealer, v.id);
-        let edge = lay.stand();
+        let (rail, high) = lay.behind();
         // (They lean to whoever's being dealt to.)
         let to = (0..v.seats.len()).filter(|i| v.seats[*i].is_some()).find(|i| deal_progress(t, *i).iter().any(|k| (0.02..0.98).contains(k)));
-        let lean = to.map_or(0.0, |i| ((lay.seat(i).x - edge.x) / lay.a).clamp(-1.0, 1.0));
+        let lean = to.map_or(0.0, |i| ((lay.seat(i).x - rail.x) / lay.a).clamp(-1.0, 1.0));
         let lean = ui.ctx().animate_value_with_time(egui::Id::new(("dealer-lean", v.id)), lean, 0.16);
-        let Some(r) = super::cast::standing(ui.painter(), who, edge, 122.0 * lay.k, lean, 90) else { return };
+        let Some(r) = super::cast::dealing(ui.painter(), who, rail, high, lay.k, lean, 90) else { return };
         let hit = ui.interact(Rect::from_center_size(r.center(), vec2(r.width().min(96.0 * lay.k), r.height())), ui.id().with("dealer"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if hit.on_hover_text(format!("{} is dealing. {}\nClick to look at them", who.name, who.line)).clicked() {
             self.poker.cast.one = Some(super::cast::One::new(who, None));
@@ -1820,7 +1828,7 @@ impl PyrApp {
                 }
                 // (The ring and "+N" come in as the chips near the picture, and the "+N" rises
                 // slowly for a couple of seconds; both fade out over a second.)
-                let shown = ((k - 1.45) / 0.5).clamp(0.0, 1.0) * (1.0 - (k - 5.55) / 1.0).clamp(0.0, 1.0);
+                let shown = ((k - WIN_TOLD) / 0.5).clamp(0.0, 1.0) * (1.0 - (k - 5.55) / 1.0).clamp(0.0, 1.0);
                 if shown > 0.0 {
                     let r0 = 44.0 * z;
                     // (Somebody's ring is lit behind them: cast.rs.)
@@ -2774,6 +2782,8 @@ const WIN_HOLD: f32 = 0.65;
 const WIN_FLY: f32 = 1.2;
 /// And how long it takes to count them into the stack.
 const WIN_COUNT: f32 = 0.6;
+/// When how much it was ("+1,179") comes in over whoever's won it.
+const WIN_TOLD: f32 = 1.45;
 
 /// What a stack's shown as while what it has won is on its way: without those chips till they've got there, then counted up to all of it. `won`: how long ago
 /// each win of the hand's was, and what came of it.
@@ -2844,6 +2854,21 @@ fn shown_progress(t: &TableLive, seat: usize) -> f32 {
 fn shown_by(t: &TableLive, seat: usize, now: Instant) -> f32 {
     let shown = t.events.iter().find_map(|(at, e)| if let Event::Shown { seat: s, .. } = e { (*s == seat).then_some(*at) } else { None });
     shown.map_or(1.0, |at| now.saturating_duration_since(at).as_secs_f32() / 0.3)
+}
+
+/// How much there is to see of what somebody did `age` seconds ago: it's gone by the time what they've `won` since comes in, which is told at the same place
+/// ("Check" was still there under a "+1,179", Dec 29).
+fn done_still(age: f32, won: Option<f32>) -> f32 {
+    let going = |from: f32, takes: f32, at: f32| (1.0 - (at - from) / takes).clamp(0.0, 1.0);
+    going(1.6, 0.6, age) * won.map_or(1.0, |k| going(WIN_TOLD - 0.45, 0.4, k))
+}
+
+/// How long ago they won the first pot they've won since what they did `age` seconds ago.
+fn won_since(t: &TableLive, seat: usize, age: f32) -> Option<f32> {
+    if !t.theirs(seat) {
+        return None;
+    }
+    t.events.iter().filter_map(|(at, e)| match e { Event::Won { seats, .. } if seats.contains(&seat) => Some(ago(*at)), _ => None }).filter(|k| *k <= age).reduce(f32::max)
 }
 
 /// What a seat did last this round: text, color, seconds ago.
@@ -3301,6 +3326,35 @@ mod tests {
         }
     }
 
+    /// Whoever deals is seen down to their collar at every table there can be: Mr. Wrinkles was a cat's head lying on the rail (Dec 29). They're under the page's
+    /// bar, and where their picture ends is behind the table.
+    #[test]
+    fn whoever_deals_is_more_than_a_head() {
+        let mut wrong = Vec::new();
+        macro_rules! check { ($ok:expr, $($said:tt)*) => { if !$ok { wrong.push(format!($($said)*)); } } }
+        for (w, h) in [(860.0, 640.0), (1000.0, 640.0), (1152.0, 720.0), (1290.0, 920.0), (1600.0, 1000.0), (2100.0, 1200.0), (2560.0, 1000.0)] {
+            for (n, percent) in (2..=9).flat_map(|n| [100, 130, 160].map(|p| (n, p))) {
+                let full = Rect::from_min_size(pos2(40.0, 30.0), vec2(w, h));
+                let (lay, ..) = arranged(full, full.top() + 56.0, 0.0, n, 0, grown(percent, n));
+                let (rail, high) = lay.behind();
+                let said = format!("{w} x {h}, {n} seats at {percent}%");
+                check!(rail.y - high >= full.top() + 56.0 + 5.0, "{said}: their hat's on the page's bar");
+                check!(high >= 54.0 * lay.k, "{said}: {:.0} of them over the rail at a table {:.2} its own size", high, lay.k);
+                let r = super::super::felt::rail(lay.a);
+                for who in &pyr_poker::avatars::DEALERS {
+                    let (all, collar) = super::super::cast::dealt_by(who.key, high, lay.k);
+                    check!(collar * all < high - 0.02 * all, "{said}: {}'s collar is under the rail", who.name);
+                    // (As wide as the widest of them is, their arms out.)
+                    for x in [-0.28f32, 0.0, 0.28] {
+                        let edge = super::super::felt::top_at(lay.c, lay.a + r, lay.b + r, rail.x + x * all);
+                        check!(rail.y - high + super::super::cast::HIP * all > edge + 3.0, "{said}: {}'s picture ends over the table's edge", who.name);
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} things:\n{}", wrong.len(), wrong[..wrong.len().min(40)].join("\n"));
+    }
+
     /// The dealer's button is on nobody's cards, name, chips or bet, nor on the board, wherever it is: at the sides it lay on cards that were being shown. And
     /// nobody's bet is on anybody else's (at a full table two were in the same place, and the button on a third).
     #[test]
@@ -3390,6 +3444,22 @@ mod tests {
         assert!(all.windows(2).all(|x| x[1] >= x[0]), "{all:?}");
         assert_eq!(at(WIN_HOLD + WIN_FLY + WIN_COUNT + 0.2), 1_750);
         assert!(stack_shown(900, &[]) == 900 && stack_shown(900, &[(1.0, 1_000)]) == 0);
+    }
+
+    /// What somebody did is gone by the time what they've won is told at the same place; till then, and with nothing won since, it's there as long as ever.
+    #[test]
+    fn what_somebody_did_lets_go_before_what_they_won() {
+        for tenth in 0..30 {
+            let k = tenth as f32 / 10.0;
+            // (Won at once, half a second after, and after a second and a half.)
+            for after in [0.0, 0.5, 1.5] {
+                let shown = done_still(k + after, Some(k));
+                assert!(k < WIN_TOLD || shown == 0.0, "{shown} of it {k} s after the win");
+                assert!(shown <= done_still(k + after, None));
+            }
+        }
+        assert!(done_still(0.5, None) == 1.0 && done_still(1.5, None) == 1.0 && done_still(2.2, None) < 0.001);
+        assert!(done_still(0.9, Some(0.8)) == 1.0 && (0.3..0.7).contains(&done_still(1.3, Some(1.2))));
     }
 
     /// A hand's over and two of them show what they had, everybody else out of it: what the winner says is on none of what it was won with, the board's corners
