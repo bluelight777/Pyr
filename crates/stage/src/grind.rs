@@ -1067,7 +1067,8 @@ impl Scene for Grind {
             Beat::Calls { .. } => {
                 self.rings = Some(since);
                 let last = self.night.is_some();
-                k.say(if last { "LAST CALL!" } else { "MOM'S CALLING!" }, lay.reels.center() - vec2(0.0, lay.cell.y * 0.4), 1.05, GOLD);
+                // (Where what was paid last isn't.)
+                k.sign_clear(if last { "LAST CALL!" } else { "MOM'S CALLING!" }, &[-0.4, 0.6, -1.4, 1.6], 1.05, lay);
                 house.sound(Sound { name: "phone", loud: 0.95, pan: 0.3, cents: 0 });
                 RINGS + 0.52
             }

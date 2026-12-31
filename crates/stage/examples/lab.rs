@@ -1198,6 +1198,7 @@ fn main() {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32 / dots, h as f32 / dots))),
             time: Some(clock + t),
             events,
+            max_texture_side: Some(8192),
             ..Default::default()
         };
         let mut ready = false;

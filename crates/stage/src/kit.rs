@@ -911,13 +911,7 @@ impl Kit {
     pub fn tells_all(&mut self, sums: &[Sum], under: impl Fn(usize, f32) -> Vec2, lay: &Lay) -> Vec<Stands> {
         let (side, row) = (lay.side(), lay.cell.y);
         let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * side * 0.5;
-        // (Those that stand there have risen by the time these come up, and these rise after them: they take up all of that.)
-        let stands = |s: &Says| {
-            let (at, half) = hung(s.at, half(&s.text, s.big), s.under);
-            let up = vec2(0.0, side * rises((self.clock - s.since).max(0.3) as f32) / 2.0);
-            (at - up, half + up)
-        };
-        let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < SAID && is_sum(&s.text)).map(stands).collect();
+        let there = self.standing(lay);
         // (One way to lay them out: said `short` or not, so much `less` big, and whether they know from the start how wide what's under them is. How clear of everything the worst of them is, too.)
         let lays = |short: bool, less: f32, knows: bool| {
             let (mut found, mut all, mut worst) = (there.clone(), there.clone(), f32::INFINITY);
@@ -966,6 +960,42 @@ impl Kit {
         let text = Some(commas(n)).filter(|t| fits(t)).or_else(short).unwrap_or_else(|| commas(n));
         let big = big.min(wide / (self.glyphs.wide(&text, 1.0) * lay.side()).max(0.1));
         self.says.push(Says { text, at, since: self.clock, big, under: Vec2::ZERO, c: self.look.gold });
+    }
+
+    /// What takes up room over the reels just now, each by its middle and half its size: the sums that stand there, and a sign, which is to be read too.
+    fn standing(&self, lay: &Lay) -> Vec<(Pos2, Vec2)> {
+        let stands = |s: &Says| {
+            let t = self.clock - s.since;
+            if let Some(i) = self.look.signed.iter().position(|x| *x == s.text) {
+                let place = self.sign_at(s.at, s.big, i, lay).0;
+                return (t < 0.8).then(|| (place.center(), place.size() / 2.0));
+            }
+            let (at, half) = hung(s.at, vec2(self.glyphs.wide(&s.text, s.big), s.big) * lay.side() * 0.5, s.under);
+            // (They've risen by the time what's next comes up, and that rises after them: they take up all of the way.)
+            let up = vec2(0.0, lay.side() * rises(t.max(0.3) as f32) / 2.0);
+            (t < SAID && is_sum(&s.text)).then(|| (at - up, half + up))
+        };
+        self.says.iter().filter_map(stands).collect()
+    }
+
+    /// One of the signs, at the first of these heights (in rows from the middle of the reels) where it lies on nothing that's still there; or at the first of them all.
+    pub fn sign_clear(&mut self, text: &str, rows: &[f32], big: f32, lay: &Lay) {
+        let there = self.standing(lay);
+        let at = |row: f32| lay.reels.center() + vec2(0.0, row * lay.cell.y);
+        let clear = |row: f32| {
+            let place = self.look.signed.iter().position(|x| *x == text).map(|i| self.sign_at(at(row), big, i, lay).0);
+            place.is_none_or(|p| clearance(&there, p.center(), p.size() / 2.0, lay.cell.y) >= 0.0)
+        };
+        let row = rows.iter().copied().find(|row| clear(*row)).or(rows.first().copied()).unwrap_or(0.0);
+        self.say(text, at(row), big, self.look.gold);
+    }
+
+    /// Where one of the signs is said, how much room there is for it, and how much of that it takes: all of it over the reels, wherever it's said.
+    fn sign_at(&self, at: Pos2, big: f32, i: usize, lay: &Lay) -> (Rect, Vec2, f32) {
+        let (room, most) = (vec2(lay.reels.width() * 0.80, lay.reels.height() * 0.30), big.min(1.2));
+        let half = fits(self.signs.0[i].size() * self.signs.1, room) * most * 0.52;
+        let on = Rect::from_center_size(lay.reels.center(), (lay.reels.size() - half * 2.0).max(Vec2::ZERO));
+        (Rect::from_center_size(on.clamp(at), half * 2.0), room, most)
     }
 
     /// How high a sum may be so that it's no wider than the reels.
@@ -1235,11 +1265,11 @@ impl Kit {
                 continue;
             }
             if let Some(i) = sign {
-                // (All of it over the reels, wherever it's said.)
-                let (room, most) = (vec2(lay.reels.width() * 0.80, lay.reels.height() * 0.30), s.big.min(1.2));
-                let half = fits(self.signs.0[i].size() * self.signs.1, room) * most * 0.52;
-                let on = Rect::from_center_size(lay.reels.center(), (lay.reels.size() - half * 2.0).max(Vec2::ZERO));
-                self.sign(p, i, on.clamp(s.at), room, big * most, a);
+                let (place, room, most) = self.sign_at(s.at, s.big, i, lay);
+                if t > 0.16 && a > 0.3 {
+                    crate::put::note("sign", place, &s.text);
+                }
+                self.sign(p, i, place.center(), room, big * most, a);
                 continue;
             }
             let at = s.at - vec2(0.0, lay.side() * rises(t));

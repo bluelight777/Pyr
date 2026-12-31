@@ -678,7 +678,8 @@ impl Scene for Fish {
                     k.counts(k.paid + k.won, 0.5);
                     let n = fish.count_ones() as f32;
                     k.say("GULP!", lay.reels.center() - vec2(0.0, side * 0.6), 0.85, CORAL);
-                    k.say(&short(k.chips(won)), lay.reels.center() + vec2(0.0, side * 0.75), 0.9 + 0.05 * n, GOLD);
+                    // (The more there are the bigger it is, and so much lower: it never grows up into the sign.)
+                    k.say(&short(k.chips(won)), lay.reels.center() + vec2(0.0, side * (0.75 + 0.025 * (n - 5.0).max(0.0))), 0.9 + 0.05 * n, GOLD);
                     k.fx.shake(now, 6.0 + 2.0 * n.min(8.0), 0.35);
                     k.fx.add(Bit { at: to, size: (side * 0.6, side * 3.4), born: now, life: 0.45, cell: bit::RING, c: CREAM, layer: Layer::Over, ..Default::default() });
                     k.fx.sparks(now, to, 16 + 6 * n as usize, side * 7.0, side * 0.18, SEA, 0.8, Layer::Over);

@@ -1359,7 +1359,7 @@ mod tests {
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| there = g.show(ui, area, now, ears));
                     });
                     // (What's told of a win over the reels has a test of its own: `sums_never_hide_each_other`.)
-                    let mut all: Vec<put::Put> = put::all().into_iter().filter(|p| !["sum", "tag"].contains(&p.what)).collect();
+                    let mut all: Vec<put::Put> = put::all().into_iter().filter(|p| !["sum", "tag", "sign"].contains(&p.what)).collect();
                     // (What's under the cards that ask for a way is in the dark.)
                     let cards = all.iter().rposition(|p| p.what == "over");
                     if let Some(i) = cards {
@@ -1567,7 +1567,7 @@ mod tests {
                         if let Some(i) = told.iter().rposition(|p| p.what == "over") {
                             told.drain(..=i);
                         }
-                        told.retain(|p| ["sum", "tag"].contains(&p.what));
+                        told.retain(|p| ["sum", "tag", "sign"].contains(&p.what));
                         most = most.max(told.iter().filter(|p| p.what == "sum").count());
                         for (j, p) in told.iter().enumerate() {
                             if let Some(q) = told[..j].iter().find(|q| q.at.shrink(1.5).intersects(p.at.shrink(1.5))) {
