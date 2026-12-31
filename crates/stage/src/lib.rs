@@ -1450,7 +1450,8 @@ mod tests {
                             stand = next;
                             g.comes(beats);
                         }
-                        assert!(now - began < 900.0, "{} at {w}x{h}: it's never over", m.name);
+                        // (An hour and a half at its own pace, with nobody pressing on: Nine Lives' tomb goes on for as long as the cat has lives, and one in a thousand of the dearest is some seven hundred spins.)
+                        assert!(now - began < 5_400.0, "{} at {w}x{h}, {doing}, {parts} words said: it's never over", m.name);
                     }
                     // (Home again as its last card goes, and not only once another spin's asked for: the mole's card said he'd come back up, and there he stood in the gold gallery.)
                     // (Half a second for it: Rock Garden's spring goes once it's all still.)
@@ -1578,7 +1579,7 @@ mod tests {
                                 });
                             }
                         }
-                        assert!(now - began < 900.0, "{} at {w}x{h}: it's never over", m.name);
+                        assert!(now - began < 5_400.0, "{} at {w}x{h}: it's never over", m.name);
                     }
                     left = stand.kept;
                 }

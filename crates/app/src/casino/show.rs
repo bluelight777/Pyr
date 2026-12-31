@@ -423,11 +423,6 @@ pub(crate) fn closed(s: &ServerView, key: &str) -> bool {
     !s.poker.cast.cast().is_usual() && (super::lobby::machine_of(key).is_some_and(shut) || super::lobby::older(key).is_some_and(|was| known(s).any(|(_, m)| m.was == Some(was) && shut(m))))
 }
 
-/// The names of all that are closed here.
-pub(crate) fn closed_names(s: &ServerView) -> Vec<&'static str> {
-    known(s).filter(|(_, m)| s.poker.cast.closed(m.id)).map(|(_, m)| m.name).collect()
-}
-
 /// How many of them a server has, by what it says it does (one from before this Pyr has fewer of them, or none).
 fn how_many(features: &[String]) -> usize {
     features.iter().find_map(|f| f.strip_prefix(pyr_proto::control::SHOW_FEATURE)?.parse().ok()).map_or(0, |n: usize| n.min(rules::MACHINES.len()))
@@ -1796,7 +1791,6 @@ mod tests {
             assert!(here(&s).count() == rules::MACHINES.len() - 1 && !here(&s).any(|(_, m)| m.id == machine), "{who} is out, and {machine} is there to play");
             let of = rules::MACHINES.iter().position(|m| m.id == machine).unwrap();
             assert_eq!(keys.iter().enumerate().filter(|(_, k)| closed(&s, k)).map(|(i, _)| i).collect::<Vec<_>>(), [of], "{who}");
-            assert_eq!(closed_names(&s), [rules::MACHINES[of].name]);
             // (And the older one it was made from is gone with it, by whichever key: what was won there, say, was won "on Pyr Sevens" too.)
             let old: Vec<&str> = ["slots".to_string(), "ember_dragon".into()].into_iter().chain((0..12).map(casino::reels_key)).filter(|k| closed(&s, k)).filter_map(|k| super::super::lobby::older(&k)).collect();
             assert_eq!(old, rules::MACHINES[of].was.into_iter().collect::<Vec<_>>(), "{who}");
@@ -1817,9 +1811,10 @@ mod tests {
         use pyr_poker::net::GainsView;
         use pyr_poker::roster::{Cast, HOSTS, Own, Roster};
         let earned = |id: &str| of_gains(&GainsView { achievements: vec![id.into()], ..Default::default() }, &[]).remove(0);
-        // (Each slot's own is about it, and Pyr Sevens has two more that the first one gave too; the rest are about none.)
+        // (Each slot's own is about it. Pyr Sevens has two more, which the first one gave too, and Ember Dragon the three that only the first one gave. The rest are about none.)
         let about: Vec<(&str, &str)> = pyr_poker::progress::ACHIEVEMENTS.iter().filter_map(|a| Some((a.id, earned(a.id).slot?))).collect();
-        assert_eq!(about.len(), rules::MACHINES.len() + 2, "{about:?}");
+        assert_eq!(about.len(), rules::MACHINES.len() + 5, "{about:?}");
+        assert!([("free_spins", "bluff"), ("jackpot", "bluff"), ("elder", "ember"), ("full_board", "ember"), ("dragon_jackpot", "ember")].iter().all(|a| about.contains(a)), "{about:?}");
         assert!(rules::MACHINES.iter().enumerate().all(|(i, m)| about.contains(&(rules::feats::of(rules::FIRST + i as u8).unwrap(), m.id))) && earned("split_sweep").slot.is_none());
         let mut s = ServerView::new("k".into(), "S".into(), String::new());
         s.features = vec![format!("{}{}", pyr_proto::control::SHOW_FEATURE, rules::MACHINES.len())];

@@ -922,14 +922,14 @@ const ACHIEVEMENT: f32 = 300.0;
 fn to_be_had(s: &ServerView, mine: &[String]) -> Vec<&'static Achievement> {
     use pyr_poker::casino::show::feats;
     let own: Vec<&str> = super::show::here(s).filter_map(|(m, _)| feats::of(m)).collect();
-    // (A slot that's closed is told of nowhere: what I've earned on it is mine still, and comes back with it. By its name: Pyr Sevens gives three, and what the first Ember Dragon gave has the same one.)
-    let shut = super::show::closed_names(s);
+    // (A slot that's closed is told of nowhere: what I've earned on it is mine still, and comes back with it.)
+    let shut = |a: &Achievement| super::news::slot_of(a).is_some_and(|slot| s.poker.cast.closed(slot));
     let dragon = !super::show::made_anew(s, "dragon");
     let reels = super::reel_themes::THEMES.iter().any(|t| !super::show::made_anew(s, t.id));
     ACHIEVEMENTS
         .iter()
         .filter(|a| {
-            !shut.iter().any(|name| a.about.contains(name))
+            !shut(a)
                 && (mine.iter().any(|m| m == a.id)
                     || match a.id {
                         id if feats::FEATS.contains(&id) => own.contains(&id),
@@ -1064,7 +1064,10 @@ mod tests {
             // (Pyr Sevens has two more, which the first one gave too; and there's no word of the slot in any that's left, had I them all.)
             assert_eq!(ids(&s, &[]).len(), new.len() - if machine == "bluff" { 3 } else { 1 }, "{who}");
             let all: Vec<String> = ACHIEVEMENTS.iter().map(|a| a.id.to_string()).collect();
-            assert!(!to_be_had(&s, &all).iter().any(|a| a.about.contains(MACHINES[i].name)), "{who}");
+            let left = to_be_had(&s, &all);
+            assert!(!left.iter().any(|a| a.about.contains(MACHINES[i].name)), "{who}");
+            // (What the first Ember Dragon gave goes with Ember Dragon, all three of them, and with no other.)
+            assert_eq!(left.iter().filter(|a| DRAGONS.contains(&a.id)).count(), if machine == "ember" { 0 } else { DRAGONS.len() }, "{who}");
         }
     }
 

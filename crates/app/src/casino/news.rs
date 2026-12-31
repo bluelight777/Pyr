@@ -134,9 +134,9 @@ impl News {
     }
 }
 
-/// The slot an achievement's about, if it's about one: what's to be done for it says where.
-fn slot_of(a: &progress::Achievement) -> Option<&'static str> {
-    pyr_poker::casino::show::MACHINES.iter().find(|m| a.about.contains(m.name)).map(|m| m.id)
+/// The slot an achievement's about, if it's about one: what's to be done for it says where. (One of the three the first Ember Dragon gave says what was played for there instead.)
+pub(super) fn slot_of(a: &progress::Achievement) -> Option<&'static str> {
+    pyr_poker::casino::show::MACHINES.iter().find(|m| a.about.contains(m.name) || m.id == "ember" && a.id == "full_board").map(|m| m.id)
 }
 
 /// What a round of play, or a claim, brought besides its winnings. `missions`: today's, and what each pays.
