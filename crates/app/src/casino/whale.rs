@@ -112,41 +112,62 @@ fn faults(seen: &Seen, scrolls: bool) -> Vec<String> {
 #[test]
 fn whatever_somebody_has_is_read_whole() {
     let mut kit = Kit::new("whale");
-    let table = super::traces::set_out(&mut kit, &[]);
+    let found = looked_through(&mut kit, 100);
+    assert!(found.is_empty(), "{} faults:\n{}", found.len(), found.join("\n"));
+}
+
+/// And with bigger letters (the casino's Size button). (By hand: it's five times the pages.)
+#[test]
+#[ignore = "by hand: minutes"]
+fn bigger_letters_are_read_whole_too() {
+    let mut found = Vec::new();
+    for percent in [115, 130, 150, 175, 200] {
+        let mut kit = Kit::new(&format!("whale{percent}"));
+        kit.app.casino_size = percent;
+        let some = looked_through(&mut kit, percent);
+        println!("{percent}%: {} faults", some.len());
+        found.extend(some);
+    }
+    assert!(found.is_empty(), "{} faults:\n{}", found.len(), found.join("\n"));
+}
+
+/// Every page of the casino, with somebody rich and somebody very rich there: what's wrong on them.
+fn looked_through(kit: &mut Kit, percent: u16) -> Vec<String> {
+    let table = super::traces::set_out(kit, &[]);
     let mut found = Vec::new();
     for chips in [2_140_002_000, 2_500_000_000_000] {
-        riches(&mut kit, chips);
+        riches(kit, chips);
         for size in PAGES {
             let long = vec2(size.x, LONG);
             let mut look = |kit: &mut Kit, name: &str, size: Vec2, opens: &dyn Fn(&mut PyrApp)| {
-                println!("{name}, {:.0} wide, with {chips}", size.x);
+                println!("{name}, {:.0} wide at {percent}%, with {chips}", size.x);
                 let seen = page(kit, size, opens);
                 assert!(seen.at.len() > 3, "there's nothing on {name}: {:?}", seen.words);
-                found.extend(faults(&seen, size.y < LONG).into_iter().map(|f| format!("{name}, {:.0} wide, with {chips}: {f}", size.x)));
+                found.extend(faults(&seen, size.y < LONG).into_iter().map(|f| format!("{name}, {:.0} wide at {percent}%, with {chips}: {f}", size.x)));
             };
-            look(&mut kit, "the lobby", long, &|_| {});
+            look(kit, "the lobby", long, &|_| {});
             for (name, tab) in [("the VIP Club", Tab::Vip), ("the leaderboard", Tab::Leaderboard), ("my profile", Tab::Me), ("the staff's page", Tab::Staff), ("the store", Tab::Store)] {
-                look(&mut kit, name, long, &|a| a.poker.tab = tab);
+                look(kit, name, long, &|a| a.poker.tab = tab);
             }
-            look(&mut kit, "the richest", long, &|a| (a.poker.tab, a.poker.board_chips) = (Tab::Leaderboard, true));
+            look(kit, "the richest", long, &|a| (a.poker.tab, a.poker.board_chips) = (Tab::Leaderboard, true));
             for cms in [CmsPage::Overview, CmsPage::Players, CmsPage::Log, CmsPage::Announce, CmsPage::Face, CmsPage::Cast, CmsPage::Access] {
-                look(&mut kit, &format!("the control room's {cms:?}"), long, &|a| (a.poker.tab, a.poker.cms.page) = (Tab::Cms, cms));
+                look(kit, &format!("the control room's {cms:?}"), long, &|a| (a.poker.tab, a.poker.cms.page) = (Tab::Cms, cms));
             }
-            look(&mut kit, "a new table", size, &|a| a.poker.new_table = Some(NewTable { name: "Mine".into(), ..Default::default() }));
-            look(&mut kit, "a poker table", size, &|a| a.poker.table = Some(table));
-            look(&mut kit, "sitting down there", size, &|a| (a.poker.table, a.poker.buy_in) = (Some(table), Some((table, 0, 2_000))));
+            look(kit, "a new table", size, &|a| a.poker.new_table = Some(NewTable { name: "Mine".into(), ..Default::default() }));
+            look(kit, "a poker table", size, &|a| a.poker.table = Some(table));
+            look(kit, "sitting down there", size, &|a| (a.poker.table, a.poker.buy_in) = (Some(table), Some((table, 0, 2_000))));
             for game in Game::ALL {
                 if game != Game::Reels {
-                    look(&mut kit, &format!("{game:?}"), size, &|a| a.poker.casino.game = Some(game));
+                    look(kit, &format!("{game:?}"), size, &|a| a.poker.casino.game = Some(game));
                 }
             }
             for i in [0, 13] {
                 let machine = rules::FIRST + i;
                 let name = rules::MACHINES[i as usize].name;
-                look(&mut kit, name, size, &|a| a.show_open(machine));
+                look(kit, name, size, &|a| a.show_open(machine));
                 let of_all = [StatsTab::Statistics, StatsTab::BigWins, StatsTab::LuckyWins].map(|t| (InfoTab::GameStats, t));
                 for (tab, stats) in [InfoTab::Description, InfoTab::Mine, InfoTab::Challenges].map(|t| (t, StatsTab::Statistics)).into_iter().chain(of_all) {
-                    look(&mut kit, &format!("{name}, its {tab:?} ({stats:?})"), size, &|a| {
+                    look(kit, &format!("{name}, its {tab:?} ({stats:?})"), size, &|a| {
                         a.show_open(machine);
                         (a.poker.casino.info, a.poker.casino.info_stats) = (Some(tab), stats);
                     });
@@ -154,7 +175,7 @@ fn whatever_somebody_has_is_read_whole() {
             }
         }
     }
-    assert!(found.is_empty(), "{} faults:\n{}", found.len(), found.join("\n"));
+    found
 }
 
 /// A poker table with a bot on every seat but the first.
