@@ -1,0 +1,75 @@
+# Pyr's build farm: one script, run on one of GitHub's own computers, started by hand by whoever may write to this
+# repository:
+#
+#   gh workflow run farm.yml -f name="The app's tests" -f script="$(base64 -w0 tests.sh)"
+#
+# The computer is new each time and has nothing on it afterwards. No signing key is here or is ever asked for: what's released
+# is signed elsewhere. What the script leaves in out/ (what it found) and in built/ (what it made) can be taken home for two
+# days. A script that fails doesn't fail the run, which would send its starter an e-mail each time: out/ended.txt says how it went.
+name: Build farm
+run-name: ${{ inputs.name }}
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "What it's called in the list of runs"
+        default: "A run"
+      machine:
+        description: "Which computer: ubuntu-24.04, windows-2025, ..."
+        default: "ubuntu-24.04"
+      at:
+        description: "Which commit (empty: the newest)"
+        default: ""
+      script:
+        description: "The script, in base64"
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  run:
+    name: ${{ inputs.name }}
+    runs-on: ${{ inputs.machine }}
+    timeout-minutes: 170
+    steps:
+      - name: The source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.at }}
+          persist-credentials: false
+      - name: The script
+        id: script
+        shell: bash
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # (Where bug reports go: in every released Pyr, and built into one here only by a script that asks for it.)
+          BUG_REPORTS_GO_TO: ${{ secrets.PYR_BUG_SERVER }}
+        run: |
+          mkdir -p out built
+          jq -r .inputs.script "$GITHUB_EVENT_PATH" | base64 -d > "$RUNNER_TEMP/farm.sh"
+          bash "$RUNNER_TEMP/farm.sh"
+      - name: How it ended
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out
+          echo "${{ steps.script.outcome }}" > out/ended.txt
+          cat out/ended.txt
+      - name: What it found
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: out
+          path: out
+          retention-days: 2
+          if-no-files-found: ignore
+      - name: What it made
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: built
+          path: built
+          retention-days: 2
+          if-no-files-found: ignore
+          compression-level: 1
