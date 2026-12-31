@@ -1003,13 +1003,13 @@ impl Kit {
         lay.reels.width() * 0.98 / self.glyphs.wide(text, 1.0).max(0.1)
     }
 
-    /// Where a sum's written that's to be there, so high: no wider than the reels, and a long one (a million's) all of it over them. (On the first of them it lay half over the frame.)
+    /// Where a sum's written that's to be there, so high: no wider than the reels, and a long one (a million's) all of it over them. (On the first of them it lay half over the frame.) A short one stays where it's
+    /// said, but for the page's edge: "x5" over the first reel was off it by a little, on a page of 4 to 3.
     pub fn fitted(&self, lay: &Lay, text: &str, at: Pos2, high: f32) -> (Pos2, f32) {
         let high = high.min(self.no_wider(lay, text));
         let half = self.glyphs.wide(text, high) / 2.0;
-        let on = if lay.reels.contains(at) { lay.reels } else { lay.area };
-        let x = if half * 2.0 > lay.side() * LONG { at.x.clamp(on.left() + half, (on.right() - half).max(on.left() + half)) } else { at.x };
-        (pos2(x, at.y), high)
+        let on = if half * 2.0 > lay.side() * LONG && lay.reels.contains(at) { lay.reels } else { lay.area };
+        (pos2(at.x.clamp(on.left() + half, (on.right() - half).max(on.left() + half)), at.y), high)
     }
 
     /// What was said last isn't there yet: it comes up so much later (by the clock).
