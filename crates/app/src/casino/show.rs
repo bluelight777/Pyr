@@ -901,7 +901,7 @@ impl PyrApp {
         let resp = ui.interact(mid, ui.id().with("show-bet-pick"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Choose the bet");
         let bet = self.poker.casino.show.bet;
         p.text(pos2(mid.center().x, r.top() + 14.0 * k), Align2::CENTER_CENTER, "BET", theme::bold_font(11.5 * k), col::MUTED);
-        let room = mid.width() - 6.0 * k;
+        let room = bet_room(&p, bet, mid.width(), k);
         words(&p, pos2(mid.center().x, r.top() + 35.0 * k), &chips_in(&p, bet, 22.0 * k, room, 12.5), 22.0 * k, room, col::GOLD2);
         if free {
             super::menus::under(&resp, egui::RectAlign::TOP_START, |ui| {
@@ -1281,6 +1281,9 @@ struct Fit {
 const BET: f32 = 176.0;
 const LONGER: f32 = 38.0;
 
+/// What there is between the bet's number and the buttons beside it. (Ten million all but touched them.)
+const BESIDE: f32 = 6.0;
+
 impl Fit {
     fn of(bar: Vec2, ways: bool, buys: bool) -> Fit {
         // (What's always there: the four, the bet, spins by themselves, the button.)
@@ -1309,6 +1312,13 @@ fn chips_in(p: &Painter, n: u64, size: f32, room: f32, least: f32) -> String {
     let all = chips_text(n);
     let wide = p.layout_no_wrap(all.clone(), theme::bold_font(size), Color32::WHITE).size().x;
     if size * (room / wide.max(1.0)).min(1.0) >= least.min(size) { all } else { chips_short(n) }
+}
+
+/// The room the bet's number has of what's between its buttons: [`BESIDE`] is left at either side, or half of it where the number would get smaller than what's read about it.
+fn bet_room(p: &Painter, bet: u64, between: f32, k: f32) -> f32 {
+    let wide = p.layout_no_wrap(chips_text(bet), theme::bold_font(22.0 * k), Color32::WHITE).size().x;
+    let room = between - 2.0 * BESIDE * k;
+    if room >= wide || 22.0 * k * room / wide.max(1.0) >= 15.0 { room } else { between - BESIDE * k }
 }
 
 /// What a bet that's nobody's by itself takes.
@@ -1877,8 +1887,11 @@ mod tests {
             for (w, h) in [(2_248.0, 1_368.0), (1_290.0, 976.0), (968.0, 664.0), (648.0, 576.0), (560.0, 520.0), (430.0, 480.0)] {
                 let fit = Fit::of(vec2(w, high(vec2(w, h))), true, true);
                 // (As `show_bet` has it: a button and the room round it at either side.)
-                let (k, room) = (fit.k, (fit.bet - 96.0 - 6.0) * fit.k);
+                let (k, between) = (fit.k, (fit.bet - 96.0) * fit.k);
                 for bet in rules::BETS {
+                    let room = bet_room(&p, bet, between, k);
+                    // (What everybody may bet has its air on every page that has the room for it.)
+                    assert!(w < 1_200.0 || bet > rules::FOR_ALL || room < between - 1.9 * BESIDE * k, "{bet} on a page of {w} is close to its buttons");
                     let text = chips_in(&p, bet, 22.0 * k, room, 12.5);
                     let size = 22.0 * k * (room / wide(&text, 22.0 * k)).min(1.0);
                     assert!(size >= 12.0f32.min(22.0 * k * 0.9), "{bet} on a page of {w}: \"{text}\" at {size}");
