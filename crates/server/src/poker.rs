@@ -242,9 +242,10 @@ impl Poker {
         }
     }
 
-    /// Who somebody plays as here: whoever they picked, or themselves while that one's out of the cast. (Their pick stays in their record: it's theirs again as soon as that one's back.)
+    /// Who somebody plays as here: whoever they picked, or themselves while that one's out of the cast, or isn't in Pyr any more at all. (Their pick stays in their record: it's theirs again as soon as
+    /// that one's back. An older Pyr shows anybody it's told, so it's told of nobody who isn't here.)
     fn plays_as(hub: &Hub, rec: &Record) -> String {
-        if Self::roster(hub).is_out(&rec.avatar) { String::new() } else { rec.avatar.clone() }
+        if Self::roster(hub).playable(&rec.avatar).is_some() { rec.avatar.clone() } else { String::new() }
     }
 
     fn look(hub: &Hub, rec: &Record) -> Look {
@@ -1554,6 +1555,31 @@ mod tests {
         assert_eq!(here("erin", 1), "");
         equip("avatar_").unwrap();
         assert_eq!((here("erin", 0), hub.db.poker_record("erin").0.avatar), (String::new(), String::new()));
+    }
+
+    /// Somebody who went out of Pyr altogether is nobody's, in the records from before too: whoever had picked them looks like themselves, in the lobby and at every seat, and picks anybody else as ever.
+    #[test]
+    fn a_name_nobody_has_any_more_is_nobodys() {
+        let hub = hub();
+        let p = &hub.poker;
+        let (mut rec, held) = hub.db.poker_record("erin");
+        rec.avatar = "somebody-long-gone".into();
+        rec.store.fresh = vec!["somebody-long-gone".into(), "fox".into()];
+        hub.db.set_poker_record("erin", &rec, held).unwrap();
+        let mine = || {
+            let Some(ToApp::Lobby { me, .. }) = p.handle(&hub, "erin", false, ToServer::Lobby).unwrap() else { panic!() };
+            me.avatar.unwrap()
+        };
+        assert_eq!(mine(), "");
+        let made = ToServer::Create { name: "Late".into(), rules: Rules::holdem(10, 20, 6), bots: vec![], buy_in: BuyIn::default(), who: vec![] };
+        let Some(ToApp::Snapshot { table }) = p.handle(&hub, "erin", false, made).unwrap() else { panic!() };
+        p.handle(&hub, "erin", false, ToServer::Sit { table: table.id, seat: 0, chips: 2000 }).unwrap();
+        let seat = || p.state.lock().rooms[&table.id].view(Some("somebody watching")).seats[0].as_ref().unwrap().avatar.clone();
+        assert_eq!(seat(), "");
+        assert_eq!(hub.db.poker_record("erin").0.store.fresh_here(&Poker::roster(&hub)), ["fox"], "nobody's new who isn't there");
+        assert!(p.handle(&hub, "erin", false, ToServer::Equip { id: "avatar_somebody-long-gone".into() }).is_err());
+        p.handle(&hub, "erin", false, ToServer::Equip { id: "avatar_reaper".into() }).unwrap();
+        assert_eq!((mine(), seat()), ("reaper".to_string(), "reaper".to_string()));
     }
 
     /// (0.18.1) Blue, Dec 30: "allow me to delete characters that can be played with", and "when a character is removed, I want no evidence of them in Pyr Casino other than in the CMS". Taken out

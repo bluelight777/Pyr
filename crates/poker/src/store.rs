@@ -604,7 +604,7 @@ impl Purse {
 
     /// The people whose cards I've not looked at yet, of those who are here.
     pub fn fresh_here(&self, here: &Roster) -> Vec<String> {
-        self.fresh.iter().filter(|k| !here.is_out(k)).cloned().collect()
+        self.fresh.iter().filter(|k| here.playable(k).is_some()).cloned().collect()
     }
 }
 
