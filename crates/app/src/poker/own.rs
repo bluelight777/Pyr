@@ -43,6 +43,8 @@ pub struct Making {
     anew: bool,
     /// One's been chosen that a thread's still at.
     chosen: bool,
+    /// The one they have here couldn't be read: it isn't tried again on this card.
+    unread: bool,
     /// How a seat shows them: of which face, how big and of which picture that is.
     seat: Option<([f32; 4], u32, u32, TextureHandle)>,
     sent: Option<Sent>,
@@ -68,6 +70,8 @@ struct Made {
 
 /// How far they've come on their way to the server.
 enum Sent {
+    /// Their picture's still being cut out: they go as soon as it is.
+    Waits,
     /// Their picture's being made small.
     Packing(mpsc::Receiver<Result<Vec<u8>, String>>),
     /// The server's been asked, and that's the number it was asked under.
@@ -164,10 +168,13 @@ fn face_in(c: Pos2, r: f32, up: f32, fig: Rect) -> [f32; 4] {
     within([(c.x - fig.left()) / fig.width(), (c.y - fig.top()) / fig.height() - side * LOW, side, up])
 }
 
+/// There's no picture of somebody new yet.
+const NO_PICTURE: &str = "Choose a picture of them first.";
+
 /// What's wanting, before the server's asked.
 fn wanting(who: &Own, pictured: bool) -> Option<&'static str> {
     if !pictured {
-        Some("Choose a picture of them first.")
+        Some(NO_PICTURE)
     } else if who.name.chars().count() < 2 {
         Some("Give them a name.")
     } else {
@@ -198,7 +205,7 @@ impl Making {
     pub(super) fn begun(s: &ServerView, key: &str) -> Option<Making> {
         let was = if key.is_empty() { None } else { Some(s.poker.cast.own(key)?.clone()) };
         let who = was.clone().unwrap_or_default();
-        Some(Making { face: who.at(), who, was, made: None, at_it: None, spots: Vec::new(), clearing: false, anew: false, chosen: false, seat: None, sent: None, wrong: None, throwing: None })
+        Some(Making { face: who.at(), who, was, made: None, at_it: None, spots: Vec::new(), clearing: false, anew: false, chosen: false, unread: false, seat: None, sent: None, wrong: None, throwing: None })
     }
 
     /// A picture of them: another than there was.
@@ -213,21 +220,24 @@ impl Making {
         self.at_it = Some(work(Source::Same(made.from.clone()), self.spots.clone(), self.face, high, ctx));
     }
 
-    /// What the thread's made, once it has.
-    fn step(&mut self) {
+    /// What a thread's at, if one is, is the picture they have here, as it came from the server: nothing's another by it.
+    fn at_theirs(&self) -> bool {
+        self.made.is_none() && self.was.is_some() && !self.chosen
+    }
+
+    /// What the thread's made, once it has. Whoever was only waiting for that goes.
+    pub(super) fn step(&mut self, ctx: &egui::Context) {
         let Some(told) = &self.at_it else { return };
         let made = match told.try_recv() {
             Ok(made) => made,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => Err("That didn't work. Try it once more.".into()),
         };
-        self.at_it = None;
-        let chosen = std::mem::take(&mut self.chosen);
+        let (theirs, waits) = (self.at_theirs(), matches!(self.sent, Some(Sent::Waits)));
+        (self.at_it, self.chosen) = (None, false);
         match made {
             Ok(mut new) => {
                 let same = self.made.as_ref().is_some_and(|m| Arc::ptr_eq(&m.from, &new.from));
-                // (Theirs, as it came from the server: nothing's another yet.)
-                let theirs = self.made.is_none() && self.was.is_some() && !self.anew && !chosen;
                 if same && let Some(m) = &self.made {
                     self.face = moved(self.face, m.cut.part, new.cut.part);
                 } else if !theirs {
@@ -236,8 +246,18 @@ impl Making {
                 self.anew |= !theirs;
                 new.n = self.made.as_ref().map_or(0, |m| m.n + 1);
                 self.made = Some(new);
+                self.wrong = self.wrong.take().filter(|w| w != NO_PICTURE);
+                if waits {
+                    self.goes(ctx);
+                }
             }
-            Err(e) => self.wrong = Some(e),
+            Err(e) => {
+                self.wrong = Some(e);
+                self.unread |= theirs;
+                if waits {
+                    self.sent = None;
+                }
+            }
         }
     }
 
@@ -253,12 +273,20 @@ impl Making {
         self.who.name.trim()
     }
 
-    /// They're to go to the server: their picture's made small first, if it's another.
+    /// They're to go to the server: their picture's made small first, if it's another. One that's still being cut out is waited for. (It was left behind, and gone with the card once the server had said yes to the rest.)
     fn goes(&mut self, ctx: &egui::Context) {
-        self.wrong = wanting(&self.who.clone().tidied(), self.made.is_some()).map(String::from);
-        let (None, Some(made)) = (&self.wrong, &self.made) else { return };
+        // (Somebody who's here already has a picture here, seen on the card yet or not.)
+        let pictured = self.made.is_some() || self.at_it.is_some() || self.was.is_some();
+        (self.sent, self.wrong) = (None, wanting(&self.who.clone().tidied(), pictured).map(String::from));
+        if self.wrong.is_some() {
+            return;
+        }
+        if self.at_it.is_some() && !self.at_theirs() {
+            self.sent = Some(Sent::Waits);
+            return;
+        }
         let (tell, told) = mpsc::channel();
-        if self.anew {
+        if self.anew && let Some(made) = &self.made {
             let (cut, ctx) = (made.cut.clone(), ctx.clone());
             let pack = move || {
                 let _ = tell.send(cutout::packed(&cut.img, pyr_proto::control::MAX_AVATAR_BYTES as usize));
@@ -311,7 +339,7 @@ impl Making {
         if self.made.is_none() {
             // (Theirs can't be had: that's said, with the way to give them another. It said "Cutting them out…" for good.)
             let lost = self.at_it.is_none() && self.was.as_ref().is_some_and(cast::is_lost);
-            let at_it = self.at_it.is_some() || self.was.is_some() && self.wrong.is_none() && !lost;
+            let at_it = self.at_it.is_some() || self.was.is_some() && !self.unread && !lost;
             does = nobody_yet(ui, r, at_it, lost);
         } else {
             self.shows(ui, r, foot);
@@ -334,7 +362,7 @@ impl Making {
                 self.again(self.high(&ctx, r), &ctx);
             }
         }
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+        if ui.is_enabled() && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let in_it = r.shrink(3.0);
             p.rect_filled(in_it, CornerRadius::same(look::ROUND as u8), Color32::from_rgba_unmultiplied(0x2a, 0x10, 0x04, 200));
             p.rect_stroke(in_it, CornerRadius::same(look::ROUND as u8), Stroke::new(3.0f32, col::GOLD), StrokeKind::Inside);
@@ -550,6 +578,12 @@ fn in_the_middle(p: &egui::Painter, text: &str, font: egui::FontId, colour: Colo
     p.layout_job(job)
 }
 
+/// Somebody's shoulders, from the left one's foot over to the right one's: so `wide` to either side of the middle of their `foot`, and so `high`.
+fn shoulders(foot: Pos2, wide: f32, high: f32) -> Vec<Pos2> {
+    // (The sine of half a turn comes out a hair below nought, and that has no such root: the right one had no end.)
+    (0..=48).map(|i| i as f32 / 48.0 * std::f32::consts::PI).map(|a| foot + vec2(-a.cos() * wide, -a.sin().max(0.0).powf(0.75) * high)).collect()
+}
+
 /// Where there's no picture yet: somebody's outline, and the way to give them one.
 fn nobody_yet(ui: &mut egui::Ui, r: Rect, at_it: bool, lost: bool) -> Option<Does> {
     let p = ui.painter().clone();
@@ -563,8 +597,7 @@ fn nobody_yet(ui: &mut egui::Ui, r: Rect, at_it: bool, lost: bool) -> Option<Doe
     let line = Stroke::new(2.0f32, col::GOLD.gamma_multiply(0.75));
     let head = (pos2(c.x, top + tall * 0.27), tall * 0.23);
     let round: Vec<Pos2> = (0..=48).map(|i| i as f32 / 48.0 * std::f32::consts::TAU).map(|a| head.0 + vec2(a.sin(), -a.cos()) * head.1).collect();
-    let (wide, high) = (tall * 0.46, tall * 0.42);
-    let shoulders: Vec<Pos2> = (0..=48).map(|i| i as f32 / 48.0 * std::f32::consts::PI).map(|a| pos2(c.x - a.cos() * wide, top + tall - a.sin().powf(0.75) * high)).collect();
+    let shoulders = shoulders(pos2(c.x, top + tall), tall * 0.46, tall * 0.42);
     // (The shoulders from their middle down to either side: they end alike.)
     let (left, right): (Vec<Pos2>, Vec<Pos2>) = (shoulders[..=24].iter().rev().copied().collect(), shoulders[24..].to_vec());
     for pts in [round, left, right] {
@@ -638,7 +671,14 @@ impl PyrApp {
         };
         let pass = ctx.cumulative_pass_nr();
         ctx.data_mut(|d| d.insert_temp(shown_id(), pass));
-        m.step();
+        // (While they're on their way the card's shut but for the ways out of it, as it's seen: what was typed or dropped then was gone with it at the server's yes.)
+        let sent = m.sent.is_some();
+        let shut = |ui: &mut egui::Ui| {
+            if sent {
+                ui.visuals_mut().disabled_alpha = 1.0;
+                ui.disable();
+            }
+        };
         let mut does = None;
         egui::Area::new(look::own(ctx, "cast-own")).order(Order::Foreground).fixed_pos(whole.min).constrain(false).fade_in(false).show(ctx, |ui| {
             ui.set_clip_rect(whole);
@@ -667,12 +707,16 @@ impl PyrApp {
             let chosen = ctx.data_mut(|d| d.remove_temp::<Arc<(String, Vec<u8>)>>(picked_id())).filter(|c| c.0 == s.key).map(|c| Source::File(c.1.clone()));
             let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
             let dropped = dropped.into_iter().find_map(|f| f.bytes.map(|b| Source::File(b.to_vec())).or_else(|| f.path.map(Source::Dropped)));
-            if let Some(from) = chosen.or(dropped) {
+            if let Some(from) = chosen.or(dropped).filter(|_| !sent) {
                 m.takes(from, high, ctx);
-            } else if m.made.is_none() && m.at_it.is_none() && m.wrong.is_none() && let Some(file) = m.was.as_ref().and_then(cast::file_of) {
+            } else if m.made.is_none() && m.at_it.is_none() && !m.unread && let Some(file) = m.was.as_ref().and_then(cast::file_of) {
                 m.at_it = Some(work(Source::Theirs(file), Vec::new(), m.face, high, ctx));
             }
-            does = m.stands(ui, stage).or(does);
+            let on_it = ui.scope(|ui| {
+                shut(ui);
+                m.stands(ui, stage)
+            });
+            does = on_it.inner.or(does);
 
             let (taken, way) = m.ways(ui, words);
             does = way.or(does);
@@ -685,6 +729,7 @@ impl PyrApp {
             }
             let list = Rect::from_min_max(pos2(words.left(), if beside { seat.bottom() + 10.0 } else { words.top() }), pos2(words.right(), words.bottom() - taken - 12.0));
             let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(list));
+            shut(&mut ui2);
             self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("own-words").auto_shrink([false, false])).show(&mut ui2, |ui| {
                 look::dress(ui);
                 ui.set_width(list.width() - 14.0);
@@ -792,6 +837,113 @@ mod tests {
         assert!(high > 300.0 && high <= room.y, "{high} of {}", room.y);
     }
 
+    /// A picture of somebody on a plain ground, in a coat of that colour: a head, and a body down to the foot of it.
+    fn in_a_coat(coat: [u8; 3]) -> Vec<u8> {
+        let figure = image::RgbImage::from_fn(300, 600, |x, y| {
+            let (dx, dy) = (x as f32 - 150.0, y as f32 - 110.0);
+            image::Rgb(if dx.hypot(dy) < 62.0 { [222, 170, 130] } else if y > 160 && dx.abs() < 84.0 && y < 580 { coat } else { [236, 236, 230] })
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        figure.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        png.into_inner()
+    }
+
+    /// Till a thread's done with their picture, or with whatever else it's at.
+    fn till(m: &mut Making, ctx: &egui::Context, what: &str, is: impl Fn(&Making) -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !is(m) {
+            assert!(Instant::now() < end, "it never came to this: {what}");
+            std::thread::sleep(Duration::from_millis(3));
+            m.step(ctx);
+        }
+    }
+
+    /// (0.18.1, before it was out.) Save's pressed while a picture's still being cut out: they go with that one, once it's done. It was left behind, and nothing said so: the server had the rest, and the card shut with the new picture in it.
+    #[test]
+    fn whoevers_saved_goes_with_the_picture_that_was_chosen() {
+        let ctx = egui::Context::default();
+        let s = ServerView::new("k".into(), "S".into(), String::new());
+        let mut m = Making::begun(&s, "").unwrap();
+        // What's packed up for the server, of whom: the colour in the middle of their coat.
+        let coat = |m: &Making| {
+            let Some(Sent::Packing(told)) = &m.sent else { panic!("they aren't on their way") };
+            let bytes = told.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+            assert!(!bytes.is_empty(), "no picture goes with them");
+            let img = cutout::unpacked(&bytes).unwrap();
+            let p = img.get_pixel(img.width() / 2, img.height() * 2 / 3).0;
+            assert_eq!(p[3], 255);
+            if p[0] > p[2] { "red" } else { "blue" }
+        };
+        // Somebody new, with nothing yet; without a name; and then with one, their first picture still in the works.
+        m.goes(&ctx);
+        assert!(m.sent.is_none() && m.wrong.as_deref() == Some(NO_PICTURE));
+        m.takes(Source::File(in_a_coat([30, 60, 150])), 300, &ctx);
+        m.goes(&ctx);
+        assert!(m.sent.is_none() && m.wrong.as_deref() == Some("Give them a name."), "{:?}", m.wrong);
+        m.who.name = "Juno".into();
+        m.goes(&ctx);
+        assert!(matches!(m.sent, Some(Sent::Waits)) && m.wrong.is_none(), "{:?}", m.wrong);
+        till(&mut m, &ctx, "they're on their way", |m| matches!(m.sent, Some(Sent::Packing(_))));
+        assert_eq!(coat(&m), "blue");
+        // The server wouldn't have them; another picture's chosen over the first, and Add's pressed right after.
+        m.refused("they need another name");
+        m.takes(Source::File(in_a_coat([160, 30, 40])), 300, &ctx);
+        m.goes(&ctx);
+        assert!(matches!(m.sent, Some(Sent::Waits)));
+        till(&mut m, &ctx, "they're on their way again", |m| matches!(m.sent, Some(Sent::Packing(_))));
+        assert_eq!(coat(&m), "red");
+        // More of it's to go, and right after that they are.
+        m.sent = None;
+        m.spots.push([0.5, 0.5]);
+        m.again(300, &ctx);
+        m.goes(&ctx);
+        assert!(matches!(m.sent, Some(Sent::Waits)));
+        let was = m.made.as_ref().unwrap().n;
+        till(&mut m, &ctx, "they're on their way once more", |m| matches!(m.sent, Some(Sent::Packing(_))));
+        assert_eq!(m.made.as_ref().unwrap().n, was + 1);
+        // One that can't be read stays, and it's said.
+        m.sent = None;
+        m.takes(Source::File(b"a song".to_vec()), 300, &ctx);
+        m.goes(&ctx);
+        till(&mut m, &ctx, "it's said", |m| m.at_it.is_none());
+        assert!(m.sent.is_none() && m.wrong.as_deref().is_some_and(|w| w.starts_with("Pyr can't read that one")), "{:?}", m.wrong);
+    }
+
+    /// Somebody who's here has their picture here, whether it's come to this Pyr yet or not: what's written of them anew goes without it, and what else went wrong doesn't keep it from coming.
+    #[test]
+    fn whoevers_here_has_a_picture() {
+        let ctx = egui::Context::default();
+        let mut s = ServerView::new("k".into(), "S".into(), String::new());
+        let juno = Own { key: "own0123abcd".into(), set: 3, name: "Juno".into(), line: "Knows every lock.".into(), pic: "ab".into(), face: [500, 200, 400, 1_000], ..Default::default() };
+        let mut cast = pyr_poker::roster::Cast::default();
+        assert_eq!(cast.adds(juno.clone()), Ok(true));
+        s.poker.cast = Arc::new(pyr_poker::roster::Roster::of(&cast));
+        let mut m = Making::begun(&s, &juno.key).unwrap();
+        m.who.line = "Sleeps in the vault.".into();
+        m.goes(&ctx);
+        let Some(Sent::Packing(told)) = &m.sent else { panic!("{:?}", m.wrong) };
+        assert!(told.recv().unwrap().unwrap().is_empty(), "the picture's the one they have");
+        // A song's dropped on the card: that's said, and their own picture's still to come.
+        m.sent = None;
+        m.takes(Source::File(b"a song".to_vec()), 300, &ctx);
+        till(&mut m, &ctx, "it's said", |m| m.at_it.is_none());
+        assert!(m.wrong.is_some() && m.made.is_none() && !m.unread);
+        // It comes, and as it does nothing's another by it. (Whatever was wrong is still said.)
+        m.at_it = Some(work(Source::Same(Arc::new(RgbaImage::from_pixel(40, 80, image::Rgba([9, 9, 9, 255])))), Vec::new(), m.face, 300, &ctx));
+        till(&mut m, &ctx, "it's there", |m| m.made.is_some());
+        assert!(!m.anew && m.wrong.is_some() && m.face == juno.at(), "{:?}", m.face);
+    }
+
+    #[test]
+    fn the_outlines_shoulders_end_alike() {
+        let all = shoulders(pos2(300.0, 500.0), 90.0, 80.0);
+        assert!(all.iter().all(|q| q.x.is_finite() && q.y.is_finite()), "{all:?}");
+        for (l, r) in all.iter().zip(all.iter().rev()) {
+            assert!((l.x + r.x - 600.0).abs() < 1e-3 && (l.y - r.y).abs() < 0.01, "{l:?} and {r:?}");
+        }
+        assert!((all[0].y - 500.0).abs() < 0.01 && (all[24].y - 420.0).abs() < 0.01);
+    }
+
     /// (Dec 30, Blue: "allow me to delete characters that can be played with deleted from added in the the CMS menu".) All the way, on a real server: somebody new gets a picture, a name and a story, and they're in, to be looked at, picked,
     /// played as, and seen at a table; written anew they're so everywhere, with the picture they had; taken out they're nowhere but in the control room; and put back they're whole.
     #[cfg(target_os = "linux")]
@@ -832,16 +984,10 @@ mod tests {
         // Without a picture nobody's sent off, and it says what's wanting.
         kit.click(PAGE, "Add them to the casino");
         assert!(kit.casino(PAGE).says("Choose a picture of them first."));
-        // A picture of somebody on a plain ground: a head, and a body down to the foot of it.
-        let (w, h) = (300u32, 600u32);
-        let figure = image::RgbImage::from_fn(w, h, |x, y| {
-            let (dx, dy) = (x as f32 - 150.0, y as f32 - 110.0);
-            image::Rgb(if dx.hypot(dy) < 62.0 { [222, 170, 130] } else if y > 160 && dx.abs() < 84.0 && y < 580 { [30, 60, 150] } else { [236, 236, 230] })
-        });
-        let mut png = std::io::Cursor::new(Vec::new());
-        figure.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        picked(&kit.ctx, kit.key.clone(), png.into_inner());
+        let w = 300;
+        picked(&kit.ctx, kit.key.clone(), in_a_coat([30, 60, 150]));
         till(&mut kit, PAGE, "their picture, cut out", |_, seen| seen.says("Clear a spot") && seen.says("Drag the ring to their face"));
+        assert!(!kit.casino(PAGE).says("Choose a picture of them first."), "there is one");
         let id = (kit.key.clone(), String::new());
         {
             let m = kit.app.poker.cms.drafts.get_mut(&id).unwrap();

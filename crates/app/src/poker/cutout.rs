@@ -147,16 +147,38 @@ pub fn cut_out(img: RgbaImage, also: &[[f32; 2]]) -> Cutout {
             None => Ground::Place,
         };
     }
+    // What's clicked goes by what's seen there. Where somebody ends in a line, what's shut in by it was given back to them (`ends_at`): it's theirs to the eye, and a click on it takes it away for good, as all that's clicked away is.
+    let mut clicked = vec![false; gone.len()];
+    let seen = |gone: &[bool], clicked: &[bool]| {
+        let mut seen = gone.to_vec();
+        let ends = if ground == Ground::Place { None } else { ends_at(&img, &mut seen) };
+        seen.iter_mut().zip(gone).zip(clicked).for_each(|((s, g), c)| *s |= *g && *c);
+        (seen, ends)
+    };
+    let (mut now, mut ends) = seen(&gone, &clicked);
     for [x, y] in also {
         let (x, y) = (((x * w as f32) as u32).min(w - 1), ((y * h as f32) as u32).min(h - 1));
-        // (Where there's nothing of them, a click is on a hole that shouldn't be one.)
-        if gone[(y * w + x) as usize] {
+        let at = y * w + x;
+        if clicked[at as usize] && now[at as usize] {
+            // (What was clicked away is clicked back.)
+            for i in on_from(at, w, h, |i| clicked[i as usize]) {
+                (clicked[i as usize], gone[i as usize]) = (false, false);
+            }
+        } else if now[at as usize] {
+            // (Where there's nothing of them, a click is on a hole that shouldn't be one.)
             fills(&mut gone, x, y, w, h);
+        } else if gone[at as usize] {
+            on_from(at, w, h, |i| gone[i as usize] && !now[i as usize]).iter().for_each(|i| clicked[*i as usize] = true);
         } else if img.get_pixel(x, y).0[3] >= 24 {
-            clears(&img, &mut gone, x, y);
+            let mut then = now.clone();
+            clears(&img, &mut then, x, y);
+            for i in (0..then.len()).filter(|i| then[*i] && !now[*i]) {
+                (clicked[i], gone[i]) = (true, true);
+            }
         }
+        (now, ends) = seen(&gone, &clicked);
     }
-    let ends = if ground == Ground::Place { None } else { ends_at(&img, &mut gone) };
+    let gone = now;
     let mut out = if gone.iter().any(|g| *g) { edged(&img, &gone) } else { img };
     if ground == Ground::Place {
         for (x, y, p) in out.enumerate_pixels_mut() {
@@ -202,6 +224,23 @@ pub fn cut_out(img: RgbaImage, also: &[[f32; 2]]) -> Cutout {
     let part = [x0 as f32 / w as f32, y0 as f32 / h as f32, (x1 - x0) as f32 / w as f32, (y1 - y0) as f32 / h as f32];
     let img = smaller(cut, TALL, 2 * TALL);
     Cutout { face: face_of(&img, ground), img, ground, part }
+}
+
+/// All that's on from a place, of what's so.
+fn on_from(at: u32, w: u32, h: u32, so: impl Fn(u32) -> bool) -> Vec<u32> {
+    let mut met = vec![false; (w * h) as usize];
+    met[at as usize] = true;
+    let (mut piece, mut k) = (vec![at], 0);
+    while k < piece.len() {
+        for j in beside_it(piece[k], w, h) {
+            if !met[j as usize] && so(j) {
+                met[j as usize] = true;
+                piece.push(j);
+            }
+        }
+        k += 1;
+    }
+    piece
 }
 
 /// Where somebody ends who has no feet to stand on, if they do: the first row under them. Either the picture's own edge has cut them off, or they were painted so, and end in a line as straight as a table's edge, with
@@ -1503,8 +1542,12 @@ mod tests {
         };
         let cut = cut_out(img.clone(), &[]);
         assert_eq!((a(&cut, 350.0, 560.0), a(&cut, 350.0, 700.0)), (255, 255));
-        let cut = cut_out(img, &[[350.0 / w as f32, 560.0 / h as f32]]);
+        let on = [350.0 / w as f32, 560.0 / h as f32];
+        let cut = cut_out(img.clone(), &[on]);
         assert_eq!((a(&cut, 350.0, 560.0), a(&cut, 335.0, 610.0), a(&cut, 350.0, 700.0), a(&cut, 350.0, 480.0)), (0, 0, 255, 255));
+        // (A click on that hole fills it again.)
+        let cut = cut_out(img, &[on, on]);
+        assert_eq!((a(&cut, 350.0, 560.0), a(&cut, 335.0, 610.0)), (255, 255));
     }
 
     /// Whoever the picture cut off at the hip, or at both shoulders, goes out softly there.
@@ -1547,13 +1590,23 @@ mod tests {
             let k = if y < 600 { k } else { 0.0 };
             Rgba([0, 1, 2].map(|i| (c[i] * k + wall[i] * (1.0 - k) + 2.0 * noise(x, y)).round() as u8).into_iter().chain([255]).collect::<Vec<u8>>().try_into().unwrap())
         });
-        let cut = cut_out(img, &[]);
-        let (cw, ch) = cut.img.dimensions();
-        let a = |x: f32, up: f32| cut.img.get_pixel(((x / 700.0 - cut.part[0]) / cut.part[2] * cw as f32) as u32, ch - 1 - (up * ch as f32) as u32).0[3];
-        assert!((cut.part[1] + cut.part[3] - 600.0 / 900.0).abs() < 0.006, "{:?}", cut.part);
-        for x in [300.0, 346.0, 400.0] {
-            assert!(a(x, 0.002) < 20 && (90..165).contains(&a(x, 0.04)) && a(x, 0.09) == 255, "at {x}: {} {} {}", a(x, 0.002), a(x, 0.04), a(x, 0.09));
-        }
+        let a = |cut: &Cutout, x: f32, up: f32| {
+            let (cw, ch) = cut.img.dimensions();
+            cut.img.get_pixel(((x / 700.0 - cut.part[0]) / cut.part[2] * cw as f32) as u32, ch - 1 - (up * ch as f32) as u32).0[3]
+        };
+        let soft = |cut: &Cutout, x: f32| {
+            assert!((cut.part[1] + cut.part[3] - 600.0 / 900.0).abs() < 0.006, "{:?}", cut.part);
+            assert!(a(cut, x, 0.002) < 20 && (90..165).contains(&a(cut, x, 0.04)) && a(cut, x, 0.09) == 255, "at {x}: {} {} {}", a(cut, x, 0.002), a(cut, x, 0.04), a(cut, x, 0.09));
+        };
+        let whole = cut_out(img.clone(), &[]);
+        [300.0, 346.0, 400.0].into_iter().for_each(|x| soft(&whole, x));
+        // Whoever clicks that fold away has it gone, and all the rest as it was. (It was given back after every click, as if there had been none.) And one more click brings it back.
+        let on = [346.0 / 700.0, 588.0 / 900.0];
+        let without = cut_out(img.clone(), &[on]);
+        assert!([0.02, 0.04, 0.055].iter().all(|up| a(&without, 346.0, *up) < 8), "{} {} {}", a(&without, 346.0, 0.02), a(&without, 346.0, 0.04), a(&without, 346.0, 0.055));
+        [300.0, 400.0].into_iter().for_each(|x| soft(&without, x));
+        let back = cut_out(img, &[on, on]);
+        assert!(back.img == whole.img && back.part == whole.part, "it's as it was");
     }
 
     /// Who's painted head to toe stands on whole feet, also where the picture ends right under them; and the last bit of paper under their soles goes.

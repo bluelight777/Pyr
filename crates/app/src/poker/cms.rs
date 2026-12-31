@@ -110,6 +110,8 @@ pub struct CmsUi {
     /// "Take N away now": clicked once, for N chips (a second click takes them).
     pub take_armed: Option<u64>,
     pub filter: String,
+    /// What it finds: in the how manyeth log that's come, by which words, and which of its entries those are.
+    found: Option<(u64, String, std::sync::Arc<[usize]>)>,
     /// A word to everyone in the casino, being written.
     pub text: String,
     /// Someone picked to let in.
@@ -129,6 +131,21 @@ impl CmsUi {
     /// Another server's, on the page this one's on.
     pub(super) fn elsewhere(&mut self) -> CmsUi {
         CmsUi { page: self.page, cast_show: self.cast_show, drafts: std::mem::take(&mut self.drafts), ..Default::default() }
+    }
+
+    /// Which entries of the log the filter finds, by their places in it (`seq`: the how manyeth that's come). It's gone through once for each that comes and for each word that's typed. (Before 0.18.1 was out
+    /// it was for every picture drawn, with each entry's time written out twice: there are ten thousand of them where a casino's been open for months.)
+    fn finds(&mut self, log: &[StaffLog], seq: u64) -> std::sync::Arc<[usize]> {
+        let words = self.filter.trim().to_lowercase();
+        if let Some((of, by, found)) = &self.found && *of == seq && *by == words {
+            return found.clone();
+        }
+        let now = chrono::Local::now();
+        let has = |text: &str| text.to_lowercase().contains(&words);
+        let is = |l: &StaffLog| words.is_empty() || has(&l.by) || has(&l.what) || has(&utc(l.at_ms)) || has(&by_my_clock(l.at_ms, now));
+        let found: std::sync::Arc<[usize]> = (0..log.len()).filter(|i| is(&log[*i])).collect();
+        self.found = Some((seq, words, found.clone()));
+        found
     }
 
     /// Whether somebody's in the cast here: as the server says, or as I've only just asked.
@@ -664,26 +681,26 @@ impl PyrApp {
     /// The whole log, newest first (the first 500 shown), to filter; and the lot as a
     /// spreadsheet.
     fn cms_log(&mut self, ui: &mut egui::Ui, s: &ServerView) {
-        let filter = self.poker.cms.filter.trim().to_lowercase();
         let now = chrono::Local::now();
-        let shown: Option<Vec<&StaffLog>> = s.poker.staff_log_all.as_ref().map(|log| log.iter().filter(|l| filter.is_empty() || l.by.to_lowercase().contains(&filter) || l.what.to_lowercase().contains(&filter) || utc(l.at_ms).contains(&filter) || by_my_clock(l.at_ms, now).to_lowercase().contains(&filter)).collect());
+        let filtered = !self.poker.cms.filter.trim().is_empty();
+        let shown = s.poker.staff_log_all.as_ref().map(|log| (log, self.poker.cms.finds(log, s.poker.staff_log_seq)));
         form(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.poker.cms.filter).margin(egui::Margin::symmetric(12, 9)).hint_text("Filter: a name, \"took\", \"gave\"…").desired_width(300.0));
                 if ui.button("Download the whole log").on_hover_text("A spreadsheet file (CSV) in your Downloads").clicked() {
                     self.download_staff_log(s, LogFile::Chips);
                 }
-                if let Some(shown) = &shown {
+                if let Some((_, shown)) = &shown {
                     let more = if shown.len() > LOG_SHOWN { " (the first 500 shown)" } else { "" };
-                    let words = if filter.is_empty() { format!("{}{more}", count(shown.len() as u64, "entry", "entries")) } else { format!("{} matching{more}", chips_text(shown.len() as u64)) };
+                    let words = if filtered { format!("{} matching{more}", chips_text(shown.len() as u64)) } else { format!("{}{more}", count(shown.len() as u64, "entry", "entries")) };
                     ui.label(RichText::new(words).color(look::QUIET));
                 }
             });
         });
         ui.add_space(12.0);
-        let Some(shown) = shown else { return waiting(ui, "Reading the log…") };
+        let Some((log, shown)) = shown else { return waiting(ui, "Reading the log…") };
         let w = ui.available_width() - 2.0 * SIDE;
-        for (i, l) in shown.into_iter().take(LOG_SHOWN).enumerate() {
+        for (i, l) in shown.iter().take(LOG_SHOWN).filter_map(|i| log.get(*i)).enumerate() {
             // (All that's written there, on as many lines as it takes: what somebody was given ended in dots, with what they have since.)
             let what = ui.painter().layout(l.what.clone(), theme::font(14.5), look::SAID, w - 344.0);
             room(ui, (what.size().y + 18.0).max(36.0), |ui, r| {
@@ -795,9 +812,10 @@ impl PyrApp {
     }
 
     /// Whoever's being made goes to the server once their picture's small enough, and what it says of them is heard, whatever page of the casino I'm on by then. (Each frame it's drawn.)
-    pub(super) fn own_heard(&mut self, s: &ServerView) {
+    pub(super) fn own_heard(&mut self, ctx: &egui::Context, s: &ServerView) {
         let here = |id: &(String, String)| id.0 == s.key;
         for (_, m) in self.poker.cms.drafts.iter_mut().filter(|(id, _)| here(id)) {
+            m.step(ctx);
             m.sends(&self.engine, &s.key);
         }
         for (n, said) in &s.poker.cms.own {
@@ -1063,6 +1081,28 @@ mod tests {
         let done = at(2026, 12, 31, 0);
         assert_eq!(by_my_clock(done.timestamp_millis() as u64, done), "Dec 31, 12:51 AM");
         assert_eq!(by_my_clock(done.timestamp_millis() as u64, at(2027, 1, 2, 13)), "Dec 31, 2026, 12:51 AM");
+    }
+
+    /// It's gone through for what's typed once, not for every picture of the page; and anew as soon as there's another log, or another word.
+    #[test]
+    fn the_log_is_gone_through_once() {
+        let day = 86_400_000u64;
+        let entry = |at_ms: u64, by: &str, what: &str| StaffLog { at_ms, by: by.into(), what: what.into(), cast: false, extra: Default::default() };
+        let mut log = vec![entry(400 * day, "Mara", "gave Theo 50 chips"), entry(300 * day, "Juno", "took 5 chips from Mara"), entry(200 * day, "Theo", "announced: hello")];
+        let mut c = CmsUi::default();
+        assert_eq!(c.finds(&log, 1)[..], [0, 1, 2]);
+        c.filter = " MARA ".into();
+        let found = c.finds(&log, 1);
+        assert_eq!(found[..], [0, 1]);
+        assert!(std::sync::Arc::ptr_eq(&found, &c.finds(&log, 1)), "that was known");
+        // (By when it was, as the page has it, and as the spreadsheet does.)
+        for when in [utc(log[2].at_ms), by_my_clock(log[2].at_ms, chrono::Local::now())] {
+            c.filter = when;
+            assert_eq!(c.finds(&log, 1)[..], [2]);
+        }
+        c.filter = "mara".into();
+        log.insert(0, entry(401 * day, "Mara", "gave Juno 9 chips"));
+        assert_eq!(c.finds(&log, 2)[..], [0, 1, 2]);
     }
 
     #[test]

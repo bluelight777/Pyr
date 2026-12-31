@@ -375,7 +375,7 @@ impl PyrApp {
         // (Who there is in this server's casino: whatever's drawn from here on goes by it. 0.18.1)
         cast::comes_to(s);
         cast::theirs(&self.engine, s);
-        self.own_heard(s);
+        self.own_heard(ui.ctx(), s);
         self.poker.unsays_whats_closed(s);
         self.leaves_a_closed_slot(s);
         // (The one light over it all moves, while Pyr's in front.)
