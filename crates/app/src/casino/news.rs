@@ -114,11 +114,13 @@ pub struct News {
     pub about: String,
     /// What it paid, and of what.
     pub paid: Option<(u64, &'static str)>,
+    /// The slot it's about (its machine's id), if it's about one: once that's closed, this isn't told any more (0.18.1).
+    pub slot: Option<&'static str>,
 }
 
 impl News {
     pub fn new(kind: Kind, over: impl Into<String>, name: impl Into<String>) -> News {
-        News { kind, over: over.into(), name: name.into(), about: String::new(), paid: None }
+        News { kind, over: over.into(), name: name.into(), about: String::new(), paid: None, slot: None }
     }
 
     pub fn about(mut self, about: impl Into<String>) -> News {
@@ -132,13 +134,18 @@ impl News {
     }
 }
 
+/// The slot an achievement's about, if it's about one: what's to be done for it says where.
+fn slot_of(a: &progress::Achievement) -> Option<&'static str> {
+    pyr_poker::casino::show::MACHINES.iter().find(|m| a.about.contains(m.name)).map(|m| m.id)
+}
+
 /// What a round of play, or a claim, brought besides its winnings. `missions`: today's, and what each pays.
 pub fn of_gains(g: &GainsView, missions: &[(String, u64)]) -> Vec<News> {
     let mut all: Vec<News> = g
         .achievements
         .iter()
         .filter_map(|a| progress::achievement(a))
-        .map(|a| News::new(Kind::Achievement, "Achievement", a.name).about(a.about).paid(a.xp, "XP"))
+        .map(|a| News { slot: slot_of(a), ..News::new(Kind::Achievement, "Achievement", a.name).about(a.about).paid(a.xp, "XP") })
         .collect();
     for m in &g.missions {
         let pays = missions.iter().find(|(text, _)| text == m).map_or(0, |(_, chips)| *chips);
@@ -227,11 +234,16 @@ impl Desk {
         self.waiting.is_empty() && self.up.is_empty()
     }
 
-    /// Whatever has one of these names in it isn't told any more, and is gone where it's up (0.18.1: of whoever's been taken out of the casino, and of a slot that's closed).
-    pub(crate) fn forgets(&mut self, names: &[&str]) {
-        let of = |n: &News| names.iter().any(|w| [&n.over, &n.name, &n.about].iter().any(|t| t.contains(w)));
+    /// Whatever's `of` that isn't told any more, and is gone where it's up (0.18.1: of a slot that's closed).
+    pub(crate) fn forgets(&mut self, of: impl Fn(&News) -> bool) {
         self.waiting.retain(|(n, _)| !of(n));
         self.up.retain(|u| !of(&u.news));
+    }
+
+    /// All that's up or to come.
+    #[cfg(test)]
+    pub(crate) fn told(&self) -> impl Iterator<Item = &News> {
+        self.up.iter().map(|u| &u.news).chain(self.waiting.iter().map(|(n, _)| n))
     }
 
     /// Something to say, `after` so long.

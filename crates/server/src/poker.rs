@@ -1632,11 +1632,11 @@ mod tests {
         for (id, name, role) in [("blue", "Olive", UserRole::Owner), ("erin", "Erin", UserRole::Member)] {
             hub.db.insert_user(id, name, role).unwrap();
         }
-        // (A picture goes up as somebody's own does.)
-        let sends = |uid: &str, id: &str| {
-            let row = crate::db::FileRow { id: id.into(), owner: uid.into(), kind: FileKind::Avatar, name: "character.jpg".into(), mime: "image/jpeg".into(), size: 10, width: 100, height: 200, message_id: None };
+        let sends_a = |kind: FileKind, uid: &str, id: &str| {
+            let row = crate::db::FileRow { id: id.into(), owner: uid.into(), kind, name: "character.jpg".into(), mime: "image/jpeg".into(), size: 10, width: 100, height: 200, message_id: None };
             hub.db.insert_file(&row).unwrap();
         };
+        let sends = |uid: &str, id: &str| sends_a(FileKind::Character, uid, id);
         let asks = |uid: &str, req: CmsReq| match p.handle(&hub, uid, false, ToServer::Cms { req })? {
             Some(ToApp::Cms { res: CmsRes::Done { what } }) => Ok(what),
             other => Err(format!("{other:?}")),
@@ -1661,6 +1661,8 @@ mod tests {
         assert!(own("blue", &juno).unwrap_err().contains("picture"));
         sends("erin", "aa11");
         assert!(own("blue", &juno).unwrap_err().contains("picture"), "somebody else's picture");
+        sends_a(FileKind::Avatar, "blue", "ab00");
+        assert!(own("blue", &Own { pic: "ab00".into(), ..juno.clone() }).unwrap_err().contains("picture"), "one that isn't sent up for this: a server of before would clear it away");
         sends("blue", "bb22");
         let juno = Own { pic: "bb22".into(), ..juno };
         assert!(own("erin", &juno).is_err() && told().is_usual());
@@ -1691,7 +1693,7 @@ mod tests {
         sends("blue", "dd44");
         let gone = hub.db.take_unused_files(-60_000);
         assert!(gone.contains(&"dd44".to_string()) && !gone.contains(&"cc33".to_string()), "{gone:?}");
-        assert!(!hub.db.release_avatar("cc33") && hub.db.file("cc33").is_some());
+        assert!(!hub.db.release_character("cc33") && !hub.db.release_avatar("cc33") && hub.db.file("cc33").is_some());
         // Taken out, they're nobody's, and kept; the server stopping and starting again changes nothing; and they come back whole.
         assert_eq!(asks("blue", CmsReq::Cast { key: here.key.clone(), on: false }).unwrap(), "Juno Bright is out of the casino");
         *p.roster.lock() = None;

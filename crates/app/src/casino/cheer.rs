@@ -44,11 +44,12 @@ pub(crate) fn where_and_what(w: &BigWin) -> String {
     format!("on {} ({})", w.game.name(), w.what)
 }
 
-/// The banner on now: since when, its words, and its moment (`BigWin::cheer`, 0 for none).
+/// The banner on now: since when, its words, where it was won (`BigWin::key`), and its moment (`BigWin::cheer`, 0 for none).
 #[derive(Clone, Debug)]
 pub struct WinBanner {
     pub since: Instant,
     pub text: String,
+    pub key: String,
     pub cheer: u64,
 }
 
@@ -70,13 +71,13 @@ impl PyrApp {
                 && !super::show::closed(s, &w.key)
             {
                 let text = format!("{} just won {} {}", w.name, chips_text(w.paid), where_and_what(w));
-                self.poker.casino.win_banner = Some(WinBanner { since: Instant::now(), text, cheer: w.cheer });
+                self.poker.casino.win_banner = Some(WinBanner { since: Instant::now(), text, key: w.key.clone(), cheer: w.cheer });
             }
         }
         // (0.13.28's way to see it: the first time the casino opens, someone's big big win.)
         if !self.poker.casino.demo_cheer_shown && std::env::var("PYR_DEMO_CHEER").is_ok_and(|v| v == "1") {
             self.poker.casino.demo_cheer_shown = true;
-            self.poker.casino.win_banner = Some(WinBanner { since: Instant::now(), text: "Mara just won 1,212,500 on Dice (49.5x)".into(), cheer: u64::MAX });
+            self.poker.casino.win_banner = Some(WinBanner { since: Instant::now(), text: "Mara just won 1,212,500 on Dice (49.5x)".into(), key: "dice".into(), cheer: u64::MAX });
         }
         let Some(b) = self.poker.casino.win_banner.clone() else { return };
         let shown = if b.cheer != 0 { SHOWN_MOMENT } else { SHOWN };

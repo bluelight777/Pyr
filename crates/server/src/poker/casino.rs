@@ -759,7 +759,7 @@ impl Poker {
             let p = player(hub, &mut st.casino, uid);
             (p.seed, p.nonce) = mine;
         } else {
-            Self::add_rake(hub, friday_share(Game::Reels, total));
+            Self::add_rake(hub, friday_share(Game::Reels, bet.shares()));
         }
         res
     }
@@ -1029,8 +1029,9 @@ impl Poker {
         // (Asgard's Mini is one for every day; its Major and its Grand are what everybody hears of.)
         let jackpot = matches!(o, Outcome::Slots(s) if s.jackpot_won > 0) || matches!(o, Outcome::Dragon(d) if !d.jackpots().is_empty()) || matches!(o, Outcome::Show(s) if s.jackpot() > Some(0) || s.phoenix());
         let key = o.stats_key();
-        // Embers on the Bonfire, and its cut of the bet.
-        Self::bonfire_add(hub, st, uid, wagered, &mut SysRandom);
+        // Embers on the Bonfire, and its cut of the bet. (Of a slot's spin for millions, what one for 100,000 has.)
+        let shares = if let Outcome::Show(s) = o { s.bet.shares() } else { wagered };
+        Self::bonfire_add(hub, st, uid, shares, &mut SysRandom);
         let mut win = BigWin { name: Self::name_of(hub, uid), game: o.game(), wagered, paid, what: o.headline(), at_ms: wall(), key: key.clone(), cheer: 0, extra: Default::default() };
         let big = jackpot || (paid >= 1_000 && paid >= wagered.saturating_mul(20)) || paid.saturating_sub(wagered) >= a_lot(o);
         if big && has_moment(jackpot, wagered, paid, a_lot(o)) {
@@ -1861,6 +1862,27 @@ mod tests {
         has(1_000 * M);
         spins(show::FIRST, 100 * M, 0).unwrap();
         assert_eq!(rec().top_bet, 100 * M);
+        // And what everybody shares grows as it always did: a spin for more puts into the Bonfire (and throws on it), and into Friday Night's pool, what one for 100,000 does; and so does what's bought.
+        let shared = || {
+            let Some(ToApp::Bonfire { view }) = hub.poker.handle(&hub, "alice", false, ToServer::Bonfire).unwrap() else { panic!("no fire") };
+            [view.pool, view.my_embers, Poker::friday_pool(&hub)]
+        };
+        let puts = |bet: u64, play: u8| -> [u64; 3] {
+            has(10_000_000 * M);
+            let was = shared();
+            spins(show::FIRST, bet, play).unwrap();
+            let is = shared();
+            std::array::from_fn(|i| is[i] - was[i])
+        };
+        assert_eq!(puts(20_000, 0), [200, 201, friday_share(Game::Reels, 20_000)]);
+        for bet in [100_000, 200_000, 10 * M, 100 * M] {
+            assert_eq!(puts(bet, 0), [1_000, 1_001, friday_share(Game::Reels, 100_000)], "{bet} a spin");
+        }
+        let bought = show::MACHINES[0].plays.iter().position(|p| !p.spins).unwrap() as u8;
+        let usual = puts(100_000, bought);
+        assert!(usual[0] > 10_000 && puts(10 * M, bought) == usual, "{usual:?}");
+        has(1_000 * M);
+        spins(show::FIRST, 100 * M, 0).unwrap();
         // It's told: the app has it with the rest of the record, and an older one's record is as it was.
         assert_eq!(Poker::view(&hub, "alice", &rec(), 0).top_bet, 100 * M);
         assert!(!serde_json::to_string(&Record { top_bet: 0, ..rec() }).unwrap().contains("top_bet"));

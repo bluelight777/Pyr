@@ -745,9 +745,10 @@ impl PyrApp {
         for (_, m) in self.poker.cms.drafts.iter_mut().filter(|(id, _)| here(id)) {
             m.sends(&self.engine, &s.key);
         }
-        if let Some(said) = &s.poker.cms.own {
-            self.engine.take_cast_own(&s.key);
-            let id = self.poker.cms.drafts.iter().find(|(id, m)| here(id) && m.asked()).map(|(id, _)| id.clone());
+        for (n, said) in &s.poker.cms.own {
+            // (Each to the one it was asked of: two may have been on their way at once, and the first to be answered isn't always the first that was asked for.)
+            self.engine.take_cast_own(&s.key, *n);
+            let id = self.poker.cms.drafts.iter().find(|(id, m)| here(id) && m.asked(*n)).map(|(id, _)| id.clone());
             match (said, id) {
                 (Ok(()), Some(id)) => {
                     let m = self.poker.cms.drafts.remove(&id);

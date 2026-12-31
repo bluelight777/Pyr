@@ -13,6 +13,9 @@ use pyr_poker::net::ToServer;
 
 use crate::app::PyrApp;
 
+/// How long anything's waited for: longer than it takes on the busiest PC, as what never comes never does.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
 pub struct Kit {
     pub app: PyrApp,
     pub ctx: egui::Context,
@@ -92,7 +95,7 @@ impl Kit {
     }
 
     fn until_any(&self, what: &str, is: impl Fn(&ServerView) -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + PATIENCE;
         while !self.app.engine.state().servers.first().is_some_and(&is) {
             assert!(Instant::now() < end, "it never came to this: {what}");
             std::thread::sleep(Duration::from_millis(3));
@@ -110,7 +113,7 @@ impl Kit {
 
     /// Asks for something till it's so. (The server says no to anybody who asks for too much in too short a time, and going through every page there is does.)
     pub fn asks_till(&self, what: &str, m: ToServer, is: impl Fn(&ServerView) -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + PATIENCE;
         loop {
             self.asks(m.clone());
             let again = Instant::now() + Duration::from_millis(400);

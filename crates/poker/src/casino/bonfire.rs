@@ -2,7 +2,8 @@
 //!
 //! It starts big ([`SEED_POOL`]) and grows by a cut of every chip bet in the casino (out of the
 //! house's take, never anyone's winnings). Every round anyone plays, in any game, throws embers
-//! on the fire: one for the round, and one more for every [`EMBER_CHIPS`] bet. Nobody has to sign
+//! on the fire: one for the round, and one more for every [`EMBER_CHIPS`] bet. (A slot's spin counts
+//! as one for 100,000 at most, for both: `show::Bet::shares`.) Nobody has to sign
 //! up. Every so often the Bonfire's lit: fourteen embers are drawn, each the chance of its owner's
 //! share of all the embers, and nobody wins twice; the Grand Ember takes half the pool, three
 //! Blazes a tenth each, ten Sparks a fiftieth each. What nobody won goes on the next fire.

@@ -231,13 +231,13 @@ impl Poker {
                     return Ok(CmsRes::Done { what: format!("{} is just as they were", who.name) });
                 }
                 // (Their picture's one that whoever asks has just sent up, or the one they have.)
-                let here = was.as_ref().is_some_and(|w| w.pic == who.pic) || hub.db.file(&who.pic).is_some_and(|f| f.owner == uid && f.kind == FileKind::Avatar);
+                let here = was.as_ref().is_some_and(|w| w.pic == who.pic) || hub.db.file(&who.pic).is_some_and(|f| f.owner == uid && f.kind == FileKind::Character);
                 if !here {
                     return Err("their picture isn't here: choose it once more".into());
                 }
                 cast.adds(who.clone())?;
                 Self::cast_is(hub, &cast)?;
-                if let Some(old) = was.as_ref().map(|w| w.pic.clone()).filter(|p| *p != who.pic && hub.db.release_avatar(p)) {
+                if let Some(old) = was.as_ref().map(|w| w.pic.clone()).filter(|p| *p != who.pic && hub.db.release_character(p)) {
                     hub.wipe_files(&[old]);
                 }
                 let (what, log) = match &was {

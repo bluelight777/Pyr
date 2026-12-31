@@ -467,18 +467,19 @@ fn whole(r: &RoundView, o: &rules::Outcome) -> Open {
     Open { bet: o.bet, nonce: r.nonce, commit: r.commit, client_seed: r.client_seed, seeds, said: o.said.clone(), since: None }
 }
 
-impl PyrApp {
-    /// What there still was to be said of whoever's been taken out of the cast, or of their slot, isn't said any more: a card that's waiting, or up, and the line of who's just won there.
-    pub(crate) fn unsays_whoevers_out(&mut self, s: &ServerView) {
-        let p = &mut self.poker;
-        if s.poker.cast.cast().is_usual() || p.news.is_empty() && p.casino.win_banner.is_none() {
+impl crate::poker::PokerUi {
+    /// What there still was to be told of a slot that's closed, its host taken out of the cast, isn't told any more: a card that's waiting, or up, and the line of who's just won there. (By which slot it's
+    /// about, and never by a name that's written in it: a player may be called what somebody who's out is called, and what's told of them is told as ever.)
+    pub(crate) fn unsays_whats_closed(&mut self, s: &ServerView) {
+        if s.poker.cast.cast().is_usual() || self.news.is_empty() && self.casino.win_banner.is_none() {
             return;
         }
-        let names: Vec<&str> = s.poker.cast.away_names().chain(closed_names(s)).collect();
-        p.news.forgets(&names);
-        p.casino.win_banner = p.casino.win_banner.take().filter(|w| !names.iter().any(|n| w.text.contains(n)));
+        self.news.forgets(|n| n.slot.is_some_and(|m| s.poker.cast.closed(m)));
+        self.casino.win_banner = self.casino.win_banner.take().filter(|w| !closed(s, &w.key));
     }
+}
 
+impl PyrApp {
     /// The slot I'm at has closed, its host taken out of the cast: back to the lobby, with a word on it. (What I had going on it the house plays out for me, as it's told to by `play_out`.)
     pub(crate) fn leaves_a_closed_slot(&mut self, s: &ServerView) {
         let c = &mut self.poker.casino;
@@ -1804,6 +1805,54 @@ mod tests {
             }
         }
         assert!(!closed(&s, "keno") && !closed(&s, &casino::reels_key(3)) && !closed(&s, "reels:x"));
+    }
+
+    /// (Dec 30) With a slot closed, nothing's told of it any more: what was earned on it, and who's just won there. And what only has its name in it, or that of whoever's out, is told as ever: a player's called what they
+    /// like, blackjack has a "Double Trouble" too, and somebody of the casino's own may be called Al, which "All three of today's missions" begins with.
+    #[test]
+    fn only_whats_told_of_a_closed_slot_is_unsaid() {
+        use super::super::cheer::WinBanner;
+        use super::super::news::{News, of_gains, of_notice};
+        use pyr_engine::poker::Notice;
+        use pyr_poker::net::GainsView;
+        use pyr_poker::roster::{Cast, HOSTS, Own, Roster};
+        let earned = |id: &str| of_gains(&GainsView { achievements: vec![id.into()], ..Default::default() }, &[]).remove(0);
+        // (Each slot's own is about it, and Pyr Sevens has two more that the first one gave too; the rest are about none.)
+        let about: Vec<(&str, &str)> = pyr_poker::progress::ACHIEVEMENTS.iter().filter_map(|a| Some((a.id, earned(a.id).slot?))).collect();
+        assert_eq!(about.len(), rules::MACHINES.len() + 2, "{about:?}");
+        assert!(rules::MACHINES.iter().enumerate().all(|(i, m)| about.contains(&(rules::feats::of(rules::FIRST + i as u8).unwrap(), m.id))) && earned("split_sweep").slot.is_none());
+        let mut s = ServerView::new("k".into(), "S".into(), String::new());
+        s.features = vec![format!("{}{}", pyr_proto::control::SHOW_FEATURE, rules::MACHINES.len())];
+        for (machine, who) in HOSTS {
+            let i = rules::MACHINES.iter().position(|m| m.id == machine).unwrap();
+            let (key, on) = (casino::reels_key(rules::FIRST + i as u8), rules::MACHINES[i].name);
+            let mut cast = Cast::without([who]);
+            cast.adds(Own { key: "own0123abcd".into(), set: 3, name: "Al".into(), line: "Hm.".into(), story: "He came in.".into(), pic: "ab".into(), face: [0, 0, 1_000, 1_000], ..Default::default() }).unwrap();
+            assert_eq!(cast.puts("own0123abcd", false), Ok(true));
+            s.poker.cast = std::sync::Arc::new(Roster::of(&cast));
+            let name = Roster::default().playable(who).unwrap().name;
+            let gift = |from: &str| of_notice(&Notice::Gift { from: from.into(), what: "25,000 chips".into(), note: format!("for the last one on {on}") });
+            let said = of_notice(&Notice::Said { from: name.into(), text: format!("Meet me at {on}, Al.") });
+            let mut stays: Vec<News> = vec![gift(name), gift("Al"), gift(on), said, earned("split_sweep")];
+            stays.extend(of_gains(&GainsView { missions: vec!["Win 3 pots".into()], all_missions: true, ..Default::default() }, &[]));
+            let mut u = crate::poker::PokerUi::default();
+            for n in stays.iter().cloned().chain([earned(rules::feats::of(rules::FIRST + i as u8).unwrap())]) {
+                u.news.tell(n, Duration::ZERO);
+            }
+            u.unsays_whats_closed(&s);
+            assert_eq!(u.news.told().collect::<Vec<_>>(), stays.iter().collect::<Vec<_>>(), "{who} is out");
+            // The banner: gone if it was won there, or on the older one it was made from; and nobody else's.
+            let mut up = |key: &str, text: String| {
+                u.casino.win_banner = Some(WinBanner { since: Instant::now(), text, key: key.into(), cheer: 0 });
+                u.unsays_whats_closed(&s);
+                u.casino.win_banner.is_some()
+            };
+            assert!(!up(&key, format!("Theo just won 91,250 on {on}")), "{on} is closed");
+            assert!(up("dice", format!("{name} just won 91,250 on Dice (49.5x)")) && up("dice", format!("{on} just won 91,250 on Dice (49.5x)")), "{who} is out, and so is whoever has the same name");
+            for old in ["slots".to_string(), "ember_dragon".into()].into_iter().chain((0..12).map(casino::reels_key)) {
+                assert_eq!(up(&old, format!("Theo just won 91,250 on {old}")), !closed(&s, &old), "{who}: {old}");
+            }
+        }
     }
 
     /// (Dec 26) At every size a page of it can be, all that's on the bar is on it, and nothing's over anything else.

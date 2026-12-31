@@ -248,10 +248,11 @@ impl PyrApp {
                 ui.label(egui::RichText::new(format!("{} chips in the fire · lit in {}", chips_text(v.pool), clock(v.ms_left.saturating_sub(at.elapsed().as_millis() as u64)))).strong().size(16.0).color(col::GOLD2));
                 ui.add_space(6.0);
                 ui.label(format!(
-                    "Every round you play in Pyr Casino, in any game, throws embers on the fire: one for the round, and one more for every {} chips you bet. The fire starts at {} chips and grows by {}% of every chip bet (the house's cut, never anyone's winnings).",
+                    "Every round you play in Pyr Casino, in any game, throws embers on the fire: one for the round, and one more for every {} chips you bet. The fire starts at {} chips and grows by {}% of every chip bet (the house's cut, never anyone's winnings). A slot's spin counts as one for {} at most.",
                     bf::EMBER_CHIPS,
                     chips_text(bf::SEED_POOL),
-                    bf::CUT_BP as f64 / 100.0
+                    bf::CUT_BP as f64 / 100.0,
+                    chips_text(pyr_poker::casino::show::SHARES)
                 ));
                 ui.add_space(4.0);
                 ui.label("When it's lit, fourteen embers are drawn, each with its owner's share of all the embers, and nobody wins twice: the Grand Ember takes half the pool, three Blazes a tenth each, ten Sparks a fiftieth each. Whatever nobody won goes on the next fire.");

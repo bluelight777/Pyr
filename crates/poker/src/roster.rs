@@ -460,11 +460,6 @@ impl Roster {
         &self.away
     }
 
-    /// Their names: for what might still say one of them, to be unsaid.
-    pub fn away_names(&self) -> impl Iterator<Item = &'static str> {
-        self.ever.iter().filter(|a| self.is_out(a.key)).map(|a| a.name)
-    }
-
     /// Whether somebody's been taken out.
     pub fn is_out(&self, key: &str) -> bool {
         self.away.contains(&key)
@@ -537,7 +532,7 @@ mod tests {
         // Taken out, and put back; and the last one there may be one of them.
         assert_eq!((c.puts("own0123abcd", false), c.puts("own0123abcd", false)), (Ok(true), Ok(false)));
         let r = Roster::of(&c);
-        assert!(r.playable("own0123abcd").is_none() && r.is_out("own0123abcd") && r.away_names().eq(["Juno"]) && r.ever().len() == 67);
+        assert!(r.playable("own0123abcd").is_none() && r.is_out("own0123abcd") && r.away() == ["own0123abcd"] && r.ever().len() == 67);
         for a in Roster::of(&c).everybody().to_vec().iter().filter(|a| a.key != "own4567cdef") {
             assert_eq!(c.puts(a.key, false), Ok(true));
         }

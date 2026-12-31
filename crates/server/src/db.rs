@@ -341,12 +341,16 @@ const DM_KIND: i64 = 2;
 /// `channels.kind` of a group conversation (never listed as a channel either).
 const GROUP_KIND: i64 = 3;
 
+/// Whether a file's the picture of somebody in the casino's cast, taken out of it or not: what's kept of that (`poker::cms`) has their pictures' ids in it.
+const IN_THE_CAST: &str = "EXISTS (SELECT 1 FROM meta WHERE key = 'casino_cast' AND instr(value, files.id) > 0)";
+
 fn file_kind_to_i(k: FileKind) -> i64 {
     match k {
         FileKind::Attachment => 0,
         FileKind::Avatar => 1,
         FileKind::Sound => 2,
         FileKind::Sealed => 3,
+        FileKind::Character => 4,
     }
 }
 
@@ -355,6 +359,7 @@ fn file_kind_from_i(v: i64) -> FileKind {
         1 => FileKind::Avatar,
         2 => FileKind::Sound,
         3 => FileKind::Sealed,
+        4 => FileKind::Character,
         _ => FileKind::Attachment,
     }
 }
@@ -1780,23 +1785,24 @@ impl Db {
         ids
     }
 
-    /// Attachments uploaded but not sent within `max_age_ms`, profile pictures nobody uses,
-    /// and sounds played here that aren't among the server's own (a sound from another server,
-    /// say): their rows are removed and their ids returned so the files can be wiped. (The pictures of
-    /// whoever's been added to the casino's cast are used: `casino_cast` has their ids in it.)
+    /// Attachments uploaded but not sent within `max_age_ms`, profile pictures nobody uses, pictures of nobody in the casino's
+    /// cast, and sounds played here that aren't among the server's own (a sound from another server,
+    /// say): their rows are removed and their ids returned so the files can be wiped.
     pub fn take_unused_files(&self, max_age_ms: i64) -> Vec<String> {
         let c = self.conn.lock();
         let cutoff = now_ms() - max_age_ms;
-        let sql = "SELECT id FROM files WHERE created_at < ?1 AND (
+        let sql = format!(
+            "SELECT id FROM files WHERE created_at < ?1 AND (
                        (kind = 0 AND message_id IS NULL AND id NOT IN (SELECT id FROM gifs))
                     OR (kind = 3 AND message_id IS NULL AND name != 'dmfile')
                     OR (kind = 1 AND id NOT IN (SELECT avatar FROM users WHERE avatar IS NOT NULL)
                                  AND id NOT IN (SELECT value FROM meta WHERE key = 'icon')
-                                 AND id NOT IN (SELECT id FROM emojis)
-                                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'casino_cast' AND instr(value, files.id) > 0))
-                    OR (kind = 2 AND id NOT IN (SELECT id FROM sounds)))";
+                                 AND id NOT IN (SELECT id FROM emojis))
+                    OR (kind = 4 AND NOT {IN_THE_CAST})
+                    OR (kind = 2 AND id NOT IN (SELECT id FROM sounds)))"
+        );
         let ids: Vec<String> = c
-            .prepare(sql)
+            .prepare(&sql)
             .and_then(|mut st| st.query_map([cutoff], |r| r.get(0)).map(|rows| rows.flatten().collect()))
             .unwrap_or_default();
         for id in &ids {
@@ -2016,7 +2022,7 @@ impl Db {
         let used: i64 = c
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM users WHERE avatar = ?1) + (SELECT COUNT(*) FROM meta WHERE key = 'icon' AND value = ?1) \
-                 + (SELECT COUNT(*) FROM emojis WHERE id = ?1) + (SELECT COUNT(*) FROM meta WHERE key = 'casino_cast' AND instr(value, ?1) > 0)",
+                 + (SELECT COUNT(*) FROM emojis WHERE id = ?1)",
                 [id],
                 |r| r.get(0),
             )
@@ -2026,6 +2032,16 @@ impl Db {
         }
         let n = c.execute("DELETE FROM files WHERE id = ?1 AND kind = 1", [id]).unwrap_or(0);
         self.scrub(&c);
+        n > 0
+    }
+
+    /// The same for the picture of somebody in the casino's cast, once they have another: its row goes if nobody there has it any more.
+    pub fn release_character(&self, id: &str) -> bool {
+        let c = self.conn.lock();
+        let n = c.execute(&format!("DELETE FROM files WHERE id = ?1 AND kind = 4 AND NOT {IN_THE_CAST}"), [id]).unwrap_or(0);
+        if n > 0 {
+            self.scrub(&c);
+        }
         n > 0
     }
 
@@ -3085,6 +3101,44 @@ mod tests {
         assert_eq!(db.new_bug_count(), 2);
         let left: Vec<String> = db.bugs_of("status = 'new'", 10, false).into_iter().map(|b| b.report.title).collect();
         assert_eq!(left, ["Automatic: Pyr closed", "My voice went up and down"]);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// (0.18.1) The pictures of whoever's been added to the casino's cast are there as long as they are, also after a day with the server of before put back: what that clears away is run here as it's
+    /// written there. (As profile pictures they were nobody's to it, and gone in ten minutes; and back on this one there they stood, without.)
+    #[test]
+    fn a_day_with_the_server_before_leaves_the_casts_pictures() {
+        const BY_0_18_0: &str = "SELECT id FROM files WHERE created_at < ?1 AND (
+                       (kind = 0 AND message_id IS NULL AND id NOT IN (SELECT id FROM gifs))
+                    OR (kind = 3 AND message_id IS NULL AND name != 'dmfile')
+                    OR (kind = 1 AND id NOT IN (SELECT avatar FROM users WHERE avatar IS NOT NULL)
+                                 AND id NOT IN (SELECT value FROM meta WHERE key = 'icon')
+                                 AND id NOT IN (SELECT id FROM emojis))
+                    OR (kind = 2 AND id NOT IN (SELECT id FROM sounds)))";
+        let dir = std::env::temp_dir().join(format!("pyr-cast-files-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join(DB_FILE)).unwrap();
+        for (id, kind) in [("a0", FileKind::Attachment), ("a1", FileKind::Avatar), ("a2", FileKind::Sound), ("a3", FileKind::Sealed), ("c4", FileKind::Character), ("c5", FileKind::Character)] {
+            db.insert_file(&FileRow { id: id.into(), owner: "blue".into(), kind, name: "it".into(), mime: "image/jpeg".into(), size: 10, width: 1, height: 1, message_id: None }).unwrap();
+            assert_eq!(db.file(id).unwrap().kind, kind);
+        }
+        // (Whoever has c4 is out of the cast just now: that's kept too.)
+        db.set_meta("casino_cast", r#"{"out":["own00c0ffee"],"own":[{"key":"own00c0ffee","name":"Juno","pic":"c4"}]}"#).unwrap();
+        let by_then: Vec<String> = {
+            let c = db.conn.lock();
+            let mut st = c.prepare(BY_0_18_0).unwrap();
+            st.query_map([now_ms() + 60_000], |r| r.get(0)).unwrap().flatten().collect()
+        };
+        assert_eq!(by_then, ["a0", "a1", "a2", "a3"]);
+        // And what nobody in the cast has goes here, in its time.
+        assert!(!db.release_character("c4") && db.file("c4").is_some());
+        assert!(db.take_unused_files(60_000).is_empty(), "they've only just come");
+        let mut gone = db.take_unused_files(-60_000);
+        gone.sort();
+        assert_eq!(gone, ["a0", "a1", "a2", "a3", "c5"]);
+        db.set_meta("casino_cast", "{}").unwrap();
+        assert!(db.release_character("c4") && db.file("c4").is_none() && !db.release_character("c4"));
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -696,7 +696,7 @@ async fn file_stream(hub: &Arc<Hub>, uid: &str, mut send: quinn::SendStream, mut
                 FileKind::Attachment => MAX_ATTACHMENT_BYTES,
                 // (Its tag on top.)
                 FileKind::Sealed => MAX_ATTACHMENT_BYTES + 16,
-                FileKind::Avatar => MAX_AVATAR_BYTES,
+                FileKind::Avatar | FileKind::Character => MAX_AVATAR_BYTES,
                 FileKind::Sound => pyr_proto::sound::MAX_BYTES as u64,
             };
             if size == 0 || size > limit {
@@ -769,7 +769,7 @@ async fn file_stream(hub: &Arc<Hub>, uid: &str, mut send: quinn::SendStream, mut
                 // server already has its current one.
                 FileKind::Avatar => avatar_id(uid, &bytes),
                 // (Sounds are handled by `sound_put` before this.)
-                FileKind::Attachment | FileKind::Sound | FileKind::Sealed => crypto::random_bytes::<16>().iter().map(|b| format!("{b:02x}")).collect(),
+                FileKind::Attachment | FileKind::Sound | FileKind::Sealed | FileKind::Character => crypto::random_bytes::<16>().iter().map(|b| format!("{b:02x}")).collect(),
             };
             let path = hub.file_path(&id).ok_or_else(|| anyhow!("bad id"))?;
             let tmp = path.with_extension("part");

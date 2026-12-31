@@ -154,8 +154,8 @@ pub struct CmsLive {
     pub access: Option<(bool, Vec<(String, String)>)>,
     /// What was just done, to say (the app takes them).
     pub done: Vec<String>,
-    /// What came of somebody of the casino's own I've just added or changed (`Engine::cast_own`; the app takes it): they're in, or why they aren't.
-    pub own: Option<Result<(), String>>,
+    /// What came of somebody of the casino's own I've just added or changed (the number `Engine::cast_own` gave for that; the app takes them): they're in, or why they aren't.
+    pub own: Vec<(u64, Result<(), String>)>,
 }
 
 #[derive(Clone, Debug, Default)]

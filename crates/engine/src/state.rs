@@ -821,8 +821,9 @@ pub struct OutgoingCall {
 #[derive(Clone, Debug, Default)]
 pub struct BackupStatus {
     pub running: bool,
-    /// When the last one finished (ms since 1970), since Pyr started.
+    /// When the last one finished (ms since 1970), since Pyr started; and the folder it's in.
     pub last_ok: Option<i64>,
+    pub made_in: Option<std::path::PathBuf>,
     pub error: Option<String>,
     /// What there is, as the folder said when it was last looked at (`backup::look_again`); none: it hasn't been yet.
     pub kept: Option<crate::backup::Kept>,

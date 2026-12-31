@@ -60,6 +60,8 @@ pub const BETS: [u64; 21] = [
 ];
 /// So many of [`BETS`] there were before 0.18.1 (the older slots' own: [`super::reels::BETS`]). A house of then takes no others.
 pub const FIRST_BETS: usize = super::reels::BETS.len();
+/// The most a spin counts for in what everybody shares ([`Bet::shares`]): the top bet there was at first.
+pub const SHARES: u64 = BETS[FIRST_BETS - 1];
 /// Anybody may spin for that much. What's above it takes a stack to go with it ([`top_bet`]).
 pub const FOR_ALL: u64 = 10_000_000;
 /// A bet above [`FOR_ALL`] opens to whoever has so many spins' worth of it, and stays open while they have so many. (With one number for both it'd be gone again after the first spin that's lost.)
@@ -408,6 +410,12 @@ impl Bet {
 
     pub fn total(&self) -> u64 {
         machine(self.machine).and_then(|m| m.plays.get(self.play as usize)).map_or(u64::MAX, |p| super::feature::cost(self.bet, p.price))
+    }
+
+    /// What counts of it in what everybody shares: the Bonfire, Friday Night's pool, and what the house's people have to give away. A spin for more than [`SHARES`], or what's bought at that, puts in what
+    /// one for so much does: they grow as they always have, whatever somebody plays for. (As the Phoenix Jackpot does: `bluff::feeds`.)
+    pub fn shares(&self) -> u64 {
+        Bet { bet: self.bet.min(SHARES), ..*self }.total()
     }
 }
 

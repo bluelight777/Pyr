@@ -1369,9 +1369,11 @@ impl Engine {
     }
 
     /// Somebody of the casino's own, added to its cast from the control room (`who.key`: nobody's yet) or changed there (0.18.1). A new picture of theirs goes up first. What came of it is in
-    /// `ServerView::poker`'s `cms.own`.
-    pub fn cast_own(&self, key: &str, mut who: pyr_poker::roster::Own, picture: Option<Vec<u8>>) {
+    /// `ServerView::poker`'s `cms.own`, under the number this gives. (Two may be on their way at once: one's picture takes longer than the other's.)
+    pub fn cast_own(&self, key: &str, mut who: pyr_poker::roster::Own, picture: Option<Vec<u8>>) -> u64 {
         use pyr_poker::net::{CmsReq, ToServer};
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let n = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
         let shared = self.shared.clone();
         let key = key.to_string();
         self.shared.rt.clone().spawn(async move {
@@ -1379,7 +1381,7 @@ impl Engine {
                 let h = shared.servers.lock().get(&key).cloned();
                 let Some((h, conn)) = h.and_then(|h| h.connection().map(|c| (h.clone(), c))) else { return Err("Not connected to that server right now.".to_string()) };
                 if let Some(bytes) = picture {
-                    who.pic = net::file_put(&conn, FileKind::Avatar, "character.jpg", "image/jpeg", &bytes).await.map_err(|e| format!("Their picture didn't go up: {e:#}"))?;
+                    who.pic = net::file_put(&conn, FileKind::Character, "character.jpg", "image/jpeg", &bytes).await.map_err(|e| format!("Their picture didn't go up: {e:#}"))?;
                     shared.files.lock().insert(who.pic.clone(), Arc::new(bytes));
                 }
                 match h.request(Request::Poker { msg: ToServer::Cms { req: CmsReq::Own { who } } }).await {
@@ -1394,15 +1396,16 @@ impl Engine {
                 if let Ok(Some(msg)) = &heard {
                     s.poker.apply(msg.clone(), std::time::Instant::now());
                 }
-                s.poker.cms.own = Some(heard.map(|_| ()));
+                s.poker.cms.own.push((n, heard.map(|_| ())));
             }
             (shared.repaint)();
         });
+        n
     }
 
-    /// What came of the last of those has been taken in.
-    pub fn take_cast_own(&self, key: &str) {
-        self.poker_later(key, |p| p.cms.own = None);
+    /// What came of that has been taken in.
+    pub fn take_cast_own(&self, key: &str, n: u64) {
+        self.poker_later(key, move |p| p.cms.own.retain(|(of, _)| *of != n));
     }
 
     /// A file from a server that didn't come is asked for anew the next time it's wanted.

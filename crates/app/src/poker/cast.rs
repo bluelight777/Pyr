@@ -135,6 +135,8 @@ struct Theirs {
     turn: u32,
     /// When it was heard that it won't come.
     failed: Option<Instant>,
+    /// The last that was heard of it: that it can't be had. (Till it's here: it's asked for again meanwhile.)
+    lost: bool,
 }
 
 /// One that didn't come is asked for again after so long.
@@ -164,6 +166,7 @@ fn theirs_are(added: &[Own], mut file: impl FnMut(&str) -> FileState, mut again:
             match file(&who.pic) {
                 FileState::Ready(file) => Some(file),
                 FileState::Failed(_) => {
+                    t.lost = true;
                     if t.failed.get_or_insert_with(Instant::now).elapsed() > AGAIN {
                         t.failed = None;
                         again(&who.pic);
@@ -176,7 +179,7 @@ fn theirs_are(added: &[Own], mut file: impl FnMut(&str) -> FileState, mut again:
             None
         };
         if let Some(file) = new {
-            *t = Theirs { pic: who.pic.clone(), face: who.at(), file: Some(file), wanted: true, turn: t.turn + 1, failed: None };
+            *t = Theirs { pic: who.pic.clone(), face: who.at(), file: Some(file), wanted: true, turn: t.turn + 1, failed: None, lost: false };
             slots.retain(|(k, _), _| *k != who.key);
         }
     }
@@ -194,6 +197,11 @@ pub(super) fn file_of(who: &Own) -> Option<Kept> {
     let t = s.own.entry(who.key.clone()).or_default();
     t.wanted = true;
     t.file.clone().filter(|_| t.pic == who.pic)
+}
+
+/// Whether it can't be had: the server hasn't got it any more, or didn't answer the last time it was asked for it.
+pub(super) fn is_lost(who: &Own) -> bool {
+    shelf().lock().is_ok_and(|s| s.own.get(&who.key).is_some_and(|t| t.lost && t.file.as_ref().is_none_or(|_| t.pic != who.pic)))
 }
 
 /// So many are made at once (each has the whole of somebody open for a moment: 2.5 MB).

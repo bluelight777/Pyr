@@ -33,6 +33,8 @@ pub struct AvatarCrop {
 
 impl AvatarCrop {
     pub fn new(bytes: Vec<u8>, target: CropTarget) -> Result<AvatarCrop, String> {
+        // (0.18.1: a photo off a phone stands up. What's cut out of it is cut out of this, as it's seen here; and that's shown 256 across at the most, a fifth of it up close.)
+        let bytes = crate::images::stood_up(bytes, 2_048);
         let img = crate::images::load_limited(&bytes).map_err(|_| "That file isn't an image Pyr can read (or it's too large).".to_string())?;
         let key = format!("crop:{}", pyr_proto::release::sha256_hex(&bytes));
         Ok(AvatarCrop {

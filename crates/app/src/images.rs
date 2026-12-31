@@ -537,6 +537,41 @@ pub fn load_limited(bytes: &[u8]) -> Result<image::DynamicImage, String> {
     r.decode().map_err(|e| e.to_string())
 }
 
+/// The same, the right way up: a phone's photo often lies on its side, with a note in the file of how it's to be turned.
+pub fn upright(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    use image::ImageDecoder;
+    let e = |e: image::ImageError| e.to_string();
+    if !pyr_proto::control::image_dimensions_ok(bytes) {
+        return Err("That image is too large, or isn't one Pyr can read.".into());
+    }
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+    r.limits(limits());
+    let mut d = r.into_decoder().map_err(e)?;
+    limits().reserve(d.total_bytes()).map_err(e)?;
+    let up = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(d).map_err(e)?;
+    img.apply_orientation(up);
+    Ok(img)
+}
+
+/// A picture's file with it standing up: another one where there's a note in it to turn it (made anew without that note, and no more than `side` across), else the same.
+pub fn stood_up(bytes: Vec<u8>, side: u32) -> Vec<u8> {
+    use image::ImageDecoder;
+    let turned = || {
+        let d = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?.into_decoder().ok()?.orientation().ok()?;
+        (d != image::metadata::Orientation::NoTransforms).then_some(())?;
+        let (img, mut out) = (upright(&bytes).ok()?, Vec::new());
+        let img = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::Triangle) } else { img };
+        if img.color().has_alpha() {
+            img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+        } else {
+            img.to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95)).ok()?;
+        }
+        Some(out)
+    };
+    turned().unwrap_or(bytes)
+}
+
 /// An animated GIF's decoder, within [`limits`].
 fn gif_decoder(bytes: &[u8]) -> Result<image::codecs::gif::GifDecoder<std::io::Cursor<&[u8]>>, String> {
     if !pyr_proto::control::image_dimensions_ok(bytes) {
@@ -1436,6 +1471,56 @@ pub fn save_as(name: &str, bytes: &[u8]) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// (0.18.1) A photo that lies on its side, with a note in the file of how it's to be turned, stands up, whichever of the eight ways it lies; and one with no such note stays the file it was. (Whoever was
+    /// photographed upright on a phone lay across the card a character's made on, and in their profile picture.)
+    #[test]
+    fn a_photo_stands_up() {
+        // 40 across and 60 down: red over blue, with green down the left edge.
+        let up = image::RgbImage::from_fn(40, 60, |x, y| image::Rgb(if x < 12 { [0, 200, 0] } else if y < 30 { [220, 0, 0] } else { [0, 0, 220] }));
+        let jpeg = |img: &image::RgbImage, note: Option<u8>| {
+            let mut out = Vec::new();
+            img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95)).unwrap();
+            let Some(way) = note else { return out };
+            // (The note: one entry, "Orientation", in a block of its own right after the file's first two bytes.)
+            let mut e = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+            e.extend([way, 0, 0, 0, 0, 0, 0, 0]);
+            let mut with = vec![0xff, 0xd8, 0xff, 0xe1];
+            with.extend((e.len() as u16 + 2).to_be_bytes());
+            with.extend(e);
+            with.extend(&out[2..]);
+            with
+        };
+        let stands = |img: &image::RgbImage| {
+            let is = |x: u32, y: u32, c: usize| (0..3).all(|i| if i == c { img[(x, y)][i] > 150 } else { img[(x, y)][i] < 90 });
+            img.dimensions() == (40, 60) && is(5, 10, 1) && is(5, 50, 1) && is(30, 10, 0) && is(30, 50, 2)
+        };
+        assert!(stands(&up));
+        for way in 1..=8u8 {
+            // (How it lies in the file, so that turned that way it stands: the turn undone.)
+            use image::imageops::*;
+            let lies = match way {
+                2 => flip_horizontal(&up),
+                3 => rotate180(&up),
+                4 => flip_vertical(&up),
+                5 => flip_horizontal(&rotate90(&up)),
+                6 => rotate270(&up),
+                7 => flip_horizontal(&rotate270(&up)),
+                8 => rotate90(&up),
+                _ => up.clone(),
+            };
+            let file = jpeg(&lies, Some(way));
+            assert!(stands(&upright(&file).unwrap().to_rgb8()), "way {way}: {:?}", upright(&file).unwrap().to_rgb8().dimensions());
+            let stood = stood_up(file.clone(), 100);
+            assert_eq!(stood == file, way == 1, "way {way}");
+            assert!(stands(&load_limited(&stood).unwrap().to_rgb8()), "way {way}, as another file");
+            assert_eq!(pyr_proto::control::image_size(&stood_up(file, 30)), Some(if way == 1 { (40, 60) } else { (20, 30) }), "way {way}, and small");
+        }
+        let plain = jpeg(&up, None);
+        assert_eq!(stood_up(plain.clone(), 30), plain);
+        assert_eq!(stood_up(b"not a picture".to_vec(), 30), b"not a picture");
+        assert!(upright(b"not a picture").is_err());
+    }
 
     #[test]
     fn a_copied_picture_is_a_bitmap_and_a_file_too() {

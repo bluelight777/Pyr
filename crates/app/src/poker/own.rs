@@ -6,6 +6,7 @@
 //!
 //! What's been begun is kept (`CmsUi::drafts`), whatever else is opened meanwhile, till they're in or it's thrown away.
 
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,8 @@ pub struct Making {
     face: [f32; 4],
     /// Their picture's another than the server has.
     anew: bool,
+    /// One's been chosen that a thread's still at.
+    chosen: bool,
     /// How a seat shows them: of which face, how big and of which picture that is.
     seat: Option<([f32; 4], u32, u32, TextureHandle)>,
     sent: Option<Sent>,
@@ -67,13 +70,15 @@ struct Made {
 enum Sent {
     /// Their picture's being made small.
     Packing(mpsc::Receiver<Result<Vec<u8>, String>>),
-    /// The server's been asked.
-    Asked,
+    /// The server's been asked, and that's the number it was asked under.
+    Asked(u64),
 }
 
 enum Source {
     /// A file as it was picked.
     File(Vec<u8>),
+    /// One that was dropped here: it's read on the thread as well.
+    Dropped(PathBuf),
     /// The picture somebody here has.
     Theirs(Kept),
     /// The same one, with something more to go.
@@ -87,6 +92,8 @@ const LEAST: f32 = 0.05;
 const MOST: f32 = 2.4;
 /// How long "Cancel" waits for the second press.
 const MEANT: Duration = Duration::from_secs(4);
+/// The biggest file there is a picture of somebody in, in bytes. (Not a film that was dropped here by mistake: all of it would be read first.)
+const FILE: u64 = 150 << 20;
 
 /// Works on a picture on a thread of its own; `high`: how many pixels high they're shown.
 fn work(from: Source, spots: Vec<[f32; 2]>, face: [f32; 4], high: u32, ctx: &egui::Context) -> mpsc::Receiver<Result<Made, String>> {
@@ -103,12 +110,20 @@ fn work(from: Source, spots: Vec<[f32; 2]>, face: [f32; 4], high: u32, ctx: &egu
 }
 
 fn made_of(from: Source, spots: &[[f32; 2]], face: [f32; 4], high: u32) -> Result<Made, String> {
+    let unread = "Pyr can't read that one. A PNG, JPEG, GIF or WebP picture works.";
+    let of_a_file = |bytes: &[u8]| {
+        let img = crate::images::upright(bytes).map_err(|_| unread.to_string())?;
+        let img = cutout::to_work_on(img.into_rgba8());
+        let cut = cutout::cut_out(img.clone(), spots);
+        Ok::<_, String>((Arc::new(img), cut))
+    };
     let (from, cut) = match from {
-        Source::File(bytes) => {
-            let img = crate::images::load_limited(&bytes).map_err(|_| "Pyr can't read that one. A PNG, JPEG, GIF or WebP picture works.".to_string())?;
-            let img = cutout::to_work_on(img.into_rgba8());
-            let cut = cutout::cut_out(img.clone(), spots);
-            (Arc::new(img), cut)
+        Source::File(bytes) => of_a_file(&bytes)?,
+        Source::Dropped(at) => {
+            if std::fs::metadata(&at).map_err(|_| unread)?.len() > FILE {
+                return Err("That file's too big for a picture of somebody. A PNG, JPEG, GIF or WebP picture works.".into());
+            }
+            of_a_file(&std::fs::read(&at).map_err(|_| unread)?)?
         }
         Source::Theirs(file) => {
             let bytes = file.bytes().ok_or("Their picture can't be read just now. Pick a new one, or try again in a moment.")?;
@@ -183,13 +198,13 @@ impl Making {
     pub(super) fn begun(s: &ServerView, key: &str) -> Option<Making> {
         let was = if key.is_empty() { None } else { Some(s.poker.cast.own(key)?.clone()) };
         let who = was.clone().unwrap_or_default();
-        Some(Making { face: who.at(), who, was, made: None, at_it: None, spots: Vec::new(), clearing: false, anew: false, seat: None, sent: None, wrong: None, throwing: None })
+        Some(Making { face: who.at(), who, was, made: None, at_it: None, spots: Vec::new(), clearing: false, anew: false, chosen: false, seat: None, sent: None, wrong: None, throwing: None })
     }
 
     /// A picture of them: another than there was.
-    fn takes(&mut self, bytes: Vec<u8>, high: u32, ctx: &egui::Context) {
-        (self.spots, self.clearing, self.wrong) = (Vec::new(), false, None);
-        self.at_it = Some(work(Source::File(bytes), Vec::new(), self.face, high, ctx));
+    fn takes(&mut self, from: Source, high: u32, ctx: &egui::Context) {
+        (self.spots, self.clearing, self.wrong, self.chosen) = (Vec::new(), false, None, true);
+        self.at_it = Some(work(from, Vec::new(), self.face, high, ctx));
     }
 
     /// The same, with these spots of it gone.
@@ -207,11 +222,12 @@ impl Making {
             Err(mpsc::TryRecvError::Disconnected) => Err("That didn't work. Try it once more.".into()),
         };
         self.at_it = None;
+        let chosen = std::mem::take(&mut self.chosen);
         match made {
             Ok(mut new) => {
                 let same = self.made.as_ref().is_some_and(|m| Arc::ptr_eq(&m.from, &new.from));
                 // (Theirs, as it came from the server: nothing's another yet.)
-                let theirs = self.made.is_none() && self.was.is_some() && !self.anew && new.cut.part == [0.0, 0.0, 1.0, 1.0] && new.cut.face == self.face;
+                let theirs = self.made.is_none() && self.was.is_some() && !self.anew && !chosen;
                 if same && let Some(m) = &self.made {
                     self.face = moved(self.face, m.cut.part, new.cut.part);
                 } else if !theirs {
@@ -228,7 +244,8 @@ impl Making {
     /// Whether anything would be lost with it.
     fn worth_keeping(&self) -> bool {
         let as_they_were = self.was.as_ref().map_or_else(|| self.made.is_none() && self.who == Own::default(), |w| !self.anew && Own { face: thousandths(self.face), ..self.who.clone() } == *w);
-        !as_they_were
+        // (A picture that's still being cut out as well: it was gone with a card that was shut in that moment.)
+        !as_they_were || self.chosen
     }
 
     /// What there is of them so far, to call it by: "Juno".
@@ -264,8 +281,7 @@ impl Making {
         let Some(Sent::Packing(told)) = &self.sent else { return };
         match told.try_recv() {
             Ok(Ok(picture)) => {
-                engine.cast_own(server, self.written(), (!picture.is_empty()).then_some(picture));
-                self.sent = Some(Sent::Asked);
+                self.sent = Some(Sent::Asked(engine.cast_own(server, self.written(), (!picture.is_empty()).then_some(picture))));
             }
             Ok(Err(e)) => (self.sent, self.wrong) = (None, Some(e)),
             Err(mpsc::TryRecvError::Empty) => {}
@@ -273,8 +289,9 @@ impl Making {
         }
     }
 
-    pub(super) fn asked(&self) -> bool {
-        matches!(self.sent, Some(Sent::Asked))
+    /// Whether that's what it was asked under.
+    pub(super) fn asked(&self, n: u64) -> bool {
+        matches!(self.sent, Some(Sent::Asked(of)) if of == n)
     }
 
     /// The server wouldn't have them, and why.
@@ -292,8 +309,10 @@ impl Making {
         let foot = Rect::from_min_max(pos2(r.left() + 14.0, r.bottom() - 54.0), r.max - vec2(14.0, 14.0));
         let mut does = None;
         if self.made.is_none() {
-            let at_it = self.at_it.is_some() || self.was.is_some() && self.wrong.is_none();
-            does = nobody_yet(ui, r, at_it);
+            // (Theirs can't be had: that's said, with the way to give them another. It said "Cutting them out…" for good.)
+            let lost = self.at_it.is_none() && self.was.as_ref().is_some_and(cast::is_lost);
+            let at_it = self.at_it.is_some() || self.was.is_some() && self.wrong.is_none() && !lost;
+            does = nobody_yet(ui, r, at_it, lost);
         } else {
             self.shows(ui, r, foot);
             let mut x = foot.left();
@@ -516,8 +535,11 @@ fn thousandths(face: [f32; 4]) -> [u16; 4] {
     face.map(|v| (v * 1_000.0).round().clamp(0.0, 65_535.0) as u16)
 }
 
+/// The picture somebody has can't be had.
+const LOST: &str = "Their picture isn't here";
+
 /// Where there's no picture yet: somebody's outline, and the way to give them one.
-fn nobody_yet(ui: &mut egui::Ui, r: Rect, at_it: bool) -> Option<Does> {
+fn nobody_yet(ui: &mut egui::Ui, r: Rect, at_it: bool, lost: bool) -> Option<Does> {
     let p = ui.painter().clone();
     let t = ui.input(|i| i.time) as f32;
     let tall = (r.height() * 0.40).min(210.0);
@@ -534,7 +556,7 @@ fn nobody_yet(ui: &mut egui::Ui, r: Rect, at_it: bool) -> Option<Does> {
         p.extend(egui::Shape::dashed_line(&pts, line, 9.0, 6.0));
     }
     let mut y = top + tall + 16.0 + 12.0;
-    let (say, does) = if at_it { ("Cutting them out…", None) } else { ("Drop a picture of them here", Some(())) };
+    let (say, does) = if at_it { ("Cutting them out…", None) } else { (if lost { LOST } else { "Drop a picture of them here" }, Some(())) };
     p.text(pos2(c.x, y), Align2::CENTER_CENTER, say, theme::bold_font(17.5), look::SAID);
     if does.is_none() {
         crate::casino::pace::ask(ui.ctx(), crate::casino::pace::SIXTY);
@@ -543,7 +565,8 @@ fn nobody_yet(ui: &mut egui::Ui, r: Rect, at_it: bool) -> Option<Does> {
     y += 12.0 + 12.0;
     let b = Rect::from_min_size(pos2(c.x - 95.0, y), vec2(190.0, 44.0));
     let hit = look::gold_button(ui, b, "own-pick", "Choose a picture", 16.0).clicked();
-    let g = fitted(&p, "Head to toe looks best. A plain background goes away by itself.", theme::font(14.0), look::QUIET, r.width() - 36.0, 2);
+    let about = if lost { "Pyr keeps looking for it. A new one takes its place." } else { "Head to toe looks best. A plain background goes away by itself." };
+    let g = fitted(&p, about, theme::font(14.0), look::QUIET, r.width() - 36.0, 2);
     p.galley(pos2(c.x - g.size().x / 2.0, b.bottom() + 12.0), g, look::QUIET);
     hit.then_some(Does::Pick)
 }
@@ -625,11 +648,11 @@ impl PyrApp {
             };
             // The picture that was chosen, or dropped anywhere on the window; or the one they have here.
             let high = m.high(ctx, stage);
-            let chosen = ctx.data_mut(|d| d.remove_temp::<Arc<(String, Vec<u8>)>>(picked_id())).filter(|c| c.0 == s.key).map(|c| c.1.clone());
+            let chosen = ctx.data_mut(|d| d.remove_temp::<Arc<(String, Vec<u8>)>>(picked_id())).filter(|c| c.0 == s.key).map(|c| Source::File(c.1.clone()));
             let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
-            let dropped = dropped.into_iter().find_map(|f| f.bytes.map(|b| b.to_vec()).or_else(|| crate::images::read_files(&[f.path?]).pop().map(|x| x.1)));
-            if let Some(bytes) = chosen.or(dropped) {
-                m.takes(bytes, high, ctx);
+            let dropped = dropped.into_iter().find_map(|f| f.bytes.map(|b| Source::File(b.to_vec())).or_else(|| f.path.map(Source::Dropped)));
+            if let Some(from) = chosen.or(dropped) {
+                m.takes(from, high, ctx);
             } else if m.made.is_none() && m.at_it.is_none() && m.wrong.is_none() && let Some(file) = m.was.as_ref().and_then(cast::file_of) {
                 m.at_it = Some(work(Source::Theirs(file), Vec::new(), m.face, high, ctx));
             }
@@ -731,7 +754,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn somebody_of_ones_own_comes_in_and_goes_out() {
-        use crate::kit::{Kit, Seen};
+        use crate::kit::{Kit, PATIENCE, Seen};
         use crate::poker::Tab;
         use crate::poker::cms::CmsPage;
         use pyr_poker::net::{CmsReq, ToServer};
@@ -740,7 +763,7 @@ mod tests {
         const LONG: Vec2 = vec2(1_290.0, 9_000.0);
         /// Frames of the page till it's so.
         fn till(kit: &mut Kit, size: Vec2, what: &str, is: impl Fn(&Kit, &Seen) -> bool) -> Seen {
-            let end = Instant::now() + Duration::from_secs(20);
+            let end = Instant::now() + PATIENCE;
             loop {
                 let seen = kit.casino(size);
                 if is(kit, &seen) {

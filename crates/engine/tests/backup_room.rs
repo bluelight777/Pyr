@@ -71,11 +71,11 @@ async fn a_drive_that_fills_up() {
     let kept = || status().kept.unwrap_or_default();
     assert_eq!((kept().folder, kept().last, kept().takes), (folder.clone(), Some(info.last_backup), info.takes), "what the Backups tab says");
 
-    // Another folder has none in it yet, and that's what's said of it, though one's been made since Pyr started; and back in the first one it's there.
+    // Another folder has none in it yet, and that's what's said of it, though one's been made since Pyr started (it isn't "away", and the first one is due there at once); and back in the first one it's there.
     let other = temp_dir("other");
     e.set_backup_dir(Some(other.clone()));
     wait_for("a look at the other folder", 10, || kept().folder.starts_with(&other)).await;
-    assert_eq!((kept().last, status().last_ok), (None, Some(info.last_backup)));
+    assert_eq!((kept().last, kept().away, status().last_ok), (None, false, Some(info.last_backup)));
     e.set_backup_dir(Some(backups.clone()));
     wait_for("a look at the first folder", 10, || kept().folder == folder && kept().last == Some(info.last_backup)).await;
 

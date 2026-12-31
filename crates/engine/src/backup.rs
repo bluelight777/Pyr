@@ -92,7 +92,7 @@ pub struct Kept {
     pub begun: Option<i64>,
     pub takes: u64,
     pub alone: bool,
-    /// The folder they're kept in isn't there now, and it has been: the drive it's on is away, say. That says nothing of what's in it.
+    /// The folder they're kept in isn't there now, and it has been ([`is_away`]): the drive it's on is away, say. That says nothing of what's in it.
     pub away: bool,
 }
 
@@ -266,6 +266,12 @@ fn look(folder: PathBuf) -> Kept {
     Kept { last: i.as_ref().map(|i| i.last_backup), begun, takes: i.as_ref().map_or(0, |i| i.takes), alone: i.is_some_and(|i| i.alone), away: false, folder }
 }
 
+/// Whether a server's folder that isn't there is away, and not only new: the last one was made right in it, or the folder that was picked for all of them (`root`) isn't there itself. (Another folder's been
+/// picked since, or the server has another name: none's been made there yet, and the next one is, at once.)
+fn is_away(folder: &Path, made_in: Option<&Path>, picked: Option<&Path>) -> bool {
+    !folder.is_dir() && (made_in == Some(folder) || picked.is_some_and(|d| !d.is_dir()))
+}
+
 /// Looks so far, of all servers' (`BackupStatus::found`).
 static LOOKS: AtomicU64 = AtomicU64::new(0);
 
@@ -273,11 +279,11 @@ static LOOKS: AtomicU64 = AtomicU64::new(0);
 pub async fn look_again(shared: &Arc<Shared>, key: &str) -> Kept {
     let look_no = LOOKS.fetch_add(1, Ordering::Relaxed) + 1;
     let (s, k) = (shared.clone(), key.to_string());
-    let made_one = shared.state.read_recursive().backups.get(key).is_some_and(|b| b.last_ok.is_some());
+    let made_in = shared.state.read_recursive().backups.get(key).and_then(|b| b.made_in.clone());
     let kept = on_disk(move || {
-        let set = s.config.lock().backup_dir.clone();
+        let picked = s.config.lock().backup_dir.clone();
         let mut kept = look(folder(&s, &k, &name(&s, &k)));
-        kept.away = !kept.folder.is_dir() && (made_one || set.is_some_and(|d| !d.is_dir()));
+        kept.away = is_away(&kept.folder, made_in.as_deref(), picked.as_deref());
         Ok(kept)
     })
     .await
@@ -529,6 +535,7 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
     })
     .await?;
     tracing::info!(server = %info.name, files = info.files, "backed up to {}", dir.display());
+    shared.state.write().backups.entry(key.to_string()).or_default().made_in = Some(dir);
     Ok(info)
 }
 
@@ -1085,6 +1092,32 @@ mod tests {
         assert_eq!(b.last(), Some(500), "away isn't gone");
         let e = anyhow::Error::new(Away("Z:/Backups".into()));
         assert!(e.is::<Away>() && format!("{e:#}").contains("isn't there right now (Z:/Backups)"));
+    }
+
+    /// A folder that isn't there is away if the last one was made in it, or if the one that was picked for all of them isn't there; and with another picked since, or the server called something else, it's only new.
+    #[test]
+    fn a_new_folder_isnt_away() {
+        let root = std::env::temp_dir().join(format!("pyr-away-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        let (first, second) = (root.join("first"), root.join("second"));
+        for d in [first.join("Ember Hall (abc)"), second.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (made, renamed) = (first.join("Ember Hall (abc)"), first.join("Ash Hall (abc)"));
+        // (The folder, whether the last one was made, and where, the one that's picked; and whether it's away.)
+        for (folder, made_in, picked, want) in [
+            (&made, Some(&made), Some(&first), false),
+            (&second.join("Ember Hall (abc)"), Some(&made), Some(&second), false),
+            (&second.join("Ember Hall (abc)"), None, Some(&second), false),
+            (&renamed, Some(&made), Some(&first), false),
+            (&renamed, Some(&renamed), Some(&first), true),
+            (&renamed, Some(&renamed), None, true),
+            (&root.join("Z/Ember Hall (abc)"), Some(&made), Some(&root.join("Z")), true),
+            (&root.join("Z/Ember Hall (abc)"), None, Some(&root.join("Z")), true),
+            (&root.join("Z/Ember Hall (abc)"), None, None, false),
+        ] {
+            assert_eq!(is_away(folder, made_in.map(PathBuf::as_path), picked.map(PathBuf::as_path)), want, "{folder:?}, the last in {made_in:?}, picked: {picked:?}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// An hour after the last whole one, at once where there's none or the last try failed, and a last one from the future holds nothing up.

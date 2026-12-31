@@ -1371,6 +1371,9 @@ pub enum FileKind {
     /// the server keeps as it is (only the Pyrs that open the message know what it is). Sent
     /// like an attachment.
     Sealed,
+    /// The picture of somebody who's been added to Pyr Casino's cast ([`CAST_FEATURE`], 0.18.1), kept while they're in it. It's a kind of its own because a server
+    /// from before that leaves a kind it doesn't know alone, should one be put back for a day: a profile picture that's nobody's it clears away.
+    Character,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

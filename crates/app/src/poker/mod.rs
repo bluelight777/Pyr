@@ -376,7 +376,7 @@ impl PyrApp {
         cast::comes_to(s);
         cast::theirs(&self.engine, s);
         self.own_heard(s);
-        self.unsays_whoevers_out(s);
+        self.poker.unsays_whats_closed(s);
         self.leaves_a_closed_slot(s);
         // (The one light over it all moves, while Pyr's in front.)
         if self.ui.anim_on {
@@ -1246,7 +1246,7 @@ mod tests {
         u.my_place.insert(3, Some(2));
         u.my_tables.insert(3, Some(7));
         (u.casino.seen_round, u.casino.seen_big_win, u.casino.seen_cheered, u.casino.session_start) = (40, 3, 2, Some(5_000));
-        u.casino.win_banner = Some(crate::casino::cheer::WinBanner { since: now, text: "Theo just won 90,000".into(), cheer: 5 });
+        u.casino.win_banner = Some(crate::casino::cheer::WinBanner { since: now, text: "Theo just won 90,000".into(), key: "dice".into(), cheer: 5 });
         u.casino.sounds.push((now, pyr_engine::poker_sfx::Cue::Chips, 0.0, 1.0));
         (u.gift_box, u.cms.page, u.cms.asked, u.cms.picked) = (Some("home".into()), cms::CmsPage::Players, Some(cms::CmsPage::Players), Some("theo".into()));
         u.muck_sent.insert(7, true);

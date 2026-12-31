@@ -8,13 +8,12 @@ use pyr_poker::avatars::{self, Avatar};
 use pyr_poker::bots::Level;
 use pyr_poker::casino::{self, Game, show as rules};
 use pyr_poker::game::Rules;
-use pyr_poker::net::{BigWin, BuyIn, CmsReq, ToServer};
+use pyr_poker::net::{BigWin, BuyIn, CmsReq, GainsView, ToServer};
 use pyr_poker::roster::{self, Roster};
 
 use super::info::InfoTab;
-use super::news::{Kind, News};
 use crate::app::PyrApp;
-use crate::kit::{Kit, Seen};
+use crate::kit::{Kit, PATIENCE, Seen};
 use crate::poker::cms::CmsPage;
 use crate::poker::{NewTable, Tab};
 
@@ -73,7 +72,7 @@ fn set_out(kit: &mut Kit, part: &[&'static Avatar]) -> u64 {
     }
     for game in [Game::Blackjack, Game::Baccarat, Game::Roulette, Game::Craps, Game::Domino] {
         kit.app.poker.casino.game = Some(game);
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let end = std::time::Instant::now() + PATIENCE;
         let mut told = false;
         loop {
             let seen = kit.casino(PAGE);
@@ -218,14 +217,16 @@ fn of_these(n: usize, part: &[&'static Avatar]) -> Vec<String> {
         // (They're there to be found, to begin with: by name and by picture.)
         let there = &before["everybody"];
         assert!(there.says(who.name) && there.pictures.contains(&format!("cast-{}", who.key)), "{} isn't there to begin with", who.name);
-        // (Told of just now, by name; and their slot's where I was last, with somebody's win on it, on the board and on the banner.)
-        kit.app.poker.news.tell(News::new(Kind::Said, "Theo", format!("Mara plays as {} now", who.name)), Default::default());
+        // (Their slot's where I was last, and where I've just earned what there is to earn on it; with somebody's win there, on the board and on the banner.)
         if let Some((i, old)) = slot_of(who.key) {
             let (key, on) = (casino::reels_key(rules::FIRST + i as u8), rules::MACHINES[i].name);
             assert!(!traces(who, &before["the lobby"]).is_empty() && before["the lobby"].words.iter().any(|w| w.contains("Theo won") && w.contains(on)), "{on} isn't there to begin with: {:?}", before["the lobby"].words);
-            kit.app.casino_recent = std::iter::once(key).chain(old.map(|(k, _)| k)).collect();
-            kit.app.poker.news.tell(News::new(Kind::Said, "Theo", format!("Meet me at {on}")), Default::default());
-            kit.app.poker.casino.win_banner = Some(super::cheer::WinBanner { since: std::time::Instant::now(), text: format!("Theo just won 91,250 on {on}"), cheer: 0 });
+            kit.app.casino_recent = std::iter::once(key.clone()).chain(old.map(|(k, _)| k)).collect();
+            for n in super::news::of_gains(&GainsView { achievements: vec![rules::feats::of(rules::FIRST + i as u8).unwrap().into()], ..Default::default() }, &[]) {
+                assert!(n.about.contains(on), "{n:?}");
+                kit.app.poker.news.tell(n, Default::default());
+            }
+            kit.app.poker.casino.win_banner = Some(super::cheer::WinBanner { since: std::time::Instant::now(), text: format!("Theo just won 91,250 on {on}"), key, cheer: 0 });
         }
         // I play as them, and out they go.
         kit.asks_till(&format!("I'm {}", who.name), ToServer::Equip { id: format!("{}{}", avatars::EQUIP, who.key) }, |s| s.poker.me.as_ref().is_some_and(|m| m.avatar.as_deref() == Some(who.key)));
@@ -240,7 +241,7 @@ fn of_these(n: usize, part: &[&'static Avatar]) -> Vec<String> {
             let machine = rules::FIRST + i as u8;
             (kit.app.poker.news, kit.app.poker.casino.info) = (Default::default(), None);
             kit.app.show_open(machine);
-            let (mut told, mut asked, end) = (Seen::default(), None, std::time::Instant::now() + std::time::Duration::from_secs(20));
+            let (mut told, mut asked, end) = (Seen::default(), None, std::time::Instant::now() + PATIENCE);
             while !(told.says("the slot you were on") && told.says("that slot is closed")) {
                 assert!(std::time::Instant::now() < end, "{}: nobody's told that their slot is closed: {:?}", who.name, told.words.iter().collect::<std::collections::BTreeSet<_>>());
                 // (Asked for again till it's heard: the server says no to too much in too short a time, as in `Kit::asks_till`.)
