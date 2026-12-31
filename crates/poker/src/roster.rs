@@ -192,14 +192,13 @@ impl Cast {
 }
 
 /// Who hosts which of the slots, by the machine and the one who's there. (The others' hosts play nobody at the tables.)
-pub const HOSTS: [(&str, &str); 13] = [
+pub const HOSTS: [(&str, &str); 12] = [
     ("fish", "shark"),
     ("ronin", "ronin"),
     ("lives", "pharaoh"),
     ("frost", "viking"),
     ("light", "lamplighter"),
     ("double", "witch"),
-    ("moon", "astronaut"),
     ("high", "diva"),
     ("grind", "grinder"),
     ("sticky", "bandit"),
@@ -207,9 +206,6 @@ pub const HOSTS: [(&str, &str); 13] = [
     ("ember", "dragon"),
     ("bluff", "b1uff"),
 ];
-
-/// Whoever of them comes to the party on Pyr Sevens as a guest. (Its other six play nobody at the tables: with one of them in there's somebody for each of its seven chairs.)
-pub const GUESTS: [&str; 12] = ["viking", "golem", "witch", "diva", "shark", "dragon", "ronin", "lamplighter", "grinder", "pharaoh", "astronaut", "bandit"];
 
 /// The slot somebody hosts, if they do.
 pub fn hosts(key: &str) -> Option<&'static str> {
@@ -232,7 +228,6 @@ const TOLD: &[(&str, &[&str], &str, &str)] = &[
         "the whole table left, except for a man in waders, who gave him half a sandwich. He's had the same seat ever since, and he has never taken that man's last chip.",
         "the whole table left. He said it to every empty chair instead, and tipped the dealer. By Friday they'd all come back, and he has never taken anybody's last chip.",
     ),
-    ("astronaut", &["fish"], "The goldfish was a present from a man in waders. Nobody should go that far alone, he said.", "She'd taken a goldfish along, because nobody should go that far alone."),
     ("genie", &["fish"], "The last man wished for two goldfish, and then asked him what he would like.", "The last one to rub it was only doing the dishes, and asked him what he would like."),
     ("tourist", &["count"], "One of them came out blank, so he learned to draw.", "The light's too low for half of them, so he learned to draw."),
     ("count", &["tourist"], "Then a sunburned man in sandals sat down and drew him.", "So one evening he sat down and drew himself from memory."),
@@ -465,9 +460,9 @@ impl Roster {
         self.away.contains(&key)
     }
 
-    /// Whether a slot's closed here: whoever hosts it is out; or, for the party, all of the guests who could be.
+    /// Whether a slot's closed here: whoever hosts it is out. (The party on Pyr Sevens goes on without any of its guests: seven of them play nobody at the tables, one for each of its chairs.)
     pub fn closed(&self, machine: &str) -> bool {
-        !self.away.is_empty() && (HOSTS.iter().any(|(m, who)| *m == machine && self.is_out(who)) || machine == "bluff" && GUESTS.iter().all(|k| self.is_out(k)))
+        HOSTS.iter().any(|(m, who)| *m == machine && self.is_out(who))
     }
 
     /// Who can be had out of a pack here, as the store tells it and its packs are opened by; empty, everybody as they come.
@@ -512,7 +507,7 @@ mod tests {
         let r = Roster::of(&c);
         let who = r.playable("own0123abcd").unwrap();
         assert_eq!((who.name, who.set, r.story(who).as_ref(), r.own(who.key)), ("Juno", Some(3), juno.story.as_str(), Some(&juno)));
-        assert_eq!((r.everybody().len(), r.ever().len(), r.added().len(), r.own("fox")), (67, 67, 2, None));
+        assert_eq!((r.everybody().len(), r.ever().len(), r.added().len(), r.own("fox")), (66, 66, 2, None));
         // With their company, after the last of it: in the list of them, and from one to the next.
         let them = r.of_company(3);
         assert_eq!((them.len(), them.last().unwrap().key), (9, "own0123abcd"));
@@ -524,7 +519,7 @@ mod tests {
         assert_eq!(again(&Own { line: "Sleeps in it.".into(), ..juno.clone() }).line, "Sleeps in it.");
         // In the front seat, in the packs, and as a face for a bot that has nobody's.
         assert_eq!(r.front_seat("own0123abcd").key, "own0123abcd");
-        assert!(r.people().len() == 67 && r.people().iter().any(|k| k == "own4567cdef"));
+        assert!(r.people().len() == 66 && r.people().iter().any(|k| k == "own4567cdef"));
         assert!((2..400).any(|n| r.of_bot(&format!("Ace {n}")).key.starts_with("own")));
         for p in &crate::bots::persona::ALL {
             assert_eq!(r.of_bot(p.name).key, Roster::default().of_bot(p.name).key, "{} is who they always were", p.name);
@@ -532,7 +527,7 @@ mod tests {
         // Taken out, and put back; and the last one there may be one of them.
         assert_eq!((c.puts("own0123abcd", false), c.puts("own0123abcd", false)), (Ok(true), Ok(false)));
         let r = Roster::of(&c);
-        assert!(r.playable("own0123abcd").is_none() && r.is_out("own0123abcd") && r.away() == ["own0123abcd"] && r.ever().len() == 67);
+        assert!(r.playable("own0123abcd").is_none() && r.is_out("own0123abcd") && r.away() == ["own0123abcd"] && r.ever().len() == 66);
         for a in Roster::of(&c).everybody().to_vec().iter().filter(|a| a.key != "own4567cdef") {
             assert_eq!(c.puts(a.key, false), Ok(true));
         }
@@ -572,7 +567,7 @@ mod tests {
             let no = own.check().unwrap_err();
             assert!(no.contains(what), "{what}: {no}");
             assert!(c.adds(own.clone()).is_err());
-            assert_eq!(Roster::of(&Cast { own: vec![own], ..Default::default() }).ever().len(), 65, "{what}");
+            assert_eq!(Roster::of(&Cast { own: vec![own], ..Default::default() }).ever().len(), 64, "{what}");
         }
         for key in ["", "fox", "own", "own0123ABCD", "own0123abcde", "own0123abc/"] {
             assert!(!Own::is_key(key) && c.adds(Own { key: key.into(), ..somebody("", "Kit") }).is_err(), "{key}");
@@ -582,13 +577,13 @@ mod tests {
         assert_eq!(full.check(), Ok(()));
         assert_eq!(Own { story: "  One\r\n\r\nand   two\t".into(), ..juno.clone() }.tidied().story, "One and two");
         // Told of twice, they're one; and there's an end to how many there can be.
-        assert_eq!(Roster::of(&Cast { own: vec![juno.clone(), juno.clone()], ..Default::default() }).ever().len(), 66);
+        assert_eq!(Roster::of(&Cast { own: vec![juno.clone(), juno.clone()], ..Default::default() }).ever().len(), 65);
         let mut c = Cast::default();
         for i in 0..OWN_MOST {
             assert_eq!(c.adds(somebody(&format!("own{i:08x}"), &format!("Kit {i}"))), Ok(true));
         }
         assert!(c.adds(somebody("ownffffffff", "Kit")).unwrap_err().contains("full house"));
-        assert_eq!(Roster::of(&c).ever().len(), 65 + OWN_MOST);
+        assert_eq!(Roster::of(&c).ever().len(), 64 + OWN_MOST);
         // (All of them go round with every look at the lobby.)
         let told = serde_json::to_string(&c).unwrap().len();
         assert!(told < 32_000, "{told} bytes");
@@ -597,13 +592,13 @@ mod tests {
     #[test]
     fn everybodys_in_till_somebody_is_taken_out() {
         let all = Roster::default();
-        assert_eq!((all.everybody().len(), all.ever().len(), all.companies().len()), (65, 65, 8));
+        assert_eq!((all.everybody().len(), all.ever().len(), all.companies().len()), (64, 64, 8));
         assert!(all.cast().is_usual() && all.people().is_empty());
         assert_eq!(all.front_seat("").key, avatars::FACE);
         assert_eq!((all.front_seat("whale").key, all.front_seat("somebody newer").key), ("whale", avatars::FACE));
         for a in all.everybody() {
             let r = without(&[a.key]);
-            assert_eq!(r.everybody().len(), 64);
+            assert_eq!(r.everybody().len(), 63);
             assert!(r.playable(a.key).is_none() && r.is_out(a.key) && !r.people().iter().any(|k| k == a.key), "{}", a.key);
             assert!(r.companies().iter().all(|(_, them)| !them.iter().any(|b| b.key == a.key)));
             assert_ne!(r.front_seat(a.key).key, a.key);

@@ -2034,7 +2034,7 @@ mod tests {
         });
     }
 
-    /// (Dec 27) The astronaut's line on her page was "…lifts off with as much again. Land it": where there's no room for all of a line it's cut at its last
+    /// (Dec 27) To the Moon's line on its page was "…lifts off with as much again. Land it": where there's no room for all of a line it's cut at its last
     /// comma or dot, so what comes after any comma of a machine's has to be something that can be left out.
     #[test]
     fn a_machines_line_can_end_at_any_of_its_commas() {

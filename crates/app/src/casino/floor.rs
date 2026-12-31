@@ -474,7 +474,7 @@ pub(super) fn playing(p: &egui::Painter, r: Rect, at: egui::Pos2, n: u32) {
 /// A slot's tile, as it is in this casino. (Pyr Sevens has people of the cast at its party, in both its pictures: once one of them is out, the ones with only its own six at it are up. A tile's poster goes by the tile.)
 pub(super) fn tile(id: &str) -> String {
     /// Who of the cast is in the usual two.
-    const AT_THE_PARTY: [&str; 7] = ["lamplighter", "ronin", "astronaut", "witch", "diva", "shark", "dragon"];
+    const AT_THE_PARTY: [&str; 6] = ["lamplighter", "ronin", "witch", "diva", "shark", "dragon"];
     let cast = crate::poker::cast::here();
     let own = id == "bluff" && AT_THE_PARTY.iter().any(|k| cast.is_out(k));
     format!("tile-{id}{}", if own { "-own" } else { "" })
@@ -572,7 +572,7 @@ mod tests {
         assert_eq!(tile("bluff"), "tile-bluff");
         for who in crate::poker::cast::here().everybody().iter().map(|a| a.key).collect::<Vec<_>>() {
             crate::poker::cast::as_if_out(&[who]);
-            let there = ["lamplighter", "ronin", "astronaut", "witch", "diva", "shark", "dragon"].contains(&who);
+            let there = ["lamplighter", "ronin", "witch", "diva", "shark", "dragon"].contains(&who);
             assert_eq!(tile("bluff"), if there { "tile-bluff-own" } else { "tile-bluff" }, "{who}");
             assert_eq!(tile("ronin"), "tile-ronin");
         }

@@ -1647,7 +1647,7 @@ mod tests {
         let mut s = ServerView::new("k".into(), "S".into(), String::new());
         s.poker.cast = Arc::new(Roster::of(&pyr_poker::roster::Cast::without(["fox", "genie"])));
         comes_to(&s);
-        for (among, n) in [(None, 63), (Some(ever), 65)] {
+        for (among, n) in [(None, 62), (Some(ever), 64)] {
             let first = here().everybody()[0];
             let mut o = One { among: among.clone(), ..One::new(first, None) };
             let mut seen = Vec::new();

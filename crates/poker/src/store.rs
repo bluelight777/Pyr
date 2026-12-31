@@ -915,8 +915,8 @@ mod tests {
         for k in ["shark", "owl"] {
             p.add(k, Finish::Gold);
         }
-        assert_eq!((p.album(&here), p.fresh_here(&here)), ((1, 63, 1), vec!["owl".to_string()]));
-        assert_eq!((p.album(&Roster::default()), p.fresh_here(&Roster::default()).len()), ((2, 65, 2), 2));
+        assert_eq!((p.album(&here), p.fresh_here(&here)), ((1, 62, 1), vec!["owl".to_string()]));
+        assert_eq!((p.album(&Roster::default()), p.fresh_here(&Roster::default()).len()), ((2, 64, 2), 2));
         // The rest of a company's all of it, with one of them out; and nobody of it here is no company.
         for a in here.of_company(3) {
             p.add(a.key, Finish::Plain);

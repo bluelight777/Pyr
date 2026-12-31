@@ -1,4 +1,4 @@
-//! To the Moon, as it's seen: a base with the Earth half up behind it, a red rocket on a pad of its own, and an astronaut with a goldfish in her arms.
+//! To the Moon, as it's seen: a base with the Earth half up behind it, a red rocket on a pad of its own, and the first chimp who was ever up there.
 //!
 //! What it has in common with the other machines is in `kit.rs`, and its reels in `reels.rs`. Its own are the flights: the camera goes up after whatever's lifted off, and the window's out there with it, from
 //! planet to planet, till it's landed or lost; how it goes on is asked out there, on the planets themselves. In zero gravity everything lets go of the reels, and what floats in stays, with its price on it.
@@ -132,7 +132,7 @@ const COUNT: [&str; 3] = ["3", "2", "1"];
 const GONE: f32 = 1.05;
 const COMES: f32 = 0.60;
 
-/// What she does: she's delighted, she sees it off, and she waves.
+/// What the chimp does: delighted, seeing it off, and waving.
 const CHEER: usize = 0;
 const SEES: usize = 1;
 const WAVES: usize = 2;
@@ -1297,13 +1297,13 @@ impl Moon {
         }
     }
 
-    fn herself(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
+    fn chimp(&self, k: &Kit, p: &Painter, lay: &Lay, now: f64) {
         let (Some(r), Some(fx)) = (lay.him, k.art.here("fx", How::AsItIs)) else { return };
         let (d, t) = (smooth(self.deep, 0.0, 1.0), now as f32);
         let foot = pos2(r.left() + r.width() * 0.50, lay.area.bottom() - r.height() * 0.022);
         pic(p, fx.id(), uv(bit::SOFT), r.center() + vec2(0.0, r.height() * 0.05), r.size() * vec2(1.35, 1.05), 0.0, light(mix(CYAN, VIOLET, d), 0.16 + 0.03 * (t * 1.3).sin() + 0.12 * d));
         pic(p, fx.id(), uv(bit::SOFT), foot, vec2(r.width() * 0.80, r.width() * 0.14), 0.0, ink(Color32::BLACK, 0.60 - 0.30 * d));
-        // (Close to the Sun it's on her as well.)
+        // (Close to the Sun it's on the chimp as well.)
         let hot = smooth(self.sun.1, 0.0, 1.0);
         if hot > 0.0 {
             pic(p, fx.id(), uv(bit::SOFT), r.center() + vec2(-r.width() * 0.10, r.height() * 0.14), r.size() * vec2(1.30, 0.95), 0.0, light(ORANGE, 0.30 * hot));
@@ -1311,7 +1311,7 @@ impl Moon {
         if k.actor.draws(p, r, now, mix(Color32::WHITE, Color32::from_rgb(255, 224, 188), hot)) {
             return;
         }
-        // (No film here: she stands still, but for her breath.)
+        // (No film here: the chimp stands still, but for a breath.)
         let Some(s) = k.art.here("him", How::AsItIs) else { return };
         let tall = r.height() * (1.0 + 0.005 * (t * 1.6).sin());
         pic(p, s.id(), WHOLE, pos2(r.center().x, r.bottom() - tall / 2.0), vec2(r.width(), tall), 0.0, Color32::WHITE);
@@ -1353,7 +1353,7 @@ impl Scene for Moon {
         lights: [CYAN, ORANGE, VIOLET, PINK, GOLD],
         sign: 2,
         asks: "How far out? Each way is worth the same.",
-        home: "She made it home with",
+        home: "Made it home with",
     };
     const CAST: Cast = Cast {
         film: "him",
@@ -1714,12 +1714,12 @@ impl Scene for Moon {
         let does = |act, after| Some(Cue { act, after, waited: 0.0 });
         let waits = |act, after| Some(Cue { act, after, waited: MOMENT });
         match beat {
-            // She sees them off,
+            // The chimp sees them off,
             Beat::Red { .. } => does(SEES, COUNTS + 0.55),
             Beat::Lifts { .. } => does(SEES, 0.55),
             // (one that's been bought, too)
             Beat::Where { .. } if self.voyage.as_ref().is_none_or(|v| v.over) => waits(SEES, 0.55),
-            // and there's no holding her where all of the sky's full.
+            // and there's no holding the chimp where all of the sky's full.
             Beat::Full { .. } => waits(CHEER, 0.5),
             _ => None,
         }
@@ -1913,7 +1913,7 @@ impl Scene for Moon {
                         k.fx.shake(now, 9.0, 0.4);
                         k.say(&format!("x{times}"), out_at(0.5, 0.40), 1.35, GOLD);
                         house.sound(Sound { name: "there", loud: 1.0, pan: -0.2, cents: climb((*stop as usize - 1).min(9)) });
-                        // (Only now, and not a moment before: nobody's to read it off her whether it gets there.)
+                        // (Only now, and not a moment before: nobody's to read it off the chimp whether it gets there.)
                         k.bows(CHEER, 0.35, now);
                     } else {
                         v.does(Does::Falls { to: *stop }, clock);
@@ -2148,9 +2148,9 @@ impl Scene for Moon {
         self.backdrop(k, p, lay, hall, now);
         self.window(k, p, lay, now);
         self.frame(k, p, lay, now);
-        // Its name, over her.
+        // Its name, over the chimp.
         k.logo(p, lay, vec2(1_300.0, 622.0), lay.frame.right() - 316.0 * lay.k, PLACE.top / PLACE.him.y, now);
-        self.herself(k, p, lay, now);
+        self.chimp(k, p, lay, now);
         self.lifting(k, p, lay, now);
     }
 

@@ -177,11 +177,11 @@ const SAID: [(&str, &[f32]); 8] = [
 
 /// Who they are, seat by seat: what's cut into the brass before them.
 const NAMES: [&str; 18] = [
-    "ZEUS", "THOR", "FROSTBEARD", "MINER", "MOLE", "GOLEM", "WITCH", "DIVA", "FREYA", "GARY", "EMBER", "RONIN", "LAMPLIGHTER", "GRINDER", "PHARAOH", "ASTRONAUT", "BANDIT", "LOKI",
+    "ZEUS", "THOR", "FROSTBEARD", "MINER", "MOLE", "GOLEM", "WITCH", "DIVA", "FREYA", "GARY", "EMBER", "RONIN", "LAMPLIGHTER", "GRINDER", "PHARAOH", "CHIMP", "BANDIT", "LOKI",
 ];
 
 /// Which of them play at the casino's tables as well, by the key they have there: whoever runs it may take them out (0.18.1).
-const KEYS: [&str; NAMES.len()] = ["", "", "viking", "", "", "golem", "witch", "diva", "", "shark", "dragon", "ronin", "lamplighter", "grinder", "pharaoh", "astronaut", "bandit", ""];
+const KEYS: [&str; NAMES.len()] = ["", "", "viking", "", "", "golem", "witch", "diva", "", "shark", "dragon", "ronin", "lamplighter", "grinder", "pharaoh", "", "bandit", ""];
 
 /// Who of all eighteen comes to a seat, as the first, the second or the third who may.
 type Comes = [[usize; 3]; SEATS];
@@ -2886,33 +2886,33 @@ mod tests {
         assert_eq!(whose(&comes(&[]), SEATS - 1, 2), NAMES.len() - 1);
     }
 
+    /// Whoever of the guests plays at the casino's tables as well: those who may be taken out.
+    fn of_the_cast() -> Vec<&'static str> {
+        KEYS.into_iter().filter(|k| !k.is_empty()).collect()
+    }
+
     /// Everybody who may ever be at a seat, whoever's been taken out of the casino: at which, and which of all eighteen.
     fn ever_there() -> std::collections::BTreeSet<(usize, usize)> {
-        use pyr_poker::roster;
-        (0..1u32 << roster::GUESTS.len())
+        let guests = &of_the_cast();
+        (0..1u32 << guests.len())
             .flat_map(|out| {
-                let away: Vec<&str> = roster::GUESTS.iter().enumerate().filter(|(i, _)| out >> i & 1 != 0).map(|(_, k)| *k).collect();
-                // (With all of them out there's no party: the slot's closed.)
-                let c = if away.len() == roster::GUESTS.len() { comes(&[]) } else { comes(&away) };
+                let away: Vec<&str> = guests.iter().enumerate().filter(|(i, _)| out >> i & 1 != 0).map(|(_, k)| *k).collect();
+                let c = comes(&away);
                 (0..SEATS).flat_map(move |s| c[s][..GUESTS[s] as usize].to_vec().into_iter().map(move |who| (s, who)))
             })
             .collect()
     }
 
     /// (Dec 30) Whoever's been taken out of the casino's cast doesn't come: somebody else sits there, whoever's in stays where they always were, and nobody's ever at the table twice. Whichever of the
-    /// twelve are out, and whoever the round has sit where.
+    /// eleven are out, all of them too, and whoever the round has sit where.
     #[test]
     fn whoevers_out_doesnt_come() {
-        use pyr_poker::roster;
-        let mut theirs: Vec<&str> = KEYS.iter().copied().filter(|k| !k.is_empty()).collect();
-        assert!(theirs.iter().all(|k| roster::Roster::default().playable(k).is_some()));
-        theirs.sort();
-        let mut guests = roster::GUESTS;
-        guests.sort();
-        assert_eq!(theirs, guests, "who may come here and who the casino says may");
+        let guests = of_the_cast();
+        let usually = pyr_poker::roster::Roster::default();
+        assert!(guests.len() == 11 && guests.iter().all(|k| usually.playable(k).is_some()));
         let usual = comes(&[]);
         assert_eq!((usual[0], usual[4], usual[6]), ([0, 1, 2], [12, 13, 13], [16, 17, 17]));
-        for out in 0..(1u32 << guests.len()) - 1 {
+        for out in 0..1u32 << guests.len() {
             let away: Vec<&str> = guests.iter().enumerate().filter(|(i, _)| out >> i & 1 != 0).map(|(_, k)| *k).collect();
             let c = comes(&away);
             let mut at: Vec<(usize, usize)> = Vec::new();

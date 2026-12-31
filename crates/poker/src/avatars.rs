@@ -1,4 +1,4 @@
-//! Who plays at Pyr Poker: 65 people (and a dragon, a whale, a slot machine...) anyone can sit down as, and the five who deal. Blue,
+//! Who plays at Pyr Poker: 64 people (and a dragon, a whale, a slot machine...) anyone can sit down as, and the five who deal. Blue,
 //! Dec 24, 2026: "Create 64 avatars that people can play as at a Pyr Poker table. Make them beautiful, make them make sense with the
 //! table"; "add some fantastical characters, but don't make them all fantastical, however make them all exceptional or funny in some
 //! way"; "Create 5 Dealers, and I want those dealers to change randomly"; "Create a fantasy world that ties all these characters
@@ -64,8 +64,8 @@ pub const SETS: [Set; 8] = [
     Set { key: "legends", name: "Legends", place: "The old stories", line: "They got tired of being told, and came to see for themselves." },
 ];
 
-/// Everyone, eight to a company (nine High Rollers: the last of them came a day later), in the order they're shown.
-static ALL: [Avatar; 65] = [
+/// Everyone, eight to a company (nine High Rollers, and seven on Tomorrow Street), in the order they're shown.
+static ALL: [Avatar; 64] = [
     Avatar {
         key: "granite",
         set: Some(0),
@@ -569,16 +569,6 @@ static ALL: [Avatar; 65] = [
         plays: "perfectly, until she doesn't",
     },
     Avatar {
-        key: "astronaut",
-        set: Some(6),
-        name: "The Astronaut",
-        line: "In space, no one can hear you fold.",
-        story: "She went up to see if the sun was still out there. What she saw was the whole world, dark from edge to edge, with one small warm light in the middle. So she came back. The goldfish was a present from a man in waders. Nobody should go that far alone, he said.",
-        from: "Tomorrow Street, and briefly the sky",
-        brought: "a goldfish",
-        plays: "the long view",
-    },
-    Avatar {
         key: "hacker",
         set: Some(6),
         name: "The Hacker",
@@ -862,9 +852,14 @@ mod tests {
     fn everyone_is_there_and_has_their_say() {
         let keys: HashSet<&str> = ALL.iter().chain(&DEALERS).map(|a| a.key).collect();
         let names: HashSet<&str> = ALL.iter().chain(&DEALERS).map(|a| a.name).collect();
-        assert_eq!((keys.len(), names.len()), (70, 70), "two are called the same");
-        for (i, _) in SETS.iter().enumerate() {
-            assert_eq!(ALL.iter().filter(|a| a.set == Some(i as u8)).count(), if SETS[i].key == "rollers" { 9 } else { 8 }, "{} isn't all there", SETS[i].name);
+        assert_eq!((keys.len(), names.len()), (69, 69), "two are called the same");
+        for (i, set) in SETS.iter().enumerate() {
+            let many = match set.key {
+                "rollers" => 9,
+                "tomorrow" => 7,
+                _ => 8,
+            };
+            assert_eq!(ALL.iter().filter(|a| a.set == Some(i as u8)).count(), many, "{} isn't all there", set.name);
         }
         for a in ALL.iter().chain(&DEALERS) {
             assert!(a.key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()), "{}", a.key);
@@ -907,7 +902,7 @@ mod tests {
         assert_ne!(of_bot("Ace 2").key, of_bot("Ace").key);
         assert_eq!(of_bot("Ace 2").key, of_bot("Ace 2").key);
         assert!(!BOTS.iter().any(|b| b.1 == of_bot("Rook 3").key));
-        // (As 0.18.0's Pyrs have them, who can't be told otherwise.)
-        assert_eq!(["Ace 2", "Rook 3", "Hex 2", "Wren 4"].map(|n| of_bot(n).key), ["grandma", "bones", "grinder", "ashqueen"]);
+        // (Every Pyr of 0.18.1 has the same ones: which of those who are nobody's face goes by the name, and by how many of them there are.)
+        assert_eq!(["Ace 2", "Rook 3", "Hex 2", "Wren 4"].map(|n| of_bot(n).key), ["tourist", "phantom", "smith", "diva"]);
     }
 }
