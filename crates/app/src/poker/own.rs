@@ -956,6 +956,8 @@ mod tests {
 
         const PAGE: Vec2 = vec2(1_290.0, 976.0);
         const LONG: Vec2 = vec2(1_290.0, 9_000.0);
+        // (However many the casino has of its own.)
+        let many = pyr_poker::avatars::all().len();
         /// Frames of the page till it's so.
         fn till(kit: &mut Kit, size: Vec2, what: &str, is: impl Fn(&Kit, &Seen) -> bool) -> Seen {
             let end = Instant::now() + PATIENCE;
@@ -977,7 +979,7 @@ mod tests {
         // (The first thing drawn for a server begins at its lobby; and there's no control room till it's said that I'm the owner.)
         till(&mut kit, PAGE, "the way to the control room", |_, seen| seen.says("Control room"));
         control_room(&mut kit);
-        till(&mut kit, PAGE, "the list of them", |_, seen| seen.says("Add a character") && seen.says("Everybody 65") && !seen.says("Added"));
+        till(&mut kit, PAGE, "the list of them", |_, seen| seen.says("Add a character") && seen.says(&format!("Everybody {many}")) && !seen.says("Added"));
         kit.click(PAGE, "Add a character");
         let seen = till(&mut kit, PAGE, "the card", |kit, _| kit.app.poker.cast.making.as_deref() == Some(""));
         assert!(seen.says("A NEW CHARACTER") && seen.says("Drop a picture of them here") && seen.says("Choose a picture"), "{:?}", seen.words);
@@ -1008,12 +1010,12 @@ mod tests {
         till(&mut kit, PAGE, "Juno, whole", |kit, seen| kit.app.poker.cast.one.as_ref().is_some_and(|o| o.who.name == "Juno") && seen.says("the house with two doors") && seen.says("Change"));
         assert!(kit.app.poker.cms.drafts.is_empty() && kit.app.poker.cast.making.is_none());
         let own = kit.view(|s| s.poker.cast.added().to_vec());
-        assert!(own.len() == 1 && own[0].story.is_empty() && kit.view(|s| s.poker.cast.everybody().len()) == 66, "{own:?}");
+        assert!(own.len() == 1 && own[0].story.is_empty() && kit.view(|s| s.poker.cast.everybody().len()) == many + 1, "{own:?}");
         let (key, pic) = (own[0].key.clone(), own[0].pic.clone());
         let theirs = format!("cast-{key}");
         // On the control room's list, among those to pick from, on the lobby's card once I play as them, and in a seat; each time with their picture, which is there.
         control_room(&mut kit);
-        till(&mut kit, LONG, "them on the list", |_, seen| seen.says("Everybody 66") && seen.says("Added 1") && seen.says("Juno") && seen.pictures.contains(&theirs));
+        till(&mut kit, LONG, "them on the list", |_, seen| seen.says(&format!("Everybody {}", many + 1)) && seen.says("Added 1") && seen.says("Juno") && seen.pictures.contains(&theirs));
         kit.app.poker.tab = Tab::Floor;
         kit.app.poker.cast.all = true;
         till(&mut kit, LONG, "them among those to pick from, and their picture there", |_, seen| seen.says("Juno") && seen.pictures.contains(&theirs) && cast::is_drawn(&key));
@@ -1048,7 +1050,7 @@ mod tests {
             assert!(!seen.says("Juno") && !seen.pictures.contains(&theirs) && !seen.words.is_empty(), "everybody's up: {all}");
         }
         control_room(&mut kit);
-        till(&mut kit, LONG, "them in the control room", |_, seen| seen.says("Juno") && seen.says("Taken out 1") && seen.says("65 IN, 1 TAKEN OUT"));
+        till(&mut kit, LONG, "them in the control room", |_, seen| seen.says("Juno") && seen.says("Taken out 1") && seen.says(&format!("{many} IN, 1 TAKEN OUT")));
         kit.asks_till("Juno's back", ToServer::Cms { req: CmsReq::Cast { key: key.clone(), on: true } }, |s| !s.poker.cast.is_out(&key));
         kit.app.poker.tab = Tab::Floor;
         till(&mut kit, LONG, "me as Juno again", |_, seen| seen.says("Tonight you're Juno"));

@@ -17,8 +17,9 @@ use crate::roster::Roster;
 
 /// Which edition of all this it is: what there is, what it costs, what may be in it and how often, and who there is to be on a card. My Pyr writes on a chest
 /// what it knows itself, and opens it again itself, so whoever sells it to me has to know the same: another edition's nothing sold, and one of the two to be
-/// updated. **A number changed in here, or somebody new in `avatars::ALL`, is another edition** (`its_the_edition_it_says` says so).
-pub const EDITION: u32 = 2;
+/// updated. **A number changed in here, or somebody new in `avatars::ALL` or gone from it, is another edition** (`its_the_edition_it_says` says so): two more each time, for the one
+/// between is this one with somebody taken out ([`edition`]). (2: up to 0.18.0; 4: 0.18.1, the cast's 64.)
+pub const EDITION: u32 = 4;
 
 /// The edition as it's asked for: one more where somebody's been taken out of the casino's cast (0.18.1; `people`: who's still in, [`StoreView::people`]). A Pyr from before
 /// that knows everybody's card, and would find such a house crooked: it's told to be updated instead.
@@ -789,14 +790,14 @@ mod tests {
     }
 
     /// Whatever's in here that my Pyr goes by to write on a chest and to open it again, put together: a change to any of it is another edition, and that's to be
-    /// said ([`EDITION`]), or an older Pyr finds the house crooked. (Changed something? One more, and the number this says.)
+    /// said ([`EDITION`]), or an older Pyr finds the house crooked. (Changed something? Two more, and the number this says.)
     #[test]
     fn its_the_edition_it_says() {
         use sha2::{Digest, Sha256};
         let all = format!("{CHESTS:?}{FIRST:?}{PACKS:?}{WARES:?}{LUX:?}{CHIPS:?}{:?}", avatars::all().iter().map(|a| a.key).collect::<Vec<_>>());
         let sum = Sha256::digest(all.as_bytes());
         let sum: String = sum[..6].iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!((EDITION, sum.as_str()), (2, "3a376a73d7be"));
+        assert_eq!((EDITION, sum.as_str()), (4, "dbac7b9f8103"));
     }
 
     /// Both seeds count, and so does which it is.
@@ -889,7 +890,7 @@ mod tests {
         let out = |keys: &[&str]| Roster::of(&crate::roster::Cast::without(keys.iter().copied()));
         let here = out(&["shark", "fox"]);
         let people = here.people();
-        assert_eq!((people.len(), edition(&people), edition(&[])), (63, EDITION + 1, EDITION));
+        assert_eq!((people.len(), edition(&people), edition(&[])), (avatars::all().len() - 2, EDITION + 1, EDITION));
         let (mine, mut usual) = (seed_from(3), 0);
         for n in 0..20_000 {
             let house = seed_from(n + 100);
