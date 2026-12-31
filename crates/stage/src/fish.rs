@@ -11,9 +11,9 @@ use pyr_poker::casino::show::fish::{Beat, CELLS, COLS, FISH, GARY, PARCEL, Place
 
 use crate::actor::{Act, Cast, Mood};
 use crate::art::How;
-use crate::brush::{Sky, WHOLE, comes, ink, light, mix, pic, pic4, quad, smooth};
+use crate::brush::{Sky, WHOLE, bubble, comes, ink, light, mix, pic, pic4, quad, smooth};
 use crate::files::kept;
-use crate::fx::{Bit, Layer, bit, uv};
+use crate::fx::{Bit, Layer, bit, glassy, uv};
 use crate::kit::{BLINK, Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
 use crate::num::{commas, short};
 use crate::reels::{LEAP, Reels, Way};
@@ -216,7 +216,7 @@ impl Fish {
         for i in 0..34u64 {
             let t = (now * (0.028 + 0.036 * hash(i, 5) as f64) + hash(i, 6) as f64).fract() as f32;
             let at = pos2(area.left() + area.width() * (hash(i, 7) + 0.008 * (now as f32 * 1.0 + i as f32).sin()), area.bottom() - area.height() * 0.60 * t);
-            quad(&mut m, uv(bit::HOOP), at, Vec2::splat(area.height() * (0.008 + 0.014 * hash(i, 8))), 0.0, light(CREAM, 0.34 * (1.0 - d) * (t * std::f32::consts::PI).sin()));
+            bubble(&mut m, glassy(), at, Vec2::splat(area.height() * (0.008 + 0.014 * hash(i, 8))), Color32::from_rgb(150, 218, 232), 0.62 * (1.0 - d) * (t * std::f32::consts::PI).sin());
         }
         p.add(Shape::mesh(m));
     }
