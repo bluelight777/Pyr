@@ -2921,7 +2921,7 @@ const SAID_AIR: f32 = 14.0;
 /// Bounty table; and with bigger letters on the pot for whoever's across, on a neighbour, or behind the bar.)
 fn said_at(lay: &Layout, seat: usize, words: f32) -> Rect {
     let plate = plate_at(lay, lay.seat(seat) - vec2(0.0, 5.0 * lay.k), 49.0 * lay.k);
-    Rect::from_center_size(plate.center_top() - vec2(0.0, lay.w), vec2((words + SAID_AIR * lay.w).min(plate.width()), 20.0 * lay.w))
+    Rect::from_center_size(plate.center_top() - vec2(0.0, 2.0 * lay.w), vec2((words + SAID_AIR * lay.w).min(plate.width()), 18.0 * lay.w))
 }
 
 /// The hand seat `i` showed, in words, for their name plate. Not mine where it's under my own cards already, bigger: "Two Pair, Queens and Sixes" was
