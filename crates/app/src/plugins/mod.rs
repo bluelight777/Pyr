@@ -29,7 +29,7 @@ pub mod ui;
 pub mod veil;
 pub mod wine;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

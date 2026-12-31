@@ -2898,7 +2898,7 @@ fn shown_hands(p: &egui::Painter, lay: &Layout, t: &TableLive) {
     let now = Instant::now();
     for (i, name) in (0..t.view.seats.len()).filter_map(|i| Some((i, said_of(t, i, now)?))) {
         let words = said_words(p, lay, &name);
-        let r = said_at(lay, i, words.size().x);
+        let r = said_place(lay, i, words.size().x);
         let round = (r.height() / 2.0).round() as u8;
         p.rect_filled(r, theme::r(round), Color32::from_rgb(0x2a, 0x1e, 0x08));
         p.rect_stroke(r, theme::r(round), Stroke::new(1.0f32, Color32::from_rgb(0xc8, 0x9a, 0x3a)), StrokeKind::Inside);
@@ -2919,7 +2919,7 @@ const SAID_AIR: f32 = 14.0;
 
 /// Where it's said, `words` across: on the top edge of their plate, where a bot's level is otherwise. (It was under the plate, on the price on their head at every
 /// Bounty table; and with bigger letters on the pot for whoever's across, on a neighbour, or behind the bar.)
-fn said_at(lay: &Layout, seat: usize, words: f32) -> Rect {
+fn said_place(lay: &Layout, seat: usize, words: f32) -> Rect {
     let plate = plate_at(lay, lay.seat(seat) - vec2(0.0, 5.0 * lay.k), 49.0 * lay.k);
     Rect::from_center_size(plate.center_top() - vec2(0.0, 2.0 * lay.w), vec2((words + SAID_AIR * lay.w).min(plate.width()), 18.0 * lay.w))
 }
@@ -3479,7 +3479,7 @@ mod tests {
                 let full = Rect::from_min_size(pos2(90.0, 30.0), vec2(w, h));
                 let (lay, ..) = arranged(full, full.top() + 56.0, 0.0, n, 0, grown(percent, n));
                 let (k, z) = (lay.k, lay.w);
-                let said: Vec<Rect> = (0..n).map(|i| said_at(&lay, i, 1e4)).collect();
+                let said: Vec<Rect> = (0..n).map(|i| said_place(&lay, i, 1e4)).collect();
                 let plate = |i: usize| plate_at(&lay, lay.seat(i) - vec2(0.0, 5.0 * k), 49.0 * k);
                 let face = |i: usize| Rect::from_center_size(lay.seat(i) - vec2(0.0, 5.0 * k), Vec2::splat(98.0 * k));
                 for i in 0..n {
@@ -3535,7 +3535,7 @@ mod tests {
                 let (lay, ..) = arranged(full, 56.0, 0.0, n, 0, 1.0);
                 for name in &said {
                     let words = said_words(&p, &lay, name);
-                    let r = said_at(&lay, 1, words.size().x);
+                    let r = said_place(&lay, 1, words.size().x);
                     assert_eq!(words.text(), name);
                     assert!(words.size().x + 0.9 * SAID_AIR * lay.w <= r.width() && words.size().y <= r.height(), "{name:?} is {:?} in {:?}", words.size(), r.size());
                     assert!(r.width() <= 170.0 * lay.w + 0.01, "{name:?}");

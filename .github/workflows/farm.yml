@@ -23,6 +23,9 @@ on:
       script:
         description: "The script, in base64"
         required: true
+      keep:
+        description: "Keep what's built for the next run called this (empty: everything's built anew)"
+        default: ""
 permissions:
   contents: read
   actions: read
@@ -37,6 +40,13 @@ jobs:
         with:
           ref: ${{ inputs.at }}
           persist-credentials: false
+      - name: What a run before it built
+        if: inputs.keep != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: target
+          key: ${{ inputs.keep }}-${{ github.run_id }}
+          restore-keys: ${{ inputs.keep }}-
       - name: The script
         id: script
         shell: bash
@@ -56,6 +66,13 @@ jobs:
           mkdir -p out
           echo "${{ steps.script.outcome }}" > out/ended.txt
           cat out/ended.txt
+      - name: What it built, for the next one
+        # (Only what was built to the end: the script leaves out/keep then.)
+        if: always() && inputs.keep != '' && hashFiles('out/keep') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: target
+          key: ${{ inputs.keep }}-${{ github.run_id }}
       - name: What it found
         if: always()
         uses: actions/upload-artifact@v7
