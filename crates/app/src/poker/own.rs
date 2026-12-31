@@ -756,8 +756,8 @@ mod tests {
         }
 
         let mut kit = Kit::new("own");
-        // (The first thing drawn for a server begins at its lobby.)
-        kit.casino(PAGE);
+        // (The first thing drawn for a server begins at its lobby; and there's no control room till it's said that I'm the owner.)
+        till(&mut kit, PAGE, "the way to the control room", |_, seen| seen.says("Control room"));
         control_room(&mut kit);
         till(&mut kit, PAGE, "the list of them", |_, seen| seen.says("Add a character") && seen.says("Everybody 65") && !seen.says("Added"));
         kit.click(PAGE, "Add a character");
