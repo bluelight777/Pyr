@@ -16,8 +16,8 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{BLINK, MOMENT, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
-use crate::num::{Letters, commas};
+use crate::kit::{BLINK, MOMENT, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, Sum, climb, fits, hash, on_card, says_on, rises, sixteenth};
+use crate::num::Letters;
 use crate::reels::{Reels, Seen};
 use crate::{House, Sound};
 
@@ -549,21 +549,25 @@ impl Garden {
             k.unsay(&s);
         }
         self.tags.clear();
-        let side = lay.side();
         // (The best of them has the best place.)
         let mut all: Vec<&Win> = wins.iter().collect();
         all.sort_by_key(|w| std::cmp::Reverse(w.pays));
-        for w in &all {
-            let own: Vec<Pos2> = places(&self.reels, w).filter(|i| self.reels.cells[*i].sym != STONE).map(|i| lay.at(i)).collect();
-            let mid = (own.iter().fold(Vec2::ZERO, |a, b| a + b.to_vec2()) / own.len().max(1) as f32).to_pos2();
-            let mid = own.iter().copied().min_by(|a, b| (*a - mid).length().total_cmp(&(*b - mid).length())).unwrap_or(lay.reels.center());
+        let sum = |w: &&Win| {
+            let over: Vec<Pos2> = places(&self.reels, w).filter(|i| self.reels.cells[*i].sym != STONE).map(|i| lay.at(i)).collect();
+            let mid = (over.iter().fold(Vec2::ZERO, |a, b| a + b.to_vec2()) / over.len().max(1) as f32).to_pos2();
+            let mid = over.iter().copied().min_by(|a, b| (*a - mid).length().total_cmp(&(*b - mid).length())).unwrap_or(lay.reels.center());
             let worth = w.pays as f32 / 100.0;
-            let big = if all.len() == 1 { 0.62 } else { 0.48 } + (0.06 * worth.max(1.0).ln()).min(0.34);
-            let at = k.tells(w.pays, &own, mid, big, 0.46, lay);
-            let high = (side * big * 0.25).max(9.0);
-            self.sums.push(commas(k.chips(w.pays)));
-            let text = if w.kind == DAISY { FLOWERS.into() } else { format!("{} {}", w.n, NAMES[w.kind as usize % KINDS]) };
-            self.tags.push(Tag { text, at: at + vec2(0.0, side * big * 0.5 + high * 1.05), since: k.clock, high });
+            Sum { x100: w.pays, over, mid, big: if all.len() == 1 { 0.62 } else { 0.48 } + (0.06 * worth.max(1.0).ln()).min(0.34) }
+        };
+        let sums: Vec<Sum> = all.iter().map(sum).collect();
+        let names: Vec<String> = all.iter().map(|w| if w.kind == DAISY { FLOWERS.into() } else { format!("{} {}", w.n, NAMES[w.kind as usize % KINDS]) }).collect();
+        // (How high what's burnt into its little plank is, for a sum so high.)
+        let high = |sum: f32| (sum * 0.25).max(9.0);
+        let stand = k.tells_all(&sums, |i, sum| vec2(self.burnt.wide(&names[i], high(sum)) + high(sum) * 1.5, high(sum) * 1.84), lay);
+        for (s, text) in stand.into_iter().zip(names) {
+            let high = high(s.high);
+            self.sums.push(s.text);
+            self.tags.push(Tag { text, at: s.at + vec2(0.0, s.high * 0.5 + high * 1.05), since: k.clock, high });
         }
     }
 
@@ -1093,7 +1097,11 @@ impl Garden {
                 let a = 1.0 - over(t, 0.55, SAID as f32);
                 let big = back(over(t, 0.0, 0.22)).max(0.05);
                 let at = s.at - vec2(0.0, lay.side() * rises(t));
-                oak(p, &plank, Rect::from_center_size(at, vec2(self.burnt.wide(&s.text, s.high) + s.high * 1.5, s.high * 1.75) * big), 0.0, a);
+                let r = Rect::from_center_size(at, vec2(self.burnt.wide(&s.text, s.high) + s.high * 1.5, s.high * 1.75) * big);
+                if t > 0.16 && a > 0.3 {
+                    crate::put::note("tag", r, &s.text);
+                }
+                oak(p, &plank, r, 0.0, a);
                 self.burnt.draw(p, &burnt, &s.text, at, s.high * big, 0.0, ink(Color32::WHITE, a));
             }
         }

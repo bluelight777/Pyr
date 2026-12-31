@@ -1212,7 +1212,7 @@ impl Scene for Grind {
                     let mut told = middle(lay, *at & !(1 << to));
                     if *pays > 0 {
                         let mid = if gone.len() > 1 { gone.iter().copied().min_by(|a, b| (*a - told).length().total_cmp(&(*b - told).length())).unwrap_or(told) } else { told };
-                        told = k.tells(*pays, &gone, mid, 0.40 + 0.036 * *size as f32, 0.0, lay);
+                        told = k.tells(*pays, &gone, mid, 0.40 + 0.036 * *size as f32, 0.0, lay).at;
                         k.won += pays;
                         k.counts(k.paid + k.won, 0.25);
                     }
@@ -1318,7 +1318,7 @@ impl Scene for Grind {
                     let one = if order.is_empty() { owed } else { (RULES.stands[size as usize - 1] as u64 * *times as u64).min(owed) };
                     self.given += one;
                     self.cups.retain(|c| c.place != i || c.goes.is_some());
-                    k.say(&commas(k.chips(one)), at, 0.34 + 0.026 * size as f32, GOLD);
+                    k.tells_in(one, at, lay.cell.x * 0.80, 0.34 + 0.026 * size as f32, lay);
                     k.ghosts.push((at, size as usize - 1, now));
                     k.fx.sparks(now, at, 6 + size as usize, side * 4.0, side * 0.14, GOLD, 0.55, Layer::Board);
                     k.fx.add(Bit { at, size: (side * 0.5, side * 1.5), born: now, life: 0.32, cell: bit::RING, c: GOLD, a: 0.8, layer: Layer::Board, ..Default::default() });

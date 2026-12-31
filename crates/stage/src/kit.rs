@@ -12,7 +12,7 @@ use crate::actor::{ASIDE, Actor, BRISK, Cast};
 use crate::art::{Art, How};
 use crate::brush::{Airs, WHOLE, back, ink, light, mix, out, over, pic, quad, ribbon, smooth};
 use crate::fx::{Fx, Layer, bit, uv};
-use crate::num::{Glyphs, Letters, Rolls, commas, told};
+use crate::num::{Glyphs, Letters, Rolls, brief, commas, told};
 use crate::slab::{Slab, caps};
 use crate::{Game, House, Is, Sound};
 
@@ -471,9 +471,24 @@ pub struct Says {
     at: Pos2,
     since: f64,
     big: f32,
-    /// How much is written under it, in heights of its own.
-    hang: f32,
+    /// How big what's written under it is, in heights of its own.
+    under: Vec2,
     c: Color32,
+}
+
+/// What some places have won together, to be told over them: how much (in hundredths of the bet), their middles, the one it stands on best, and how big it is where there's room for it (in sides of a place).
+pub struct Sum {
+    pub x100: u64,
+    pub over: Vec<Pos2>,
+    pub mid: Pos2,
+    pub big: f32,
+}
+
+/// Where a sum has come up, how high it is, and what it says.
+pub struct Stands {
+    pub at: Pos2,
+    pub high: f32,
+    pub text: String,
 }
 
 /// How long a sum stands over the reels.
@@ -506,20 +521,24 @@ pub fn over_the(reels: Rect, half: Vec2, side: f32) -> Rect {
     Rect::from_min_max(pos2(x.0, y.0), pos2(x.1, y.1))
 }
 
+/// How clear of the sums that stand there already (`there`: where, and half as big as each is) one would be at that place, half as big as that: from 1 on with a gap all round; under 0 it lies on one, or so near
+/// its side that both are read as one number.
+fn clearance(there: &[(Pos2, Vec2)], at: Pos2, half: Vec2, row: f32) -> f32 {
+    // (They rise while they stand there, the first of them first: that wants a little more room up and down. And side by side they want a gap between them: "6" and "840" were read as 6,840.)
+    let all = there.iter().map(|(on, big)| {
+        let (off, room) = ((*on - at).abs(), *big + half);
+        // (Where there's no room for the gaps, better close to another than on it, or so near its side that both are one number.)
+        let worse = if off.x < room.x && off.y < room.y { 10.0 } else if off.x < room.x + row * 0.25 && off.y < room.y * 0.5 { 5.0 } else { 0.0 };
+        (off.x / (room.x + row * APART)).max(off.y / (room.y + row * 0.10)) - worse
+    });
+    all.fold(1.05, f32::min)
+}
+
 /// Where to write what some places have won together (`over`: their middles): on one of them, or between two of its reel's, clear of the sums that stand there already (`there`: where, and half as big as
 /// each is), and as near `mid` as that allows. Lines share their places more often than not, and a number on top of a number can't be read. And nowhere but in `on`: a sum that got out of the others' way
 /// stood on the band over the reels, and "192" and "159,115 WAYS" were read as "1925 WAYS".
 pub fn clear_of(there: &[(Pos2, Vec2)], over: &[Pos2], mid: Pos2, half: Vec2, row: f32, on: Rect) -> Pos2 {
-    // (They rise while they stand there, the first of them first: that wants a little more room up and down. And side by side they want a gap between them: "6" and "840" were read as 6,840.)
-    let clear = |at: Pos2| {
-        let all = there.iter().map(|(on, big)| {
-            let (off, room) = ((*on - at).abs(), *big + half);
-            // (Where there's no room for the gaps, better close to another than on it, or so near its side that both are one number.)
-            let worse = if off.x < room.x && off.y < room.y { 10.0 } else if off.x < room.x + row * 0.25 && off.y < room.y * 0.5 { 5.0 } else { 0.0 };
-            (off.x / (room.x + row * APART)).max(off.y / (room.y + row * 0.10)) - worse
-        });
-        all.fold(1.05, f32::min)
-    };
+    let clear = |at: Pos2| clearance(there, at, half, row);
     let mid = on.clamp(mid);
     let mut best = (f32::NEG_INFINITY, mid);
     const BESIDE: [(f32, f32); 9] = [(0.0, 0.0), (0.0, -0.5), (0.0, 0.5), (-0.5, 0.0), (0.5, 0.0), (-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)];
@@ -557,10 +576,14 @@ pub struct Summed {
     pub plate: Rect,
 }
 
-/// What a sum takes up, with what's written under it (`hang`, in heights of its own): the middle of it all, and half as much.
-fn hung(at: Pos2, half: Vec2, hang: f32) -> (Pos2, Vec2) {
-    (at + vec2(0.0, half.y * hang), half * vec2(1.0, 1.0 + hang))
+/// What a sum takes up, with what's written under it (`under`: how big that is, in heights of the sum): the middle of it all, and half as much.
+fn hung(at: Pos2, half: Vec2, under: Vec2) -> (Pos2, Vec2) {
+    (at + vec2(0.0, half.y * under.y), vec2(half.x.max(half.y * under.x), half.y * (1.0 + under.y)))
 }
+
+/// How sums are said where they'd lie on each other as big as they're to be, one way after another till nothing's on anything: a little smaller; short, if that says all of it ("116M"); and short and smaller, no
+/// more than it takes.
+const CLOSER: [(bool, f32); 10] = [(false, 0.92), (false, 0.85), (true, 1.0), (true, 0.92), (true, 0.85), (true, 0.78), (true, 0.70), (true, 0.62), (true, 0.55), (true, 0.48)];
 
 /// One beat being shown.
 pub struct Doing<B> {
@@ -874,23 +897,75 @@ impl Kit {
     }
 
     pub fn say(&mut self, text: &str, at: Pos2, big: f32, c: Color32) {
-        self.says.push(Says { text: text.into(), at, since: self.clock, big, hang: 0.0, c });
+        self.says.push(Says { text: text.into(), at, since: self.clock, big, under: Vec2::ZERO, c });
     }
 
     /// What some places have won together (`over`: their middles) comes up on one of them, as near `mid` as there's room among the sums that stand there already. `hang` is how much is to be
     /// written under it, in heights of its own. Where it's come up, for that.
-    pub fn tells(&mut self, x100: u64, over: &[Pos2], mid: Pos2, big: f32, hang: f32, lay: &Lay) -> Pos2 {
-        let text = commas(self.chips(x100));
-        let big = big.min(self.no_wider(lay, &text) / lay.side());
-        let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * lay.side() * 0.5;
-        let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < SAID && is_sum(&s.text)).map(|s| hung(s.at, half(&s.text, s.big), s.hang)).collect();
-        // (All of it over the reels, not over what's beside them: a long one at the edge comes in a little.)
-        let wide = half(&text, big);
-        let (down, all) = (vec2(0.0, wide.y * hang), wide * vec2(1.0, 1.0 + hang));
-        let over: Vec<Pos2> = over.iter().map(|c| *c + down).collect();
-        let at = clear_of(&there, &over, mid + down, all, lay.cell.y, over_the(lay.reels, all, lay.side())) - down;
-        self.says.push(Says { text, at, since: self.clock, big, hang, c: self.look.gold });
-        at
+    pub fn tells(&mut self, x100: u64, over: &[Pos2], mid: Pos2, big: f32, hang: f32, lay: &Lay) -> Stands {
+        self.tells_all(&[Sum { x100, over: over.to_vec(), mid, big }], |_, high| vec2(0.0, high * hang), lay).remove(0)
+    }
+
+    /// The same of all that's been won together, at once. `under`: how big what's to be written under each of them is, if that sum's so high. As big as they're to be, and written out, where none of that lies on
+    /// anything else; and else as [`CLOSER`] has it.
+    pub fn tells_all(&mut self, sums: &[Sum], under: impl Fn(usize, f32) -> Vec2, lay: &Lay) -> Vec<Stands> {
+        let (side, row) = (lay.side(), lay.cell.y);
+        let half = |text: &str, big: f32| vec2(self.glyphs.wide(text, big), big) * side * 0.5;
+        // (Those that stand there have risen by the time these come up, and these rise after them: they take up all of that.)
+        let stands = |s: &Says| {
+            let (at, half) = hung(s.at, half(&s.text, s.big), s.under);
+            let up = vec2(0.0, side * rises((self.clock - s.since).max(0.3) as f32) / 2.0);
+            (at - up, half + up)
+        };
+        let there: Vec<(Pos2, Vec2)> = self.says.iter().filter(|s| self.clock - s.since < SAID && is_sum(&s.text)).map(stands).collect();
+        // (One way to lay them out: said `short` or not, so much `less` big, and whether they know from the start how wide what's under them is. How clear of everything the worst of them is, too.)
+        let lays = |short: bool, less: f32, knows: bool| {
+            let (mut found, mut all, mut worst) = (there.clone(), there.clone(), f32::INFINITY);
+            let mut stand = Vec::with_capacity(sums.len());
+            for (i, s) in sums.iter().enumerate() {
+                let n = self.chips(s.x100);
+                let text = Some(brief(n)).filter(|t| short && self.glyphs.has(t)).unwrap_or_else(|| commas(n));
+                let big = (s.big * less).min(self.no_wider(lay, &text) / side);
+                let (half, high) = (half(&text, big), big * side);
+                let under = under(i, high) / high;
+                // (All of it over the reels, not over what's beside them: a long one at the edge comes in a little.)
+                let (down, room) = hung(Pos2::ZERO, half, if knows { under } else { vec2(0.0, under.y) });
+                let down = down.to_vec2();
+                let over: Vec<Pos2> = s.over.iter().map(|c| *c + down).collect();
+                let at = clear_of(&found, &over, s.mid + down, room, row, over_the(lay.reels, room, side)) - down;
+                found.push((at + down, room));
+                let is = hung(at, half, under);
+                worst = worst.min(clearance(&all, is.0, is.1, row));
+                all.push(is);
+                stand.push(Says { text, at, since: self.clock, big, under, c: self.look.gold });
+            }
+            (worst, stand)
+        };
+        let ways = [(false, 1.0, false), (false, 1.0, true)].into_iter().chain(CLOSER.map(|(short, less)| (short, less, true)));
+        let mut best: Option<(f32, Vec<Says>)> = None;
+        for (short, less, knows) in ways {
+            let way = lays(short, less, knows);
+            if best.as_ref().is_none_or(|b| way.0 > b.0) {
+                best = Some(way);
+            }
+            if best.as_ref().is_some_and(|b| b.0 >= 0.0) {
+                break;
+            }
+        }
+        let stand = best.map_or(Vec::new(), |b| b.1);
+        let told = stand.iter().map(|s| Stands { at: s.at, high: s.big * side, text: s.text.clone() }).collect();
+        self.says.extend(stand);
+        told
+    }
+
+    /// What's won on a place that has others all round it, each with a sum of its own: this one's no wider than that. Written out where it fits, said short where that says all of it ("18K"), and only then smaller.
+    pub fn tells_in(&mut self, x100: u64, at: Pos2, wide: f32, big: f32, lay: &Lay) {
+        let n = self.chips(x100);
+        let fits = |text: &str| self.glyphs.wide(text, big) * lay.side() <= wide;
+        let short = || Some(brief(n)).filter(|t| self.glyphs.has(t));
+        let text = Some(commas(n)).filter(|t| fits(t)).or_else(short).unwrap_or_else(|| commas(n));
+        let big = big.min(wide / (self.glyphs.wide(&text, 1.0) * lay.side()).max(0.1));
+        self.says.push(Says { text, at, since: self.clock, big, under: Vec2::ZERO, c: self.look.gold });
     }
 
     /// How high a sum may be so that it's no wider than the reels.
@@ -1171,6 +1246,9 @@ impl Kit {
             let high = lay.side() * s.big * big;
             if is_sum(&s.text) {
                 let (at, most) = self.fitted(lay, &s.text, at, lay.side() * s.big);
+                if t > 0.16 && a > 0.3 {
+                    crate::put::note("sum", Rect::from_center_size(at, vec2(self.glyphs.wide(&s.text, most), most)), &s.text);
+                }
                 self.number(p, &s.text, at, most * big, a);
             } else {
                 p.text(at, Align2::CENTER_CENTER, &s.text, house.font(high, true), ink(s.c, a));
@@ -2360,7 +2438,8 @@ mod tests {
         }
         println!("{bad} of {all} pages of ways have two that lie on each other");
         assert!(bad * 150 <= all, "{bad} of {all} pages of ways have two that lie on each other");
-        assert_eq!(hung(pos2(10.0, 20.0), vec2(4.0, 2.0), 0.5), (pos2(10.0, 21.0), vec2(4.0, 3.0)));
+        assert_eq!(hung(pos2(10.0, 20.0), vec2(4.0, 2.0), vec2(0.0, 0.5)), (pos2(10.0, 21.0), vec2(4.0, 3.0)));
+        assert_eq!(hung(pos2(10.0, 20.0), vec2(4.0, 2.0), vec2(3.0, 0.5)), (pos2(10.0, 21.0), vec2(6.0, 3.0)), "a sign that's wider than its sum");
         // One by itself stands where it's wanted.
         let over = [pos2(75.0, 75.0), pos2(225.0, 75.0), pos2(375.0, 225.0)];
         assert_eq!(clear_of(&[], &over, over[1], vec2(60.0, 30.0), 150.0, Rect::EVERYTHING), over[1]);

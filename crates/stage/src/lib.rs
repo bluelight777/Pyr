@@ -1358,7 +1358,8 @@ mod tests {
                     let _ = ctx.run(egui::RawInput { screen_rect: Some(area), time: Some(now), max_texture_side: Some(8192), ..Default::default() }, |ctx| {
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| there = g.show(ui, area, now, ears));
                     });
-                    let mut all = put::all();
+                    // (What's told of a win over the reels has a test of its own: `sums_never_hide_each_other`.)
+                    let mut all: Vec<put::Put> = put::all().into_iter().filter(|p| !["sum", "tag"].contains(&p.what)).collect();
                     // (What's under the cards that ask for a way is in the dark.)
                     let cards = all.iter().rposition(|p| p.what == "over");
                     if let Some(i) = cards {
@@ -1488,6 +1489,119 @@ mod tests {
         });
         let wrong = wrong.into_inner().unwrap();
         assert!(wrong.is_empty(), "{} things, by rounds {salt}:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// (Dec 30) What's been won together comes up all at once, each sum over its own places, with a little sign under it at some machines: none of it lies on any other, at any stake. (At a hundred million a spin five
+    /// kinds at once on Rock Garden were five sums nearly as wide as the reels, each on the sign of the one before; and the prize of Mole Money's chests lay on what the block over it had paid, at any bet.)
+    #[test]
+    fn sums_never_hide_each_other() {
+        use pyr_poker::casino::show::{Bet, FIRST, MACHINES, part, part_seed};
+        const PAGES: [(f32, f32); 4] = [(1288.0, 813.0), (2248.0, 1260.0), (866.0, 506.0), (640.0, 870.0)];
+        const BETS: [u64; 4] = [100, 100_000, 10_000_000, 100_000_000];
+        let look = |i: usize| -> (usize, usize, Vec<String>) {
+            let (n, m) = (FIRST + i as u8, &MACHINES[i]);
+            let (ctx, mut g, mut ears, mut now) = (egui::Context::default(), open(n).unwrap(), Ears(Vec::new(), true), 0.0f64);
+            letters(&ctx);
+            let seed = |i: u32| part_seed(&[n; 32], i);
+            // Of a good many spins in a row, each with what the machine has kept of the one before, those that pay the most without a bonus: there's a lot in them at once.
+            let (mut best, mut kept) = (Vec::<(u64, u32, u64)>::new(), 0);
+            for i in 0..3_000 {
+                let of = Bet { machine: n, bet: 100, play: 0, kept };
+                let mut stand = part(&of, &seed(i), None).0;
+                if stand.asks == 0 && stand.paid > 0 {
+                    best.push((stand.paid, i, kept));
+                }
+                let mut parts = 0;
+                while stand.asks > 0 {
+                    parts += 1;
+                    stand = part(&of, &seed(1_000_000 + i * 100 + parts), Some((stand, 0))).0;
+                }
+                kept = stand.kept;
+            }
+            best.sort_by_key(|(paid, ..)| std::cmp::Reverse(*paid));
+            best.truncate(8);
+            // (And a run of them on each page, whatever they come to: The Daily Grind's desk has to fill up for a payday. And each bonus there is to buy, another round of it on each page.)
+            let bought: Vec<u8> = (0..m.plays.len() as u8).filter(|p| m.plays[*p as usize].price >= 1_000).collect();
+            let (mut most, mut wrong, mut all) = (0, std::collections::BTreeMap::<(usize, u64, u8, u32), String>::new(), 0);
+            for (page, (w, h)) in PAGES.into_iter().enumerate() {
+                let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+                let mut frame = |g: &mut Box<dyn Game>, now: f64, ears: &mut Ears| -> bool {
+                    let mut there = false;
+                    let _ = ctx.run(egui::RawInput { screen_rect: Some(area), time: Some(now), max_texture_side: Some(8192), ..Default::default() }, |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| there = g.show(ui, area, now, ears));
+                    });
+                    there
+                };
+                let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while !frame(&mut g, now, &mut ears) {
+                    assert!(std::time::Instant::now() < by, "{}: its pictures don't come", m.name);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let spins = BETS.into_iter().flat_map(|bet| best.iter().map(move |(_, i, kept)| (bet, 0, *i, Some(*kept))));
+                let run = (0..40).map(|i| (BETS[page], 0, 5_000 + page as u32 * 100 + i, (i == 0).then_some(0)));
+                let buys = [100, 100_000_000].into_iter().flat_map(|bet| bought.iter().map(move |play| (bet, *play, page as u32, Some(0))));
+                let mut left = 0;
+                for (bet, play, i, kept) in spins.chain(run).chain(buys) {
+                    let of = Bet { machine: n, bet, play, kept: kept.unwrap_or(left) };
+                    let (mut stand, beats) = part(&of, &seed(i), None);
+                    g.sets(bet, of.kept, play, true);
+                    if play > 0 { g.buys(m.plays[play as usize].price as u64, &mut ears) } else { g.spins(&mut ears) }
+                    g.comes(beats);
+                    let (mut parts, began) = (0, now);
+                    all += 1;
+                    while g.is() != Is::Still {
+                        now += 1.0 / 12.0;
+                        put::all();
+                        frame(&mut g, now, &mut ears);
+                        if g.is() == Is::Asks {
+                            let way = (page as u8 + parts) % stand.asks;
+                            g.picks(way as usize, &mut ears);
+                            let _ = g.said();
+                            parts += 1;
+                            let (next, beats) = part(&of, &seed(i + 50_000 + parts as u32), Some((stand, way)));
+                            stand = next;
+                            g.comes(beats);
+                        }
+                        let mut told = put::all();
+                        // (What's under the cards that ask for a way is in the dark.)
+                        if let Some(i) = told.iter().rposition(|p| p.what == "over") {
+                            told.drain(..=i);
+                        }
+                        told.retain(|p| ["sum", "tag"].contains(&p.what));
+                        most = most.max(told.iter().filter(|p| p.what == "sum").count());
+                        for (j, p) in told.iter().enumerate() {
+                            if let Some(q) = told[..j].iter().find(|q| q.at.shrink(1.5).intersects(p.at.shrink(1.5))) {
+                                let both = q.at.intersect(p.at).size();
+                                wrong.entry((page, bet, play, i)).or_insert_with(|| {
+                                    let (bet, name) = (num::commas(bet), m.plays[play as usize].name);
+                                    format!("{} at {w}x{h}, {name} at {bet} a spin, round {i}: the {} {:?} and the {} {:?} are on each other by {:.0}x{:.0}: {:?} {:?}", m.name, p.what, p.says, q.what, q.says, both.x, both.y, p.at, q.at)
+                                });
+                            }
+                        }
+                        assert!(now - began < 900.0, "{} at {w}x{h}: it's never over", m.name);
+                    }
+                    left = stand.kept;
+                }
+            }
+            (most, all, wrong.into_values().collect())
+        };
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let only = std::env::var("ONLY").ok();
+        let mine: Vec<usize> = (0..MACHINES.len()).filter(|i| only.as_ref().is_none_or(|o| o.split(',').any(|o| o == MACHINES[*i].id))).collect();
+        let all = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..5 {
+                s.spawn(|| {
+                    while let Some(i) = mine.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let (most, played, wrong) = look(*i);
+                        println!("{}: {most} sums at once; {} rounds of {played} with two on each other", MACHINES[*i].name, wrong.len());
+                        all.lock().unwrap().extend(wrong);
+                    }
+                });
+            }
+        });
+        let wrong = all.into_inner().unwrap();
+        assert!(wrong.is_empty(), "{} rounds:\n{}", wrong.len(), wrong.join("\n"));
     }
 
     /// Whoever stands beside a frame is there whole or not at all, and there on any page as wide as Pyr's own is as it's opened; the frame's on the page, with what hangs on it, and it's never much smaller for

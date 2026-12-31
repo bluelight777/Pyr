@@ -16,7 +16,7 @@ use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, p
 use crate::crossing::Crossing;
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, lightning, uv};
-use crate::kit::{AWHILE, BLINK, MOMENT, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, climb, fits, hash, on_card, says_on, rises, sixteenth};
+use crate::kit::{AWHILE, BLINK, MOMENT, Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, SAID, SEEN, Scene, Sum, climb, fits, hash, on_card, says_on, rises, sixteenth};
 use crate::num::{Letters, Rolls, commas};
 use crate::reels::Reels;
 use crate::{House, Sound};
@@ -504,20 +504,25 @@ impl Asgard {
             k.unsay(&s);
         }
         self.tags.clear();
-        let side = lay.side();
         // (The best of them has the best place.)
         let mut all: Vec<&Win> = wins.iter().collect();
         all.sort_by_key(|w| std::cmp::Reverse(w.pays));
-        for w in &all {
-            let own: Vec<Pos2> = (0..w.reels as usize * ROWS).filter(|i| self.reels.cells[*i].sym == w.kind || self.reels.cells[*i].sym == TREE).map(|i| lay.at(i)).collect();
-            let mid = (own.iter().fold(Vec2::ZERO, |a, b| a + b.to_vec2()) / own.len().max(1) as f32).to_pos2();
-            let mid = own.iter().copied().min_by(|a, b| (*a - mid).length().total_cmp(&(*b - mid).length())).unwrap_or(mid);
+        let sum = |w: &&Win| {
+            let over: Vec<Pos2> = (0..w.reels as usize * ROWS).filter(|i| self.reels.cells[*i].sym == w.kind || self.reels.cells[*i].sym == TREE).map(|i| lay.at(i)).collect();
+            let mid = (over.iter().fold(Vec2::ZERO, |a, b| a + b.to_vec2()) / over.len().max(1) as f32).to_pos2();
+            let mid = over.iter().copied().min_by(|a, b| (*a - mid).length().total_cmp(&(*b - mid).length())).unwrap_or(mid);
             let worth = w.pays as f32 / 100.0;
-            let big = if all.len() == 1 { 0.70 } else { 0.54 } + (0.06 * worth.max(1.0).ln()).min(0.34);
-            let at = k.tells(w.pays, &own, mid, big, 0.42, lay);
-            let high = (side * big * 0.24).max(8.0);
-            self.sums.push(commas(k.chips(w.pays)));
-            self.tags.push(Tag { text: if w.ways == 1 { "1 WAY".into() } else { format!("{} WAYS", commas(w.ways as u64)) }, at: at + vec2(0.0, side * big * 0.5 + high * 0.95), since: k.clock, high });
+            Sum { x100: w.pays, over, mid, big: if all.len() == 1 { 0.70 } else { 0.54 } + (0.06 * worth.max(1.0).ln()).min(0.34) }
+        };
+        let sums: Vec<Sum> = all.iter().map(sum).collect();
+        let ways: Vec<String> = all.iter().map(|w| if w.ways == 1 { "1 WAY".into() } else { format!("{} WAYS", commas(w.ways as u64)) }).collect();
+        // (How high the ways are written, for a sum so high.)
+        let high = |sum: f32| (sum * 0.24).max(8.0);
+        let stand = k.tells_all(&sums, |i, sum| vec2(self.gilt.wide(&ways[i], high(sum)) + high(sum) * 1.5, high(sum) * 1.75), lay);
+        for (s, text) in stand.into_iter().zip(ways) {
+            let high = high(s.high);
+            self.sums.push(s.text);
+            self.tags.push(Tag { text, at: s.at + vec2(0.0, s.high * 0.5 + high * 0.95), since: k.clock, high });
         }
     }
 
@@ -1030,6 +1035,9 @@ impl Asgard {
                 let at = s.at - vec2(0.0, lay.side() * rises(t));
                 let wide = self.gilt.wide(&s.text, s.high);
                 let plate = Rect::from_center_size(at, vec2(wide + s.high * 1.5, s.high * 1.9));
+                if t > 0.16 && a > 0.3 {
+                    crate::put::note("tag", plate, &s.text);
+                }
                 p.rect_filled(plate, CornerRadius::same((plate.height() / 2.0) as u8), ink(NIGHT, 0.78 * a * over(t, 0.0, 0.12)));
                 self.gilt.draw(p, &gilt, &s.text, at, s.high * back(over(t, 0.0, 0.22)).max(0.05), 0.0, ink(Color32::WHITE, a));
             }

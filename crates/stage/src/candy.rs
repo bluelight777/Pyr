@@ -707,9 +707,9 @@ impl Scene for Candy {
                         let over: Vec<Pos2> = each(w.at).map(|i| lay.at(i)).collect();
                         // (What it's worth, and times what: the bigger, the bigger.)
                         let big = 0.72 + (w.times as f32).ln() * 0.06;
-                        let at = k.tells(won, &over, middle(lay, w.at), big, if w.times > 1 { 0.75 } else { 0.0 }, lay);
+                        let sum = k.tells(won, &over, middle(lay, w.at), big, if w.times > 1 { 0.75 } else { 0.0 }, lay);
                         if w.times > 1 {
-                            k.say(&format!("x{}", w.times), at + vec2(0.0, side * big * 0.92), big * 0.66, PINK);
+                            k.say(&format!("x{}", w.times), sum.at + vec2(0.0, sum.high * 0.92), sum.high / side * 0.66, PINK);
                         }
                         k.won += won;
                     }

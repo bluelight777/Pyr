@@ -60,6 +60,11 @@ impl Glyphs {
         (r.width() - self.line * 0.045) * k
     }
 
+    /// Whether all of it can be written.
+    pub fn has(&self, text: &str) -> bool {
+        text.chars().all(|c| c == ' ' || self.all.contains_key(&c))
+    }
+
     /// How wide a line of them `high` is.
     pub fn wide(&self, text: &str, high: f32) -> f32 {
         let k = high / self.line;
@@ -69,7 +74,7 @@ impl Glyphs {
     /// `text` about `at`, `high` tall. `each` says of each how it stands: how much bigger, how far off its place, how it's coloured.
     pub fn draw(&self, p: &Painter, tex: &TextureHandle, text: &str, at: Pos2, high: f32, c: Color32, each: impl Fn(usize) -> (f32, Vec2, f32)) {
         let k = high / self.line;
-        if text.chars().any(|c| c != ' ' && !self.all.contains_key(&c)) {
+        if !self.has(text) {
             crate::put::note("lacks", Rect::from_center_size(at, Vec2::splat(high)), text);
         }
         let mut x = at.x - self.wide(text, high) / 2.0;
@@ -283,6 +288,17 @@ pub fn short(n: u64) -> String {
     }
 }
 
+/// The same where it says all of it, and is a good deal shorter: 116M, 1.25M, 12,345K; else as it's written out.
+pub fn brief(n: u64) -> String {
+    let whole = commas(n);
+    let some = [(1_000_000_000, 'B'), (1_000_000, 'M'), (1_000, 'K')].into_iter().find(|(unit, _)| n >= *unit && n % (unit / 100) == 0).map(|(unit, letter)| {
+        let part = format!("{:02}", n % unit / (unit / 100));
+        let part = part.trim_end_matches('0');
+        format!("{}{}{part}{letter}", commas(n / unit), if part.is_empty() { "" } else { "." })
+    });
+    some.filter(|s| s.len() + 1 < whole.len()).unwrap_or(whole)
+}
+
 /// 12345678 as "12,345,678".
 pub fn commas(n: u64) -> String {
     let s = n.to_string();
@@ -399,6 +415,17 @@ mod tests {
     fn a_number_as_its_written() {
         for (n, s) in [(0, "0"), (999, "999"), (1_000, "1,000"), (12_345_678, "12,345,678"), (100_000, "100,000")] {
             assert_eq!(super::commas(n), s);
+        }
+    }
+
+    /// Short where that says all of it, and only where it's worth it.
+    #[test]
+    fn short_and_all_of_it() {
+        for (n, s) in [(0, "0"), (950, "950"), (1_000, "1K"), (1_250, "1,250"), (35_000, "35K"), (35_500, "35,500"), (116_000, "116K"), (1_160_000, "1.16M"), (11_600_000, "11.6M"), (12_345_000, "12,345K")] {
+            assert_eq!(super::brief(n), s);
+        }
+        for (n, s) in [(116_000_000, "116M"), (116_500_000, "116.5M"), (1_000_000_000, "1B"), (104_003_000_000, "104,003M"), (12_345_678, "12,345,678"), (2_500_000_000_000, "2,500B")] {
+            assert_eq!(super::brief(n), s);
         }
     }
 

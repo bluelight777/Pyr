@@ -16,8 +16,8 @@ use crate::art::How;
 use crate::brush::{FLASH, WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, quad, ribbon, smooth};
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
-use crate::kit::{BLINK, MOMENT, Cue, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, on_card, says_on, sixteenth};
-use crate::num::{Letters, commas};
+use crate::kit::{BLINK, MOMENT, Cue, Cell, Doing, Flies, Flight, Kit, Lay, Look, NOTHING, Place, Scene, Sum, climb, fits, hash, on_card, says_on, sixteenth};
+use crate::num::Letters;
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its films and sounds are the house's to play).
@@ -958,15 +958,15 @@ impl Ember {
         // (The best of them has the best place.)
         let mut all: Vec<&Win> = wins.iter().collect();
         all.sort_by_key(|w| std::cmp::Reverse(w.pays));
-        for w in &all {
-            let own: Vec<Pos2> = clear_of_him(w.places(), his).into_iter().map(|i| lay.at(i)).collect();
-            let mid = (own.iter().fold(Vec2::ZERO, |a, b| a + b.to_vec2()) / own.len().max(1) as f32).to_pos2();
-            let pays = w.pays * times;
-            let worth = pays as f32 / 100.0;
-            let big = if all.len() == 1 { 0.62 } else { 0.48 } + (0.06 * worth.max(1.0).ln()).min(0.34);
-            k.tells(pays, &own, mid, big, 0.0, lay);
-            self.sums.push(commas(k.chips(pays)));
-        }
+        let sum = |w: &&Win| {
+            let over: Vec<Pos2> = clear_of_him(w.places(), his).into_iter().map(|i| lay.at(i)).collect();
+            let mid = (over.iter().fold(Vec2::ZERO, |a, b| a + b.to_vec2()) / over.len().max(1) as f32).to_pos2();
+            let x100 = w.pays * times;
+            let worth = x100 as f32 / 100.0;
+            Sum { x100, over, mid, big: if all.len() == 1 { 0.62 } else { 0.48 } + (0.06 * worth.max(1.0).ln()).min(0.34) }
+        };
+        let sums: Vec<Sum> = all.iter().map(sum).collect();
+        self.sums = k.tells_all(&sums, |_, _| Vec2::ZERO, lay).into_iter().map(|s| s.text).collect();
     }
 
     // ---------------------------------------------------------------------- how that's drawn

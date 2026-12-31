@@ -15,7 +15,6 @@ use crate::brush::{Sky, WHOLE, along, back, comes, flares, ink, light, mix, over
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Board, Cue, Doing, GLAD, Kit, Lay, Look, NOTHING, Place, Scene, climb, fits, hash, sixteenth};
-use crate::num::commas;
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
@@ -296,6 +295,9 @@ impl Mole {
                     k.won += self.worth(pays);
                     k.counts(k.paid + k.won * self.times() as u64, 0.25);
                     k.fx.sparks(now, mid, 14, side * 5.0, side * 0.16, CRUMBS[sort], 0.6, Layer::Board);
+                    // (A chest that's right under it opens at once, and its prize stands over it: this one's so much higher up the shaft then.)
+                    let opens = self.work[c].then.front().is_some_and(|t| matches!(t.what, What::Step(Step::Opens { .. })));
+                    let mid = mid - vec2(0.0, if opens { side * 0.62 } else { 0.0 });
                     k.tells(self.worth(pays) * self.times() as u64, &[mid], mid, 0.44, 0.0, lay);
                     k.chain += 1;
                     house.sound(Sound { name: "win", loud: 0.7, pan, cents: climb(k.chain.min(9)) });
@@ -308,7 +310,9 @@ impl Mole {
                 k.won += prize as u64;
                 k.counts(k.paid + k.won * self.times() as u64, 0.4 + 0.2 * kind as f32);
                 let big = 0.62 + 0.14 * kind as f32;
-                k.say(&commas(k.chips(prize as u64 * self.times() as u64)), mid - vec2(0.0, side * 0.7), big, GOLD);
+                // (Where it lies on another's: up the shaft that's been dug, or wherever there's room.)
+                let up: Vec<Pos2> = (HATCH..ROWS - 1).map(|row| Self::at(lay, c, row as f32)).collect();
+                k.tells(prize as u64 * self.times() as u64, &up, mid - vec2(0.0, side * 0.7), big, 0.0, lay);
                 k.fx.sparks(now, mid - vec2(0.0, side * 0.2), 20 + 26 * kind, side * (5.0 + 2.0 * kind as f32), side * 0.20, SHINES[kind], 0.9 + 0.2 * kind as f32, Layer::Over);
                 k.fx.add(Bit { at: mid, size: (side * 0.8, side * (2.4 + kind as f32)), born: now, life: 0.55, cell: bit::RING, c: SHINES[kind], layer: Layer::Over, ..Default::default() });
                 k.fx.shake(now, 3.0 + 4.0 * kind as f32, 0.30 + 0.1 * kind as f32);
