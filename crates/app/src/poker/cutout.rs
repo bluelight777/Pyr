@@ -29,6 +29,8 @@ pub struct Cutout {
 
 /// The tallest somebody's picture is, as everybody else's are; and the biggest one is worked on.
 const TALL: u32 = 1_100;
+/// Who's less than this off the ground behind them is hardly off it, and their edge is looked at more closely.
+const HARDLY: f32 = 18.0;
 const WORKED: u32 = 1_400;
 
 /// A colour as the eye tells them apart (OKLab, a hundred from black to white).
@@ -154,6 +156,7 @@ pub fn cut_out(img: RgbaImage, also: &[[f32; 2]]) -> Cutout {
             clears(&img, &mut gone, x, y);
         }
     }
+    let ends = if ground == Ground::Place { None } else { ends_at(&img, &mut gone) };
     let mut out = if gone.iter().any(|g| *g) { edged(&img, &gone) } else { img };
     if ground == Ground::Place {
         for (x, y, p) in out.enumerate_pixels_mut() {
@@ -177,14 +180,13 @@ pub fn cut_out(img: RgbaImage, also: &[[f32; 2]]) -> Cutout {
     if ground != Ground::Place {
         let along = |n: u32, on: &dyn Fn(u32) -> bool| (0..n).filter(|i| on(*i)).count() as f32;
         let (tw, th) = ((x1 - x0) as f32, (y1 - y0) as f32);
-        let foot = y1 == h && along(w, &|x| solid(x, h - 1)) > 0.12 * tw;
         let left = x0 == 0 && along(h, &|y| solid(0, y)) > 0.12 * th;
         let right = x1 == w && along(h, &|y| solid(w - 1, y)) > 0.12 * th;
-        if foot || left || right {
+        if ends.is_some() || left || right {
             for (x, y, p) in out.enumerate_pixels_mut() {
                 let mut k = 1.0;
-                if foot {
-                    k *= soft((h - y) as f32 / (0.08 * th));
+                if let Some(end) = ends {
+                    k *= soft(end.saturating_sub(y) as f32 / (0.08 * th));
                 }
                 if left {
                     k *= soft((x + 1) as f32 / (0.07 * tw));
@@ -200,6 +202,62 @@ pub fn cut_out(img: RgbaImage, also: &[[f32; 2]]) -> Cutout {
     let part = [x0 as f32 / w as f32, y0 as f32 / h as f32, (x1 - x0) as f32 / w as f32, (y1 - y0) as f32 / h as f32];
     let img = smaller(cut, TALL, 2 * TALL);
     Cutout { face: face_of(&img, ground), img, ground, part }
+}
+
+/// Where somebody ends who has no feet to stand on, if they do: the first row under them. Either the picture's own edge has cut them off, or they were painted so, and end in a line as straight as a table's edge, with
+/// a corner at both its ends and all of them right above it (what the ground has eaten out of them there is theirs again). A shoe has air over its toe, two of them have room between them, and a gown's hem and a round
+/// stone go up from the line slowly.
+fn ends_at(img: &RgbaImage, gone: &mut [bool]) -> Option<u32> {
+    let (w, h) = img.dimensions();
+    let there: Vec<bool> = gone.iter().zip(img.pixels()).map(|(g, p)| !g && p.0[3] > 128).collect();
+    let is = |x: u32, y: u32| there[(y * w + x) as usize];
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for i in (0..w * h).filter(|i| there[*i as usize]) {
+        let (x, y) = (i % w, i / w);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+    }
+    if x1 <= x0 {
+        return None;
+    }
+    let (tw, th) = ((x1 - x0) as f32, (y1 - y0) as f32);
+    let up = |k: f32| (y1 - 1).saturating_sub((k * th) as u32);
+    // (Cut off by the picture's edge: as wide as they are in its last rows, they go on upwards.)
+    let last = (x0..x1).filter(|x| is(*x, h - 1)).count() as f32;
+    let there_then: Vec<u32> = (x0..x1).filter(|x| (up(0.03)..h).any(|y| is(*x, y))).collect();
+    let goes_on = |k: f32| there_then.iter().filter(|x| is(**x, up(k))).count() as f32 > 0.86 * there_then.len() as f32;
+    let cut_off = (last > 0.12 * tw && goes_on(0.05) && goes_on(0.08)).then_some(h);
+    let low: Vec<u32> = (x0..x1).map(|x| (y0..y1).rev().find(|y| is(x, *y)).map_or(y0, |y| y + 1)).collect();
+    let (on, aside) = ((0.004 * th).max(2.0) as u32, (0.03 * tw).max(3.0) as usize);
+    let there_too = |l: &u32| l + on >= y1;
+    let (Some(from), Some(to)) = (low.iter().position(there_too), low.iter().rposition(there_too)) else { return cut_off };
+    let long = (to + 1 - from) as f32;
+    let of_them = |k: f32| (from..=to).filter(|x| is(x0 + *x as u32, up(k))).count() as f32 / long;
+    let corner = |x: Option<usize>| x.and_then(|x| low.get(x)).is_none_or(|l| l + 5 * on < y1);
+    let straight = long > 0.3 * tw && low[from..=to].iter().filter(|l| there_too(l)).count() as f32 > 0.5 * long;
+    if !straight || !corner(from.checked_sub(aside)) || !corner(Some(to + aside)) || of_them(0.06) < 0.88 || of_them(0.08) < 0.88 {
+        return cut_off;
+    }
+    // (One that's cut out already may go out softly as it is.)
+    let under = y1 + (0.01 * th) as u32;
+    if under < h && (from..=to).filter(|x| img.get_pixel(x0 + *x as u32, under).0[3] > 12 && !gone[(under * w + x0 + *x as u32) as usize]).count() as f32 > 0.3 * long {
+        return None;
+    }
+    // (Shut in by them and the line: no way out of it, to either side or upwards.)
+    let (left, right, top) = (x0 + from as u32, x0 + to as u32, up(0.08));
+    let inside = |i: u32| (left..=right).contains(&(i % w)) && (top..y1).contains(&(i / w));
+    let mut out = vec![false; gone.len()];
+    let mut next: Vec<u32> = (0..w * h).filter(|i| inside(*i) && gone[*i as usize] && beside_it(*i, w, h).any(|j| j / w != y1 && !inside(j) && gone[j as usize])).collect();
+    next.iter().for_each(|i| out[*i as usize] = true);
+    while let Some(i) = next.pop() {
+        for j in beside_it(i, w, h) {
+            if inside(j) && gone[j as usize] && !out[j as usize] {
+                out[j as usize] = true;
+                next.push(j);
+            }
+        }
+    }
+    (0..w * h).filter(|i| inside(*i) && !out[*i as usize]).for_each(|i| gone[i as usize] = false);
+    Some(y1)
 }
 
 fn soft(k: f32) -> f32 {
@@ -309,7 +367,9 @@ fn behind(img: &RgbaImage) -> Option<Vec<bool>> {
     if colour > 6.0 {
         shut_in(&mut gone, &soft, w, h, (0.4 * colour).min(6.5) + rough);
     }
+    strips(&mut gone, &labs, &shade, rough, w, h);
     specks(&mut gone, w, h);
+    evened(&mut gone, &soft, &shade, w, h);
     let share = gone.iter().filter(|g| **g).count() as f32 / gone.len() as f32;
     (0.05..0.94).contains(&share).then_some(gone)
 }
@@ -317,12 +377,19 @@ fn behind(img: &RgbaImage) -> Option<Vec<bool>> {
 /// The ground, followed from the picture's edge inwards: first what's just as it's to be there; then what's a little off that, or a shadow on it, as far as it changes slowly, and only where it goes over into the ground
 /// round about (a sleeve that's nearly the wall's colour has an edge nearly everywhere, however little of one).
 fn followed(labs: &[Lab], soft: &[Lab], shade: &Shade, rough: f32, w: u32, h: u32) -> Vec<bool> {
+    // How far in what somebody's like is looked for.
+    const FURTHER: usize = 14;
     let (fw, fh) = (w as f32, h as f32);
     // (On a dark ground a coat's never far from it, and no shadow's seen.)
     let dark = shade.at(0.5, 0.2)[0] < 34.0;
     let step = 1.3 + rough;
     let cap = if dark { 3.0 + 1.5 * rough } else { 4.5 + 2.0 * rough };
     let just = if dark { cap } else { 2.4 + 1.5 * rough };
+    // A shadow on it: darker, and of its own colour.
+    let shaded = |c: &Lab, g: &Lab| {
+        let k = c[0] / g[0].max(1.0);
+        !dark && (0.55..1.0).contains(&k) && (c[1] - g[1] * k).hypot(c[2] - g[2] * k) < 2.6 + rough
+    };
     // How well each place fits: 0 just so, 1 a little off, 2 it doesn't.
     let mut fits: Vec<u8> = soft
         .iter()
@@ -330,11 +397,27 @@ fn followed(labs: &[Lab], soft: &[Lab], shade: &Shade, rough: f32, w: u32, h: u3
         .map(|(i, c)| {
             let g = shade.at((i as u32 % w) as f32 / fw, (i as u32 / w) as f32 / fh);
             let d = off(c, &g);
-            let k = c[0] / g[0].max(1.0);
-            let shadow = !dark && (0.55..1.0).contains(&k) && (c[1] - g[1] * k).hypot(c[2] - g[2] * k) < 2.6 + rough;
-            if d < just { 0 } else { if d < cap || shadow { 1 } else { 2 } }
+            if d < just { 0 } else { if d < cap || shaded(c, &g) { 1 } else { 2 } }
         })
         .collect();
+    // (Where what's theirs is hardly off the ground itself, as a dark hem is on a dark wall, the ground goes half way to it and no further. A shadow beside them isn't on that way, but when they're as grey as one.)
+    let theirs_there = |c: &Lab, g: &Lab, t: &Lab| {
+        let (mut along, mut all) = (0.0, 0.0);
+        for k in 0..3 {
+            along += (c[k] - g[k]) * (t[k] - g[k]);
+            all += (t[k] - g[k]).powi(2);
+        }
+        all < HARDLY * HARDLY && along > 0.5 * all && off(c, g) > 1.0 + 1.5 * rough && (shaded(t, g) || !shaded(c, g))
+    };
+    let theirs = Round::of(soft, |i| fits[i] == 2, w, h);
+    for i in 0..fits.len() {
+        if fits[i] < 2 && let Some(t) = theirs.at(i, FURTHER, 12.0) {
+            let g = shade.at((i as u32 % w) as f32 / fw, (i as u32 / w) as f32 / fh);
+            if theirs_there(&soft[i], &g, &t) {
+                fits[i] = 2;
+            }
+        }
+    }
     strands(labs, soft, &mut fits, 3.2 + 3.5 * rough, w, h);
     let mut gone = vec![false; soft.len()];
     // (What it's like there, a little behind what it is: on a slope that's too steep it falls back too far.)
@@ -386,12 +469,14 @@ fn followed(labs: &[Lab], soft: &[Lab], shade: &Shade, rough: f32, w: u32, h: u3
     }
     // (As far as the gaps between somebody's hair.) And right up to them: so near their edge the blur had stopped it.
     let near = (rough * 3.0 + 5.0).min(8.0);
+    let mut further = Vec::new();
     for n in 0..16 {
         let mut then = Vec::new();
         for i in rim {
             for j in beside_it(i, w, h) {
                 let b = j as usize;
-                if !kept[b] && (gone[b] && n < 10 || n >= 10 && off(&labs[b], &like[i as usize]) < near) {
+                let of_it = || off(&labs[b], &like[i as usize]) < near && !further.get(b).copied().flatten().is_some_and(|t| theirs_there(&labs[b], &like[i as usize], &t));
+                if !kept[b] && (gone[b] && n < 10 || n >= 10 && of_it()) {
                     if !gone[b] {
                         like[b] = like[i as usize];
                     }
@@ -402,30 +487,69 @@ fn followed(labs: &[Lab], soft: &[Lab], shade: &Shade, rough: f32, w: u32, h: u3
         }
         rim = then;
         if n == 9 {
+            // (What they're like past those last few steps.)
+            let mut deep: Vec<u8> = kept.iter().map(|k| if *k { 0 } else { 9 }).collect();
+            let mut now: Vec<u32> = (0..kept.len() as u32).filter(|i| kept[*i as usize]).collect();
+            for d in 1..=6u8 {
+                let mut then = Vec::new();
+                for i in now {
+                    for j in beside_it(i, w, h) {
+                        if deep[j as usize] == 9 {
+                            deep[j as usize] = d;
+                            then.push(j);
+                        }
+                    }
+                }
+                now = then;
+            }
+            let theirs = Round::of(soft, |i| deep[i] == 9, w, h);
+            further = (0..kept.len()).map(|i| if (1..=6).contains(&deep[i]) { theirs.at(i, FURTHER, 12.0) } else { None }).collect();
             rim = (0..kept.len() as u32).filter(|i| kept[*i as usize] && beside_it(*i, w, h).any(|j| !kept[j as usize])).collect();
         }
     }
     kept
 }
 
+/// What some of the pixels are like round about each place. (Sums over all that's up and left of it.)
+struct Round {
+    sum: Vec<[f64; 4]>,
+    w: usize,
+    h: usize,
+}
+
+impl Round {
+    fn of(what: &[Lab], counts: impl Fn(usize) -> bool, w: u32, h: u32) -> Round {
+        let (w, h) = (w as usize, h as usize);
+        let mut sum = vec![[0f64; 4]; (w + 1) * (h + 1)];
+        for y in 0..h {
+            let mut row = [0f64; 4];
+            for x in 0..w {
+                let i = y * w + x;
+                if counts(i) {
+                    (0..3).for_each(|c| row[c] += what[i][c] as f64);
+                    row[3] += 1.0;
+                }
+                sum[(y + 1) * (w + 1) + x + 1] = std::array::from_fn(|c| sum[y * (w + 1) + x + 1][c] + row[c]);
+            }
+        }
+        Round { sum, w, h }
+    }
+
+    /// Their mean no further than `r` from there, if there are `least` of them.
+    fn at(&self, i: usize, r: usize, least: f64) -> Option<Lab> {
+        let (x, y) = (i % self.w, i / self.w);
+        let (x0, y0, x1, y1) = (x.saturating_sub(r), y.saturating_sub(r), (x + r + 1).min(self.w), (y + r + 1).min(self.h));
+        let to = |x: usize, y: usize| &self.sum[y * (self.w + 1) + x];
+        let q: [f64; 4] = std::array::from_fn(|c| to(x1, y1)[c] - to(x1, y0)[c] - to(x0, y1)[c] + to(x0, y0)[c]);
+        (q[3] >= least).then(|| std::array::from_fn(|c| (q[c] / q[3]) as f32))
+    }
+}
+
 /// Hair by the strand, and an edge that's a fine line: the blur has made ground of it. What's off from the ground round about by its own sharp colour, and is more than a grain of it, doesn't fit.
 fn strands(labs: &[Lab], soft: &[Lab], fits: &mut [u8], least: f32, w: u32, h: u32) {
     const R: usize = 9;
     const NEAR: usize = 5;
-    let (w_, h_) = (w as usize, h as usize);
-    // (Sums over all that's up and left of each place: the ground's mean round about it, of what fits.)
-    let mut sum = vec![[0f64; 4]; (w_ + 1) * (h_ + 1)];
-    for y in 0..h_ {
-        let mut row = [0f64; 4];
-        for x in 0..w_ {
-            let i = y * w_ + x;
-            if fits[i] < 2 {
-                (0..3).for_each(|c| row[c] += soft[i][c] as f64);
-                row[3] += 1.0;
-            }
-            sum[(y + 1) * (w_ + 1) + x + 1] = std::array::from_fn(|c| sum[y * (w_ + 1) + x + 1][c] + row[c]);
-        }
-    }
+    let ground = Round::of(soft, |i| fits[i] < 2, w, h);
     // (Not right beside what doesn't fit by the blur too: that's an edge's own blur, not a hair.)
     let mut by: Vec<bool> = fits.iter().map(|f| *f == 2).collect();
     let mut now: Vec<u32> = (0..by.len() as u32).filter(|i| by[*i as usize]).collect();
@@ -446,10 +570,7 @@ fn strands(labs: &[Lab], soft: &[Lab], fits: &mut [u8], least: f32, w: u32, h: u
             if by[i] {
                 return false;
             }
-            let (x, y) = (i % w_, i / w_);
-            let (x0, y0, x1, y1) = (x.saturating_sub(R), y.saturating_sub(R), (x + R + 1).min(w_), (y + R + 1).min(h_));
-            let q: [f64; 4] = std::array::from_fn(|c| sum[y1 * (w_ + 1) + x1][c] - sum[y0 * (w_ + 1) + x1][c] - sum[y1 * (w_ + 1) + x0][c] + sum[y0 * (w_ + 1) + x0][c]);
-            q[3] > 0.0 && off(&labs[i], &std::array::from_fn(|c| (q[c] / q[3]) as f32)) > least
+            ground.at(i, R, 1.0).is_some_and(|g| off(&labs[i], &g) > least)
         })
         .collect();
     let mut seen = vec![false; is.len()];
@@ -823,6 +944,66 @@ fn clears(img: &RgbaImage, gone: &mut [bool], x: u32, y: u32) {
     }
 }
 
+/// A thin strip of ground between somebody and the picture's edge, under a sole or over a hat: too narrow for the way in, so it's looked for by itself.
+fn strips(gone: &mut [bool], labs: &[Lab], shade: &Shade, rough: f32, w: u32, h: u32) {
+    let deep = (h.max(w) / 110).max(4);
+    let ground = |i: usize| shade.at((i as u32 % w) as f32 / w as f32, (i as u32 / w) as f32 / h as f32);
+    let mut each = |at: &dyn Fn(u32) -> usize, long: u32| {
+        let far = |n: u32| off(&labs[at(n)], &ground(at(n)));
+        let n = (0..deep.min(long)).take_while(|n| gone[at(*n)] || far(*n) < 3.0 + 2.0 * rough).count() as u32;
+        // (And then it's clearly them.)
+        if n > 0 && n < deep && (n..(n + 5).min(long)).any(|n| far(n) > 16.0) {
+            (0..n).for_each(|n| gone[at(n)] = true);
+        }
+    };
+    for x in 0..w {
+        each(&|n| ((h - 1 - n) * w + x) as usize, h);
+        each(&|n| (n * w + x) as usize, h);
+    }
+    for y in 0..h {
+        each(&|n| (y * w + n) as usize, w);
+        each(&|n| (y * w + w - 1 - n) as usize, w);
+    }
+}
+
+/// Where they're hardly off the ground, each pixel of the edge is a toss-up, and it comes out ragged: it's evened out there, as whoever painted it drew it.
+fn evened(gone: &mut [bool], soft: &[Lab], shade: &Shade, w: u32, h: u32) {
+    const R: usize = 3;
+    let (w_, h_) = (w as usize, h as usize);
+    let theirs = Round::of(soft, |i| !gone[i], w, h);
+    for _ in 0..2 {
+        // How much of what's round about is gone: a soft spot of thirteen pixels, a box laid over a box, across and down.
+        let mut much: Vec<f32> = gone.iter().map(|g| *g as u8 as f32).collect();
+        let each = (2 * R + 1) as f32;
+        for _ in 0..2 {
+            for (lines, along, step, to) in [(h_, w_, 1, w_), (w_, h_, w_, 1)] {
+                let mut line = vec![0f32; along];
+                for l in 0..lines {
+                    let at = |k: usize| l * to + k * step;
+                    let mut sum: f32 = (0..=2 * R).map(|k| much[at(k.saturating_sub(R).min(along - 1))]).sum();
+                    for k in 0..along {
+                        line[k] = sum / each;
+                        sum += much[at((k + R + 1).min(along - 1))] - much[at(k.saturating_sub(R))];
+                    }
+                    (0..along).for_each(|k| much[at(k)] = line[k]);
+                }
+            }
+        }
+        for i in 0..gone.len() {
+            if !(0.02..0.98).contains(&much[i]) || gone[i] == (much[i] > 0.5) {
+                continue;
+            }
+            let g = shade.at((i as u32 % w) as f32 / w as f32, (i as u32 / w) as f32 / h as f32);
+            let Some(t) = theirs.at(i, 14, 12.0) else { continue };
+            let apart = off(&t, &g);
+            // (A lock of hair is less than that wide: it stays, if it's as much off the ground as the rest of them.)
+            if apart < HARDLY && (gone[i] || off(&soft[i], &g) < 0.8 * apart) {
+                gone[i] = !gone[i];
+            }
+        }
+    }
+}
+
 /// The picture without what's gone, soft where they meet: a pixel at somebody's edge is part them and part what was behind them, and only what's theirs of it stays (no light rim round them, and no green in
 /// their hair).
 fn edged(img: &RgbaImage, gone: &[bool]) -> RgbaImage {
@@ -1153,7 +1334,7 @@ pub fn unpacked(bytes: &[u8]) -> Result<RgbaImage, String> {
 mod tests {
     use super::*;
 
-    /// Somebody made of a round head and a long coat, soft at the edge as a drawn thing is, on whatever's behind them.
+    /// Somebody made of a round head and a long coat with a rounded hem, soft at the edge as a drawn thing is, on whatever's behind them.
     fn someone(w: u32, h: u32, behind: impl Fn(u32, u32) -> [f32; 3]) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, y| {
             let (k, c) = their(w, h, x, y);
@@ -1168,7 +1349,7 @@ mod tests {
         let (u, v) = ((x as f32 + 0.5) / h as f32 - 0.5 * w as f32 / h as f32, (y as f32 + 0.5) / h as f32);
         let head = 0.075 - (u + 0.02).hypot(v - 0.17);
         let coat = (0.10 + 0.10 * (v - 0.25)).min(1.0) - u.abs();
-        let coat = coat.min(v - 0.24).min(0.93 - v);
+        let coat = coat.min(v - 0.24).min(0.93 - 1.1 * u * u - v);
         let k = |d: f32| (d * h as f32 / 2.0 + 0.5).clamp(0.0, 1.0);
         if k(head) >= k(coat) { (k(head), [214.0, 160.0, 120.0]) } else { (k(coat), [70.0, 30.0 + 40.0 * v, 90.0]) }
     }
@@ -1348,6 +1529,7 @@ mod tests {
         assert!(there(&now, 200.0, 140.0) > 200);
     }
 
+    /// Whoever's seen to the hip goes out softly there, whether it's the picture's edge that has cut them off or they were painted so. (Dec 30: Zeus came in with a line under him as hard as a table's edge.)
     #[test]
     fn a_picture_that_ends_ends_softly() {
         let (w, h) = (700u32, 420u32);
@@ -1356,6 +1538,85 @@ mod tests {
         let (cw, ch) = cut.img.dimensions();
         assert!(cut.img.get_pixel(cw / 2, ch - 1).0[3] < 40 && cut.img.get_pixel(cw / 2, ch - 1 - ch / 8).0[3] == 255);
         assert!(cut.face[2] > 0.5, "seen to the hip, their face takes more of it: {:?}", cut.face);
+        // Painted so, on a wall their robe has a fold of the same colour as, right down to where it ends.
+        let wall = [212.0, 190.0, 158.0];
+        let fold = |x: u32, y: u32| (340..352).contains(&x) && y > 560;
+        let img = RgbaImage::from_fn(700, 900, |x, y| {
+            let (k, c) = their(700, 900, x, y);
+            let c = if y > 260 { if fold(x, y) { wall } else { [240.0, 238.0, 232.0] } } else { c };
+            let k = if y < 600 { k } else { 0.0 };
+            Rgba([0, 1, 2].map(|i| (c[i] * k + wall[i] * (1.0 - k) + 2.0 * noise(x, y)).round() as u8).into_iter().chain([255]).collect::<Vec<u8>>().try_into().unwrap())
+        });
+        let cut = cut_out(img, &[]);
+        let (cw, ch) = cut.img.dimensions();
+        let a = |x: f32, up: f32| cut.img.get_pixel(((x / 700.0 - cut.part[0]) / cut.part[2] * cw as f32) as u32, ch - 1 - (up * ch as f32) as u32).0[3];
+        assert!((cut.part[1] + cut.part[3] - 600.0 / 900.0).abs() < 0.006, "{:?}", cut.part);
+        for x in [300.0, 346.0, 400.0] {
+            assert!(a(x, 0.002) < 20 && (90..165).contains(&a(x, 0.04)) && a(x, 0.09) == 255, "at {x}: {} {} {}", a(x, 0.002), a(x, 0.04), a(x, 0.09));
+        }
+    }
+
+    /// Who's painted head to toe stands on whole feet, also where the picture ends right under them; and the last bit of paper under their soles goes.
+    #[test]
+    fn who_has_feet_keeps_them() {
+        for (name, wall, under) in [("on the edge", 255.0, 0), ("a hair over it", 255.0, 3), ("in the dark", 8.0, 0), ("with room", 230.0, 40)] {
+            let (w, h) = (700u32, 900u32 + under);
+            // Two boots, their toes turned out, under a coat that ends at the knee.
+            let boot = |x: f32, y: f32| {
+                let x = (x - 350.0).abs();
+                let (leg, toe) = ((30.0..66.0).contains(&x) && (600.0..900.0).contains(&y), (30.0..118.0).contains(&x) && y < 900.0 && y > 872.0 + ((x - 90.0).max(0.0) / 28.0).powi(2) * 16.0);
+                leg || toe
+            };
+            let img = RgbaImage::from_fn(w, h, |x, y| {
+                let (k, c) = if y < 700 { their(700, 900, x, y) } else { (0.0, [0.0; 3]) };
+                let c = if boot(x as f32, y as f32) { [104.0, 62.0, 34.0] } else { [0, 1, 2].map(|i| c[i] * k + wall * (1.0 - k)) };
+                Rgba([c[0] as u8, c[1] as u8, c[2] as u8, 255])
+            });
+            let cut = cut_out(img, &[]);
+            let (cw, ch) = cut.img.dimensions();
+            assert!(((cut.part[1] + cut.part[3]) * h as f32 - 900.0).abs() < 2.5, "{name}: {:?}", cut.part);
+            let mut soles = 0;
+            for x in 0..cw {
+                let p = cut.img.get_pixel(x, ch - 1 - ch / 200).0;
+                soles += usize::from(p[3] > 240 && p[0] < 130);
+                assert!(p[3] < 40 || p[0] < 150, "{name}: the wall's under them at {x}: {p:?}");
+            }
+            assert!(soles as f32 / cw as f32 > 0.4, "{name}: {soles} of {cw}");
+        }
+    }
+
+    /// A dark hem on a dark wall comes out as it was drawn: no teeth in it. (Dec 30: the hem of Zeus's cape was ragged.)
+    #[test]
+    fn a_dark_hem_has_no_teeth() {
+        let (w, h) = (800u32, 1_000u32);
+        let (wall, cape) = ([14.0, 24.0, 47.0], [46.0, 28.0, 66.0]);
+        let as_lab = |c: [f32; 3]| lab(&Rgba([c[0] as u8, c[1] as u8, c[2] as u8, 255]));
+        let far = off(&as_lab(wall), &as_lab(cape));
+        assert!((4.0..13.0).contains(&far), "it's hardly off it: {far}");
+        // A wide cape, its hem in three waves, and a head over it.
+        let hem = |x: f32| 780.0 + 40.0 * (x / 60.0).sin();
+        let img = RgbaImage::from_fn(w, h, |x, y| {
+            let (u, v) = (x as f32 + 0.5, y as f32 + 0.5);
+            let on = (0.62 * v + 20.0 - (u - 400.0).abs() - 40.0).min(hem(u) - v).min(v - 300.0);
+            let k = (on / 2.0 + 0.5).clamp(0.0, 1.0);
+            let head = (90.0 - (u - 400.0).hypot(v - 230.0)).clamp(0.0, 1.0);
+            // (Folds, darker and lighter.)
+            let fold = 1.0 + 0.16 * (u / 17.0).sin();
+            Rgba([0, 1, 2, 3].map(|i| if i == 3 { 255 } else { ((cape[i] * fold * k + wall[i] * (1.0 - k)) * (1.0 - head) + [214.0, 160.0, 120.0][i] * head + 2.0 * noise(x, y)).round() as u8 }))
+        });
+        let cut = cut_out(img, &[]);
+        let [px, py, pw, ph] = cut.part;
+        let (cw, ch) = cut.img.dimensions();
+        let (mut out, mut all) = (Vec::new(), 0);
+        for x in (260..540).step_by(2) {
+            let at = (((x as f32 + 0.5) / w as f32 - px) / pw * cw as f32) as u32;
+            let low = (0..ch).rev().find(|y| cut.img.get_pixel(at, *y).0[3] > 128).map_or(0.0, |y| (py + ph * (y as f32 + 1.0) / ch as f32) * h as f32);
+            all += 1;
+            if (low - hem(x as f32 + 0.5)).abs() > 4.0 {
+                out.push((x, low, hem(x as f32 + 0.5)));
+            }
+        }
+        assert!(out.len() * 50 < all, "{} of {all} are off its line: {:?}", out.len(), &out[..out.len().min(8)]);
     }
 
     /// As it's sent, and as it comes out again: the same to the eye, and small.

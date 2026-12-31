@@ -309,6 +309,8 @@ impl PyrApp {
                 close = true;
             }
         }
+        // (And Escape, as it does every other menu.)
+        close |= crate::esc::pressed(&ctx);
         if lobby {
             self.poker.casino.jump = Some(Jump::Top);
             go = None;
@@ -449,6 +451,26 @@ pub(super) fn heading_icon(p: &egui::Painter, chapter: Chapter, l: f32, y: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Escape shuts it, as it does every other menu, and it's the lobby again that's under it. (Till 0.18.0 it stayed open.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn escape_shuts_it() {
+        let size = vec2(1_290.0, 976.0);
+        let mut kit = crate::kit::Kit::new("games-menu");
+        let end = std::time::Instant::now() + crate::kit::PATIENCE;
+        while !kit.casino(size).says("Games") {
+            assert!(std::time::Instant::now() < end, "the lobby's never there");
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        kit.app.poker.casino.games_menu = true;
+        assert!(kit.casino(size).says("ALL GAMES") || kit.casino(size).says("The whole lobby"), "it's open");
+        kit.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        kit.casino(size);
+        assert!(!kit.app.poker.casino.games_menu, "Escape shuts it");
+        let seen = kit.casino(size);
+        assert!(!seen.says("The whole lobby") && seen.says("Games") && kit.app.poker.tab == crate::poker::Tab::Floor, "{:?}", seen.words);
+    }
 
     /// Where a machine's been made anew the older one isn't offered beside it, and on a server from before that one's still there. (Dec 28: there'd have been two Ember Dragons, one over the other.)
     #[test]

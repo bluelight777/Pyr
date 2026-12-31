@@ -435,8 +435,8 @@ impl Making {
         } else {
             "Drag the ring to their face. Scroll to make it bigger or smaller."
         };
-        let g = fitted(&p, hint, theme::font(14.0), look::QUIET, r.width() - 28.0, 2);
-        p.galley(pos2(r.center().x - g.size().x / 2.0, foot.top() - 24.0 - g.size().y / 2.0), g, look::QUIET);
+        let g = in_the_middle(&p, hint, theme::font(14.0), look::QUIET, r.width() - 28.0);
+        p.galley(pos2(r.center().x, foot.top() - 24.0 - g.size().y / 2.0), g, look::QUIET);
     }
 
     /// How a seat shows them, their name in gold beside it.
@@ -471,7 +471,9 @@ impl Making {
         let w = &mut self.who;
         let id = ui.id().with("own-words");
         field(ui, id, "Name", "Juno", &mut w.name, OWN_NAME, 1);
+        ui.add_space(APART);
         field(ui, id, "In a line", NO_LINE, &mut w.line, OWN_LINE, 1);
+        ui.add_space(APART);
         caption(ui, "The company they came in", None);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(7.0, 7.0);
@@ -487,9 +489,12 @@ impl Making {
             });
         } else {
             field(ui, id, "From", "the house with two doors", &mut w.from, OWN_FACT, 1);
+            ui.add_space(APART);
             field(ui, id, "Brought", "a key that fits everything", &mut w.brought, OWN_FACT, 1);
         }
+        ui.add_space(APART);
         field(ui, id, "Plays", "with one ear to the table", &mut w.plays, OWN_FACT, 1);
+        ui.add_space(APART);
         field(ui, id, "Their story", NO_STORY, &mut w.story, OWN_STORY, 5);
     }
 
@@ -538,13 +543,21 @@ fn thousandths(face: [f32; 4]) -> [u16; 4] {
 /// The picture somebody has can't be had.
 const LOST: &str = "Their picture isn't here";
 
+/// Words in two lines at the most, each in the middle: they're put where the middle is to be.
+fn in_the_middle(p: &egui::Painter, text: &str, font: egui::FontId, colour: Color32, wide: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, colour, wide.max(20.0));
+    (job.halign, job.wrap.max_rows) = (egui::Align::Center, 2);
+    p.layout_job(job)
+}
+
 /// Where there's no picture yet: somebody's outline, and the way to give them one.
 fn nobody_yet(ui: &mut egui::Ui, r: Rect, at_it: bool, lost: bool) -> Option<Does> {
     let p = ui.painter().clone();
     let t = ui.input(|i| i.time) as f32;
-    let tall = (r.height() * 0.40).min(210.0);
-    let all = tall + 16.0 + 24.0 + 12.0 + 44.0 + 12.0 + 38.0;
-    let top = r.center().y - all / 2.0;
+    // (What's under the outline, and in a low window how much is left for it.)
+    let under = 16.0 + 24.0 + 12.0 + 44.0 + 12.0 + 38.0;
+    let tall = (r.height() * 0.40).min(r.height() - under - 30.0).clamp(44.0, 210.0);
+    let top = r.center().y - (tall + under) / 2.0;
     let c = pos2(r.center().x, top + tall / 2.0);
     cast::glow(&p, c, tall * 0.9, [0.96, 0.60, 0.28], 0.16 + if at_it { 0.06 * (t * 4.0).sin() } else { 0.0 });
     let line = Stroke::new(2.0f32, col::GOLD.gamma_multiply(0.75));
@@ -552,7 +565,9 @@ fn nobody_yet(ui: &mut egui::Ui, r: Rect, at_it: bool, lost: bool) -> Option<Doe
     let round: Vec<Pos2> = (0..=48).map(|i| i as f32 / 48.0 * std::f32::consts::TAU).map(|a| head.0 + vec2(a.sin(), -a.cos()) * head.1).collect();
     let (wide, high) = (tall * 0.46, tall * 0.42);
     let shoulders: Vec<Pos2> = (0..=48).map(|i| i as f32 / 48.0 * std::f32::consts::PI).map(|a| pos2(c.x - a.cos() * wide, top + tall - a.sin().powf(0.75) * high)).collect();
-    for pts in [round, shoulders] {
+    // (The shoulders from their middle down to either side: they end alike.)
+    let (left, right): (Vec<Pos2>, Vec<Pos2>) = (shoulders[..=24].iter().rev().copied().collect(), shoulders[24..].to_vec());
+    for pts in [round, left, right] {
         p.extend(egui::Shape::dashed_line(&pts, line, 9.0, 6.0));
     }
     let mut y = top + tall + 16.0 + 12.0;
@@ -566,8 +581,7 @@ fn nobody_yet(ui: &mut egui::Ui, r: Rect, at_it: bool, lost: bool) -> Option<Doe
     let b = Rect::from_min_size(pos2(c.x - 95.0, y), vec2(190.0, 44.0));
     let hit = look::gold_button(ui, b, "own-pick", "Choose a picture", 16.0).clicked();
     let about = if lost { "Pyr keeps looking for it. A new one takes its place." } else { "Head to toe looks best. A plain background goes away by itself." };
-    let g = fitted(&p, about, theme::font(14.0), look::QUIET, r.width() - 36.0, 2);
-    p.galley(pos2(c.x - g.size().x / 2.0, b.bottom() + 12.0), g, look::QUIET);
+    p.galley(pos2(c.x, b.bottom() + 12.0), in_the_middle(&p, about, theme::font(14.0), look::QUIET, r.width() - 36.0), look::QUIET);
     hit.then_some(Does::Pick)
 }
 
@@ -580,13 +594,15 @@ fn caption(ui: &mut egui::Ui, of: &str, much: Option<(usize, usize)>) {
     }
 }
 
+/// The room between two of what's written, besides what's always between things.
+const APART: f32 = 8.0;
+
 fn field(ui: &mut egui::Ui, id: egui::Id, of: &str, hint: &str, text: &mut String, most: usize, rows: usize) {
     let n = text.chars().count();
     caption(ui, of, (rows > 1 || n * 4 >= most * 3).then_some((n, most)));
     let edit = if rows > 1 { egui::TextEdit::multiline(text).desired_rows(rows) } else { egui::TextEdit::singleline(text) };
     let resp = ui.add(edit.id(id.with(of)).margin(egui::Margin::symmetric(12, 9)).hint_text(hint).desired_width(ui.available_width()).char_limit(most));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, of));
-    ui.add_space(8.0);
 }
 
 // ---- Pictures for them ----
@@ -747,6 +763,33 @@ mod tests {
         let own = Own { name: "Juno".into(), pic: "00".into(), face: thousandths(far), ..Default::default() };
         assert_eq!(own.check(), Ok(()));
         assert_eq!(Own { face: thousandths(face_in(Pos2::ZERO, 0.0, 1.6, Rect::from_min_size(Pos2::ZERO, vec2(100.0, 200.0)))), ..own }.check(), Ok(()));
+    }
+
+    /// Where the card's as big as it gets, on any big window, all there is to write is there at once, and nothing has to be scrolled to.
+    #[test]
+    fn all_there_is_to_write_is_there_at_once() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, None);
+        let s = ServerView::new("k".into(), "S".into(), String::new());
+        let mut m = Making::begun(&s, "").unwrap();
+        m.who.story = "He came down for one quiet evening, and the lamps went out the first time he lost. ".repeat(4);
+        m.who.story.truncate(OWN_STORY);
+        // (The card, less its title; and its words, beside the picture, less the seat over them and the ways out under them. As it's set out in `own_card`.)
+        let (card, picture) = (vec2(1_180.0, 900.0), 1_180.0 * 0.44);
+        let room = vec2(card.x - picture - 28.0 - 14.0, card.y - 60.0 - 148.0 - 10.0 - 48.0 - 12.0);
+        let mut high = 0.0;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, card)), max_texture_side: Some(8_192), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::Area::new("words".into()).fixed_pos(Pos2::ZERO).show(ctx, |ui| {
+                    look::dress(ui);
+                    ui.set_width(room.x);
+                    m.words(ui);
+                    high = ui.min_rect().height();
+                });
+            });
+        }
+        assert!(high > 300.0 && high <= room.y, "{high} of {}", room.y);
     }
 
     /// (Dec 30, Blue: "allow me to delete characters that can be played with deleted from added in the the CMS menu".) All the way, on a real server: somebody new gets a picture, a name and a story, and they're in, to be looked at, picked,
