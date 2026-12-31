@@ -1,7 +1,7 @@
 //! (0.18.1) Since a spin may take ten million chips, there are people with thousands of millions: whatever somebody has, has won, or has coming to them, every page of the casino says it whole. Each page is drawn
 //! as the app draws it, in windows of the sizes people have, by a real server (`kit`) with somebody that rich on it, and looked through: no two words lie on each other, none is under a button, none is cut off.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{Rect, Vec2, vec2};
@@ -9,7 +9,7 @@ use pyr_engine::poker::TableLive;
 use pyr_poker::bots::Level;
 use pyr_poker::cards::parse_cards;
 use pyr_poker::casino::{self, Game, show as rules};
-use pyr_poker::game::{Event, Rules, Street};
+use pyr_poker::game::{Action, Event, Rules, Street, Variant};
 use pyr_poker::levels;
 use pyr_poker::net::{BigWin, BuyIn, CmsReq, PeriodStats, ToServer};
 use pyr_poker::progress::CasinoStats;
@@ -224,5 +224,77 @@ fn the_hand_that_won_can_be_read() {
             let found = faults(&seen, false);
             assert!(found.is_empty(), "{what}:\n{}", found.join("\n"));
         }
+    }
+}
+
+/// An evening of poker, played: nine at a table with small stakes, then six at an Omaha one with big ones. I'm on one of the seats, checking and calling, and put it all in every fourth hand; the others play as they do.
+/// Every page there is, with letters of three sizes, is looked at over and over all the while, and whatever's on something else there is said once, with how often it was. (Not all of it is wrong: chips fly, and
+/// cards turn over. What's there often is to be looked at.)
+#[test]
+#[ignore = "by hand: five minutes"]
+fn an_evening_of_poker() {
+    let mut kit = Kit::new("evening");
+    riches(&mut kit, 2_140_002_000);
+    let mut found: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let (mut pages, mut hands) = (0, BTreeSet::new());
+    let omaha = Rules { variant: Variant::Omaha, ..Rules::holdem(500_000, 1_000_000, 6) };
+    for (rules, chips) in [(Rules::holdem(10, 20, 9), 2_000), (omaha, 100_000_000)] {
+        let table = a_table(&kit, rules);
+        kit.asks_till("I've sat down", ToServer::Sit { table, seat: 0, chips }, |s| s.poker.tables[&table].view.my_seat == Some(0));
+        let start = Instant::now();
+        let (mut last, mut turn, mut broke) = (start, None::<(u64, usize, Instant, bool)>, start);
+        while start.elapsed() < Duration::from_secs(150) {
+            let (now, chips_left) = kit.view(|s| {
+                let t = &s.poker.tables[&table];
+                hands.extend(t.view.hand.map(|h| (table, h)));
+                let mine = t.view.legal.filter(|_| t.view.to_act == Some(0));
+                (t.view.hand.zip(mine).map(|(hand, legal)| (hand, t.events.len(), legal)), t.view.seats[0].as_ref().is_some_and(|m| m.stack > 0 || m.in_hand))
+            });
+            turn = match (now, turn) {
+                (None, _) => None,
+                // (Not at once: what there is to press is looked at as well.)
+                (Some((hand, n, legal)), Some((h, m, since, done))) if (h, m) == (hand, n) => {
+                    let ready = !done && since.elapsed() > Duration::from_millis(700);
+                    if ready {
+                        let action = if hand % 4 == 0 { Action::AllIn } else if legal.can_check { Action::Check } else { Action::Call };
+                        kit.asks(ToServer::Act { table, hand, action });
+                    }
+                    Some((h, m, since, done || ready))
+                }
+                (Some((hand, n, _)), _) => Some((hand, n, Instant::now(), false)),
+            };
+            if chips_left {
+                broke = Instant::now();
+            } else if broke.elapsed() > Duration::from_secs(6) {
+                kit.asks(ToServer::TopUp { table, chips });
+                kit.asks(ToServer::SitOut { table, out: false });
+                broke = Instant::now();
+            }
+            kit.later(last.elapsed().as_secs_f64());
+            last = Instant::now();
+            for (size, percent) in PAGES.into_iter().flat_map(|size| [100, 150, 200].map(|p| (size, p))) {
+                kit.app.casino_size = percent;
+                let p = &mut kit.app.poker;
+                p.table = Some(table);
+                (p.news, p.burst, p.banner, p.knockouts) = Default::default();
+                let by = kit.app.casino_by(size);
+                let seen = kit.casino(size / by);
+                pages += 1;
+                for f in faults(&seen, false) {
+                    // (The same thing somewhere else, or with another number in it, is the same thing.)
+                    let what: String = f.split("[[").enumerate().map(|(i, part)| if i == 0 { part } else { part.split_once("]]").map_or("", |x| x.1) }).collect();
+                    let what: String = what.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect();
+                    found.entry(format!("{:.0} wide at {percent}%: {what}", size.x)).or_insert_with(|| (0, f)).0 += 1;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        kit.asks(ToServer::Stand { table });
+    }
+    let mut all: Vec<_> = found.into_iter().collect();
+    all.sort_by_key(|x| std::cmp::Reverse(x.1.0));
+    println!("{pages} pages in {} hands, {} kinds of things on something else", hands.len(), all.len());
+    for (what, (times, one)) in &all {
+        println!("{times:>5} x {what}\n          {one}");
     }
 }
