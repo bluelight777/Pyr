@@ -2,7 +2,7 @@
 //! buttons for my turn.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -423,8 +423,7 @@ impl There {
     fn now(p: &egui::Painter, lay: &Layout, t: &TableLive) -> There {
         let v = &t.view;
         let part = |s: &SeatView| if !s.in_hand || s.folded { Part::Out } else if s.cards.is_empty() { Part::In } else { Part::Shown };
-        let won = t.events.iter().filter(|(at, _)| ago(*at) < WON_FOR).filter_map(|(_, e)| if let Event::Won { seats, amounts, .. } = e { Some(seats.iter().zip(amounts)) } else { None }).flatten();
-        let won = won.filter(|(s, _)| t.theirs(**s)).map(|(s, much)| won_all(lay, *s, stands(t, *s), rabbit_there(t), won_words(p, lay, *much).size())).collect();
+        let won = just_won(t).into_iter().map(|(s, (_, much))| won_all(lay, s, stands(t, s), rabbit_there(t), won_words(p, lay, much).size())).collect();
         There { seats: v.seats.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| (i, part(s)))).collect(), board: v.board.len(), won }
     }
 
@@ -460,6 +459,19 @@ impl There {
 
 /// How long what somebody's won is on the table.
 const WON_FOR: f32 = 6.6;
+
+/// What's just been won at a table, seat by seat: how long ago, and how much it comes to. (With side pots somebody may win more than one of them, all in the same
+/// moment: it's one sum. "+300" lay on "+800", and neither could be read.)
+fn just_won(t: &TableLive) -> BTreeMap<usize, (f32, u64)> {
+    let mut all = BTreeMap::new();
+    for (at, e) in t.events.iter().filter(|(at, _)| ago(*at) < WON_FOR) {
+        let Event::Won { seats, amounts, .. } = e else { continue };
+        for (s, much) in seats.iter().zip(amounts).filter(|(s, _)| t.theirs(**s)) {
+            all.entry(*s).or_insert((ago(*at), 0)).1 += much;
+        }
+    }
+    all
+}
 
 /// What somebody's won, as it's written over them. (As big as the table's other words are. It was 18, however big the table: the best moment there is at it, and
 /// the smallest thing on it.)
@@ -644,6 +656,18 @@ fn board_foot(lay: &Layout) -> f32 {
 fn print_at(lay: &Layout) -> Option<(f32, f32)> {
     let (top, foot) = (board_foot(lay) + 4.0 * lay.k, lay.seat(lay.bottom).y - 117.0 * lay.k);
     (foot - top >= 20.0).then_some(((top + foot) / 2.0, foot - top))
+}
+
+/// How long the hand that won is said in the middle of the cloth.
+const SAID_FOR: f32 = 6.0;
+
+/// The hand that won: how long ago, what it's called, and its five cards. With side pots it's the main pot's, the best of them all: each pot's was said, one on
+/// top of the other. (What everybody had is under their plate, and mine's under my cards.)
+fn winning_hand(t: &TableLive) -> Option<(f32, &str, &[Card])> {
+    t.events.iter().find_map(|(at, e)| match e {
+        Event::Won { hand: Some(hand), best, .. } => Some((ago(*at), hand.as_str(), best.as_slice())),
+        _ => None,
+    })
 }
 
 /// Where what somebody's bet goes (its middle): on the way from them to the pot. In the middle of the far side, with somebody there (`who`), it's past their
@@ -844,9 +868,10 @@ impl PyrApp {
             cloth.come();
             super::felt::table(&p, lay.c, lay.a, lay.b, &cloth.tex);
             if let Some((y, high)) = print_at(&lay) {
-                // (It makes way for "Rabbit hunt", which goes right there: its words stood out on both sides of the button.)
+                // (It makes way for what goes right there, "Rabbit hunt" or the hand that won: its words stood out on both sides of them.)
+                let clear = self.rabbit_to_hunt(s, t).is_none() && winning_hand(t).is_none_or(|(k, ..)| k > SAID_FOR);
                 let mut p = p.clone();
-                p.set_opacity(ui.ctx().animate_bool_with_time(ui.id().with(("print", v.id)), self.rabbit_to_hunt(s, t).is_none(), 0.2));
+                p.set_opacity(ui.ctx().animate_bool_with_time(ui.id().with(("print", v.id)), clear, 0.2));
                 super::felt::print(&p, pos2(lay.c.x, y), high, "PYR CASINO", &format!("{} · {}", s.name, v.rules.name()));
             }
             if v.tourney.and_then(|id| s.poker.tourney.get(&id)?.bomb).is_some_and(|b| b.exploded) {
@@ -1350,7 +1375,7 @@ impl PyrApp {
             }
         }
         // The winning five, to light up at the end.
-        let best: Vec<Card> = t.events.iter().rev().find_map(|(_, e)| if let Event::Won { best, .. } = e { Some(best.clone()) } else { None }).unwrap_or_default();
+        let best = winning_hand(t).map_or(&[][..], |x| x.2);
         for (i, c) in v.board.iter().enumerate() {
             let r = Rect::from_min_size(pos2(left + i as f32 * (cw + gap), y), vec2(cw, ch));
             let since = came.get(i).map(|at| Instant::now().saturating_duration_since(*at).as_secs_f32());
@@ -1825,47 +1850,38 @@ impl PyrApp {
     /// hand's at 7 s.
     fn winners(&self, p: &egui::Painter, lay: &Layout, t: &TableLive) {
         let z = lay.k;
-        let mut busy = false;
-        for (at, e) in &t.events {
-            let Event::Won { seats, amounts, hand, .. } = e else { continue };
-            let k = ago(*at);
-            if k > WON_FOR {
-                continue;
+        let all = just_won(t);
+        // (The pot's chips gather in its middle, where its words were.)
+        let from = lay.pot();
+        let mut won = Vec::new();
+        for (&s, &(k, much)) in &all {
+            let to = lay.seat(s);
+            if k < WIN_HOLD + WIN_FLY + 0.1 {
+                let f = ease((k - WIN_HOLD) / WIN_FLY);
+                cards::pile(p, from + (to - from) * f + vec2(0.0, 13.0 * z), much, 12.5 * z, 4, "");
             }
-            busy = true;
-            // (The pot's chips gather in its middle, where its words were.)
-            let from = lay.pot();
-            let mut won = Vec::new();
-            for (s, amt) in seats.iter().zip(amounts).filter(|(s, _)| t.theirs(**s)) {
-                let to = lay.seat(*s);
-                if k < WIN_HOLD + WIN_FLY + 0.1 {
-                    let f = ease((k - WIN_HOLD) / WIN_FLY);
-                    cards::pile(p, from + (to - from) * f + vec2(0.0, 13.0 * z), *amt, 12.5 * z, 4, "");
-                }
-                // (The ring, which is the seat's own, and "+N" come in as the chips near the picture,
-                // and the "+N" rises slowly for a couple of seconds.)
-                let shown = gilded(k);
-                if shown > 0.0 {
-                    let (at, align) = won_at(lay, *s, stands(t, *s), rabbit_there(t), ease((k - 1.6) / 1.9));
-                    won.push((at, align, format!("+{}", chips_text(*amt)), WON.gamma_multiply(shown)));
-                }
-            }
-            for (at, align, text, colour) in won {
-                crate::casino::glow_text(p, at, align, &text, theme::bold_font(won_size(lay)), colour, Color32::from_rgb(0xff, 0x9a, 0x2e));
-            }
-            if let Some(h) = hand
-                && k < 6.0
-            {
-                let alpha = ((k - 0.03) / 0.2).clamp(0.0, 1.0) * (1.0 - (k - 5.0) / 1.0).clamp(0.0, 1.0);
-                // (0.13.28's never shrinks with a small table, measured: its pill and its words.)
-                let z = lay.w.max(1.0);
-                let r = Rect::from_center_size(lay.c + vec2(0.0, lay.b * 0.42), vec2(30.0 + 10.0 * h.len() as f32, 36.0) * z);
-                p.rect_filled(r, theme::r(21), Color32::from_rgba_unmultiplied(0x1a, 0x12, 0x0c, (220.0 * alpha) as u8));
-                p.rect_stroke(r, theme::r(21), Stroke::new(1.5 * z, Color32::from_rgb(0xff, 0xd2, 0x4a).gamma_multiply(alpha)), StrokeKind::Inside);
-                p.text(r.center(), Align2::CENTER_CENTER, h, theme::bold_font(17.0 * z), Color32::from_rgb(0xff, 0xe2, 0x9a).gamma_multiply(alpha));
+            // (The ring, which is the seat's own, and "+N" come in as the chips near the picture,
+            // and the "+N" rises slowly for a couple of seconds.)
+            let shown = gilded(k);
+            if shown > 0.0 {
+                let (at, align) = won_at(lay, s, stands(t, s), rabbit_there(t), ease((k - 1.6) / 1.9));
+                won.push((at, align, format!("+{}", chips_text(much)), WON.gamma_multiply(shown)));
             }
         }
-        if busy {
+        for (at, align, text, colour) in won {
+            crate::casino::glow_text(p, at, align, &text, theme::bold_font(won_size(lay)), colour, Color32::from_rgb(0xff, 0x9a, 0x2e));
+        }
+        let said = winning_hand(t).filter(|x| x.0 < SAID_FOR);
+        if let Some((k, hand, _)) = said {
+            let alpha = ((k - 0.03) / 0.2).clamp(0.0, 1.0) * (1.0 - (k - 5.0) / 1.0).clamp(0.0, 1.0);
+            // (0.13.28's never shrinks with a small table, measured: its pill and its words.)
+            let z = lay.w.max(1.0);
+            let r = Rect::from_center_size(lay.c + vec2(0.0, lay.b * 0.42), vec2(30.0 + 10.0 * hand.len() as f32, 36.0) * z);
+            p.rect_filled(r, theme::r(21), Color32::from_rgba_unmultiplied(0x1a, 0x12, 0x0c, (220.0 * alpha) as u8));
+            p.rect_stroke(r, theme::r(21), Stroke::new(1.5 * z, Color32::from_rgb(0xff, 0xd2, 0x4a).gamma_multiply(alpha)), StrokeKind::Inside);
+            p.text(r.center(), Align2::CENTER_CENTER, hand, theme::bold_font(17.0 * z), Color32::from_rgb(0xff, 0xe2, 0x9a).gamma_multiply(alpha));
+        }
+        if !all.is_empty() || said.is_some() {
             p.ctx().request_repaint();
         }
     }

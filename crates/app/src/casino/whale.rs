@@ -1,10 +1,17 @@
 //! (0.18.1) Since a spin may take ten million chips, there are people with thousands of millions: whatever somebody has, has won, or has coming to them, every page of the casino says it whole. Each page is drawn
 //! as the app draws it, in windows of the sizes people have, by a real server (`kit`) with somebody that rich on it, and looked through: no two words lie on each other, none is under a button, none is cut off.
 
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
 use eframe::egui::{Rect, Vec2, vec2};
+use pyr_engine::poker::TableLive;
+use pyr_poker::bots::Level;
+use pyr_poker::cards::parse_cards;
 use pyr_poker::casino::{self, Game, show as rules};
+use pyr_poker::game::{Event, Rules, Street};
 use pyr_poker::levels;
-use pyr_poker::net::{BigWin, CmsReq, PeriodStats, ToServer};
+use pyr_poker::net::{BigWin, BuyIn, CmsReq, PeriodStats, ToServer};
 use pyr_poker::progress::CasinoStats;
 
 use super::info::{InfoTab, StatsTab};
@@ -148,4 +155,74 @@ fn whatever_somebody_has_is_read_whole() {
         }
     }
     assert!(found.is_empty(), "{} faults:\n{}", found.len(), found.join("\n"));
+}
+
+/// A poker table with a bot on every seat but the first.
+fn a_table(kit: &Kit, rules: Rules) -> u64 {
+    let others = rules.seats - 1;
+    kit.asks(ToServer::Create { name: "The Kitchen".into(), rules: rules.clone(), bots: (1..=others).map(|i| (i, Level::Regular)).collect(), buy_in: BuyIn::default(), who: Vec::new() });
+    kit.until("a table full of bots", |s| s.poker.tables.values().last().is_some_and(|t| t.view.rules == rules && t.view.seats.iter().flatten().count() >= others));
+    kit.view(|s| *s.poker.tables.keys().last().unwrap())
+}
+
+/// A table as it is so long after a hand was won at it: the board there, what they'd `shown` who were in it to the end, and who won each of the pots, the main one
+/// first (their seat, how much of it, and with what).
+fn hand_over(t: &TableLive, ago: f32, shown: &[(usize, &str)], pots: &[(usize, u64, &str)]) -> TableLive {
+    let since = |more: f32| Instant::now() - Duration::from_secs_f32(ago + more);
+    let cards = |s: &str| parse_cards(s).expect("cards");
+    let (mut t, board) = (t.clone(), cards("AhTh4h9s2h"));
+    for (i, s) in t.view.seats.iter_mut().enumerate() {
+        let Some(s) = s else { continue };
+        let has = shown.iter().find(|x| x.0 == i);
+        (s.bet, s.in_hand, s.folded, s.all_in, s.sitting_out) = (0, true, has.is_none(), false, false);
+        s.cards = has.map_or(Vec::new(), |x| cards(x.1));
+    }
+    t.dealt.clone_from(&t.view.seats);
+    let v = &mut t.view;
+    (v.hand, v.street, v.to_act, v.legal, v.pot, v.board) = (Some(128), Some(Street::River), None, None, 0, board.clone());
+    (t.clock, t.rabbit, t.ended_at) = (None, None, Some(since(0.0)));
+    t.says.clear();
+    t.emotes.clear();
+    t.events = vec![(since(8.0), Event::Street { street: Street::River, cards: board.clone(), board })];
+    t.events.extend(shown.iter().map(|(seat, c)| (since(2.0), Event::Shown { seat: *seat, cards: cards(c), hand: "shown".into() })));
+    let won = |(i, (seat, chips, hand)): (usize, &(usize, u64, &str))| Event::Won { pot: i, seats: vec![*seat], amounts: vec![*chips], hand: Some(hand.to_string()), best: Vec::new() };
+    t.events.extend(pots.iter().enumerate().map(|p| (since(0.0), won(p))));
+    t
+}
+
+/// The end of a hand can be read, with side pots too. The hand that won is said in the middle of the cloth, once, the main pot's, and the room's name, which is printed there, makes way for it and comes back
+/// (the check above came on "PYR CASINO" under "Two Pair, Nines and Threes" by chance, after a dozen times that it didn't); and whoever won more than one of the pots has one sum over them.
+#[test]
+fn the_hand_that_won_can_be_read() {
+    let mut kit = Kit::new("won");
+    let table = a_table(&kit, Rules::holdem(10, 20, 9));
+    // (Its next hand would come in between: it's closed, and there again as it was whenever it's looked at.)
+    let still = kit.view(|s| s.poker.tables[&table].clone());
+    kit.asks(ToServer::Close { table });
+    kit.until("the table's closed", |s| !s.poker.tables.contains_key(&table));
+    let (won, side, room) = ("Flush, Ace high", "Pair of Tens", "Campfire \u{b7} ");
+    let shown = [(2, "Kh3h"), (5, "Tc5d")];
+    let both: &[(usize, u64, &str)] = &[(2, 40_500, won), (2, 9_000, won)];
+    let each: &[(usize, u64, &str)] = &[(2, 40_500, won), (5, 9_000, side)];
+    for size in PAGES {
+        // (By the real clock: it goes on while a page is laid out.)
+        for (pots, ago) in [both, each].into_iter().flat_map(|pots| [0.6, 2.5, 4.4, 6.4].map(|ago| (pots, ago))) {
+            let seen = page(&mut kit, size, &|a| {
+                a.poker.table = Some(table);
+                a.engine.shared.state.write().servers[0].poker.tables.insert(table, hand_over(&still, ago, &shown, pots));
+            });
+            let what = format!("{:.0} wide, {ago} s after {pots:?}", size.x);
+            // (And what each of them had is under their plate.)
+            let times = |words: &str| seen.words.iter().filter(|w| *w == words).count();
+            assert_eq!((times(won), times(side)), (1 + (ago < 6.0) as usize, 1), "{what}: {:?}", seen.words);
+            let sums: BTreeSet<&str> = seen.words.iter().filter(|w| w.strip_prefix('+').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))).map(String::as_str).collect();
+            let should = if pots == both { BTreeSet::from(["+49,500"]) } else { BTreeSet::from(["+40,500", "+9,000"]) };
+            assert!(!(1.9..6.0).contains(&ago) || sums == should, "{what}: {sums:?}");
+            // (On a small page there's no room for it between the board and my cards.)
+            let print = seen.words.iter().any(|w| w.starts_with(room));
+            assert!(if ago < 6.0 { !print } else { print || size.x < 1200.0 }, "{what}, the room's name is there: {print}");
+            let found = faults(&seen, false);
+            assert!(found.is_empty(), "{what}:\n{}", found.join("\n"));
+        }
+    }
 }
