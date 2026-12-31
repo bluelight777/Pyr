@@ -921,7 +921,7 @@ impl Kit {
                 let text = Some(brief(n)).filter(|t| short && self.glyphs.has(t)).unwrap_or_else(|| commas(n));
                 let big = (s.big * less).min(self.no_wider(lay, &text) / side);
                 let (half, high) = (half(&text, big), big * side);
-                let under = under(i, high) / high;
+                let under = under(i, high) / high.max(1.0);
                 // (All of it over the reels, not over what's beside them: a long one at the edge comes in a little.)
                 let (down, room) = hung(Pos2::ZERO, half, if knows { under } else { vec2(0.0, under.y) });
                 let down = down.to_vec2();

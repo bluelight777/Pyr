@@ -15,7 +15,7 @@ use crate::brush::{Sky, WHOLE, bubble, comes, ink, light, mix, pic, pic4, quad, 
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, glassy, uv};
 use crate::kit::{BLINK, Cue, Doing, GLAD, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
-use crate::num::{commas, short};
+use crate::num::{brief, close, commas};
 use crate::reels::{LEAP, Reels, Way};
 use crate::{House, Sound};
 
@@ -305,15 +305,16 @@ impl Fish {
                     continue;
                 }
                 let off = if self.lies & 1 << i != 0 { 0.0 } else { self.reels.springs(i / ROWS, k.clock) * lay.cell.y };
-                self.tag(k, &clip, lay.at(i) + vec2(0.0, side * PRICE + off), c.worth, side * 0.25, 1.0);
+                self.tag(k, &clip, lay.at(i) + vec2(0.0, side * PRICE + off), c.worth, side, 1.0);
             }
         }
         k.fx.draw(&clip, fx.id(), Layer::Board, now);
     }
 
-    /// A price.
-    fn tag(&self, k: &Kit, p: &Painter, at: Pos2, worth: u32, high: f32, a: f32) {
-        let text = short(k.chips(worth as u64));
+    /// A price, on a place that's so wide: all of it, and within that.
+    fn tag(&self, k: &Kit, p: &Painter, at: Pos2, worth: u32, side: f32, a: f32) {
+        let text = close(k.chips(worth as u64), 7);
+        let high = side * 0.25f32.min(0.98 / (k.glyphs.wide(&text, 1.0) + 0.9));
         let wide = k.glyphs.wide(&text, high);
         let r = Rect::from_center_size(at, vec2(wide + high * 0.9, high * 1.42));
         p.rect_filled(r, CornerRadius::same((r.height() / 2.0).min(60.0) as u8), ink(NIGHT, 0.86 * a));
@@ -330,7 +331,7 @@ impl Fish {
             if !(0.0..1.0).contains(&(t / SWIMS_IN)) {
                 if t < 0.0 {
                     pic(p, syms.id(), sixteenth(SWIMS as usize + *kind as usize), *from, Vec2::splat(side * 1.05), 0.10 * (k.clock as f32 * 30.0 + n as f32).sin(), Color32::WHITE);
-                    self.tag(k, p, *from + vec2(0.0, side * PRICE), *worth, side * 0.25, 1.0);
+                    self.tag(k, p, *from + vec2(0.0, side * PRICE), *worth, side, 1.0);
                 }
                 continue;
             }
@@ -679,7 +680,8 @@ impl Scene for Fish {
                     let n = fish.count_ones() as f32;
                     k.say("GULP!", lay.reels.center() - vec2(0.0, side * 0.6), 0.85, CORAL);
                     // (The more there are the bigger it is, and so much lower: it never grows up into the sign.)
-                    k.say(&short(k.chips(won)), lay.reels.center() + vec2(0.0, side * (0.75 + 0.025 * (n - 5.0).max(0.0))), 0.9 + 0.05 * n, GOLD);
+                    // (All that he's had: "1.1M" stood here for 1,164,000, over a sum that counted on to the whole of it.)
+                    k.say(&brief(k.chips(won)), lay.reels.center() + vec2(0.0, side * (0.75 + 0.025 * (n - 5.0).max(0.0))), 0.9 + 0.05 * n, GOLD);
                     k.fx.shake(now, 6.0 + 2.0 * n.min(8.0), 0.35);
                     k.fx.add(Bit { at: to, size: (side * 0.6, side * 3.4), born: now, life: 0.45, cell: bit::RING, c: CREAM, layer: Layer::Over, ..Default::default() });
                     k.fx.sparks(now, to, 16 + 6 * n as usize, side * 7.0, side * 0.18, SEA, 0.8, Layer::Over);

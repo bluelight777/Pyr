@@ -16,7 +16,7 @@ use crate::brush::{WHOLE, back, cover, ink, light, mix, over, pic, pic4, quad, s
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{Cue, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
-use crate::num::{Letters, commas, short};
+use crate::num::{Letters, close, commas};
 use crate::{House, Sound};
 
 /// The game's files, by name (the pictures; its film and sounds are the house's to play).
@@ -748,7 +748,7 @@ impl Sticky {
         let keys = self.places(KEY).count_ones();
         let his = || format!("{} {}{}", self.n, named(self.kind, self.n).to_uppercase(), if self.times > 1 { format!(" x{}", self.times) } else { String::new() });
         // (Millions as short as they can be said: they'd be too small to be read.)
-        let sum = |n: u64| if n < 1_000_000 { commas(n) } else { short(n) };
+        let sum = |n: u64| if n < 1_000_000 { commas(n) } else { close(n, 7) };
         let more = || if self.n < BOXES as u32 { format!("ONE MORE PAYS {}", sum(k.chips(worth(&RULES, self.kind, self.n + 1) * self.times as u64))) } else { String::new() };
         let two = |a: &str, b: &str| [a.to_string(), b.to_string()];
         match &self.night {

@@ -299,6 +299,11 @@ pub fn brief(n: u64) -> String {
     some.filter(|s| s.len() + 1 < whole.len()).unwrap_or(whole)
 }
 
+/// So where that takes no more than `most` letters, or else as short as it can be said: for a price tag, or a line cut in brass, that have only so much room.
+pub fn close(n: u64, most: usize) -> String {
+    Some(brief(n)).filter(|t| t.len() <= most).unwrap_or_else(|| short(n))
+}
+
 /// 12345678 as "12,345,678".
 pub fn commas(n: u64) -> String {
     let s = n.to_string();
@@ -427,6 +432,26 @@ mod tests {
         for (n, s) in [(116_000_000, "116M"), (116_500_000, "116.5M"), (1_000_000_000, "1B"), (104_003_000_000, "104,003M"), (12_345_678, "12,345,678"), (2_500_000_000_000, "2,500B")] {
             assert_eq!(super::brief(n), s);
         }
+    }
+
+    /// A price tag says all of it, wherever there's room for that.
+    #[test]
+    fn close_to_it() {
+        for (n, most, s) in [(1_164_000, 6, "1,164K"), (1_020_000, 6, "1.02M"), (80_650_000, 6, "80.65M"), (8_065_000, 6, "8,065K"), (950, 6, "950"), (12_345, 6, "12,345"), (123_456, 6, "123K"), (322_500, 7, "322,500"), (1_164_250, 6, "1.1M"), (117_500_000, 7, "117.5M"), (6_172_500_000, 7, "6.1B"), (0, 6, "0")] {
+            assert_eq!(super::close(n, most), s, "{n}");
+        }
+        // (Every price there is on a fish, at every stake: all of it.)
+        use pyr_poker::casino::show::{BETS, fish::RULES};
+        let mut cut = Vec::new();
+        for bet in BETS {
+            for worth in RULES.prices.iter().flat_map(|p| p.iter().map(|p| p.0 as u64)).flat_map(|p| RULES.worth.into_iter().flatten().map(move |k| (p * k as u64).div_ceil(1_000))) {
+                let n = bet * worth / 100;
+                if super::close(n, 7) != super::brief(n) {
+                    cut.push(n);
+                }
+            }
+        }
+        assert!(cut.is_empty(), "these aren't said whole: {cut:?}");
     }
 
     #[test]

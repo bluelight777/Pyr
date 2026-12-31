@@ -17,7 +17,7 @@ use crate::brush::{WHOLE, back, cover, ink, light, mix, out, over, pic, pic4, qu
 use crate::files::kept;
 use crate::fx::{Bit, Layer, bit, uv};
 use crate::kit::{MOMENT, Cue, Cell, Doing, Flies, Flight, Kit, Lay, Look, Place, Scene, climb, fits, hash, sixteenth};
-use crate::num::{commas, short};
+use crate::num::{close, commas, short};
 use crate::reels::{LEAP, Pays, Reels, Way, joins};
 use crate::{House, Sound};
 
@@ -1018,7 +1018,9 @@ impl Moon {
             if worth > 0 && (new >= 0.0 || was > 0) {
                 let u = out(over(new, 0.0, 0.35));
                 let shown = if u >= 1.0 { worth } else { was + ((worth - was.min(worth)) as f32 * u) as u32 };
-                let text = short(k.chips(shown as u64));
+                // (While it goes up, as short as can be: written out it'd jump about. At rest, all of it.)
+                let n = k.chips(shown as u64);
+                let text = if u >= 1.0 { close(n, 7) } else { short(n) };
                 let high = (side * 0.27).min(side * 0.84 / k.glyphs.wide(&text, 1.0).max(0.1));
                 let at = place + vec2(bob.x, side * 0.255);
                 pic(p, fx.id(), uv(bit::SOFT), at, vec2(k.glyphs.wide(&text, high) * 1.35, high * 1.9), 0.0, ink(NIGHT, 0.62 * a * (1.0 - gone)));
