@@ -59,7 +59,8 @@ jobs:
           FARM_KEY: ${{ secrets.FARM_KEY }}
         run: |
           mkdir -p out built
-          jq -r .inputs.script "$GITHUB_EVENT_PATH" | base64 -d > "$RUNNER_TEMP/farm.sh"
+          # (Windows' jq ends its lines with a carriage return too, and base64 won't have it.)
+          jq -r .inputs.script "$GITHUB_EVENT_PATH" | tr -d '\r\n' | base64 -d > "$RUNNER_TEMP/farm.sh"
           bash "$RUNNER_TEMP/farm.sh"
       - name: How it ended
         if: always()
