@@ -157,6 +157,13 @@ pub fn utc(at_ms: u64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at_ms as i64).map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
 }
 
+/// When, by one's own clock, as the page has it: "Dec 31, 12:51 AM", with the year where it isn't this one. (It had the spreadsheet's there, hours off.)
+fn by_my_clock(at_ms: u64, now: chrono::DateTime<chrono::Local>) -> String {
+    use chrono::Datelike;
+    let Some(t) = chrono::DateTime::from_timestamp_millis(at_ms as i64).map(|t| t.with_timezone(&chrono::Local)) else { return String::new() };
+    t.format(if t.year() == now.year() { "%b %-d, %-I:%M %p" } else { "%b %-d, %Y, %-I:%M %p" }).to_string()
+}
+
 /// The log as a spreadsheet file (CSV), as 0.13.28 writes it: `When (UTC),By,What`, then a row
 /// for each entry (newest first), every field quoted.
 pub fn log_csv(log: &[StaffLog]) -> String {
@@ -658,7 +665,8 @@ impl PyrApp {
     /// spreadsheet.
     fn cms_log(&mut self, ui: &mut egui::Ui, s: &ServerView) {
         let filter = self.poker.cms.filter.trim().to_lowercase();
-        let shown: Option<Vec<&StaffLog>> = s.poker.staff_log_all.as_ref().map(|log| log.iter().filter(|l| filter.is_empty() || l.by.to_lowercase().contains(&filter) || l.what.to_lowercase().contains(&filter) || utc(l.at_ms).contains(&filter)).collect());
+        let now = chrono::Local::now();
+        let shown: Option<Vec<&StaffLog>> = s.poker.staff_log_all.as_ref().map(|log| log.iter().filter(|l| filter.is_empty() || l.by.to_lowercase().contains(&filter) || l.what.to_lowercase().contains(&filter) || utc(l.at_ms).contains(&filter) || by_my_clock(l.at_ms, now).to_lowercase().contains(&filter)).collect());
         form(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.poker.cms.filter).margin(egui::Margin::symmetric(12, 9)).hint_text("Filter: a name, \"took\", \"gave\"…").desired_width(300.0));
@@ -686,7 +694,8 @@ impl PyrApp {
                 look::fill(p, r, 9.0, 1, |_, _| stripe(i));
                 p.rect_filled(Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 9.0), pos2(r.left() + 9.0, r.bottom() - 9.0)), theme::r(1), log_color(&l.what));
                 let y = r.top() + 18.0;
-                text(p, r.left() + 20.0, y, Align2::LEFT_CENTER, utc(l.at_ms), theme::font(14.0), look::FAINT);
+                let (when, size) = lobby::as_it_fits(p, &[by_my_clock(l.at_ms, now)], theme::font, (14.0, 12.0), 148.0);
+                text(p, r.left() + 20.0, y, Align2::LEFT_CENTER, when, theme::font(size), look::FAINT);
                 let by = fitted(p, &l.by, theme::bold_font(14.5), col::GOLD2, 140.0, 1);
                 p.galley(pos2(r.left() + 178.0, y - by.size().y / 2.0), by, col::GOLD2);
                 p.galley(pos2(r.left() + 330.0, r.center().y - what.size().y / 2.0), what, look::SAID);
@@ -1044,6 +1053,16 @@ mod tests {
         );
         assert_eq!(log_file_name("Test Camp", 1_794_379_060_000), "Pyr staff log - Test Camp - 2026-11-11 06-37-40.csv");
         assert_eq!(log_file_name("a/b: c?", 1_794_379_060_000), "Pyr staff log - a-b- c- - 2026-11-11 06-37-40.csv");
+    }
+
+    /// The page's log says when by one's own clock: what was done at nine to one said nine to six.
+    #[test]
+    fn the_log_goes_by_my_own_clock() {
+        use chrono::TimeZone;
+        let at = |y, m, d, h| chrono::Local.with_ymd_and_hms(y, m, d, h, 51, 28).unwrap();
+        let done = at(2026, 12, 31, 0);
+        assert_eq!(by_my_clock(done.timestamp_millis() as u64, done), "Dec 31, 12:51 AM");
+        assert_eq!(by_my_clock(done.timestamp_millis() as u64, at(2027, 1, 2, 13)), "Dec 31, 2026, 12:51 AM");
     }
 
     #[test]
