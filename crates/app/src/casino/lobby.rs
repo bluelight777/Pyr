@@ -16,7 +16,7 @@ use super::look::{self, ROUND};
 use super::{col, hgrad, mix, sharp};
 use crate::app::PyrApp;
 use super::pace::PACE;
-use crate::poker::cards::chips_text;
+use crate::poker::cards::{chips_short, chips_text};
 use crate::theme;
 
 /// How tall a mission's card is.
@@ -52,6 +52,18 @@ pub(crate) fn fitted(p: &Painter, text: &str, font: egui::FontId, colour: Color3
 pub(crate) fn whole<S: AsRef<str>>(p: &Painter, ways: &[S], font: egui::FontId, colour: Color32, w: f32, most: usize) -> std::sync::Arc<egui::Galley> {
     let last = ways.last().map_or("", |s| s.as_ref());
     ways.iter().map(|s| p.layout(s.as_ref().to_string(), font.clone(), colour, w)).find(|g| g.rows.len() <= most && g.size().x <= w).unwrap_or_else(|| fitted(p, last, font, colour, w, most))
+}
+
+/// What's to be read in so much `room`: the first of the `ways` to write it that needn't be smaller there than the second of the `sizes`, as big as it fits, and no bigger than the first; or the last of them, as
+/// small as it has to be. What's written, and how big.
+pub(crate) fn as_it_fits(p: &Painter, ways: &[String], font: impl Fn(f32) -> egui::FontId, sizes: (f32, f32), room: f32) -> (String, f32) {
+    let size = |words: &String| sizes.0 * ((room - 0.5) / p.layout_no_wrap(words.clone(), font(sizes.0), Color32::WHITE).size().x.max(1.0)).clamp(0.3, 1.0);
+    ways.iter().find(|w| size(w) >= sizes.1).or(ways.last()).map_or_else(Default::default, |w| (w.clone(), size(w)))
+}
+
+/// So many chips there: all of their figures, or short where those would be too small to read ("2.1B").
+pub(crate) fn chips_there(p: &Painter, n: u64, font: impl Fn(f32) -> egui::FontId, sizes: (f32, f32), room: f32) -> (String, f32) {
+    as_it_fits(p, &[chips_text(n), chips_short(n)], font, sizes, room)
 }
 
 /// A line about something in fewer and fewer words: without what comes after its last comma or dot, or without its last sentence, and so on. What ends with a
@@ -261,7 +273,7 @@ pub(super) struct Quick {
 }
 
 /// One of the slots that were made anew (0.18), by its statistics key.
-pub(super) fn machine_of(key: &str) -> Option<&'static pyr_poker::casino::show::Machine> {
+pub(crate) fn machine_of(key: &str) -> Option<&'static pyr_poker::casino::show::Machine> {
     pyr_poker::casino::show::machine(key.strip_prefix(Game::Reels.id())?.strip_prefix(':')?.parse().ok()?)
 }
 
@@ -662,7 +674,9 @@ impl PyrApp {
         let tier = levels::TIERS[(me.tier as usize).min(9)].0;
         p.text(pos2(x, c.top() + 24.0), Align2::LEFT_CENTER, format!("EMBER BACK · {} AT {}", super::levels::percent(me.ember_bp), tier.to_uppercase()), theme::display_font("bebas", 16.0), col::EMBER);
         let b = Rect::from_min_size(pos2(c.right() - 98.0, c.center().y - 15.0), vec2(84.0, 38.0));
-        let have = look::metal(&p, pos2(x, c.center().y + 1.0), Align2::LEFT_CENTER, &chips_text(me.ember_back), theme::display_font("anton", 28.0), &look::GOLD, if ready { 0.8 } else { 0.0 }, None);
+        // (From a few hundred thousand up it ran under the button.)
+        let (much, size) = chips_there(&p, me.ember_back, |s| theme::display_font("anton", s), (28.0, 19.0), b.left() - 10.0 - x);
+        let have = look::metal(&p, pos2(x, c.center().y + 1.0), Align2::LEFT_CENTER, &much, theme::display_font("anton", size), &look::GOLD, if ready { 0.8 } else { 0.0 }, None);
         if have.right() + 44.0 < b.left() {
             p.text(pos2(have.right() + 8.0, c.center().y + 3.0), Align2::LEFT_CENTER, "chips", theme::font(14.5), col::MUTED);
         }
@@ -670,6 +684,7 @@ impl PyrApp {
         p.galley(pos2(x, c.bottom() - 23.0 - under.size().y / 2.0), under, col::MUTED);
         let about = "A share of the house's edge on everything you play, win or lose: the higher your tier, the bigger your share. Claim it any time.";
         if ready {
+            let about = if much == chips_text(me.ember_back) { about.to_string() } else { format!("{} chips. {about}", chips_text(me.ember_back)) };
             if look::gold_button(ui, b, "ember-back", "Claim", 15.5).on_hover_text(about).clicked() {
                 self.engine.poker(&s.key, ToServer::ClaimEmber);
             }
@@ -884,8 +899,9 @@ impl PyrApp {
             });
             let line = Rect::from_center_size(pos2(r.center().x, r.bottom() - 2.5), vec2((r.width() - 28.0) * (0.45 + 0.55 * hot), 3.0));
             p.rect_filled(line, CornerRadius::same(1), colour);
-            let name = p.layout_no_wrap(c.name().to_string(), theme::bold_font(17.0), Color32::WHITE);
             let n = p.layout_no_wrap(counts[i].to_string(), theme::bold_font(14.0), colour);
+            let (name, size) = as_it_fits(p, &[c.name().to_string()], theme::bold_font, (17.0, 13.0), r.width() - 16.0 - 28.0 - 7.0 - n.size().x);
+            let name = p.layout_no_wrap(name, theme::bold_font(size), Color32::WHITE);
             let all = 28.0 + name.size().x + 7.0 + n.size().x;
             let x = r.center().x - all / 2.0;
             super::games_menu::heading_icon(p, c, x - 1.0, r.center().y - 1.0);

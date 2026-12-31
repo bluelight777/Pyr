@@ -34,8 +34,16 @@ pub struct Kit {
 pub struct Seen {
     pub words: Vec<String>,
     pub pictures: BTreeSet<String>,
-    /// Where they are, those that are drawn as text and are in sight.
+    /// Where they are, those that are in sight.
     pub at: Vec<(String, Rect)>,
+    /// The buttons on it, those in sight.
+    pub plates: Vec<Rect>,
+    /// How much of it there is.
+    page: f32,
+    /// What's cut off: words that end in dots for want of room, and those that something's edge goes through from top to bottom.
+    pub cut: Vec<(String, Rect)>,
+    /// What a page or a list that's scrolled ends in the middle of.
+    pub half: Vec<(String, Rect)>,
 }
 
 impl Seen {
@@ -47,15 +55,35 @@ impl Seen {
 }
 
 /// All that's written in a shape, and where, as far as it's seen.
-fn words_of(shape: &Shape, seen: Rect, into: &mut Vec<String>, at: &mut Vec<(String, Rect)>) {
+fn words_of(shape: &Shape, seen: Rect, into: &mut Seen) {
     match shape {
-        Shape::Vec(all) => all.iter().for_each(|s| words_of(s, seen, into, at)),
+        Shape::Vec(all) => all.iter().for_each(|s| words_of(s, seen, into)),
         Shape::Text(t) if !t.galley.text().trim().is_empty() => {
-            into.push(t.galley.text().to_string());
+            let words = t.galley.text().to_string();
+            into.words.push(words.clone());
             let r = t.visual_bounding_rect().intersect(seen);
-            if r.is_positive() {
-                at.push((t.galley.text().to_string(), r));
+            if t.galley.elided && r.is_positive() {
+                into.cut.push((words.clone(), r));
             }
+            // (Line by line: the first of a text that goes on after another begins where that ends, and its last may be a word.)
+            for row in &t.galley.rows {
+                let line: String = row.glyphs.iter().map(|g| g.chr).collect();
+                let all = row.row.visuals.mesh_bounds.translate(t.pos.to_vec2() + row.pos.to_vec2());
+                let r = all.intersect(seen);
+                if line.trim().is_empty() || !all.is_positive() || !r.is_positive() {
+                    continue;
+                }
+                if all.width() - r.width() > 1.5 {
+                    into.cut.push((line.clone(), r));
+                } else if all.height() - r.height() > 1.5 {
+                    into.half.push((line.clone(), r));
+                }
+                into.at.push((if t.galley.rows.len() == 1 { words.clone() } else { line }, r));
+            }
+        }
+        // (The dark a window comes with: what's been drawn is behind it.)
+        Shape::Rect(r) if r.fill.to_opaque() == egui::Color32::BLACK && r.fill.a() >= 140 && r.rect.area() > 0.8 * seen.area() && seen.area() > 0.8 * into.page => {
+            (into.at, into.cut, into.half) = Default::default();
         }
         _ => {}
     }
@@ -146,6 +174,7 @@ impl Kit {
         self.at += 1.0 / 60.0;
         crate::casino::pics::asked::take();
         crate::casino::pics::asked::said();
+        crate::casino::pics::asked::plates();
         let out = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 let st = engine.state();
@@ -157,10 +186,17 @@ impl Kit {
         for a in acts {
             self.app.apply(a, &self.ctx);
         }
-        let mut words = crate::casino::pics::asked::said();
-        let mut at = Vec::new();
-        out.shapes.iter().for_each(|c| words_of(&c.shape, c.clip_rect, &mut words, &mut at));
-        Seen { words, pictures: crate::casino::pics::asked::take(), at }
+        let said = crate::casino::pics::asked::said();
+        let mut seen = Seen { words: said.iter().map(|(w, _)| w.clone()).collect(), pictures: crate::casino::pics::asked::take(), page: size.x * size.y, ..Default::default() };
+        seen.plates = crate::casino::pics::asked::plates().into_iter().filter(|r| r.is_positive()).collect();
+        out.shapes.iter().for_each(|c| words_of(&c.shape, c.clip_rect, &mut seen));
+        seen.at.splice(0..0, said.into_iter().filter(|(_, r)| r.is_positive()));
+        seen
+    }
+
+    /// So many seconds go by between two frames: whatever was on its way is there.
+    pub fn later(&mut self, secs: f64) {
+        self.at += secs;
     }
 
     /// A click on what's written there (the last of those that say just that: the one on top), and the page after it.

@@ -407,6 +407,11 @@ fn velvet_high(w: f32) -> f32 {
     (w * 0.57).clamp(170.0, 250.0)
 }
 
+/// What's in one for sure, on a card so wide.
+fn for_sure(p: &Painter, sure: &str, w: f32) -> std::sync::Arc<egui::Galley> {
+    fitted(p, sure, theme::font(15.0), look::SAID, w - 36.0, 2)
+}
+
 fn case_high(w: f32) -> f32 {
     velvet_high(w) + 8.0 + 72.0 + 3.0 * 22.0 + 12.0 + 48.0 + 14.0
 }
@@ -737,7 +742,9 @@ impl PyrApp {
         let per = ((w + GAP) / (250.0 + GAP)).floor().clamp(1.0, these.len() as f32) as usize;
         for row in these.chunks(per) {
             let each = (w - (per - 1) as f32 * GAP) / per as f32;
-            room(ui, case_high(each), |ui, r| {
+            // (What's in one for sure is over two lines where one has no room for it, and they're all as high as that.)
+            let more = row.iter().filter_map(|g| g.opened_as(g.is_first(&v.purse))).map(|of| for_sure(ui.painter(), of.sure, each).rows.len()).max().unwrap_or(1) - 1;
+            room(ui, case_high(each) + more as f32 * 19.0, |ui, r| {
                 for (i, g) in row.iter().enumerate() {
                     self.case_card(ui, s, v, *g, side_by_side(r, per, i));
                 }
@@ -769,9 +776,10 @@ impl PyrApp {
         size *= ((r.width() - 36.0) / wide).min(1.0);
         look::metal(&p, pos2(x, y), Align2::LEFT_CENTER, &of.name.to_uppercase(), theme::display_font("anton", size), metal, 0.6, look::gleam(t, 8.0, 1.3 * of.lux as f64));
         y += 26.0;
-        let sure = fitted(&p, of.sure, theme::font(15.0), look::SAID, r.width() - 36.0, 1);
-        p.galley(pos2(x, y - sure.size().y / 2.0), sure, look::SAID);
-        y += 28.0;
+        let sure = for_sure(&p, of.sure, r.width());
+        let lines = sure.rows.len() as f32;
+        p.galley(pos2(x, y - sure.size().y / lines / 2.0), sure, look::SAID);
+        y += 28.0 + (lines - 1.0) * 19.0;
         let mut said: Vec<(String, Color32, f64)> = best(of).into_iter().map(|(m, k)| (may_words(m).0, may_light(m), k)).collect();
         // (A pack's for meeting people: how likely it is that there's somebody new in it, for me.)
         if matches!(g, Good::Pack(_)) {
@@ -779,8 +787,10 @@ impl PyrApp {
         }
         for (words, ink, k) in said {
             p.circle_filled(pos2(x + 5.0, y), 4.5, ink);
-            p.text(pos2(x + 18.0, y), Align2::LEFT_CENTER, words, theme::font(15.0), mix(ink, Color32::WHITE, 0.45));
-            p.text(pos2(r.right() - 18.0, y), Align2::RIGHT_CENTER, chance(k), theme::bold_font(15.0), look::SAID);
+            let often = p.text(pos2(r.right() - 18.0, y), Align2::RIGHT_CENTER, chance(k), theme::bold_font(15.0), look::SAID);
+            let ink = mix(ink, Color32::WHITE, 0.45);
+            let words = lobby::whole(&p, &[words.as_str(), if words.starts_with("Somebody") { "Somebody new" } else { words.as_str() }], theme::font(15.0), ink, often.left() - 10.0 - x - 18.0, 1);
+            p.galley(pos2(x + 18.0, y - words.size().y / 2.0), words, ink);
             y += 22.0;
         }
         let buy = price_button(ui, b, g.id(), "Open", in_lux(v, g));

@@ -398,9 +398,18 @@ impl Poker {
     }
 
     fn log_staff(&self, hub: &Hub, by: &str, what: String) {
+        self.logs(hub, by, what, false);
+    }
+
+    /// (0.18.1) What's been done about who there is to play as: the control room's log tells of it, the staff's page doesn't.
+    fn log_cast(&self, hub: &Hub, by: &str, what: String) {
+        self.logs(hub, by, what, true);
+    }
+
+    fn logs(&self, hub: &Hub, by: &str, what: String, cast: bool) {
         let mut log: Vec<StaffLog> = hub.db.meta_json(STAFF_LOG).unwrap_or_default();
         info!("poker staff: {by}: {what}");
-        log.insert(0, StaffLog { at_ms: self.wall(), by: Self::name_of(hub, by), what, extra: Default::default() });
+        log.insert(0, StaffLog { at_ms: self.wall(), by: Self::name_of(hub, by), what, cast, extra: Default::default() });
         log.truncate(STAFF_LOG_KEEP);
         if let Ok(j) = serde_json::to_string(&log) {
             let _ = hub.db.amend_meta(STAFF_LOG, &j);
@@ -421,8 +430,8 @@ impl Poker {
             left: allowance.saturating_sub(Self::spent_today(hub, uid)),
             rake_week: Self::rake_week(hub),
             staff: if Self::is_home(hub) { Self::roles(hub).into_iter().map(|(u, role)| StaffMember { name: Self::name_of(hub, &u), uid: u, role }).collect() } else { Vec::new() },
-            // (The newest few hundred: all of it's kept, and in the server's own log.)
-            log: if owner || cms { hub.db.meta_json::<Vec<StaffLog>>(STAFF_LOG).unwrap_or_default().into_iter().take(STAFF_LOG_SHOWN).collect() } else { vec![] },
+            // (The newest few hundred: all of it's kept, and in the server's own log. But for who there is to play as: that's the control room's alone.)
+            log: if owner || cms { hub.db.meta_json::<Vec<StaffLog>>(STAFF_LOG).unwrap_or_default().into_iter().filter(|l| !l.of_the_cast()).take(STAFF_LOG_SHOWN).collect() } else { vec![] },
         }
     }
 
@@ -1617,6 +1626,14 @@ mod tests {
         assert_eq!((said("took The Reaper out of the casino"), said("put The Reaper back in the casino")), (1, 1));
         assert_eq!(cast("blue", "shark", false).unwrap(), "Gary the Shark is out of the casino, and Fish & Chips is closed");
         assert_eq!(cast("blue", "shark", true).unwrap(), "Gary the Shark is back in the casino, and Fish & Chips is open again");
+        // The staff's page says nothing of any of it (Blue, Dec 30: "no evidence of them in Pyr Casino other than in the CMS"), and what else they've done is there; all of it's in the whole log.
+        p.handle(&hub, "blue", false, ToServer::Cms { req: CmsReq::Adjust { uid: "erin".into(), delta: 500, note: "well played".into() } }).unwrap();
+        let Some(ToApp::Staff { view }) = p.handle(&hub, "blue", false, ToServer::Staff).unwrap() else { panic!() };
+        assert!(view.owner && view.log.len() == 1 && view.log[0].what.contains("well played"), "{:?}", view.log);
+        let Some(ToApp::StaffLogAll { log }) = p.handle(&hub, "blue", false, ToServer::StaffLogAll).unwrap() else { panic!() };
+        for who in ["The Reaper", "The Fox", "Gary the Shark"] {
+            assert!(log.iter().filter(|l| l.what.contains(who)).count() >= 2 && log.iter().all(|l| l.of_the_cast() == !l.what.contains("well played")), "{log:?}");
+        }
     }
 
     /// (0.18.1) Blue, Dec 30: "allow me to delete characters that can be played with deleted from added in the the CMS menu". Somebody with a picture, a name and a story of their own is added in the
@@ -1707,6 +1724,9 @@ mod tests {
         for what in ["added Juno to the casino", "changed Juno into Juno Bright", "changed Juno Bright, a character", "took Juno Bright out of the casino", "put Juno Bright back in the casino"] {
             assert_eq!(log.iter().filter(|l| l.what == what).count(), 1, "{what}");
         }
+        // The control room's: the staff's page has none of it.
+        let Some(ToApp::Staff { view }) = p.handle(&hub, "blue", false, ToServer::Staff).unwrap() else { panic!() };
+        assert!(view.owner && view.log.is_empty(), "{:?}", view.log);
     }
 
     #[test]

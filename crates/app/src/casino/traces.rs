@@ -34,7 +34,7 @@ fn slot_of(who: &str) -> Option<(usize, Option<(String, Game)>)> {
 
 /// Something to see everywhere: a poker table full of bots, a spin behind me on every slot there is and ever was, all there is to earn earned, big wins on the slots of whoever's to be taken out (`part`), and
 /// bots at each of the casino's tables. (The poker table's number.)
-fn set_out(kit: &mut Kit, part: &[&'static Avatar]) -> u64 {
+pub(super) fn set_out(kit: &mut Kit, part: &[&'static Avatar]) -> u64 {
     let win = |game: Game, key: String, on: &str| BigWin { name: "Theo".into(), game, wagered: 100, paid: 91_250, what: format!("a spin on {on}"), at_ms: pyr_proto::now_ms() as u64, key, cheer: 0, extra: Default::default() };
     let hosted = part.iter().filter_map(|a| slot_of(a.key));
     let wins: Vec<BigWin> = hosted.flat_map(|(i, old)| [Some(win(Game::Reels, casino::reels_key(rules::FIRST + i as u8), rules::MACHINES[i].name)), old.map(|(key, game)| win(game, key, game.name()))]).flatten().collect();
@@ -232,7 +232,13 @@ fn of_these(n: usize, part: &[&'static Avatar]) -> Vec<String> {
         kit.asks_till(&format!("I'm {}", who.name), ToServer::Equip { id: format!("{}{}", avatars::EQUIP, who.key) }, |s| s.poker.me.as_ref().is_some_and(|m| m.avatar.as_deref() == Some(who.key)));
         let out = ToServer::Cms { req: CmsReq::Cast { key: who.key.into(), on: false } };
         kit.asks_till(&format!("{} is out", who.name), out, |s| s.poker.cast.is_out(who.key) && s.poker.me.as_ref().is_some_and(|m| m.avatar.as_deref() == Some("")));
+        // (What's been done since is on the staff's page: that asks for its list as it's opened, and the one from before said nothing of it, whatever the server put in the next.)
+        let since = format!("the pages since: {}", part.iter().position(|a| a.key == who.key).unwrap());
+        let me = kit.view(|s| s.me.as_ref().unwrap().user_id.clone());
+        kit.asks(ToServer::Cms { req: CmsReq::Adjust { uid: me, delta: 1, note: since.clone() } });
+        kit.asks_till("the staff's page as it is now", ToServer::Staff, |s| s.poker.staff.as_ref().is_some_and(|v| v.owner && v.log.iter().any(|l| l.what.contains(&since))));
         let all = tour(&mut kit, table);
+        assert!(all["the staff's page"].words.iter().any(|w| w.contains(&since)), "the staff's page isn't as it is now: {:?}", all["the staff's page"].words);
         for (page, seen) in &all {
             found.extend(traces(who, seen).into_iter().map(|t| format!("{} on {page}: {t}", who.name)));
         }

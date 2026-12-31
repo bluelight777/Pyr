@@ -844,6 +844,9 @@ impl PyrApp {
             cloth.come();
             super::felt::table(&p, lay.c, lay.a, lay.b, &cloth.tex);
             if let Some((y, high)) = print_at(&lay) {
+                // (It makes way for "Rabbit hunt", which goes right there: its words stood out on both sides of the button.)
+                let mut p = p.clone();
+                p.set_opacity(ui.ctx().animate_bool_with_time(ui.id().with(("print", v.id)), self.rabbit_to_hunt(s, t).is_none(), 0.2));
                 super::felt::print(&p, pos2(lay.c.x, y), high, "PYR CASINO", &format!("{} · {}", s.name, v.rules.name()));
             }
             if v.tourney.and_then(|id| s.poker.tourney.get(&id)?.bomb).is_some_and(|b| b.exploded) {
@@ -1379,6 +1382,15 @@ impl PyrApp {
         }
     }
 
+    /// The hand that's just over, where it ended before the river and nobody's asked for its rabbit yet: the button's on the cloth.
+    fn rabbit_to_hunt(&self, s: &ServerView, t: &TableLive) -> Option<u64> {
+        let hand = t.events.iter().find_map(|(_, e)| if let Event::HandStarted { number, .. } = e { Some(*number) } else { None })?;
+        let over = t.events.iter().any(|(_, e)| matches!(e, Event::HandEnded { .. }));
+        let dealt: usize = t.events.iter().map(|(_, e)| if let Event::Street { cards, .. } = e { cards.len() } else { 0 }).sum();
+        let hunted = t.rabbit.as_ref().is_some_and(|rb| rb.hand == hand || rb.at.elapsed().as_secs_f32() < RABBIT_GONE) || self.poker.rabbit_asked == Some((t.view.id, hand));
+        (over && dealt < 5 && !hunted && s.has(pyr_proto::control::POKER_RABBIT_FEATURE)).then_some(hand)
+    }
+
     /// The rabbit (0.13.4), as 0.13.28 has it: after a hand over before the river, "Rabbit" in
     /// the middle for everyone at the table; once someone asks, the board the hand would have
     /// had turns over card by card (light blue: never dealt), "Rabbit hunted by {who}" over it,
@@ -1439,13 +1451,7 @@ impl PyrApp {
             }
         }
         // "Rabbit": the hand just over ended before the river (and nobody's asked yet).
-        let hand = t.events.iter().find_map(|(_, e)| if let Event::HandStarted { number, .. } = e { Some(*number) } else { None });
-        let over = t.events.iter().any(|(_, e)| matches!(e, Event::HandEnded { .. }));
-        let dealt: usize = t.events.iter().map(|(_, e)| if let Event::Street { cards, .. } = e { cards.len() } else { 0 }).sum();
-        let Some(hand) = hand.filter(|_| over && dealt < 5 && s.has(pyr_proto::control::POKER_RABBIT_FEATURE)) else { return };
-        if t.rabbit.as_ref().is_some_and(|rb| rb.hand == hand) || self.poker.rabbit_asked == Some((v.id, hand)) {
-            return;
-        }
+        let Some(hand) = self.rabbit_to_hunt(s, t) else { return };
         let r = rabbit_at(lay, v.my_seat.and_then(|me| v.seats[me].as_ref().filter(|x| x.in_hand && !x.cards.is_empty()).map(|x| my_cards(lay, me, x.cards.len()))));
         let resp = ui.interact(r, ui.id().with(("rabbit", hand)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         look::enamel(&p, &resp, r, 19.0 * k, Color32::from_rgb(0x2b, 0x5e, 0xa8));

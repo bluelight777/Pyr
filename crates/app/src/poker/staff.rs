@@ -391,16 +391,18 @@ impl PyrApp {
         if v.owner {
             ui.add_space(lobby::GAP);
             let mut save = false;
+            // (0.18.1: but for who there is to play as, which an older server's list has the front seat's of: the control room tells of that.)
+            let log: Vec<_> = v.log.iter().filter(|l| !l.of_the_cast()).collect();
             look::card(ui, "staff-log", col::EMBER, |ui| {
                 look::chapter(ui, "What they gave", true);
-                if v.log.is_empty() {
+                if log.is_empty() {
                     ui.label(RichText::new("Nothing yet.").color(look::SAID));
                 }
                 // (Tall enough to read: inside the page's own scrolling it would shrink to what's left
                 // on the screen.)
                 egui::ScrollArea::vertical().id_salt("staff-log").min_scrolled_height(320.0).max_height(420.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    for l in &v.log {
+                    for l in &log {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(ago(l.at_ms)).color(look::FAINT).size(14.0));
                             ui.label(RichText::new(&l.by).font(theme::bold_font(15.0)).color(col::GOLD2));

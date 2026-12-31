@@ -144,6 +144,14 @@ pub enum LogFile {
     Chips,
 }
 
+impl LogFile {
+    /// What goes in it, of the whole log: all of it from the control room, and from the staff's page all but who there is to play as ([`StaffLog::of_the_cast`]).
+    fn of(self, mut log: Vec<StaffLog>) -> Vec<StaffLog> {
+        log.retain(|l| self == LogFile::Chips || !l.of_the_cast());
+        log
+    }
+}
+
 /// When, as the log's spreadsheet has it: "2026-11-11 06:37:25" (UTC).
 pub fn utc(at_ms: u64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at_ms as i64).map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
@@ -247,8 +255,8 @@ impl CastCard {
     }
 
     fn high(&self) -> f32 {
-        // (Over their head, them, their name, two lines, and the button.)
-        16.0 + self.fig + 12.0 + 24.0 + 40.0 + 8.0 + 50.0
+        // (Over their head, them, their name, three lines, and the button.)
+        16.0 + self.fig + 12.0 + 24.0 + 57.0 + 8.0 + 50.0
     }
 }
 
@@ -326,7 +334,7 @@ impl PyrApp {
             return;
         }
         self.poker.log_download = None;
-        let log = s.poker.staff_log_all.clone().unwrap_or_default();
+        let log = kind.of(s.poker.staff_log_all.clone().unwrap_or_default());
         match save_log(&s.name, &log) {
             Ok(path) => {
                 let n = chips_text(log.len() as u64);
@@ -431,7 +439,7 @@ impl PyrApp {
                     look::panel(p, r, 14.0, *color, 0.2);
                     caption(p, r, what, *color);
                     look::metal(p, pos2(r.left() + 20.0, r.top() + 58.0), Align2::LEFT_CENTER, value, theme::display_font("anton", 30.0), &look::GOLD, 0.3, None);
-                    let sub = fitted(p, sub, theme::font(14.5), col::MUTED, r.width() - 36.0, 1);
+                    let sub = lobby::whole(p, &lobby::clauses(sub), theme::font(14.5), col::MUTED, r.width() - 36.0, 1);
                     p.galley(pos2(r.left() + 20.0, r.bottom() - 21.0 - sub.size().y / 2.0), sub, col::MUTED);
                 }
             });
@@ -439,9 +447,17 @@ impl PyrApp {
         }
         self.cms_tiers(ui, &o);
         ui.add_space(GAP);
-        // The biggest wins, and the latest in the log: side by side, as tall as the longer.
-        let rows = o.big_wins.len().max(o.recent.len()).max(1);
-        room(ui, 58.0 + rows as f32 * 30.0, |ui, both| {
+        // The biggest wins, and the latest in the log: side by side, as tall as the longer. (A line of the log takes a
+        // second row where one isn't enough. What two have no room for is in fewer words: all of them are there by
+        // pointing at it, and in the log itself.)
+        let wide = (ui.available_width() - 2.0 * SIDE - GAP) / 2.0 - 40.0;
+        let told: Vec<_> = o.recent.iter().map(|l| format!("{} {}", l.by, l.what)).map(|line| {
+            let g = lobby::whole(ui.painter(), &lobby::clauses(&line), theme::font(15.0), look::SAID, wide, 2);
+            (line, g)
+        }).collect();
+        let high = |g: &egui::Galley| 30.0 + g.size().y * (1.0 - 1.0 / g.rows.len().max(1) as f32);
+        let rows = o.big_wins.len().max(1) as f32 * 30.0;
+        room(ui, 58.0 + rows.max(told.iter().map(|(_, g)| high(g)).sum()), |ui, both| {
             let p = ui.painter();
             let (wins, latest) = (side_by_side(both, 2, 0), side_by_side(both, 2, 1));
             for (r, words, color) in [(wins, "BIG WINS", GOLD), (latest, "THE LATEST IN THE LOG", BLUE)] {
@@ -458,20 +474,39 @@ impl PyrApp {
                 none(latest, "Nothing yet.");
             }
             for (i, b) in o.big_wins.iter().enumerate() {
-                let won = text(p, wins.right() - 20.0, y(wins, i), Align2::RIGHT_CENTER, format!("+{} ({}×)", chips_text(b.paid.saturating_sub(b.wagered)), b.paid / b.wagered.max(1)), theme::bold_font(15.0), WON);
-                let who = fitted(p, &format!("{} · {}", b.name, b.game.name()), theme::font(15.0), look::SAID, won.left() - 14.0 - wins.left() - 20.0, 1);
+                // (Which slot it was, by its own name; and the chips said short where that and all their figures have no room beside each other.)
+                let who = format!("{} · {}", b.name, lobby::machine_of(&b.key).map_or(b.game.name(), |m| m.name));
+                let (more, times) = (b.paid.saturating_sub(b.wagered), b.paid / b.wagered.max(1));
+                let ways = [format!("+{} ({times}×)", chips_text(more)), format!("+{} ({times}×)", chips_short(more)), format!("+{}", chips_short(more))];
+                let all = wins.width() - 40.0;
+                let beside = p.layout_no_wrap(who.clone(), theme::font(15.0), look::SAID).size().x + 14.0;
+                let (won, _) = lobby::as_it_fits(p, &ways, theme::bold_font, (15.0, 14.9), (all - beside).max(0.34 * all));
+                let won = text(p, wins.right() - 20.0, y(wins, i), Align2::RIGHT_CENTER, won, theme::bold_font(15.0), WON);
+                let who = lobby::whole(p, &lobby::clauses(&who), theme::font(15.0), look::SAID, won.left() - 14.0 - wins.left() - 20.0, 1);
                 p.galley(pos2(wins.left() + 20.0, y(wins, i) - who.size().y / 2.0), who, look::SAID);
             }
-            for (i, l) in o.recent.iter().enumerate() {
-                let g = fitted(p, &format!("{} {}", l.by, l.what), theme::font(15.0), look::SAID, latest.width() - 40.0, 1);
-                p.galley(pos2(latest.left() + 20.0, y(latest, i) - g.size().y / 2.0), g, look::SAID);
+            let mut top = latest.top() + 45.0;
+            for (i, (line, g)) in told.into_iter().enumerate() {
+                let h = high(&g);
+                let at = Rect::from_min_size(pos2(latest.left() + 20.0, top + (h - g.size().y) / 2.0), g.size());
+                if g.text() != line || g.elided {
+                    ui.interact(at, ui.id().with(("latest", i)), Sense::hover()).on_hover_text(line);
+                }
+                p.galley(at.min, g, look::SAID);
+                top += h;
             }
         });
     }
 
     /// The VIP Club: how many players are at each tier (bars), and the chips they hold.
     fn cms_tiers(&mut self, ui: &mut egui::Ui, o: &CmsOverview) {
-        room(ui, 268.0, |ui, r| {
+        // (On a narrow page a tier's name of two words is over two lines, all of them as big as the longest word has room for.)
+        let each = (ui.available_width() - 2.0 * SIDE - 28.0) / levels::TIERS.len() as f32 - 6.0;
+        let wide = |words: &str, size: f32| ui.painter().layout_no_wrap(words.to_string(), theme::font(size), Color32::WHITE).size().x;
+        let longest = levels::TIERS.iter().flat_map(|t| t.0.split(' ')).map(|w| wide(w, 14.0)).fold(1.0, f32::max);
+        let size = 14.0 * ((each - 0.5) / longest).min(1.0);
+        let more = if levels::TIERS.iter().any(|t| wide(t.0, size) > each) { 1.25 * size } else { 0.0 };
+        room(ui, 268.0 + more, |ui, r| {
             let p = ui.painter();
             look::shadow(p, r, 14.0, 0.7);
             look::panel(p, r, 14.0, GOLD, 0.15);
@@ -491,9 +526,11 @@ impl PyrApp {
                 look::fill(p, bar, 5.0, 6, |x, y| crate::casino::mix(crate::casino::mix(c, Color32::BLACK, 0.55 * y), Color32::WHITE, 0.30 * (1.0 - ((x - 0.3) / 0.3).abs()).max(0.0) * (1.0 - 0.6 * y)));
                 text(p, cx, bar.top() - 13.0, Align2::CENTER_CENTER, chips_text(players), theme::bold_font(15.0), if players > 0 { look::SAID } else { col::MUTED });
                 crest(p, t, Rect::from_center_size(pos2(cx, base + 24.0), vec2(38.0, 38.0) * lobby::WEIGHT[t].min(1.12)));
-                let name = fitted(p, levels::TIERS[t].0, theme::font(14.0), look::QUIET, across - 6.0, 1);
-                p.galley(pos2(cx - name.size().x / 2.0, base + 55.0 - name.size().y / 2.0), name, look::QUIET);
-                text(p, cx, base + 73.0, Align2::CENTER_CENTER, chips_short(chips), theme::bold_font(14.0), GOLD);
+                let name: Vec<&str> = if more > 0.0 { levels::TIERS[t].0.split(' ').collect() } else { vec![levels::TIERS[t].0] };
+                for (k, words) in name.into_iter().enumerate() {
+                    text(p, cx, base + 55.0 + k as f32 * more, Align2::CENTER_CENTER, words, theme::font(size), look::QUIET);
+                }
+                text(p, cx, base + 73.0 + more, Align2::CENTER_CENTER, chips_short(chips), theme::bold_font(14.0), GOLD);
             }
         });
     }
@@ -507,7 +544,11 @@ impl PyrApp {
                     self.poker.cms.query_typed = Some(Instant::now());
                 }
                 if let Some(rows) = &s.poker.cms.players {
-                    ui.label(RichText::new(format!("{} shown, most chips first. Click one to give or take chips.", chips_text(rows.len() as u64))).color(look::QUIET));
+                    // (As much of it as there's room for beside the box: with more, the whole list was wider than a small window.)
+                    let n = chips_text(rows.len() as u64);
+                    let ways = [format!("{n} shown, most chips first. Click one to give or take chips."), format!("{n} shown. Click one for their chips."), format!("{n} shown")];
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    ui.label(lobby::whole(ui.painter(), &ways, font, look::QUIET, ui.available_width(), 1));
                 }
             });
         });
@@ -551,13 +592,13 @@ impl PyrApp {
             line.push_str(&format!(" · {}", role.name()));
         }
         // (As many of their numbers as there's room for, the chips first.)
-        let all: [(&str, String); 6] = [
-            ("CHIPS", chips_text(row.chips)),
-            ("AT TABLES", chips_short(row.at_tables)),
-            ("HANDS", chips_text(row.hands)),
-            ("ROUNDS", chips_text(row.rounds)),
-            ("BET", chips_short(row.wagered)),
-            ("PAID", chips_short(row.paid)),
+        let all: [(&str, u64, bool); 6] = [
+            ("CHIPS", row.chips, true),
+            ("AT TABLES", row.at_tables, false),
+            ("HANDS", row.hands, true),
+            ("ROUNDS", row.rounds, true),
+            ("BET", row.wagered, false),
+            ("PAID", row.paid, false),
         ];
         let from = r.left() + 300.0;
         let shown = (((r.right() - from) / 112.0).floor().max(1.0) as usize).min(all.len());
@@ -566,10 +607,12 @@ impl PyrApp {
             p.galley(pos2(r.left() + 68.0, r.top() + y - g.size().y / 2.0), g, color);
         }
         let step = (r.right() - from) / shown as f32;
-        for (i, (what, value)) in all.iter().take(shown).enumerate() {
+        for (i, (what, n, whole)) in all.into_iter().take(shown).enumerate() {
+            let ways = if whole { vec![chips_text(n), chips_short(n)] } else { vec![chips_short(n)] };
+            let (value, size) = lobby::as_it_fits(p, &ways, theme::bold_font, (15.5, 13.0), step - 12.0);
             let x = from + i as f32 * step;
             text(p, x, r.top() + 21.0, Align2::LEFT_CENTER, what, theme::display_font("bebas", 14.0), col::MUTED);
-            text(p, x, r.top() + 42.0, Align2::LEFT_CENTER, value, theme::bold_font(15.5), if i == 0 { GOLD } else { look::SAID });
+            text(p, x, r.top() + 42.0, Align2::LEFT_CENTER, value, theme::bold_font(size), if i == 0 { GOLD } else { look::SAID });
         }
     }
 
@@ -631,20 +674,22 @@ impl PyrApp {
         });
         ui.add_space(12.0);
         let Some(shown) = shown else { return waiting(ui, "Reading the log…") };
+        let w = ui.available_width() - 2.0 * SIDE;
         for (i, l) in shown.into_iter().take(LOG_SHOWN).enumerate() {
-            room(ui, 36.0, |ui, r| {
+            // (All that's written there, on as many lines as it takes: what somebody was given ended in dots, with what they have since.)
+            let what = ui.painter().layout(l.what.clone(), theme::font(14.5), look::SAID, w - 344.0);
+            room(ui, (what.size().y + 18.0).max(36.0), |ui, r| {
                 if !ui.is_rect_visible(r) {
                     return;
                 }
                 let p = ui.painter();
                 look::fill(p, r, 9.0, 1, |_, _| stripe(i));
                 p.rect_filled(Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 9.0), pos2(r.left() + 9.0, r.bottom() - 9.0)), theme::r(1), log_color(&l.what));
-                let y = r.center().y;
+                let y = r.top() + 18.0;
                 text(p, r.left() + 20.0, y, Align2::LEFT_CENTER, utc(l.at_ms), theme::font(14.0), look::FAINT);
                 let by = fitted(p, &l.by, theme::bold_font(14.5), col::GOLD2, 140.0, 1);
                 p.galley(pos2(r.left() + 178.0, y - by.size().y / 2.0), by, col::GOLD2);
-                let what = fitted(p, &l.what, theme::font(14.5), look::SAID, r.width() - 344.0, 1);
-                p.galley(pos2(r.left() + 330.0, y - what.size().y / 2.0), what, look::SAID);
+                p.galley(pos2(r.left() + 330.0, r.center().y - what.size().y / 2.0), what, look::SAID);
             });
             ui.add_space(4.0);
         }
@@ -715,7 +760,8 @@ impl PyrApp {
                         let on = who.key == now.key;
                         let p = ui.painter();
                         super::cast::small(p, who, at.center_top() + vec2(0.0, 66.0), 40.0, if on { col::GOLD } else { Color32::from_rgb(0x4a, 0x3d, 0x3a) }, near);
-                        let name = fitted(p, who.name, theme::bold_font(14.0), if on { col::GOLD2 } else { look::SAID }, cw - 4.0, 1);
+                        let (name, size) = lobby::as_it_fits(p, &[who.name.to_string()], theme::bold_font, (14.0, 11.0), cw - 4.0);
+                        let name = p.layout_no_wrap(name, theme::bold_font(size), if on { col::GOLD2 } else { look::SAID });
                         p.galley(pos2(at.center().x - name.size().x / 2.0, at.bottom() - 25.0 - name.size().y / 2.0), name, look::SAID);
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, who.name));
                         if resp.on_hover_text(who.line).clicked() && !on {
@@ -908,7 +954,8 @@ impl PyrApp {
             None => who.line.to_string(),
         };
         let ink = if slot.is_some() { SLOT } else { col::MUTED };
-        let line = fitted(&p, &line, theme::font(14.0), ink, wide, 2);
+        // (All of it: some were cut short after two lines, and it's here that they're judged.)
+        let line = fitted(&p, &line, theme::font(14.0), ink, wide, 3);
         p.galley(pos2(x, under + 24.0), line, ink);
         let mut b = Rect::from_min_max(pos2(c.left() + 12.0, c.bottom() - 50.0), c.right_bottom() - vec2(12.0, 12.0));
         let mut size = 15.5;
@@ -984,9 +1031,12 @@ mod tests {
     #[test]
     fn the_log_saves_as_0_13_28s() {
         let log = vec![
-            StaffLog { at_ms: 1_794_379_045_000, by: "Olive".into(), what: "took 1,000 chips from Sweep (control room) (\u{201c}test take\u{201d}) · 247,153 → 246,153".into(), extra: Default::default() },
-            StaffLog { at_ms: 1_794_379_018_000, by: "Ol\"ive".into(), what: "gave 5,000 chips".into(), extra: Default::default() },
+            StaffLog { at_ms: 1_794_379_045_000, by: "Olive".into(), what: "took 1,000 chips from Sweep (control room) (\u{201c}test take\u{201d}) · 247,153 → 246,153".into(), cast: false, extra: Default::default() },
+            StaffLog { at_ms: 1_794_379_018_000, by: "Ol\"ive".into(), what: "gave 5,000 chips".into(), cast: false, extra: Default::default() },
         ];
+        // (Who there is to play as is in the control room's, not in the staff's page's.)
+        let all: Vec<StaffLog> = log.iter().cloned().chain([StaffLog { what: "took The Fox out of the casino".into(), cast: true, ..log[1].clone() }]).collect();
+        assert!(LogFile::Staff.of(all.clone()) == log && LogFile::Chips.of(all.clone()) == all);
         let csv = log_csv(&log);
         assert_eq!(
             csv,

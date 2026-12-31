@@ -13,7 +13,8 @@ use pyr_poker::net::BigWin;
 use super::reel_themes::{Humor, theme};
 use super::{art, col, glow_text, pics, radial, vgrad_round};
 use crate::app::PyrApp;
-use crate::poker::cards::chips_text;
+use crate::poker::cards::{chips_short, chips_text};
+use super::lobby::{as_it_fits, fitted};
 use crate::theme;
 
 /// The panel's tabs.
@@ -998,6 +999,8 @@ impl PyrApp {
             .show(ctx, |ui| {
                 let (r, resp) = ui.allocate_exact_size(area.size(), Sense::click());
                 ui.painter().rect_filled(r, 0, Color32::from_black_alpha(175));
+                #[cfg(test)]
+                pics::asked::behind();
                 resp.clicked()
             })
             .inner;
@@ -1233,7 +1236,8 @@ impl PyrApp {
                     vgrad_round(&p, c, 14.0, Color32::from_white_alpha(16), Color32::from_white_alpha(6));
                     p.rect_stroke(c, theme::r(14), Stroke::new(1.0f32, if i == 0 { col::GOLD_DARK } else { Color32::from_white_alpha(20) }), StrokeKind::Inside);
                     p.text(c.left_top() + vec2(16.0, 14.0), Align2::LEFT_TOP, *head, theme::bold_font(11.5), col::MUTED);
-                    glow_text(&p, c.left_top() + vec2(16.0, 32.0), Align2::LEFT_TOP, big, theme::bold_font(26.0), if i == 0 { col::GOLD2 } else { col::TEXT }, Color32::from_black_alpha(90));
+                    let (big, size) = as_it_fits(&p, &[big.to_string()], theme::bold_font, (26.0, 15.0), cw - 28.0);
+                    glow_text(&p, c.left_top() + vec2(16.0, 32.0 + 0.6 * (26.0 - size)), Align2::LEFT_TOP, &big, theme::bold_font(size), if i == 0 { col::GOLD2 } else { col::TEXT }, Color32::from_black_alpha(90));
                     let g = p.layout(sub.to_string(), theme::font(11.0), theme::DIM(), cw - 28.0);
                     p.galley(c.left_top() + vec2(16.0, 68.0), g, theme::DIM());
                 }
@@ -1251,7 +1255,9 @@ impl PyrApp {
                     let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                     let row = r.shrink2(vec2(0.0, 3.0));
                     p.rect_filled(row, theme::r(10), Color32::from_white_alpha(if i % 2 == 0 { 10 } else { 5 }));
-                    let cells = [name.to_string(), chips_text(ps.rounds), chips_text(ps.wagered), chips_text(ps.paid), paid_back(ps.paid, ps.wagered)];
+                    // (Every figure of them where its column has room, and trillions said short.)
+                    let both = |n: u64| vec![chips_text(n), chips_short(n)];
+                    let cells = [vec![name.to_string()], both(ps.rounds), both(ps.wagered), both(ps.paid), vec![paid_back(ps.paid, ps.wagered)]];
                     for (k, t) in cells.iter().enumerate() {
                         let color = if k == 0 {
                             col::TEXT
@@ -1260,7 +1266,10 @@ impl PyrApp {
                         } else {
                             col::TEXT
                         };
-                        p.text(pos2(row.left() + col_x(k), row.center().y), Align2::LEFT_CENTER, t, if k == 0 { theme::bold_font(13.5) } else { theme::font(13.5) }, color);
+                        let font = |size: f32| if k == 0 { theme::bold_font(size) } else { theme::font(size) };
+                        let room = if k < 4 { col_x(k + 1) } else { w } - col_x(k) - 10.0;
+                        let (t, size) = as_it_fits(&p, t, font, (13.5, 11.5), room);
+                        p.text(pos2(row.left() + col_x(k), row.center().y), Align2::LEFT_CENTER, t, font(size), color);
                     }
                 }
                 ui.add_space(10.0);
@@ -1301,10 +1310,10 @@ impl PyrApp {
                     } else {
                         p.text(pos2(row.left() + xs[0] + 8.0, row.center().y), Align2::CENTER_CENTER, (i + 1).to_string(), theme::bold_font(12.0), col::MUTED);
                     }
-                    let name = p.with_clip_rect(Rect::from_min_max(pos2(row.left() + xs[1], row.top()), pos2(row.left() + xs[2] - 10.0, row.bottom())));
-                    name.text(pos2(row.left() + xs[1], row.center().y), Align2::LEFT_CENTER, &b.name, theme::bold_font(13.5), col::TEXT);
+                    let name = fitted(&p, &b.name, theme::bold_font(13.5), col::TEXT, xs[2] - 10.0 - xs[1], 1);
+                    p.galley(pos2(row.left() + xs[1], row.center().y - name.size().y / 2.0), name, col::TEXT);
                     let m = pyr_poker::casino::multiple_x100(b.paid, b.wagered);
-                    let cells = [chips_text(b.wagered), chips_text(b.paid), super::times(m), ago(b.at_ms)];
+                    let cells = [vec![chips_text(b.wagered), chips_short(b.wagered)], vec![chips_text(b.paid), chips_short(b.paid)], vec![super::times(m)], vec![ago(b.at_ms)]];
                     for (k, t) in cells.iter().enumerate() {
                         let color = match k {
                             1 => col::WIN,
@@ -1312,7 +1321,8 @@ impl PyrApp {
                             3 => col::MUTED,
                             _ => col::TEXT,
                         };
-                        p.text(pos2(row.left() + xs[k + 2], row.center().y), Align2::LEFT_CENTER, t, theme::bold_font(13.0), color);
+                        let (t, size) = as_it_fits(&p, t, theme::bold_font, (13.0, 11.5), xs.get(k + 3).copied().unwrap_or(w) - xs[k + 2] - 8.0);
+                        p.text(pos2(row.left() + xs[k + 2], row.center().y), Align2::LEFT_CENTER, t, theme::bold_font(size), color);
                     }
                 }
             }
@@ -1329,14 +1339,16 @@ impl PyrApp {
             return;
         };
         let net = st.paid as i64 - st.wagered as i64;
+        // (All the figures of each where its tile has room for them, and trillions said short: they lay on each other.)
+        let both = |sign: &str, n: u64| vec![format!("{sign}{}", chips_text(n)), format!("{sign}{}", chips_short(n))];
         let tiles = [
-            ("SPINS", chips_text(st.rounds), col::TEXT),
-            ("WAGERED", chips_text(st.wagered), col::TEXT),
-            ("PAID BACK", chips_text(st.paid), col::TEXT),
-            ("UP OR DOWN", format!("{}{}", if net > 0 { "+" } else if net < 0 { "−" } else { "" }, chips_text(net.unsigned_abs())), if net > 0 { col::WIN } else if net < 0 { col::LOSE } else { col::TEXT }),
-            ("YOUR RTP", paid_back(st.paid, st.wagered), col::GOLD2),
-            ("BEST WIN", if st.best_win > 0 { format!("+{}", chips_text(st.best_win)) } else { "–".into() }, col::WIN),
-            ("BEST MULTIPLIER", if st.best_multiple_x100 > 0 { super::times(st.best_multiple_x100) } else { "–".into() }, col::GOLD2),
+            ("SPINS", both("", st.rounds), col::TEXT),
+            ("WAGERED", both("", st.wagered), col::TEXT),
+            ("PAID BACK", both("", st.paid), col::TEXT),
+            ("UP OR DOWN", both(if net > 0 { "+" } else if net < 0 { "−" } else { "" }, net.unsigned_abs()), if net > 0 { col::WIN } else if net < 0 { col::LOSE } else { col::TEXT }),
+            ("YOUR RTP", vec![paid_back(st.paid, st.wagered)], col::GOLD2),
+            ("BEST WIN", if st.best_win > 0 { both("+", st.best_win) } else { vec!["–".into()] }, col::WIN),
+            ("BEST MULTIPLIER", vec![if st.best_multiple_x100 > 0 { super::times(st.best_multiple_x100) } else { "–".into() }], col::GOLD2),
         ];
         let cols = if w >= 640.0 { 4 } else { 2 };
         let cw = (w - 10.0 * (cols - 1) as f32) / cols as f32;
@@ -1347,7 +1359,8 @@ impl PyrApp {
                 vgrad_round(&p, c, 14.0, Color32::from_white_alpha(16), Color32::from_white_alpha(6));
                 p.rect_stroke(c, theme::r(14), Stroke::new(1.0f32, Color32::from_white_alpha(20)), StrokeKind::Inside);
                 p.text(c.left_top() + vec2(16.0, 16.0), Align2::LEFT_TOP, *head, theme::bold_font(11.5), col::MUTED);
-                p.text(c.left_top() + vec2(16.0, 40.0), Align2::LEFT_TOP, big, theme::bold_font(24.0), *color);
+                let (big, size) = as_it_fits(&p, big, theme::bold_font, (24.0, 15.0), cw - 28.0);
+                p.text(c.left_top() + vec2(16.0, 40.0 + 0.6 * (24.0 - size)), Align2::LEFT_TOP, big, theme::bold_font(size), *color);
             }
         }
         ui.add_space(6.0);

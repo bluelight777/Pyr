@@ -1390,10 +1390,21 @@ pub struct StaffLog {
     pub at_ms: u64,
     pub by: String,
     pub what: String,
+    /// (0.18.1) It's about who there is to play as.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cast: bool,
     /// What this Pyr doesn't know (a newer one's, or 0.13.28's not rebuilt yet): kept and
     /// written back as it was.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl StaffLog {
+    /// Whether it's about who there is to play as: taken out, put back, added, changed, or put in the lobby's front seat. The control room tells of that and nothing else does (Blue, Dec 30: "when a
+    /// character is removed, I want no evidence of them in Pyr Casino other than in the CMS"). (The front seat's older than the mark: its lines may have none.)
+    pub fn of_the_cast(&self) -> bool {
+        self.cast || self.what.starts_with("put ") && self.what.ends_with(" in the lobby's front seat")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2326,6 +2337,20 @@ mod tests {
         assert_eq!(cheered.clone().for_app(CASINO_013), None);
         assert_eq!(ToApp::Casino { res: CasinoRes::CheerSent { cheer: 1, drink: false } }.for_app(CASINO_013), None);
         assert_eq!(cheered.clone().for_app(CASINO_0137), Some(cheered));
+    }
+
+    /// (0.18.1) What's in the staff's log of who there is to play as, for the control room alone: by its mark, and as 0.18.0 wrote of the front seat, without one. A line that isn't is written as ever.
+    #[test]
+    fn whats_of_the_cast_is_known() {
+        let line = |json: &str| serde_json::from_str::<StaffLog>(json).unwrap();
+        assert!(line(r#"{"at_ms":1,"by":"Olive","what":"put The Fox in the lobby's front seat"}"#).of_the_cast());
+        assert!(line(r#"{"at_ms":1,"by":"Olive","what":"took The Fox out of the casino","cast":true}"#).of_the_cast());
+        for what in ["gave Bo 5,000 chips (“put The Fox in the lobby's front seat”)", "took Bo out of the control room", "put 5,000 chips in a prize box"] {
+            let json = serde_json::json!({ "at_ms": 1, "by": "Olive", "what": what });
+            let it: StaffLog = serde_json::from_value(json.clone()).unwrap();
+            assert!(!it.of_the_cast(), "{what}");
+            assert_eq!(serde_json::to_value(&it).unwrap(), json);
+        }
     }
 
     /// What a server keeps (in its database's meta table) and a later Pyr added to: read by this

@@ -1,0 +1,151 @@
+//! (0.18.1) Since a spin may take ten million chips, there are people with thousands of millions: whatever somebody has, has won, or has coming to them, every page of the casino says it whole. Each page is drawn
+//! as the app draws it, in windows of the sizes people have, by a real server (`kit`) with somebody that rich on it, and looked through: no two words lie on each other, none is under a button, none is cut off.
+
+use eframe::egui::{Rect, Vec2, vec2};
+use pyr_poker::casino::{self, Game, show as rules};
+use pyr_poker::levels;
+use pyr_poker::net::{BigWin, CmsReq, PeriodStats, ToServer};
+use pyr_poker::progress::CasinoStats;
+
+use super::info::{InfoTab, StatsTab};
+use crate::app::PyrApp;
+use crate::kit::{Kit, Seen};
+use crate::poker::cms::CmsPage;
+use crate::poker::{NewTable, Tab};
+
+/// The casino's page in a window of 1440×900 and of 1920×1032 at 150%, in one of 2400×1500, and in one that fills a big screen.
+const PAGES: [Vec2; 4] = [vec2(648.0, 576.0), vec2(968.0, 664.0), vec2(1290.0, 976.0), vec2(2248.0, 1368.0)];
+/// All of a page that's scrolled, at once.
+const LONG: f32 = 9_000.0;
+
+/// Somebody has `chips`, and has played with as much; and so have others, a little more and a little less.
+fn riches(kit: &mut Kit, chips: u64) {
+    let me = kit.view(|s| s.me.as_ref().unwrap().user_id.clone());
+    let hub = kit.server.hub.clone();
+    let day = pyr_proto::now_ms() as u64 / 86_400_000;
+    let keys: Vec<String> = Game::ALL.iter().filter(|g| **g != Game::Reels).map(|g| g.id().to_string()).chain((0..rules::FIRST + rules::MACHINES.len() as u8).map(casino::reels_key)).collect();
+    for (uid, name, of) in [(me.as_str(), "", 100), ("theo", "Theo", 170), ("juno", "Juno", 90), ("wren", "Wren", 40)] {
+        if !name.is_empty() {
+            let _ = hub.db.insert_user(uid, name, pyr_proto::control::Role::Member);
+        }
+        pyr_server::poker::Poker::record_for_tests(&hub, uid, |rec| {
+            (rec.chips, rec.xp, rec.biggest_pot, rec.hands, rec.hands_won) = (chips / 100 * of + 8, levels::xp_for(45), chips / 3, 123_456, 23_456);
+            (rec.ember_x100, rec.ember_week_x100, rec.ember_week, rec.weekly_ready) = (chips * 3, chips * 2, levels::week(day), chips / 40);
+            for k in &keys {
+                rec.casino.insert(k.clone(), CasinoStats { rounds: 1_234_567, wagered: chips * 600, paid: chips * 594, best_win: chips * 40, best_multiple_x100: 1_000_000 });
+            }
+        });
+    }
+    // (And the house's own books: what's been bet on each game, and the biggest wins there.)
+    let won = |key: &str, name: &str| BigWin { name: name.into(), game: Game::Reels, wagered: 100_000_000, paid: chips * 40, what: "a spin on Fortune of Asgard".into(), at_ms: pyr_proto::now_ms() as u64, key: key.into(), cheer: 0, extra: Default::default() };
+    for k in &keys {
+        let _ = hub.db.set_meta(&format!("casino_all:{k}"), &serde_json::to_string(&PeriodStats { rounds: 12_345_678, wagered: chips * 900, paid: chips * 890, ..Default::default() }).unwrap());
+        for list in ["casino_big:", "casino_lucky:"] {
+            let _ = hub.db.set_meta(&format!("{list}{k}"), &serde_json::to_string(&["Theo", "Juno", "Mara"].map(|n| won(k, n))).unwrap());
+        }
+    }
+    let asgard = casino::reels_key(rules::FIRST + rules::MACHINES.iter().position(|m| m.id == "asgard").unwrap() as u8);
+    pyr_server::poker::Poker::big_wins_for_tests(&hub, &["Theo", "Juno", "Mara"].map(|n| won(&asgard, n)));
+    // (And I hear of it: a gift from the control room tells me what I have, and each page asks for its own.)
+    let gift = ToServer::Cms { req: CmsReq::Adjust { uid: me, delta: 992, note: "to round it off".into() } };
+    kit.asks_till("I'm rich", gift, |s| s.poker.me.as_ref().is_some_and(|m| m.chips >= chips));
+    kit.asks_till("everybody's chips are counted", ToServer::Leaderboard, |s| s.poker.leaderboard.as_ref().is_some_and(|l| l.len() >= 4 && l[0].chips > chips));
+    kit.asks(ToServer::Casino { req: pyr_poker::net::CasinoReq::Open });
+    kit.until("who's won what", |s| s.poker.casino.big_wins.first().is_some_and(|w| w.paid == chips * 40));
+}
+
+/// A page, once whatever was on its way there is there.
+fn page(kit: &mut Kit, size: Vec2, opens: &dyn Fn(&mut PyrApp)) -> Seen {
+    let mut seen = Seen::default();
+    for frame in 0..8 {
+        let p = &mut kit.app.poker;
+        (p.table, p.tourney, p.new_table, p.buy_in, p.tab, p.board_chips) = (None, None, None, None, Tab::Floor, false);
+        (p.casino.game, p.casino.info, p.casino.games_menu, p.casino.store.album) = (None, None, false, None);
+        // (What's just happened is told over a page for a moment, and that's as it's meant.)
+        (p.news, p.burst, p.banner, p.knockouts) = Default::default();
+        (p.casino.owed, p.casino.win_banner, p.casino.gain, p.cms.page) = (None, None, None, CmsPage::Overview);
+        p.cast.leave();
+        opens(&mut kit.app);
+        // (Drawn as many times its size as Pyr draws it in a window of that size: a table that needs more room than there is has it, and is seen smaller.)
+        let by = kit.app.casino_by(size);
+        seen = kit.casino(size / by);
+        if frame < 5 {
+            kit.later(1.5);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    seen
+}
+
+/// What's wrong on it.
+fn faults(seen: &Seen, scrolls: bool) -> Vec<String> {
+    let on = |a: Rect, b: Rect| {
+        let both = a.intersect(b);
+        both.width() > 1.5 && both.height() > 1.5
+    };
+    let mut found = Vec::new();
+    for (i, (a, ar)) in seen.at.iter().enumerate() {
+        for (b, br) in &seen.at[i + 1..] {
+            // (A shadow, or the light edge under letters pressed into gold, is the same word a point away.)
+            if on(*ar, *br) && !(a == b && (ar.center() - br.center()).length() < 4.0) {
+                found.push(format!("{a:?} {ar:.0?} and {b:?} {br:.0?} lie on each other"));
+            }
+        }
+        for p in &seen.plates {
+            if on(*ar, *p) && !p.expand(2.0).contains_rect(*ar) {
+                found.push(format!("{a:?} {ar:.0?} is half on a button {p:.0?}"));
+            }
+        }
+    }
+    // (Where a page or a window's list is scrolled, the edge of it goes through whatever's there; all of a page at once has none.)
+    found.extend(seen.cut.iter().chain(seen.half.iter().filter(|_| !scrolls)).map(|(w, r)| format!("{w:?} {r:.0?} is cut off")));
+    found
+}
+
+#[test]
+fn whatever_somebody_has_is_read_whole() {
+    let mut kit = Kit::new("whale");
+    let table = super::traces::set_out(&mut kit, &[]);
+    let mut found = Vec::new();
+    for chips in [2_140_002_000, 2_500_000_000_000] {
+        riches(&mut kit, chips);
+        for size in PAGES {
+            let long = vec2(size.x, LONG);
+            let mut look = |kit: &mut Kit, name: &str, size: Vec2, opens: &dyn Fn(&mut PyrApp)| {
+                println!("{name}, {:.0} wide, with {chips}", size.x);
+                let seen = page(kit, size, opens);
+                assert!(seen.at.len() > 3, "there's nothing on {name}: {:?}", seen.words);
+                found.extend(faults(&seen, size.y < LONG).into_iter().map(|f| format!("{name}, {:.0} wide, with {chips}: {f}", size.x)));
+            };
+            look(&mut kit, "the lobby", long, &|_| {});
+            for (name, tab) in [("the VIP Club", Tab::Vip), ("the leaderboard", Tab::Leaderboard), ("my profile", Tab::Me), ("the staff's page", Tab::Staff), ("the store", Tab::Store)] {
+                look(&mut kit, name, long, &|a| a.poker.tab = tab);
+            }
+            look(&mut kit, "the richest", long, &|a| (a.poker.tab, a.poker.board_chips) = (Tab::Leaderboard, true));
+            for cms in [CmsPage::Overview, CmsPage::Players, CmsPage::Log, CmsPage::Announce, CmsPage::Face, CmsPage::Cast, CmsPage::Access] {
+                look(&mut kit, &format!("the control room's {cms:?}"), long, &|a| (a.poker.tab, a.poker.cms.page) = (Tab::Cms, cms));
+            }
+            look(&mut kit, "a new table", size, &|a| a.poker.new_table = Some(NewTable { name: "Mine".into(), ..Default::default() }));
+            look(&mut kit, "a poker table", size, &|a| a.poker.table = Some(table));
+            look(&mut kit, "sitting down there", size, &|a| (a.poker.table, a.poker.buy_in) = (Some(table), Some((table, 0, 2_000))));
+            for game in Game::ALL {
+                if game != Game::Reels {
+                    look(&mut kit, &format!("{game:?}"), size, &|a| a.poker.casino.game = Some(game));
+                }
+            }
+            for i in [0, 13] {
+                let machine = rules::FIRST + i;
+                let name = rules::MACHINES[i as usize].name;
+                look(&mut kit, name, size, &|a| a.show_open(machine));
+                let of_all = [StatsTab::Statistics, StatsTab::BigWins, StatsTab::LuckyWins].map(|t| (InfoTab::GameStats, t));
+                for (tab, stats) in [InfoTab::Description, InfoTab::Mine, InfoTab::Challenges].map(|t| (t, StatsTab::Statistics)).into_iter().chain(of_all) {
+                    look(&mut kit, &format!("{name}, its {tab:?} ({stats:?})"), size, &|a| {
+                        a.show_open(machine);
+                        (a.poker.casino.info, a.poker.casino.info_stats) = (Some(tab), stats);
+                    });
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{} faults:\n{}", found.len(), found.join("\n"));
+}

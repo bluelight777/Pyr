@@ -433,7 +433,7 @@ pub fn lettering(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId,
         return where_it_is;
     }
     #[cfg(test)]
-    super::pics::asked::says(text);
+    super::pics::asked::says(text, where_it_is.intersect(p.clip_rect()));
     let mut mesh = egui::Mesh::default();
     let mut stamp = |off: Vec2, colour: Color32| {
         for (q, uv) in &letters {
@@ -553,6 +553,8 @@ pub fn gold_button(ui: &mut egui::Ui, r: Rect, id: impl Hash, text: &str, size: 
 
 /// Its gold, with nothing on it.
 pub fn gold_face(p: &Painter, resp: &Response, r: Rect, round: f32) {
+    #[cfg(test)]
+    super::pics::asked::plate(r.intersect(p.clip_rect()));
     let ctx = p.ctx();
     let hot = ctx.animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
     let down = resp.is_pointer_button_down_on();
@@ -596,6 +598,8 @@ pub fn dark_button(ui: &mut egui::Ui, r: Rect, id: impl Hash, text: &str, size: 
 
 /// Its lacquer, with nothing on it. How far it's lit.
 pub fn dark_face(p: &Painter, resp: &Response, r: Rect, round: f32) -> f32 {
+    #[cfg(test)]
+    super::pics::asked::plate(r.intersect(p.clip_rect()));
     let hot = p.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
     let down = resp.is_pointer_button_down_on();
     let r = r.translate(vec2(0.0, if down { 1.0 } else { 0.0 }));
@@ -608,6 +612,8 @@ pub fn dark_face(p: &Painter, resp: &Response, r: Rect, round: f32) -> f32 {
 
 /// Enamel in `colour`, set in gold and pressed out of the page as gold is: what to do at a table, each in its own colour.
 pub fn enamel(p: &Painter, resp: &Response, r: Rect, round: f32, colour: Color32) {
+    #[cfg(test)]
+    super::pics::asked::plate(r.intersect(p.clip_rect()));
     let hot = p.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
     let down = resp.is_pointer_button_down_on();
     let r = r.translate(vec2(0.0, if down { 1.0 } else { 0.0 }));
@@ -755,6 +761,8 @@ pub fn top_bar(p: &Painter, bar: Rect) {
 
 /// Nothing to press just now: its words, and why it's quiet.
 pub fn quiet_button(p: &Painter, r: Rect, text: &str, size: f32) {
+    #[cfg(test)]
+    super::pics::asked::plate(r.intersect(p.clip_rect()));
     fill(p, r, 10.0, 1, |_, y| mix(c(34, 24, 22), c(26, 18, 17), y));
     rim(p, r, 10.0, 1.0, |_, _, _| col::GOLD_DARK.gamma_multiply(0.45));
     p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(size), col::MUTED);
@@ -816,6 +824,8 @@ pub fn window_whole(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec
         // (What's beside it can't be clicked through to; nor does the wheel move the page behind it: it's as big as all that to egui too.)
         let beside = ui.allocate_rect(page, Sense::click());
         ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::from_black_alpha((150.0 * come) as u8));
+        #[cfg(test)]
+        super::pics::asked::behind();
         ui.interact(r, ui.id().with("body"), Sense::click());
         ui.set_opacity(come);
         let p = ui.painter().clone();
@@ -977,6 +987,8 @@ fn asked<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open:
     egui::Area::new(egui::Id::new("casino-dialog-dark")).order(egui::Order::Middle).fixed_pos(page.min).constrain(false).fade_in(false).show(ctx, |ui| {
         ui.set_clip_rect(page);
         ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::from_black_alpha((150.0 * come) as u8));
+        #[cfg(test)]
+        super::pics::asked::behind();
         ui.allocate_rect(page, Sense::click_and_drag());
     });
     footed(ctx, id, name, width, open, |w| w.order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, page.center() - ctx.content_rect().center()), inside, foot)
@@ -1246,8 +1258,10 @@ pub fn switch(ui: &mut egui::Ui, r: Rect, id: impl Hash, on: &mut bool, name: &s
     let room = s.left() - 14.0 - r.left() - 18.0;
     let g = super::lobby::fitted(p, name, theme::bold_font(16.5), col::TEXT, room, 1);
     p.galley(pos2(r.left() + 18.0, r.center().y - 11.0 - g.size().y / 2.0), g, col::TEXT);
-    let g = super::lobby::fitted(p, about, theme::font(14.5), col::MUTED, room, 1);
+    let g = super::lobby::whole(p, &super::lobby::clauses(about), theme::font(14.5), col::MUTED, room, 1);
+    let whole = g.text() == about && !g.elided;
     p.galley(pos2(r.left() + 18.0, r.center().y + 12.0 - g.size().y / 2.0), g, col::MUTED);
+    let resp = if whole { resp } else { resp.on_hover_text(about) };
     let on = *on;
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
 }

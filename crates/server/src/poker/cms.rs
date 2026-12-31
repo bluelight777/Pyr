@@ -198,7 +198,7 @@ impl Poker {
                 if key != Self::face_picked(hub) {
                     hub.db.set_meta(FACE, &serde_json::to_string(&key).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
                     // (After whoever did it, as everything in the log is.)
-                    self.log_staff(hub, uid, format!("put {} in the lobby's front seat", who.name));
+                    self.log_cast(hub, uid, format!("put {} in the lobby's front seat", who.name));
                 }
                 Ok(CmsRes::Done { what: format!("{} has the front seat in the lobby", who.name) })
             }
@@ -214,7 +214,7 @@ impl Poker {
                 // (Their slot closes with them, and opens again.)
                 let slot = roster::hosts(&key).and_then(|id| show::MACHINES.iter().find(|m| m.id == id)).map(|m| m.name);
                 let and = slot.map(|s| format!(", and {s} is {}", if on { "open again" } else { "closed" })).unwrap_or_default();
-                self.log_staff(hub, uid, if on { format!("put {} back in the casino{and}", who.name) } else { format!("took {} out of the casino{and}", who.name) });
+                self.log_cast(hub, uid, if on { format!("put {} back in the casino{and}", who.name) } else { format!("took {} out of the casino{and}", who.name) });
                 self.cast_changed(hub, st, &key);
                 Ok(CmsRes::Done { what: format!("{} is {}{and}", who.name, if on { "back in the casino" } else { "out of the casino" }) })
             }
@@ -245,7 +245,7 @@ impl Poker {
                     Some(w) if w.name != who.name => (format!("{} is {} now", w.name, who.name), format!("changed {} into {}", w.name, who.name)),
                     Some(_) => (format!("{} is as you made them", who.name), format!("changed {}, a character", who.name)),
                 };
-                self.log_staff(hub, uid, log);
+                self.log_cast(hub, uid, log);
                 self.cast_changed(hub, st, &who.key);
                 Ok(CmsRes::Done { what })
             }

@@ -429,19 +429,38 @@ pub(crate) mod asked {
     use std::cell::RefCell;
     use std::collections::BTreeSet;
 
+    use eframe::egui::Rect;
+
     thread_local! {
         static ASKED: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
-        static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static SAID: RefCell<Vec<(String, Rect)>> = const { RefCell::new(Vec::new()) };
+        static PLATES: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// Words that are drawn as shapes, a letter at a time (names in metal, the lobby's running line): among a frame's shapes there's nothing left to read.
-    pub fn says(words: &str) {
-        SAID.with(|s| s.borrow_mut().push(words.to_string()));
+    /// Words that are drawn as shapes, a letter at a time (names in metal, the lobby's running line): among a frame's shapes there's nothing left to read. And where they are, as far as they're seen.
+    pub fn says(words: &str, at: Rect) {
+        SAID.with(|s| s.borrow_mut().push((words.to_string(), at)));
     }
 
     #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
-    pub fn said() -> Vec<String> {
+    pub fn said() -> Vec<(String, Rect)> {
         SAID.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+
+    /// Something to press: other words than its own keep off it.
+    pub fn plate(at: Rect) {
+        PLATES.with(|s| s.borrow_mut().push(at));
+    }
+
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    pub fn plates() -> Vec<Rect> {
+        PLATES.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+
+    /// A window's up over all that's been drawn: it's behind it, darkened, and nothing on the window has to keep clear of it.
+    pub fn behind() {
+        SAID.with(|s| s.borrow_mut().iter_mut().for_each(|w| w.1 = Rect::NOTHING));
+        PLATES.with(|s| s.borrow_mut().clear());
     }
 
     pub fn note(name: String) {

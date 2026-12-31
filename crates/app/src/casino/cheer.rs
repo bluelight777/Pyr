@@ -12,7 +12,7 @@ use pyr_poker::net::{BigWin, CHEER_DRINK_CHIPS, CasinoReq, ToServer};
 use super::news::{Kind, News};
 use super::{col, ease_out};
 use crate::app::PyrApp;
-use crate::poker::cards::chips_text;
+use crate::poker::cards::{chips_short, chips_text};
 use crate::theme;
 
 /// How long a banner shows: a big win's five seconds (0.13.0's), its moment's twelve.
@@ -53,6 +53,32 @@ pub struct WinBanner {
     pub cheer: u64,
 }
 
+/// What a banner says in fewer and fewer words, for a narrow page: without what it was won with, with the chips said short, and without where.
+fn fewer(text: &str) -> Vec<String> {
+    let bare = if text.ends_with(')') { text.rfind(" (").map_or(text, |i| &text[..i]) } else { text };
+    let mut ways = vec![text.to_string(), bare.to_string()];
+    if let Some((who, much)) = bare.split_once(" just won ") {
+        let (much, on) = much.split_once(' ').unwrap_or((much, ""));
+        let short = much.replace(',', "").parse().map_or(much.to_string(), chips_short);
+        ways.push(format!("{who} just won {short} {on}").trim_end().to_string());
+        ways.push(format!("{who} just won {short}"));
+    }
+    ways
+}
+
+/// What's written on a banner on a page so wide, `room` of it for its buttons, and how much of it is the words'. (0.13.0's width by how many letters, where the page has that. Somebody with a long name, or a win of
+/// billions, had it running out over both sides of a small window.)
+fn on_a_banner(p: &egui::Painter, text: &str, room: f32, page: f32) -> (std::sync::Arc<egui::Galley>, f32) {
+    let font = theme::bold_font(13.5);
+    let most = page - 24.0 - room;
+    let lead = |g: &egui::Galley| 56.0 + (g.text().chars().count() as f32 * 7.8).max(g.size().x);
+    let ways = fewer(text);
+    let found = ways.iter().map(|w| p.layout_no_wrap(w.clone(), font.clone(), col::GOLD2)).find(|g| lead(g) <= most);
+    let words = found.unwrap_or_else(|| super::lobby::fitted(p, &ways[ways.len() - 1], font.clone(), col::GOLD2, most - 56.0, 1));
+    let wide = lead(&words).min(most);
+    (words, wide)
+}
+
 impl PyrApp {
     /// Someone's big win, just now: the banner at the top of the casino's page (`area`: the page
     /// under its bar), for a few seconds; with its moment's buttons if it has one. My own wins
@@ -88,8 +114,7 @@ impl PyrApp {
         }
         ui.ctx().request_repaint();
         let slide = ease_out((t / SLIDE).min(1.0)) * ((shown - t) / SLIDE).clamp(0.0, 1.0);
-        // The words' room (0.13.0's: a width by how many letters), then the buttons'.
-        let lead = 56.0 + b.text.chars().count() as f32 * 7.8;
+        // The buttons' room, then the words'.
         let sent = c.cheers_sent.get(&b.cheer).copied().unwrap_or_default();
         let font = theme::bold_font(12.5);
         let buttons: Vec<(String, bool, f32)> = if b.cheer == 0 {
@@ -106,13 +131,14 @@ impl PyrApp {
             }).collect()
         };
         let room = if buttons.is_empty() { 0.0 } else { BUTTON_LEAD + buttons.iter().map(|b| b.2).sum::<f32>() + BUTTON_GAP * (buttons.len() - 1) as f32 + BUTTON_END };
-        let r = Rect::from_center_size(pos2(area.center().x, area.top() - 24.0 + 48.0 * slide), vec2(lead + room, 36.0));
         let p = ui.painter().clone();
+        let (words, lead) = on_a_banner(&p, &b.text, room, area.width());
+        let r = Rect::from_center_size(pos2(area.center().x, area.top() - 24.0 + 48.0 * slide), vec2(lead + room, 36.0));
         p.rect_filled(r, theme::r(18), Color32::from_rgba_unmultiplied(0x2a, 0x10, 0x04, 235));
         // (A moment's banner has the heavier rim.)
         p.rect_stroke(r, theme::r(18), Stroke::new(if b.cheer != 0 { 2.0f32 } else { 1.5 }, col::GOLD), StrokeKind::Inside);
         crate::icons::flame(&p, Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(18.0, 18.0)));
-        p.text(pos2(r.left() + lead / 2.0 + 10.0, r.center().y), Align2::CENTER_CENTER, &b.text, theme::bold_font(13.5), col::GOLD2);
+        p.galley(pos2(r.left() + lead / 2.0 + 10.0, r.center().y) - words.size() / 2.0, words, col::GOLD2);
         let mut x = r.left() + lead + BUTTON_LEAD;
         for (k, (words, done, width)) in buttons.into_iter().enumerate() {
             let br = Rect::from_min_size(pos2(x, r.center().y - BUTTON_H / 2.0), vec2(width, BUTTON_H));
@@ -154,6 +180,40 @@ impl PyrApp {
 mod tests {
     use super::*;
     use pyr_poker::casino::{Game, reels_key, show};
+
+    /// Whoever's won, and however much, the banner's on its page with its buttons, and says who and how much whole; and where there's room it says all it ever did.
+    #[test]
+    fn a_banner_stays_on_its_page() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, None);
+        let mut wrong = Vec::new();
+        for _ in 0..2 {
+            wrong.clear();
+            let _ = ctx.run(egui::RawInput { max_texture_side: Some(8192), ..Default::default() }, |ctx| {
+                let p = ctx.debug_painter();
+                for page in [648.0f32, 968.0, 1290.0, 2248.0] {
+                    for room in [0.0f32, 268.0] {
+                        for (who, much) in [("Theo", 91_250), ("Theo", 25_000_000_000), ("Marmaduke of the Long Lake", 100_000_000_000), ("Wilhelmina Wintergreen-Wadsworth", 2_500_000_000_000)] {
+                            let text = format!("{who} just won {} on Fortune of Asgard (the Grand)", chips_text(much));
+                            let (g, lead) = on_a_banner(&p, &text, room, page);
+                            let says = g.text().starts_with(&format!("{who} just won ")) && (g.text().contains(&chips_text(much)) || g.text().contains(&chips_short(much)));
+                            // (The longest name there is, with both buttons in the smallest window, may end in dots.)
+                            let cut = g.elided && !(page < 700.0 && room > 0.0 && who.len() > 30);
+                            if lead + room > page - 20.0 || g.size().x > lead - 40.0 || !says && !g.elided || cut {
+                                wrong.push(format!("{page} wide, {room} for the buttons: {:?} is {:.0} in {lead:.0}", g.text(), g.size().x));
+                            }
+                            if page > 1_200.0 && who == "Theo" && g.text() != text {
+                                wrong.push(format!("{page} wide, and it only says {:?}", g.text()));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert_eq!(fewer("Mara just won 1,212,500 on Dice (49.5x)")[1..], ["Mara just won 1,212,500 on Dice", "Mara just won 1.21M on Dice", "Mara just won 1.21M"]);
+        assert_eq!(fewer("Theo just won 90,000")[1..], ["Theo just won 90,000", "Theo just won 90K", "Theo just won 90K"]);
+    }
 
     /// The new slots go by their own names, with what it was only where that says something; everything else as it always did.
     #[test]

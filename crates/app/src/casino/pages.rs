@@ -142,10 +142,10 @@ impl PyrApp {
             let at = |k: usize| to_take(r, beside, k);
             let head = format!("EMBER BACK · {}", percent(me.ember_bp));
             let about = "A share of the house's edge on everything you play, win or lose: the higher your tier, the bigger your share. Claim it any time.";
-            if claim(ui, at(0), "ember", &head, Some(me.ember_back), "chips back from every bet", about, col::EMBER) {
+            if claim(ui, at(0), "ember", &head, Some(me.ember_back), &["chips back from every bet", "chips back"].map(String::from), about, col::EMBER) {
                 self.engine.poker(&s.key, ToServer::ClaimEmber);
             }
-            let (much, under) = if mine == 0 { (None, format!("Yours from level {}, with {}", levels::TIERS[1].1, levels::TIERS[1].0)) } else { (Some(me.weekly_ready), format!("chips · {} so far for next week", chips_text(me.weekly_building))) };
+            let (much, under) = if mine == 0 { (None, vec![format!("Yours from level {}, with {}", levels::TIERS[1].1, levels::TIERS[1].0)]) } else { (Some(me.weekly_ready), so_far(&chips_text(me.weekly_building))) };
             let about = "A fifth more on top of the week's Ember Back, yours once the week's over, from Ember up.";
             if claim(ui, at(1), "weekly", "WEEKLY BONUS", much, &under, about, colour) {
                 self.engine.poker(&s.key, ToServer::ClaimWeekly);
@@ -243,9 +243,14 @@ impl PyrApp {
     }
 }
 
+/// What's come together for next week, beside this week's chips.
+fn so_far(much: &str) -> Vec<String> {
+    vec![format!("chips · {much} so far for next week"), format!("chips · {much} so far"), "chips".into()]
+}
+
 /// Something that builds up to be claimed: what it is, how much there is, and the way to take it. Whether it was taken.
 #[allow(clippy::too_many_arguments)]
-fn claim(ui: &mut egui::Ui, b: Rect, id: &str, head: &str, much: Option<u64>, under: &str, about: &str, colour: Color32) -> bool {
+fn claim(ui: &mut egui::Ui, b: Rect, id: &str, head: &str, much: Option<u64>, under: &[String], about: &str, colour: Color32) -> bool {
     let p = ui.painter().clone();
     let ready = much.is_some_and(|n| n > 0);
     ui.interact(b, ui.id().with(("claim", id)), Sense::hover()).on_hover_text(about);
@@ -255,9 +260,12 @@ fn claim(ui: &mut egui::Ui, b: Rect, id: &str, head: &str, much: Option<u64>, un
     let btn = Rect::from_min_size(pos2(b.right() - 106.0, b.center().y - 22.0), vec2(92.0, 44.0));
     let mut x = b.left() + 16.0;
     if let Some(n) = much {
-        x = look::metal(&p, pos2(x, b.top() + 48.0), Align2::LEFT_CENTER, &chips_text(n), theme::display_font("anton", 25.0), &look::GOLD, if ready { 0.7 } else { 0.0 }, None).right() + 10.0;
+        let (words, size) = lobby::chips_there(&p, n, |s| theme::display_font("anton", s), (25.0, 18.0), btn.left() - 12.0 - x);
+        x = look::metal(&p, pos2(x, b.top() + 48.0), Align2::LEFT_CENTER, &words, theme::display_font("anton", size), &look::GOLD, if ready { 0.7 } else { 0.0 }, None).right() + 10.0;
     }
-    let g = fitted(&p, under, theme::font(15.0), col::MUTED, if much.is_some() { btn.left() } else { b.right() } - 12.0 - x, 1);
+    // (As much of what they are as there's room for beside them; a long number says it by itself.)
+    let ways: Vec<&str> = under.iter().map(String::as_str).chain(much.map(|_| "")).collect();
+    let g = lobby::whole(&p, &ways, theme::font(15.0), col::MUTED, if much.is_some() { btn.left() } else { b.right() } - 12.0 - x, 1);
     p.galley(pos2(x, b.top() + 49.0 - g.size().y / 2.0), g, col::MUTED);
     if ready {
         return look::gold_button(ui, btn, ("claim", id), "Claim", 16.5).clicked();
@@ -663,13 +671,14 @@ impl PyrApp {
             let c = Rect::from_min_size(pos2(from + i as f32 * step, r.top() + 18.0), card);
             cards::of(faces, p, c, pyr_poker::cards::Card::new(rank, suit), self.poker.four_color, false);
         }
+        // (And in fewer words, where there's no room for those.)
         let (name, about) = match faces {
-            Faces::Sharp => ("Sharp", "Big and clear, made to be read"),
-            Faces::Classic => ("Classic", "Like a printed deck"),
-            Faces::Houses if mine => ("The Four Houses", "Night, fire, gold and forest"),
+            Faces::Sharp => ("Sharp", ["Big and clear, made to be read", "Big and clear"]),
+            Faces::Classic => ("Classic", ["Like a printed deck", "As printed"]),
+            Faces::Houses if mine => ("The Four Houses", ["Night, fire, gold and forest", "A house to a suit"]),
             // (Where they aren't counted yet, there's no winning it.)
-            Faces::Houses if me.flushes.is_none() => ("The Four Houses", "When this server's updated"),
-            Faces::Houses => ("The Four Houses", "Win a flush in every suit"),
+            Faces::Houses if me.flushes.is_none() => ("The Four Houses", ["When this server's updated", "Once it's updated"]),
+            Faces::Houses => ("The Four Houses", ["Win a flush in every suit", "A flush in each suit"]),
         };
         if !mine {
             // (Still to be seen: it's what there is to play for.)
@@ -685,8 +694,8 @@ impl PyrApp {
             p.text(pos2(r.right() - 18.0, r.bottom() - 25.0), Align2::RIGHT_CENTER, words, theme::bold_font(14.5), if on { col::WIN } else { super::mix(col::MUTED, Color32::WHITE, hot) }).left()
         };
         let room = right - 14.0 - (r.left() + 18.0);
-        for (y, words, font, ink) in [(34.0, name, theme::bold_font(16.5), if on { col::GOLD2 } else { col::TEXT }), (15.0, about, theme::font(14.0), col::MUTED)] {
-            let g = fitted(p, words, font, ink, room, 1);
+        for (y, words, font, ink) in [(34.0, [name; 2], theme::bold_font(16.5), if on { col::GOLD2 } else { col::TEXT }), (15.0, about, theme::font(14.0), col::MUTED)] {
+            let g = lobby::whole(p, &words, font, ink, room, 1);
             p.galley(pos2(r.left() + 18.0, r.bottom() - y - g.size().y / 2.0), g, ink);
         }
         let resp = if mine {

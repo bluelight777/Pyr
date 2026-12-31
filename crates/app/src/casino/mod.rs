@@ -68,6 +68,8 @@ pub mod split;
 pub mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod traces;
+#[cfg(all(test, target_os = "linux"))]
+mod whale;
 
 use std::time::{Duration, Instant};
 
@@ -634,7 +636,7 @@ pub fn vgrad_round_fn(p: &egui::Painter, r: Rect, radius: f32, color: impl Fn(f3
 /// in the colour given).
 pub fn text_exact(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Galley>, color: Color32) {
     #[cfg(test)]
-    pics::asked::says(galley.text());
+    pics::asked::says(galley.text(), eframe::egui::Rect::NOTHING);
     let [w, h] = p.ctx().fonts(|f| f.font_image_size());
     let norm = vec2(1.0 / w.max(1) as f32, 1.0 / h.max(1) as f32);
     // (The font's texture: the mesh's own by default.)
