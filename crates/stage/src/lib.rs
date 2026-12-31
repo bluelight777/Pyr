@@ -265,35 +265,39 @@ mod tests {
         assert!(open(200).is_none() && film(200, "him").is_none() && heard(200, "win", 0).is_none());
     }
 
+    /// Every film there is, and what its packer wrote down of it. (There are two of the dragon: he stands there, and he sits on the reels.)
+    fn films() -> [(u8, &'static str, &'static str); 18] {
+        let all = [
+            (ZEUS, "him", include_str!("../assets/zeus/him.json")),
+            (CANDY, "him", include_str!("../assets/candy/him.json")),
+            (MOLE, "him", include_str!("../assets/mole/him.json")),
+            (FISH, "him", include_str!("../assets/fish/him.json")),
+            (RONIN, "him", include_str!("../assets/ronin/him.json")),
+            (LIVES, "him", include_str!("../assets/lives/him.json")),
+            (FROST, "him", include_str!("../assets/frost/him.json")),
+            (LIGHT, "him", include_str!("../assets/light/him.json")),
+            (DOUBLE, "him", include_str!("../assets/double/him.json")),
+            (MOON, "him", include_str!("../assets/moon/him.json")),
+            (HIGH, "him", include_str!("../assets/high/him.json")),
+            (GRIND, "him", include_str!("../assets/grind/him.json")),
+            (STICKY, "him", include_str!("../assets/sticky/him.json")),
+            (ASGARD, "him", include_str!("../assets/asgard/him.json")),
+            (GARDEN, "him", include_str!("../assets/garden/him.json")),
+            (EMBER, "him", include_str!("../assets/ember/him.json")),
+            (BLUFF, "him", include_str!("../assets/bluff/him.json")),
+            (EMBER, "baby", include_str!("../assets/ember/baby.json")),
+        ];
+        assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len() + 1);
+        all
+    }
+
     /// Wherever a piece of a film begins, and wherever whoever's in it can set out for home from, there's a picture that's whole by itself: or else the player has all of what's before it to run through, and
     /// they stand still for that long. (Blue, Dec 26: "sometimes it looked like Zeus was skipping in the animation". A third of those were one picture late, and Zeus stood still for a fifth of a second as he
     /// calmed down.)
     #[test]
     fn a_film_can_be_taken_up_wherever_its_pieces_begin() {
-        let all = [
-            (ZEUS, include_str!("../assets/zeus/him.json")),
-            (CANDY, include_str!("../assets/candy/him.json")),
-            (MOLE, include_str!("../assets/mole/him.json")),
-            (FISH, include_str!("../assets/fish/him.json")),
-            (RONIN, include_str!("../assets/ronin/him.json")),
-            (LIVES, include_str!("../assets/lives/him.json")),
-            (FROST, include_str!("../assets/frost/him.json")),
-            (LIGHT, include_str!("../assets/light/him.json")),
-            (DOUBLE, include_str!("../assets/double/him.json")),
-            (MOON, include_str!("../assets/moon/him.json")),
-            (HIGH, include_str!("../assets/high/him.json")),
-            (GRIND, include_str!("../assets/grind/him.json")),
-            (STICKY, include_str!("../assets/sticky/him.json")),
-            (ASGARD, include_str!("../assets/asgard/him.json")),
-            (GARDEN, include_str!("../assets/garden/him.json")),
-            (EMBER, include_str!("../assets/ember/him.json")),
-            (BLUFF, include_str!("../assets/bluff/him.json")),
-            (EMBER, include_str!("../assets/ember/baby.json")),
-        ];
-        assert_eq!(all.len(), pyr_poker::casino::show::MACHINES.len() + 1);
-        for (at, (n, pieces)) in all.into_iter().enumerate() {
-            // (There are two of the dragon.)
-            let f = film(n, if at < all.len() - 1 { "him" } else { "baby" }).unwrap();
+        for (n, which, pieces) in films() {
+            let f = film(n, which).unwrap();
             // (The file's own list of them, which counts from one.)
             let list = f.windows(4).position(|w| w == b"stss").unwrap() + 8;
             let word = |i: usize| u32::from_be_bytes(f[list + 4 * i..][..4].try_into().unwrap()) as u64;
@@ -358,6 +362,85 @@ mod tests {
                 assert!(moves.contains_key(&format!("{name} home")), "{n}: {name}");
             }
         }
+    }
+
+    /// A film's pictures as they lie in its file (where, and how long), and what a decoder's told before the first of them.
+    fn pictures(f: &[u8]) -> (Vec<(usize, usize)>, Vec<u8>) {
+        // (What a box of the file says begins after its name.)
+        let says = |name: &[u8; 4]| f.windows(4).position(|w| w == name).unwrap() + 4;
+        let word = |i: usize| u32::from_be_bytes(f[i..i + 4].try_into().unwrap()) as usize;
+        let (sizes, runs, chunks) = (says(b"stsz") + 8, says(b"stsc") + 4, says(b"stco") + 4);
+        let mut all = Vec::new();
+        for chunk in 0..word(chunks) {
+            let mut at = word(chunks + 4 + 4 * chunk);
+            let run = (0..word(runs)).map(|i| runs + 4 + 12 * i).take_while(|i| word(*i) <= chunk + 1).last().unwrap();
+            for _ in 0..word(run + 4) {
+                let long = word(sizes + 4 + 4 * all.len());
+                all.push((at, long));
+                at += long;
+            }
+        }
+        assert_eq!(all.len(), word(sizes));
+        // (Two lists of them, each with its own count: how big the pictures are, and how they're written.)
+        let (mut at, mut first) = (says(b"avcC") + 5, Vec::new());
+        for _ in 0..2 {
+            let many = f[at] & 31;
+            at += 1;
+            for _ in 0..many {
+                let long = u16::from_be_bytes([f[at], f[at + 1]]) as usize;
+                first.extend_from_slice(&[0, 0, 0, 1]);
+                first.extend_from_slice(&f[at + 2..at + 2 + long]);
+                at += 2 + long;
+            }
+        }
+        (all, first)
+    }
+
+    /// Whoever's in a film stays on the line they stand on as they begin anything they do: from one picture to the next their soles go up or down by next to nothing. (Dec 31: fourteen of the hosts' moves had
+    /// been cut without the edge the others have, and the packer drew them out to the others' size, 0.7% wider and 1.5% higher. Seven of the hosts dropped by 4 to 16 dots as they began to cheer: all of them
+    /// from their second picture to their third. By the tenth somebody may well be on their way up.)
+    #[test]
+    fn nobody_leaves_their_line_as_a_move_begins() {
+        use openh264::formats::YUVSource;
+        let off = std::sync::Mutex::new(Vec::new());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let films = films();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while let Some((n, which, pieces)) = films.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let f = film(*n, which).unwrap();
+                        let (all, first) = pictures(f);
+                        let v: serde_json::Value = serde_json::from_str(pieces).unwrap();
+                        for (name, p) in v["pieces"].as_object().unwrap() {
+                            let mut dec = openh264::decoder::Decoder::new().unwrap();
+                            let mut lines = Vec::new();
+                            for (i, (at, long)) in all[p[0].as_u64().unwrap() as usize..][..10].iter().enumerate() {
+                                let (mut at, end) = (*at, at + long);
+                                let mut now = if i == 0 { first.clone() } else { Vec::new() };
+                                while at < end {
+                                    let long = u32::from_be_bytes(f[at..at + 4].try_into().unwrap()) as usize;
+                                    now.extend_from_slice(&[0, 0, 0, 1]);
+                                    now.extend_from_slice(&f[at + 4..at + 4 + long]);
+                                    at += 4 + long;
+                                }
+                                let Some(yuv) = dec.decode(&now).unwrap() else { continue };
+                                // (The picture's lower half says where there's anybody at all. The soles are the lowest there is that's as wide as a sole: a spark on the floor isn't.)
+                                let ((w, h), wide) = (yuv.dimensions(), yuv.strides().0);
+                                let sole = |j: &usize| yuv.y()[j * wide..][..w].split(|a| *a <= 128).any(|run| run.len() >= 24);
+                                lines.push((h / 2..h).rev().find(sole).map_or(0, |j| j - h / 2));
+                            }
+                            assert!(lines.len() >= 9, "machine {n}, {which}: {name}: {} pictures", lines.len());
+                            if lines.windows(2).any(|w| w[0].abs_diff(w[1]) > 3) {
+                                off.lock().unwrap().push(format!("machine {n}, {which}: {name}: {lines:?}"));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let off = off.into_inner().unwrap();
+        assert!(off.is_empty(), "{}", off.join("\n"));
     }
 
     /// A symbol by itself (on a card, or on a button) is the sheet the reels have, whatever size it's asked for in. (There's one of each picture: the cards of what can be bought asked for another size of it,
