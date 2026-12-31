@@ -506,7 +506,7 @@ mod tests {
         let r = Roster::of(&c);
         let who = r.playable("own0123abcd").unwrap();
         assert_eq!((who.name, who.set, r.story(who).as_ref(), r.own(who.key)), ("Juno", Some(3), juno.story.as_str(), Some(&juno)));
-        assert_eq!((r.everybody().len(), r.ever().len(), r.added().len(), r.own("fox")), (66, 66, 2, None));
+        assert_eq!((r.everybody().len(), r.ever().len(), r.added().len(), r.own("fox")), (65, 65, 2, None));
         // With their company, after the last of it: in the list of them, and from one to the next.
         let them = r.of_company(3);
         assert_eq!((them.len(), them.last().unwrap().key), (9, "own0123abcd"));
@@ -518,7 +518,7 @@ mod tests {
         assert_eq!(again(&Own { line: "Sleeps in it.".into(), ..juno.clone() }).line, "Sleeps in it.");
         // In the front seat, in the packs, and as a face for a bot that has nobody's.
         assert_eq!(r.front_seat("own0123abcd").key, "own0123abcd");
-        assert!(r.people().len() == 66 && r.people().iter().any(|k| k == "own4567cdef"));
+        assert!(r.people().len() == 65 && r.people().iter().any(|k| k == "own4567cdef"));
         assert!((2..400).any(|n| r.of_bot(&format!("Ace {n}")).key.starts_with("own")));
         for p in &crate::bots::persona::ALL {
             assert_eq!(r.of_bot(p.name).key, Roster::default().of_bot(p.name).key, "{} is who they always were", p.name);
@@ -526,7 +526,7 @@ mod tests {
         // Taken out, and put back; and the last one there may be one of them.
         assert_eq!((c.puts("own0123abcd", false), c.puts("own0123abcd", false)), (Ok(true), Ok(false)));
         let r = Roster::of(&c);
-        assert!(r.playable("own0123abcd").is_none() && r.is_out("own0123abcd") && r.away() == ["own0123abcd"] && r.ever().len() == 66);
+        assert!(r.playable("own0123abcd").is_none() && r.is_out("own0123abcd") && r.away() == ["own0123abcd"] && r.ever().len() == 65);
         for a in Roster::of(&c).everybody().to_vec().iter().filter(|a| a.key != "own4567cdef") {
             assert_eq!(c.puts(a.key, false), Ok(true));
         }

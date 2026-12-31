@@ -889,6 +889,6 @@ mod tests {
         assert_eq!(of_bot("Ace 2").key, of_bot("Ace 2").key);
         assert!(!BOTS.iter().any(|b| b.1 == of_bot("Rook 3").key));
         // (Every Pyr of 0.18.1 has the same ones: which of those who are nobody's face goes by the name, and by how many of them there are.)
-        assert_eq!(["Ace 2", "Rook 3", "Hex 2", "Wren 4"].map(|n| of_bot(n).key), ["tourist", "phantom", "smith", "diva"]);
+        assert_eq!(["Ace 2", "Rook 3", "Hex 2", "Wren 4"].map(|n| of_bot(n).key), ["fatso", "don", "widow", "viking"]);
     }
 }
