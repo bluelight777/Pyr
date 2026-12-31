@@ -662,7 +662,7 @@ fn print_at(lay: &Layout) -> Option<(f32, f32)> {
 const SAID_FOR: f32 = 6.0;
 
 /// The hand that won: how long ago, what it's called, and its five cards. With side pots it's the main pot's, the best of them all: each pot's was said, one on
-/// top of the other. (What everybody had is under their plate, and mine's under my cards.)
+/// top of the other. (What everybody had is on their plate, and mine's under my cards.)
 fn winning_hand(t: &TableLive) -> Option<(f32, &str, &[Card])> {
     t.events.iter().find_map(|(at, e)| match e {
         Event::Won { hand: Some(hand), best, .. } => Some((ago(*at), hand.as_str(), best.as_slice())),
@@ -891,6 +891,7 @@ impl PyrApp {
             let seated: Vec<usize> = (0..v.seats.len()).filter(|i| v.seats[*i].is_some()).collect();
             crate::casino::chips::button(&p, button_at(&lay, bt, v.my_seat == Some(bt), &seated), 16.0 * k);
         }
+        shown_hands(&p, &lay, t);
         self.winners(&p, &lay, t);
         // My cards, big, and how my hand stands.
         self.my_hand(ui, &p, &lay, t, full.bottom() - bar_h);
@@ -1718,10 +1719,12 @@ impl PyrApp {
         if theirs && shown {
             their_cards(&p);
         }
-        if let Some(b) = seat.badge {
+        // (What they showed is said in the same place: `shown_hands`.)
+        let said = said_of(t, i, Instant::now()).is_some();
+        if let Some(b) = seat.badge.filter(|_| !said) {
             super::emblem::label(&p, plate.center_top() + vec2(0.0, -1.0 * w), w, b);
         }
-        if let Some(level) = seat.bot {
+        if let Some(level) = seat.bot.filter(|_| !said) {
             let (label, col) = level_tag(level);
             let words = p.layout_no_wrap(label.to_string(), theme::bold_font(11.0 * w), Color32::WHITE.gamma_multiply(fade.max(0.6)));
             let tag = Rect::from_center_size(plate.center_top() + vec2(0.0, -2.0 * w), words.size() + vec2(16.0, 4.0) * w);
@@ -1760,15 +1763,6 @@ impl PyrApp {
             p.rect_filled(r.translate(vec2(0.0, 2.0)), theme::r(12), Color32::from_black_alpha((100.0 * alpha) as u8));
             p.rect_filled(r, theme::r(12), col.gamma_multiply(alpha));
             p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(12.5 * w), Color32::WHITE.gamma_multiply(alpha));
-        }
-        // The hand they showed, as it stands with the board so far (an all-in's board comes a
-        // street at a time: "Pair of Aces", then "Two Pair", then "Flush, Ace high").
-        let shown_name = under_their_plate(t, i, Instant::now());
-        if let Some(name) = shown_name {
-            let r = Rect::from_center_size(plate.center_bottom() + vec2(0.0, 12.0 * w), vec2(14.0 + 6.6 * name.len() as f32, 20.0) * w);
-            p.rect_filled(r, theme::r(10), Color32::from_rgba_unmultiplied(0x2a, 0x1e, 0x08, 235));
-            p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, Color32::from_rgb(0xc8, 0x9a, 0x3a)), StrokeKind::Inside);
-            p.text(r.center(), Align2::CENTER_CENTER, name, theme::bold_font(11.5 * w), Color32::from_rgb(0xff, 0xe2, 0x9a));
         }
         // Somebody's down for a bot's seat (0.16.31): who, over it, till they're in it.
         if let Some((_, name)) = &seat.coming {
@@ -2898,9 +2892,41 @@ fn shown_by(t: &TableLive, seat: usize, now: Instant) -> f32 {
     shown.map_or(1.0, |at| now.saturating_duration_since(at).as_secs_f32() / 0.3)
 }
 
-/// The hand seat `i` showed, in words, for under their name plate. Not mine where it's under my own cards already, bigger: "Two Pair, Queens and Sixes" was
+/// What everybody showed, as it stands with the board so far (an all-in's board comes a street at a time: "Pair of Aces", then "Two Pair", then "Flush, Ace
+/// high"): each on the top edge of their name plate, over all the seats.
+fn shown_hands(p: &egui::Painter, lay: &Layout, t: &TableLive) {
+    let now = Instant::now();
+    for (i, name) in (0..t.view.seats.len()).filter_map(|i| Some((i, said_of(t, i, now)?))) {
+        let words = said_words(p, lay, &name);
+        let r = said_at(lay, i, words.size().x);
+        let round = (r.height() / 2.0).round() as u8;
+        p.rect_filled(r, theme::r(round), Color32::from_rgb(0x2a, 0x1e, 0x08));
+        p.rect_stroke(r, theme::r(round), Stroke::new(1.0f32, Color32::from_rgb(0xc8, 0x9a, 0x3a)), StrokeKind::Inside);
+        p.galley(r.center() - words.size() / 2.0, words, Color32::WHITE);
+    }
+}
+
+/// The words of it: as big as they can be with their pill no wider than the plate ("Full House, Queens over Sevens" is the longest there is).
+fn said_words(p: &egui::Painter, lay: &Layout, name: &str) -> std::sync::Arc<egui::Galley> {
+    let (size, room) = (12.5 * lay.w, (170.0 - SAID_AIR) * lay.w);
+    let at = |size: f32| p.layout_no_wrap(name.to_string(), theme::bold_font(size), Color32::from_rgb(0xff, 0xe2, 0x9a));
+    let whole = at(size);
+    if whole.size().x <= room { whole } else { at(size * room / whole.size().x * 0.985) }
+}
+
+/// The room at both ends of those words.
+const SAID_AIR: f32 = 14.0;
+
+/// Where it's said, `words` across: on the top edge of their plate, where a bot's level is otherwise. (It was under the plate, on the price on their head at every
+/// Bounty table; and with bigger letters on the pot for whoever's across, on a neighbour, or behind the bar.)
+fn said_at(lay: &Layout, seat: usize, words: f32) -> Rect {
+    let plate = plate_at(lay, lay.seat(seat) - vec2(0.0, 5.0 * lay.k), 49.0 * lay.k);
+    Rect::from_center_size(plate.center_top() - vec2(0.0, lay.w), vec2((words + SAID_AIR * lay.w).min(plate.width()), 20.0 * lay.w))
+}
+
+/// The hand seat `i` showed, in words, for their name plate. Not mine where it's under my own cards already, bigger: "Two Pair, Queens and Sixes" was
 /// said twice at a showdown.
-fn under_their_plate(t: &TableLive, i: usize, now: Instant) -> Option<String> {
+fn said_of(t: &TableLive, i: usize, now: Instant) -> Option<String> {
     let v = &t.view;
     let seat = v.seats[i].as_ref().filter(|_| t.theirs(i))?;
     if v.my_seat == Some(i) && under_my_cards(seat) {
@@ -3440,6 +3466,86 @@ mod tests {
         assert!(wrong.is_empty(), "{} things:\n{}", wrong.len(), wrong[..wrong.len().min(40)].join("\n"));
     }
 
+    /// What somebody showed is on nothing, however long it is, how many there are and how big the letters: under the plate it lay on the price on their head at
+    /// every Bounty table, and with bigger letters on the pot (whoever's across from me, always, with two), a neighbour's picture or plate, or behind the bar.
+    #[test]
+    fn what_they_showed_is_on_nothing() {
+        let mut wrong = Vec::new();
+        for (w, h) in [(860.0, 640.0), (1100.0, 700.0), (1290.0, 900.0), (1600.0, 1000.0), (2200.0, 1100.0), (1000.0, 1400.0), (2250.0, 1390.0), (1520.0, 928.0), (770.0, 800.0)] {
+            for (n, percent) in (2..=9).flat_map(|n| [100, 115, 130, 150, 175, 200].map(|p| (n, p))) {
+                if percent > 100 && (w < 860.0 || h < 640.0) {
+                    continue;
+                }
+                let full = Rect::from_min_size(pos2(90.0, 30.0), vec2(w, h));
+                let (lay, ..) = arranged(full, full.top() + 56.0, 0.0, n, 0, grown(percent, n));
+                let (k, z) = (lay.k, lay.w);
+                let said: Vec<Rect> = (0..n).map(|i| said_at(&lay, i, 1e4)).collect();
+                let plate = |i: usize| plate_at(&lay, lay.seat(i) - vec2(0.0, 5.0 * k), 49.0 * k);
+                let face = |i: usize| Rect::from_center_size(lay.seat(i) - vec2(0.0, 5.0 * k), Vec2::splat(98.0 * k));
+                for i in 0..n {
+                    let r = said[i];
+                    let mut others: Vec<(String, Rect, f32)> = vec![("the pot".into(), pot_at(&lay), 0.0)];
+                    others.extend((0..5).map(|c| (format!("the board's card {c}"), board_place(&lay, c), 0.0)));
+                    // (Their own: the price on their head, which is at the plate's foot, and what they showed: beside them, or over their own picture.)
+                    others.push(("the price on their head".into(), Rect::from_center_size(plate(i).center_bottom() + vec2(0.0, 2.0 * z), vec2(170.0, 16.0) * z), 0.0));
+                    if i != lay.bottom {
+                        others.push(("their own cards".into(), shown_at(&lay, i, cards_side(&lay, i)), 0.0));
+                    }
+                    for hole in [2, 4] {
+                        let (wide, apart) = shown_card(hole);
+                        let size = vec2(wide + apart * (hole as f32 - 1.0), 1.4 * wide) * k;
+                        others.push((format!("their own {hole} cards, over their picture"), Rect::from_center_size(lay.seat(i) - vec2(0.0, 14.0 * k), size), 0.0));
+                    }
+                    for j in (0..n).filter(|j| *j != i) {
+                        others.push((format!("{j}'s plate"), plate(j), 0.0));
+                        others.push((format!("{j}'s picture"), face(j), 0.0));
+                        others.push((format!("what {j} showed"), said[j], 0.0));
+                        // (At a full table the next one's cards begin there: it's over a corner of them, never over what they are.)
+                        if j != lay.bottom {
+                            others.push((format!("{j}'s cards"), shown_at(&lay, j, cards_side(&lay, j)), if n == 9 { 27.0 * z } else { 0.0 }));
+                        }
+                    }
+                    for (what, there, may) in &others {
+                        let on = r.intersect(*there);
+                        if on.is_positive() && on.width() > may + 0.5 && on.height() > 0.5 {
+                            wrong.push(format!("{w} by {h} at {percent}%, {n} seats: what {i} showed is on {what}, {:.0} by {:.0}", on.width() / z, on.height() / z));
+                        }
+                    }
+                    if !lay.page.contains_rect(r) {
+                        wrong.push(format!("{w} by {h} at {percent}%, {n} seats: what {i} showed goes off the page"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} things:\n{}", wrong.len(), wrong[..wrong.len().min(40)].join("\n"));
+    }
+
+    /// And all of it is there, whatever they have: no word cut, none too small beside the rest of the plate.
+    #[test]
+    fn whatever_they_showed_fits_its_place() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let names = |i: usize| ["Twos", "Threes", "Fours", "Fives", "Sixes", "Sevens", "Eights", "Nines", "Tens", "Jacks", "Queens", "Kings", "Aces"][i];
+        let mut said: Vec<String> = (0..13).flat_map(|a| (0..13).filter(move |b| *b != a).flat_map(move |b| [format!("Full House, {} over {}", names(a), names(b)), format!("Two Pair, {} and {}", names(a), names(b))])).collect();
+        said.extend(["Straight Flush, Queen high", "Three of a Kind, Queens", "Four of a Kind, Queens", "Royal Flush", "Pair of Tens", "Ace High", "Ace-Queen offsuit"].map(String::from));
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            for (w, h, n) in [(860.0, 640.0, 9), (1290.0, 900.0, 6), (2250.0, 1390.0, 2)] {
+                let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
+                let (lay, ..) = arranged(full, 56.0, 0.0, n, 0, 1.0);
+                for name in &said {
+                    let words = said_words(&p, &lay, name);
+                    let r = said_at(&lay, 1, words.size().x);
+                    assert_eq!(words.text(), name);
+                    assert!(words.size().x + 0.9 * SAID_AIR * lay.w <= r.width() && words.size().y <= r.height(), "{name:?} is {:?} in {:?}", words.size(), r.size());
+                    assert!(r.width() <= 170.0 * lay.w + 0.01, "{name:?}");
+                    let size = words.job.sections[0].format.font_id.size / lay.w;
+                    assert!(size >= if name.starts_with("Full") { 9.5 } else { 10.4 }, "{name:?} is written at {size:.1}");
+                }
+            }
+        });
+    }
+
     /// The dealer's button is on nobody's cards, name, chips or bet, nor on the board, wherever it is: at the sides it lay on cards that were being shown. And
     /// nobody's bet is on anybody else's (at a full table two were in the same place, and the button on a third).
     #[test]
@@ -3723,15 +3829,15 @@ mod tests {
         assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS), (5, both.clone()), "{stacks:?}");
         assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS + RUNOUT_WIN_MS - 1), (5, both), "the river's seen before the pot's pushed: {stacks:?}");
         assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS + RUNOUT_WIN_MS), (5, None), "it's over");
-        // (What everybody showed is said once: bob's under his plate, mine under my cards, unless I'd folded and showed what I'd folded.)
+        // (What everybody showed is said once: bob's on his plate, mine under my cards, unless I'd folded and showed what I'd folded.)
         let mut t = ps.table(1).unwrap().clone();
         let late = t0 + Duration::from_secs(60);
         assert_eq!(t.view.my_seat, Some(0));
-        assert_eq!(under_their_plate(&t, 0, late), None, "mine's under my cards");
-        let theirs = under_their_plate(&t, 1, late).expect("bob's");
+        assert_eq!(said_of(&t, 0, late), None, "mine's under my cards");
+        let theirs = said_of(&t, 1, late).expect("bob's");
         assert_eq!(theirs, describe_mine(Variant::Holdem, &t.view.seats[1].as_ref().unwrap().cards, &t.view.board));
         t.view.seats[0].as_mut().unwrap().folded = true;
-        assert!(under_their_plate(&t, 0, late).is_some(), "it's nowhere else then");
+        assert!(said_of(&t, 0, late).is_some(), "it's nowhere else then");
         // (And what they have is said by the cards that have turned over, not by those still turning. Each street's noted as it's shown.)
         let t = ps.table(1).unwrap();
         let streets: Vec<Instant> = t.events.iter().filter(|(_, e)| matches!(e, Event::Street { .. })).map(|x| x.0).collect();

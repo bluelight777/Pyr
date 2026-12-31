@@ -212,7 +212,7 @@ fn the_hand_that_won_can_be_read() {
                 a.engine.shared.state.write().servers[0].poker.tables.insert(table, hand_over(&still, ago, &shown, pots));
             });
             let what = format!("{:.0} wide, {ago} s after {pots:?}", size.x);
-            // (And what each of them had is under their plate.)
+            // (And what each of them had is on their plate.)
             let times = |words: &str| seen.words.iter().filter(|w| *w == words).count();
             assert_eq!((times(won), times(side)), (1 + (ago < 6.0) as usize, 1), "{what}: {:?}", seen.words);
             let sums: BTreeSet<&str> = seen.words.iter().filter(|w| w.strip_prefix('+').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))).map(String::as_str).collect();
