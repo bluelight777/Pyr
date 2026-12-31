@@ -316,7 +316,7 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   **roulette**, **craps** and **baccarat** for five and **Dominó Cubano** (people and bots at the
   same table), **dice**, **keno** and **Plinko**, and seventeen slots, each a game of its own.
   **Casino chat**: one room for everyone in the casino, open from any game or any table.
-- **Play poker as somebody** (0.16.29): 64 people, painted from head to toe, each with a story,
+- **Play poker as somebody** (0.16.29): 63 people, painted from head to toe, each with a story,
   all from around one town, Emberwick. They sit at the table for you: they lean in on their turn,
   go grey when they fold and burn when they're all in. Click anyone to look them over, as close as
   you like. The bots are some of them, and one of five dealers takes each new table.
@@ -407,7 +407,7 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 
 <p>
 <img src="docs/screenshots/poker.jpg" width="49%" alt="A poker table: characters round it, the dealer, five cards on the board that can be read at a glance, and my two with what to do">
-<img src="docs/screenshots/cast.jpg" width="49%" alt="One of the 64 people to play as, from head to toe, with their story beside them">
+<img src="docs/screenshots/cast.jpg" width="49%" alt="One of the 63 people to play as, from head to toe, with their story beside them">
 </p>
 
 ![All seventeen slots, each paying back 99%: Zeus on Tilt, Candy Quake, Mole Money, Fish & Chips, Neon Ronin, Nine Lives, Frostbeard, Last Light, Double Trouble, To the Moon, High Note, The Daily Grind, Sticky Fingers, Fortune of Asgard, Rock Garden, Ember Dragon and Pyr Sevens](docs/screenshots/slots.jpg)

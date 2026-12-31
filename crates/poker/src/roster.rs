@@ -325,7 +325,6 @@ const TOLD: &[(&str, &[&str], &str, &str)] = &[
         "She caught the best cheat on the river with a single look, and he's played straight ever since. She knows which card he still keeps up his sleeve. She's been waiting nine years for him to play it.",
         "The day her sister had twins, she dealt the whole night shift and nobody noticed a thing. On her break she went out to the yard and danced. Only the cook saw, and he hasn't said a word.",
     ),
-    ("lou", &["couturier"], "A famous designer keeps offering him a new one.", "People keep offering him a new one."),
 ];
 
 /// Who's here, ready to be asked.
@@ -567,7 +566,7 @@ mod tests {
             let no = own.check().unwrap_err();
             assert!(no.contains(what), "{what}: {no}");
             assert!(c.adds(own.clone()).is_err());
-            assert_eq!(Roster::of(&Cast { own: vec![own], ..Default::default() }).ever().len(), 64, "{what}");
+            assert_eq!(Roster::of(&Cast { own: vec![own], ..Default::default() }).ever().len(), 63, "{what}");
         }
         for key in ["", "fox", "own", "own0123ABCD", "own0123abcde", "own0123abc/"] {
             assert!(!Own::is_key(key) && c.adds(Own { key: key.into(), ..somebody("", "Kit") }).is_err(), "{key}");
@@ -577,13 +576,13 @@ mod tests {
         assert_eq!(full.check(), Ok(()));
         assert_eq!(Own { story: "  One\r\n\r\nand   two\t".into(), ..juno.clone() }.tidied().story, "One and two");
         // Told of twice, they're one; and there's an end to how many there can be.
-        assert_eq!(Roster::of(&Cast { own: vec![juno.clone(), juno.clone()], ..Default::default() }).ever().len(), 65);
+        assert_eq!(Roster::of(&Cast { own: vec![juno.clone(), juno.clone()], ..Default::default() }).ever().len(), 64);
         let mut c = Cast::default();
         for i in 0..OWN_MOST {
             assert_eq!(c.adds(somebody(&format!("own{i:08x}"), &format!("Kit {i}"))), Ok(true));
         }
         assert!(c.adds(somebody("ownffffffff", "Kit")).unwrap_err().contains("full house"));
-        assert_eq!(Roster::of(&c).ever().len(), 64 + OWN_MOST);
+        assert_eq!(Roster::of(&c).ever().len(), 63 + OWN_MOST);
         // (All of them go round with every look at the lobby.)
         let told = serde_json::to_string(&c).unwrap().len();
         assert!(told < 32_000, "{told} bytes");
@@ -592,13 +591,13 @@ mod tests {
     #[test]
     fn everybodys_in_till_somebody_is_taken_out() {
         let all = Roster::default();
-        assert_eq!((all.everybody().len(), all.ever().len(), all.companies().len()), (64, 64, 8));
+        assert_eq!((all.everybody().len(), all.ever().len(), all.companies().len()), (63, 63, 8));
         assert!(all.cast().is_usual() && all.people().is_empty());
         assert_eq!(all.front_seat("").key, avatars::FACE);
         assert_eq!((all.front_seat("whale").key, all.front_seat("somebody newer").key), ("whale", avatars::FACE));
         for a in all.everybody() {
             let r = without(&[a.key]);
-            assert_eq!(r.everybody().len(), 63);
+            assert_eq!(r.everybody().len(), 62);
             assert!(r.playable(a.key).is_none() && r.is_out(a.key) && !r.people().iter().any(|k| k == a.key), "{}", a.key);
             assert!(r.companies().iter().all(|(_, them)| !them.iter().any(|b| b.key == a.key)));
             assert_ne!(r.front_seat(a.key).key, a.key);
@@ -660,7 +659,6 @@ mod tests {
         ("diva", &["who never asked", "woman singing"]),
         ("admiral", &["rowboat"]),
         ("jeweler", &["jeweler"]),
-        ("couturier", &["designer"]),
         ("gunslinger", &["gunslinger"]),
         ("don", &["the Don"]),
         ("bandit", &["bandit", "raccoon"]),

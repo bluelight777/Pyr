@@ -1,4 +1,4 @@
-//! Who plays at Pyr Poker: 64 people (and a dragon, a whale, a slot machine...) anyone can sit down as, and the five who deal. Blue,
+//! Who plays at Pyr Poker: 63 people (and a dragon, a whale, a slot machine...) anyone can sit down as, and the five who deal. Blue,
 //! Dec 24, 2026: "Create 64 avatars that people can play as at a Pyr Poker table. Make them beautiful, make them make sense with the
 //! table"; "add some fantastical characters, but don't make them all fantastical, however make them all exceptional or funny in some
 //! way"; "Create 5 Dealers, and I want those dealers to change randomly"; "Create a fantasy world that ties all these characters
@@ -64,8 +64,8 @@ pub const SETS: [Set; 8] = [
     Set { key: "legends", name: "Legends", place: "The old stories", line: "They got tired of being told, and came to see for themselves." },
 ];
 
-/// Everyone, eight to a company (nine High Rollers, and seven on Tomorrow Street), in the order they're shown.
-static ALL: [Avatar; 64] = [
+/// Everyone, eight to a company (seven on Tomorrow Street), in the order they're shown.
+static ALL: [Avatar; 63] = [
     Avatar {
         key: "granite",
         set: Some(0),
@@ -215,16 +215,6 @@ static ALL: [Avatar; 64] = [
         from: "the Gilt Coast",
         brought: "a good eye",
         plays: "one mistake a year",
-    },
-    Avatar {
-        key: "couturier",
-        set: Some(1),
-        name: "The Couturier",
-        line: "Would rather lose than match.",
-        story: "Every card in the coat is from a hand somebody lost at Pyr and wanted to forget. He asks them for it. \"It looks better on me,\" he says, and they go home lighter. He has offered to make one of the dealers a new jacket a dozen times.",
-        from: "the Gilt Coast",
-        brought: "scissors",
-        plays: "for the look of it",
     },
     // (Blue, Dec 24, with a picture of a big lad in a striped shirt: "Make this a character in Pyr Poker, but make him gold plated, name him
     // Golden Fatso".)
@@ -757,7 +747,7 @@ pub static DEALERS: [Avatar; 5] = [
         set: None,
         name: "Lucky Lou",
         line: "Loudest jacket in Emberwick.",
-        story: "He's color-blind. The shop swore that the jacket was a quiet gray, and he bought it because he doesn't like to stand out. Everybody at Pyr knows, and nobody has the heart. A famous designer keeps offering him a new one. Lou says this one goes with everything.",
+        story: "He's color-blind. The shop swore that the jacket was a quiet gray, and he bought it because he doesn't like to stand out. Everybody at Pyr knows, and nobody has the heart. People keep offering him a new one. Lou says this one goes with everything.",
         from: "",
         brought: "",
         plays: "",
@@ -852,13 +842,9 @@ mod tests {
     fn everyone_is_there_and_has_their_say() {
         let keys: HashSet<&str> = ALL.iter().chain(&DEALERS).map(|a| a.key).collect();
         let names: HashSet<&str> = ALL.iter().chain(&DEALERS).map(|a| a.name).collect();
-        assert_eq!((keys.len(), names.len()), (69, 69), "two are called the same");
+        assert_eq!((keys.len(), names.len()), (68, 68), "two are called the same");
         for (i, set) in SETS.iter().enumerate() {
-            let many = match set.key {
-                "rollers" => 9,
-                "tomorrow" => 7,
-                _ => 8,
-            };
+            let many = if set.key == "tomorrow" { 7 } else { 8 };
             assert_eq!(ALL.iter().filter(|a| a.set == Some(i as u8)).count(), many, "{} isn't all there", set.name);
         }
         for a in ALL.iter().chain(&DEALERS) {

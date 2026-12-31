@@ -2,7 +2,7 @@
 
 /// Everybody painted head to toe, and how a seat's picture is cut from it: the middle of what's shown (how far across, how far down, as
 /// shares of the figure), how wide it is (a share of the figure's height), and how high over the ring's middle it may stand (in rings).
-static ART: [(&str, &[u8], [f32; 4]); 69] = [
+static ART: [(&str, &[u8], [f32; 4]); 68] = [
     ("granite", include_bytes!("../../assets/avatars/granite.webp"), [0.499, 0.17, 0.36, 1.6]),
     ("grinder", include_bytes!("../../assets/avatars/grinder.webp"), [0.494, 0.17, 0.36, 1.6]),
     ("luck", include_bytes!("../../assets/avatars/luck.webp"), [0.477, 0.17, 0.367, 1.6]),
@@ -18,7 +18,6 @@ static ART: [(&str, &[u8], [f32; 4]); 69] = [
     ("diva", include_bytes!("../../assets/avatars/diva.webp"), [0.414, 0.17, 0.36, 1.6]),
     ("admiral", include_bytes!("../../assets/avatars/admiral.webp"), [0.49, 0.18, 0.38, 1.6]),
     ("jeweler", include_bytes!("../../assets/avatars/jeweler.webp"), [0.52, 0.17, 0.36, 1.6]),
-    ("couturier", include_bytes!("../../assets/avatars/couturier.webp"), [0.499, 0.17, 0.36, 1.6]),
     ("fatso", include_bytes!("../../assets/avatars/fatso.webp"), [0.515, 0.178, 0.45, 1.6]),
     ("gunslinger", include_bytes!("../../assets/avatars/gunslinger.webp"), [0.554, 0.17, 0.36, 1.6]),
     ("don", include_bytes!("../../assets/avatars/don.webp"), [0.497, 0.176, 0.372, 1.6]),

@@ -18,8 +18,8 @@ use crate::roster::Roster;
 /// Which edition of all this it is: what there is, what it costs, what may be in it and how often, and who there is to be on a card. My Pyr writes on a chest
 /// what it knows itself, and opens it again itself, so whoever sells it to me has to know the same: another edition's nothing sold, and one of the two to be
 /// updated. **A number changed in here, or somebody new in `avatars::ALL` or gone from it, is another edition** (`its_the_edition_it_says` says so): two more each time, for the one
-/// between is this one with somebody taken out ([`edition`]). (2: up to 0.18.0; 4: 0.18.1, the cast's 64.)
-pub const EDITION: u32 = 4;
+/// between is this one with somebody taken out ([`edition`]). (2: up to 0.18.0; 6: 0.18.1, the cast's 63.)
+pub const EDITION: u32 = 6;
 
 /// The edition as it's asked for: one more where somebody's been taken out of the casino's cast (0.18.1; `people`: who's still in, [`StoreView::people`]). A Pyr from before
 /// that knows everybody's card, and would find such a house crooked: it's told to be updated instead.
@@ -797,7 +797,7 @@ mod tests {
         let all = format!("{CHESTS:?}{FIRST:?}{PACKS:?}{WARES:?}{LUX:?}{CHIPS:?}{:?}", avatars::all().iter().map(|a| a.key).collect::<Vec<_>>());
         let sum = Sha256::digest(all.as_bytes());
         let sum: String = sum[..6].iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!((EDITION, sum.as_str()), (4, "dbac7b9f8103"));
+        assert_eq!((EDITION, sum.as_str()), (6, "6b54c8f7de13"));
     }
 
     /// Both seeds count, and so does which it is.
@@ -916,8 +916,8 @@ mod tests {
         for k in ["shark", "owl"] {
             p.add(k, Finish::Gold);
         }
-        assert_eq!((p.album(&here), p.fresh_here(&here)), ((1, 62, 1), vec!["owl".to_string()]));
-        assert_eq!((p.album(&Roster::default()), p.fresh_here(&Roster::default()).len()), ((2, 64, 2), 2));
+        assert_eq!((p.album(&here), p.fresh_here(&here)), ((1, 61, 1), vec!["owl".to_string()]));
+        assert_eq!((p.album(&Roster::default()), p.fresh_here(&Roster::default()).len()), ((2, 63, 2), 2));
         // The rest of a company's all of it, with one of them out; and nobody of it here is no company.
         for a in here.of_company(3) {
             p.add(a.key, Finish::Plain);
