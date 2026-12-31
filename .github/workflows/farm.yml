@@ -55,6 +55,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # (Where bug reports go: in every released Pyr, and built into one here only by a script that asks for it.)
           BUG_REPORTS_GO_TO: ${{ secrets.PYR_BUG_SERVER }}
+          # (Opens what's sent along with a script, art that isn't out yet, and seals what's made of it. It opens nothing else.)
+          FARM_KEY: ${{ secrets.FARM_KEY }}
         run: |
           mkdir -p out built
           jq -r .inputs.script "$GITHUB_EVENT_PATH" | base64 -d > "$RUNNER_TEMP/farm.sh"
