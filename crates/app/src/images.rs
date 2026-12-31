@@ -554,12 +554,17 @@ pub fn upright(bytes: &[u8]) -> Result<image::DynamicImage, String> {
     Ok(img)
 }
 
+/// Whether a still picture lies on its side in its file, or on its head, with a note of how it's to be turned (as a phone's photo often does).
+pub fn lies(bytes: &[u8]) -> bool {
+    use image::ImageDecoder;
+    let way = || image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?.orientation().ok();
+    way().is_some_and(|w| w != image::metadata::Orientation::NoTransforms) && !is_animated(bytes)
+}
+
 /// A picture's file with it standing up: another one where there's a note in it to turn it (made anew without that note, and no more than `side` across), else the same.
 pub fn stood_up(bytes: Vec<u8>, side: u32) -> Vec<u8> {
-    use image::ImageDecoder;
     let turned = || {
-        let d = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?.into_decoder().ok()?.orientation().ok()?;
-        (d != image::metadata::Orientation::NoTransforms).then_some(())?;
+        lies(&bytes).then_some(())?;
         let (img, mut out) = (upright(&bytes).ok()?, Vec::new());
         let img = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::Triangle) } else { img };
         if img.color().has_alpha() {
@@ -792,7 +797,7 @@ pub fn make_emoji(bytes: &[u8]) -> Result<(Vec<u8>, bool), String> {
             return Ok((out, true));
         }
     }
-    let img = load_limited(bytes).map_err(|_| bad())?.to_rgba8();
+    let img = upright(bytes).map_err(|_| bad())?.to_rgba8();
     let (w, h) = img.dimensions();
     let small = if w.max(h) > STILL { shrink(img, STILL) } else { img };
     let mut out = Vec::new();
@@ -1122,13 +1127,14 @@ pub fn shrink_to_fit(bytes: &[u8], limit: u64) -> Result<(Vec<u8>, &'static str)
         }
         return Err("That moving picture is too big to send, even made smaller.".into());
     }
-    still_within(load_limited(bytes)?, target, &[88])
+    // (The right way up: the file it's made into has no note of how it's to be turned.)
+    still_within(upright(bytes)?, target, &[88])
 }
 
-/// A picture as it's kept for a link's card: still, no more than `side` across, in `weighs` bytes at
-/// the most.
+/// A picture as it's kept for a link's card, or on a whiteboard: still, the right way up, no more than
+/// `side` across, in `weighs` bytes at the most.
 pub fn small_still(bytes: &[u8], side: u32, weighs: u64) -> Result<Vec<u8>, String> {
-    let img = load_limited(bytes)?;
+    let img = upright(bytes)?;
     let img = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::Triangle) } else { img };
     still_within(img, weighs, &[86, 76, 64]).map(|(b, _)| b)
 }
@@ -1184,6 +1190,34 @@ pub fn shrink_to_fit_async(draft: (String, pyr_proto::control::ChannelId), name:
 /// Pictures made smaller since last time.
 pub fn take_shrunk() -> Vec<Shrunk> {
     std::mem::take(&mut *shrunk().lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// A photo that's been stood up to go with a draft: which draft's, the key it has there, and its new file with the extension that goes with that (none: it couldn't be).
+pub type Stood = ((String, pyr_proto::control::ChannelId), String, Option<(Vec<u8>, &'static str)>);
+
+fn stood() -> &'static std::sync::Mutex<Vec<Stood>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<Vec<Stood>>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// Stands a photo up that lies in its file ([`lies`]), on a thread of its own (see `take_stood`): made anew without its note, as good as it was, so everybody sees it standing, whichever Pyr they have.
+pub fn stand_up_async(draft: (String, pyr_proto::control::ChannelId), key: String, bytes: std::sync::Arc<Vec<u8>>, limit: u64, ctx: &egui::Context) {
+    let ctx = ctx.clone();
+    let _ = std::thread::Builder::new().name("pyr-stand".into()).spawn(move || {
+        let up = upright(&bytes).and_then(|img| still_within(img, limit * 96 / 100, &[95, 88])).ok();
+        stood().lock().unwrap_or_else(|e| e.into_inner()).push((draft, key, up));
+        ctx.request_repaint();
+    });
+}
+
+/// Photos stood up since last time.
+pub fn take_stood() -> Vec<Stood> {
+    std::mem::take(&mut *stood().lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// The name a picture's file has once it's another kind of file: "IMG_12.PNG" as a "jpg" is "IMG_12.jpg".
+pub fn renamed(name: &str, ext: &str) -> String {
+    format!("{}.{ext}", std::path::Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("image"))
 }
 
 /// Files copied (in File Explorer, say) and pasted: their names and bytes (big ones left out).
@@ -1425,8 +1459,19 @@ pub fn take_picked() -> Vec<Picked> {
 }
 
 
+/// Development builds only: `PYR_DEV_PICK=<picture>;<picture>` is what's chosen, with no chooser opened. (A test's Pyr runs on a desktop nobody sees.)
+#[cfg(debug_assertions)]
+fn picked_for_me() -> Option<Vec<(String, Vec<u8>)>> {
+    let all = pyr_proto::env_var("DEV_PICK")?;
+    Some(read_files(&all.split(';').map(std::path::PathBuf::from).collect::<Vec<_>>()))
+}
+
 /// Pick image files with the system's file dialog (multiple).
 pub fn pick_images() -> Vec<(String, Vec<u8>)> {
+    #[cfg(debug_assertions)]
+    if let Some(all) = picked_for_me() {
+        return all;
+    }
     let Some(paths) = rfd::FileDialog::new()
         .set_title("Choose images")
         .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
@@ -1438,10 +1483,9 @@ pub fn pick_images() -> Vec<(String, Vec<u8>)> {
 }
 
 pub fn pick_image() -> Option<(String, Vec<u8>)> {
-    // Development builds only: `PYR_DEV_PICK=<picture>` is what's chosen, with no chooser opened (a test's Pyr runs on a desktop nobody sees).
     #[cfg(debug_assertions)]
-    if let Some(f) = pyr_proto::env_var("DEV_PICK") {
-        return read_files(&[f.into()]).into_iter().next();
+    if let Some(all) = picked_for_me() {
+        return all.into_iter().next();
     }
     let path = rfd::FileDialog::new()
         .set_title("Choose a picture")
@@ -1467,6 +1511,22 @@ pub fn save_as(name: &str, bytes: &[u8]) -> Result<bool, String> {
     Ok(true)
 }
 
+/// (For tests.) A photo as a phone writes one: a JPEG, with a note in it of which way it's to be turned.
+#[cfg(test)]
+pub(crate) fn a_phones(img: &image::RgbImage, note: Option<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95)).unwrap();
+    let Some(way) = note else { return out };
+    // (The note: one entry, "Orientation", in a block of its own right after the file's first two bytes.)
+    let mut e = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    e.extend([way, 0, 0, 0, 0, 0, 0, 0]);
+    let mut with = vec![0xff, 0xd8, 0xff, 0xe1];
+    with.extend((e.len() as u16 + 2).to_be_bytes());
+    with.extend(e);
+    with.extend(&out[2..]);
+    with
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1478,19 +1538,6 @@ mod tests {
     fn a_photo_stands_up() {
         // 40 across and 60 down: red over blue, with green down the left edge.
         let up = image::RgbImage::from_fn(40, 60, |x, y| image::Rgb(if x < 12 { [0, 200, 0] } else if y < 30 { [220, 0, 0] } else { [0, 0, 220] }));
-        let jpeg = |img: &image::RgbImage, note: Option<u8>| {
-            let mut out = Vec::new();
-            img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95)).unwrap();
-            let Some(way) = note else { return out };
-            // (The note: one entry, "Orientation", in a block of its own right after the file's first two bytes.)
-            let mut e = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
-            e.extend([way, 0, 0, 0, 0, 0, 0, 0]);
-            let mut with = vec![0xff, 0xd8, 0xff, 0xe1];
-            with.extend((e.len() as u16 + 2).to_be_bytes());
-            with.extend(e);
-            with.extend(&out[2..]);
-            with
-        };
         let stands = |img: &image::RgbImage| {
             let is = |x: u32, y: u32, c: usize| (0..3).all(|i| if i == c { img[(x, y)][i] > 150 } else { img[(x, y)][i] < 90 });
             img.dimensions() == (40, 60) && is(5, 10, 1) && is(5, 50, 1) && is(30, 10, 0) && is(30, 50, 2)
@@ -1509,15 +1556,25 @@ mod tests {
                 8 => rotate90(&up),
                 _ => up.clone(),
             };
-            let file = jpeg(&lies, Some(way));
+            let file = a_phones(&lies, Some(way));
             assert!(stands(&upright(&file).unwrap().to_rgb8()), "way {way}: {:?}", upright(&file).unwrap().to_rgb8().dimensions());
+            // (And one that's over what a server takes is made smaller the right way up.)
+            let (sent, ext) = shrink_to_fit(&file, 25 << 20).unwrap();
+            assert_eq!((super::lies(&file), super::lies(&sent), ext), (way != 1, false, "jpg"), "way {way}");
+            assert!(stands(&load_limited(&sent).unwrap().to_rgb8()), "way {way}, sent");
+            // (On a whiteboard, and as an emoji.)
+            for made in [small_still(&file, 100, 1 << 20).unwrap(), make_emoji(&file).unwrap().0] {
+                assert!(stands(&load_limited(&made).unwrap().to_rgb8()), "way {way}, made small");
+            }
             let stood = stood_up(file.clone(), 100);
             assert_eq!(stood == file, way == 1, "way {way}");
             assert!(stands(&load_limited(&stood).unwrap().to_rgb8()), "way {way}, as another file");
             assert_eq!(pyr_proto::control::image_size(&stood_up(file, 30)), Some(if way == 1 { (40, 60) } else { (20, 30) }), "way {way}, and small");
         }
-        let plain = jpeg(&up, None);
+        let plain = a_phones(&up, None);
         assert_eq!(stood_up(plain.clone(), 30), plain);
+        assert!(!lies(&plain) && !lies(b"not a picture"));
+        assert_eq!((renamed("IMG_12.JPEG", "jpg"), renamed("a.b.png", "jpg"), renamed("photo", "jpg")), ("IMG_12.jpg".into(), "a.b.jpg".into(), "photo.jpg".into()));
         assert_eq!(stood_up(b"not a picture".to_vec(), 30), b"not a picture");
         assert!(upright(b"not a picture").is_err());
     }

@@ -2,7 +2,7 @@
 //! zoom with the slider or the mouse wheel, and the circle shows what people will see.
 //! Used for your profile picture and for a server's icon.
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, pos2, vec2};
 
@@ -31,11 +31,29 @@ pub struct AvatarCrop {
     key: String,
 }
 
+const UNREAD: &str = "That file isn't an image Pyr can read (or it's too large).";
+
+/// A picture that was chosen, on its way to being framed.
+pub type Opens = mpsc::Receiver<Result<AvatarCrop, String>>;
+
+/// It's read on a thread of its own: a photo off a phone is a dozen megapixels, turned and written anew before it's here, and the whole window stood still for that long.
+pub fn opens(bytes: Vec<u8>, target: CropTarget, ctx: &egui::Context) -> Opens {
+    let (tell, told) = mpsc::channel();
+    let ctx = ctx.clone();
+    let read = move || {
+        let _ = tell.send(AvatarCrop::new(bytes, target));
+        ctx.request_repaint();
+    };
+    // (No thread to be had: it's heard as one that ended without a word.)
+    let _ = std::thread::Builder::new().name("pyr-avatar".into()).spawn(read);
+    told
+}
+
 impl AvatarCrop {
     pub fn new(bytes: Vec<u8>, target: CropTarget) -> Result<AvatarCrop, String> {
         // (0.18.1: a photo off a phone stands up. What's cut out of it is cut out of this, as it's seen here; and that's shown 256 across at the most, a fifth of it up close.)
         let bytes = crate::images::stood_up(bytes, 2_048);
-        let img = crate::images::load_limited(&bytes).map_err(|_| "That file isn't an image Pyr can read (or it's too large).".to_string())?;
+        let img = crate::images::load_limited(&bytes).map_err(|_| UNREAD.to_string())?;
         let key = format!("crop:{}", pyr_proto::release::sha256_hex(&bytes));
         Ok(AvatarCrop {
             bytes: Arc::new(bytes),
@@ -68,6 +86,16 @@ const CIRCLE: f32 = 260.0;
 
 impl PyrApp {
     pub(crate) fn avatar_editor(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        match self.ui.avatar_opens.as_ref().map(|o| o.try_recv()) {
+            None | Some(Err(mpsc::TryRecvError::Empty)) => {}
+            Some(read) => {
+                self.ui.avatar_opens = None;
+                match read.unwrap_or_else(|_| Err(UNREAD.into())) {
+                    Ok(c) => self.ui.avatar_crop = Some(c),
+                    Err(e) => acts.push(Act::Refused(e)),
+                }
+            }
+        }
         let Some(mut c) = self.ui.avatar_crop.take() else { return };
         let mut keep = true;
         let screen = ctx.content_rect();
@@ -195,4 +223,21 @@ fn dim_outside_circle(c: egui::Pos2, r: f32, size: f32, color: Color32) -> egui:
         mesh.add_triangle(k + 1, k + 3, k + 2);
     }
     egui::Shape::mesh(mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What's chosen for a profile picture is read off the window's thread: a photo off a phone is framed standing up, and what's no picture says so.
+    #[test]
+    fn whats_chosen_is_read_on_the_side() {
+        let ctx = egui::Context::default();
+        let read = |bytes: Vec<u8>| opens(bytes, CropTarget::Me, &ctx).recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+        // Three across and four down, lying on its side in its file with a note of how it's to be turned (6: a quarter to the right).
+        let lying = crate::images::a_phones(&image::RgbImage::from_pixel(400, 300, image::Rgb([200, 40, 30])), Some(6));
+        let Ok(c) = read(lying) else { panic!("it's a picture") };
+        assert_eq!((c.w, c.h, c.target), (300.0, 400.0, CropTarget::Me));
+        assert_eq!(read(b"a song".to_vec()).err().as_deref(), Some(UNREAD));
+    }
 }

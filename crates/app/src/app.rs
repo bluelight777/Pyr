@@ -710,6 +710,8 @@ pub struct UiState {
     pub mention_sel: usize,
     /// A new profile picture being framed (zoom and drag) before it's saved.
     pub avatar_crop: Option<crate::avatar_edit::AvatarCrop>,
+    /// One that's been chosen, still being read.
+    pub avatar_opens: Option<crate::avatar_edit::Opens>,
     /// The emoji picker's search and scroll.
     pub picker: crate::emoji_picker::PickerState,
     /// The GIF search panel.
@@ -2264,10 +2266,7 @@ impl eframe::App for PyrApp {
                         _ => crate::avatar_edit::CropTarget::Me,
                     };
                     if let Some((_, bytes)) = files.into_iter().next() {
-                        match crate::avatar_edit::AvatarCrop::new(bytes, target) {
-                            Ok(c) => self.ui.avatar_crop = Some(c),
-                            Err(e) => acts.push(Act::Toast(e, true)),
-                        }
+                        self.ui.avatar_opens = Some(crate::avatar_edit::opens(bytes, target, ctx));
                     }
                 }
                 PickFor::Emoji(key) => {
@@ -2320,14 +2319,17 @@ impl eframe::App for PyrApp {
         for (draft, name, r, was) in crate::images::take_shrunk() {
             match r {
                 Ok((bytes, ext)) => {
-                    let stem = std::path::Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("image").to_string();
                     let note = format!("Made {name} smaller to fit: {} → {}", crate::chat::human_size(was), crate::chat::human_size(bytes.len() as u64));
                     let limit = engine.state().server(&draft.0).map(crate::images::upload_limit).unwrap_or(pyr_proto::control::OLD_MAX_ATTACHMENT_BYTES);
-                    crate::chat::add_attachment(&mut self.ui.attach, &draft, format!("{stem}.{ext}"), bytes, limit, ctx, &mut acts);
+                    crate::chat::add_attachment(&mut self.ui.attach, &draft, crate::images::renamed(&name, ext), bytes, limit, ctx, &mut acts);
                     acts.push(Act::Toast(note, false));
                 }
                 Err(e) => acts.push(Act::Toast(format!("{name}: {e}"), true)),
             }
+        }
+        // And photos that were stood up.
+        for up in crate::images::take_stood() {
+            crate::chat::stands_up(&mut self.ui.attach, up);
         }
         // Folders chosen in a dialog (opened between frames).
         for (what, dir) in crate::images::take_folders() {

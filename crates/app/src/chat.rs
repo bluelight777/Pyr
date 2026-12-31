@@ -1435,12 +1435,12 @@ impl PyrApp {
             if let Some(files) = self.ui.attach.get(&draft_key).cloned().filter(|f| !f.is_empty()) {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    for (i, Attached { name, bytes, key }) in files.iter().enumerate() {
+                    for (i, Attached { name, bytes, key, turning }) in files.iter().enumerate() {
                         let (r, _) = ui.allocate_exact_size(vec2(110.0, 96.0), Sense::hover());
                         ui.painter().rect_filled(r, crate::theme::r(6), theme::SIDE());
                         let img = r.shrink(6.0).with_max_y(r.bottom() - 20.0);
                         let t = ui.input(|i| i.time);
-                        if let Some((tex, size)) = self.images.get(ui.ctx(), key, Some(bytes.clone()), 400).frame(t) {
+                        if !turning && let Some((tex, size)) = self.images.get(ui.ctx(), key, Some(bytes.clone()), 400).frame(t) {
                             let (fit, uv) = fit_in(img, size);
                             let mut mesh = egui::Mesh::with_texture(tex);
                             mesh.add_rect_with_uv(fit, uv, Color32::WHITE);
@@ -2156,6 +2156,23 @@ pub struct Attached {
     /// window was laid out, all of it hashed and copied twice, which made typing under a big
     /// picture heavy.)
     key: String,
+    /// A phone's photo that lies in its file, and is being stood up: it's here in its place, not shown till that's done, and goes as it is if it's sent before.
+    turning: bool,
+}
+
+impl Attached {
+    fn new(name: String, bytes: std::sync::Arc<Vec<u8>>, turning: bool) -> Attached {
+        Attached { key: format!("draft:{}:{}", pyr_proto::release::sha256_hex(&bytes), bytes.len()), name, bytes, turning }
+    }
+}
+
+/// A photo that was being stood up is, in the place it has had since it was chosen (see `images::take_stood`).
+pub fn stands_up(attach: &mut std::collections::HashMap<(String, ChannelId), Vec<Attached>>, (draft, key, up): crate::images::Stood) {
+    let Some(a) = attach.get_mut(&draft).and_then(|l| l.iter_mut().find(|a| a.turning && a.key == key)) else { return };
+    *a = match up {
+        Some((bytes, ext)) => Attached::new(crate::images::renamed(&a.name, ext), std::sync::Arc::new(bytes), false),
+        None => Attached { turning: false, ..a.clone() },
+    };
 }
 
 /// Add an image to a channel's draft, after checking it (up to `limit` bytes: see
@@ -2184,8 +2201,13 @@ pub fn add_attachment(
         acts.push(Act::Refused(e));
         return;
     }
-    let key = format!("draft:{}:{}", pyr_proto::release::sha256_hex(&bytes), bytes.len());
-    attach.entry(draft.clone()).or_default().push(Attached { name, bytes: std::sync::Arc::new(bytes), key });
+    let new = Attached::new(name, std::sync::Arc::new(bytes), false);
+    // (A phone's photo that lies in its file: standing it up takes a third of a second.)
+    let turning = crate::images::lies(&new.bytes);
+    if turning {
+        crate::images::stand_up_async(draft.clone(), new.key.clone(), new.bytes.clone(), limit, ctx);
+    }
+    attach.entry(draft.clone()).or_default().push(Attached { turning, ..new });
 }
 
 /// What's on the clipboard, attached: files copied (a GIF copied in File Explorer stays
@@ -4003,6 +4025,44 @@ mod steady_tests {
         (0..40).for_each(|_| drop(t.frame(vec![])));
         assert_eq!(t.steady(60, 0.6, 1.0).abs().round(), 0.0);
         assert_eq!(t.loads, loads + 1);
+    }
+}
+
+#[cfg(test)]
+mod attached_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// (0.18.1) A phone's photo stands up in the chat, whichever way it lies in its file; and pictures stay in the order they were chosen in, though standing one up takes as long as it takes.
+    #[test]
+    fn photos_stand_up_in_their_places() {
+        let ctx = egui::Context::default();
+        let (mut attach, mut acts) = (HashMap::new(), Vec::new());
+        let draft = ("k".to_string(), 7);
+        let photo = |w: u32, h: u32, way: u8| crate::images::a_phones(&image::RgbImage::from_pixel(w, h, image::Rgb([90, 120, 60])), Some(way));
+        for (name, bytes) in [("IMG_1.JPG", photo(900, 600, 6)), ("IMG_2.JPG", photo(60, 40, 1)), ("IMG_3.jpeg", photo(30, 20, 8)), ("IMG_4.JPG", photo(900, 600, 6))] {
+            add_attachment(&mut attach, &draft, name.into(), bytes, 25 << 20, &ctx, &mut acts);
+        }
+        let list = |attach: &HashMap<(String, ChannelId), Vec<Attached>>| -> Vec<(String, bool, (u32, u32))> { attach[&draft].iter().map(|a| (a.name.clone(), a.turning, crate::images::dimensions(&a.bytes).unwrap())).collect() };
+        let is = |name: &str, turning: bool, w: u32, h: u32| (name.to_string(), turning, (w, h));
+        assert_eq!(list(&attach), [is("IMG_1.JPG", true, 900, 600), is("IMG_2.JPG", false, 60, 40), is("IMG_3.jpeg", true, 30, 20), is("IMG_4.JPG", true, 900, 600)]);
+        let end = Instant::now() + Duration::from_secs(60);
+        while attach[&draft].iter().any(|a| a.turning) {
+            assert!(Instant::now() < end, "{:?}", list(&attach));
+            std::thread::sleep(Duration::from_millis(2));
+            crate::images::take_stood().into_iter().for_each(|up| stands_up(&mut attach, up));
+        }
+        assert_eq!(list(&attach), [is("IMG_1.jpg", false, 600, 900), is("IMG_2.JPG", false, 60, 40), is("IMG_3.jpg", false, 20, 30), is("IMG_4.jpg", false, 600, 900)]);
+        assert!(acts.is_empty());
+        // One that couldn't be stood up stays as it is; and one whose draft has gone meanwhile is nobody's.
+        let l = attach.get_mut(&draft).unwrap();
+        l[1].turning = true;
+        let key = l[1].key.clone();
+        stands_up(&mut attach, (draft.clone(), key.clone(), None));
+        assert_eq!(list(&attach)[1], is("IMG_2.JPG", false, 60, 40));
+        attach.clear();
+        stands_up(&mut attach, (draft.clone(), key, None));
+        assert!(attach.is_empty());
     }
 }
 
