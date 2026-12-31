@@ -1619,6 +1619,94 @@ mod tests {
         assert_eq!(cast("blue", "shark", true).unwrap(), "Gary the Shark is back in the casino, and Fish & Chips is open again");
     }
 
+    /// (0.18.1) Blue, Dec 30: "allow me to delete characters that can be played with deleted from added in the the CMS menu". Somebody with a picture, a name and a story of their own is added in the
+    /// control room by the casino's owner, and by nobody else. From then on they're played as everybody is; they can be changed, taken out and put back; and their picture's kept as long as they are.
+    #[test]
+    fn somebody_of_ones_own_is_added_in_the_control_room() {
+        use pyr_poker::net::{CmsReq, CmsRes};
+        use pyr_poker::roster::Own;
+        use pyr_proto::control::{FileKind, Role as UserRole};
+        let hub = hub();
+        let p = &hub.poker;
+        let _ = p.home_for_tests.set(hub.fingerprint);
+        for (id, name, role) in [("blue", "Olive", UserRole::Owner), ("erin", "Erin", UserRole::Member)] {
+            hub.db.insert_user(id, name, role).unwrap();
+        }
+        // (A picture goes up as somebody's own does.)
+        let sends = |uid: &str, id: &str| {
+            let row = crate::db::FileRow { id: id.into(), owner: uid.into(), kind: FileKind::Avatar, name: "character.jpg".into(), mime: "image/jpeg".into(), size: 10, width: 100, height: 200, message_id: None };
+            hub.db.insert_file(&row).unwrap();
+        };
+        let asks = |uid: &str, req: CmsReq| match p.handle(&hub, uid, false, ToServer::Cms { req })? {
+            Some(ToApp::Cms { res: CmsRes::Done { what } }) => Ok(what),
+            other => Err(format!("{other:?}")),
+        };
+        let own = |uid: &str, who: &Own| asks(uid, CmsReq::Own { who: who.clone() });
+        let told = || {
+            let Some(ToApp::Lobby { cast, .. }) = p.handle(&hub, "erin", false, ToServer::Lobby).unwrap() else { panic!() };
+            cast
+        };
+        let juno = Own {
+            set: 3,
+            name: " Juno ".into(),
+            line: "Knows every lock in town by its first name.".into(),
+            story: "One winter she opened a safe\nand found somebody asleep in it.".into(),
+            from: "the house with two doors".into(),
+            pic: "aa11".into(),
+            face: [500, 170, 360, 1_600],
+            ..Default::default()
+        };
+        // Who may; and with a picture that whoever asks has sent up, and nobody else.
+        assert!(own("erin", &juno).is_err());
+        assert!(own("blue", &juno).unwrap_err().contains("picture"));
+        sends("erin", "aa11");
+        assert!(own("blue", &juno).unwrap_err().contains("picture"), "somebody else's picture");
+        sends("blue", "bb22");
+        let juno = Own { pic: "bb22".into(), ..juno };
+        assert!(own("erin", &juno).is_err() && told().is_usual());
+        assert_eq!(own("blue", &juno).unwrap(), "Juno is in the casino");
+        let here = told().own[0].clone();
+        assert!(Own::is_key(&here.key), "{here:?}");
+        assert_eq!((here.name.as_str(), here.story.as_str(), here.pic.as_str()), ("Juno", "One winter she opened a safe and found somebody asleep in it.", "bb22"));
+        // Whoever comes in is told of them; and they're somebody's pick, at a table too.
+        assert!(matches!(p.on_coming_in(&hub, "erin"), Some(ToApp::Lobby { cast, .. }) if cast.own.len() == 1));
+        p.handle(&hub, "erin", false, ToServer::Equip { id: format!("avatar_{}", here.key) }).unwrap();
+        let made = ToServer::Create { name: "Late".into(), rules: Rules::holdem(10, 20, 6), bots: vec![], buy_in: BuyIn::default(), who: vec![] };
+        let Some(ToApp::Snapshot { table }) = p.handle(&hub, "erin", false, made).unwrap() else { panic!() };
+        p.handle(&hub, "erin", false, ToServer::Sit { table: table.id, seat: 0, chips: 2000 }).unwrap();
+        let seat = || p.state.lock().rooms[&table.id].view(Some("somebody watching")).seats[0].as_ref().unwrap().avatar.clone();
+        assert_eq!(seat(), here.key);
+        // Another by the same name is nobody; nor is there anybody to change that isn't there.
+        assert!(own("blue", &juno).unwrap_err().contains("somebody else"));
+        assert!(own("blue", &Own { key: "own00000000".into(), name: "Kit".into(), ..juno.clone() }).is_err());
+        // Changed: the same one, and the picture they had goes.
+        assert_eq!(own("blue", &here).unwrap(), "Juno is just as they were");
+        sends("blue", "cc33");
+        let bright = Own { name: "Juno Bright".into(), pic: "cc33".into(), ..here.clone() };
+        assert_eq!(own("blue", &bright).unwrap(), "Juno is Juno Bright now");
+        assert_eq!((told().own, seat()), (vec![bright.clone()], here.key.clone()));
+        assert!(hub.db.file("bb22").is_none() && hub.db.file("cc33").is_some());
+        assert_eq!(own("blue", &Own { line: "Sleeps in it.".into(), ..bright.clone() }).unwrap(), "Juno Bright is as you made them");
+        // What nobody uses is cleared away now and then; theirs is used, and theirs alone.
+        sends("blue", "dd44");
+        let gone = hub.db.take_unused_files(-60_000);
+        assert!(gone.contains(&"dd44".to_string()) && !gone.contains(&"cc33".to_string()), "{gone:?}");
+        assert!(!hub.db.release_avatar("cc33") && hub.db.file("cc33").is_some());
+        // Taken out, they're nobody's, and kept; the server stopping and starting again changes nothing; and they come back whole.
+        assert_eq!(asks("blue", CmsReq::Cast { key: here.key.clone(), on: false }).unwrap(), "Juno Bright is out of the casino");
+        *p.roster.lock() = None;
+        assert_eq!((seat(), told().out, told().own.len()), (String::new(), vec![here.key.clone()], 1));
+        assert!(p.handle(&hub, "blue", false, ToServer::Equip { id: format!("avatar_{}", here.key) }).is_err());
+        assert!(!hub.db.take_unused_files(-60_000).contains(&"cc33".to_string()), "their picture's gone while they're out");
+        assert_eq!(asks("blue", CmsReq::Cast { key: here.key.clone(), on: true }).unwrap(), "Juno Bright is back in the casino");
+        assert_eq!(seat(), here.key);
+        // It's in the log, each of them once.
+        let log = hub.db.meta_json::<Vec<StaffLog>>(STAFF_LOG).unwrap();
+        for what in ["added Juno to the casino", "changed Juno into Juno Bright", "changed Juno Bright, a character", "took Juno Bright out of the casino", "put Juno Bright back in the casino"] {
+            assert_eq!(log.iter().filter(|l| l.what == what).count(), 1, "{what}");
+        }
+    }
+
     #[test]
     fn held_chips_return_when_the_server_starts() {
         let hub = hub();

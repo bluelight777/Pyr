@@ -1186,6 +1186,8 @@ pub enum PickFor {
     StudioPicture,
     /// Pictures for someone's whiteboard in the call (0.17.3).
     Whiteboard(pyr_proto::control::SessionId),
+    /// Whoever's being made for a server's casino (its key): a picture of them (0.18.1).
+    Character(String),
 }
 
 type Picked = (PickFor, Vec<(String, Vec<u8>)>);
@@ -1401,6 +1403,11 @@ pub fn pick_images() -> Vec<(String, Vec<u8>)> {
 }
 
 pub fn pick_image() -> Option<(String, Vec<u8>)> {
+    // Development builds only: `PYR_DEV_PICK=<picture>` is what's chosen, with no chooser opened (a test's Pyr runs on a desktop nobody sees).
+    #[cfg(debug_assertions)]
+    if let Some(f) = pyr_proto::env_var("DEV_PICK") {
+        return read_files(&[f.into()]).into_iter().next();
+    }
     let path = rfd::FileDialog::new()
         .set_title("Choose a picture")
         .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])

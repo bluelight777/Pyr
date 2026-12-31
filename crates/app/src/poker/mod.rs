@@ -8,12 +8,14 @@ pub mod buyin;
 pub mod cards;
 pub mod cast;
 pub mod cms;
+mod cutout;
 pub mod deck;
 pub mod emblem;
 pub mod felt;
 pub mod looks;
 pub mod mark;
 pub mod newtable;
+pub mod own;
 pub mod rank;
 pub mod sharp_deck;
 pub mod staff;
@@ -142,6 +144,7 @@ impl PokerUi {
             (self.giving, self.staff_pick, self.prize_for, self.gift_box, self.gift_sent) = Default::default();
             // (Another's control room is asked for all of its own: this one stood there "Opening…" for good, with whoever I'd picked in the last.)
             self.cms = self.cms.elsewhere();
+            self.cast.making = None;
         }
         self.whose = key.to_string();
     }
@@ -371,6 +374,8 @@ impl PyrApp {
     pub fn poker_page(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
         // (Who there is in this server's casino: whatever's drawn from here on goes by it. 0.18.1)
         cast::comes_to(s);
+        cast::theirs(&self.engine, s);
+        self.own_heard(s);
         self.unsays_whoevers_out(s);
         self.leaves_a_closed_slot(s);
         // (The one light over it all moves, while Pyr's in front.)

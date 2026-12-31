@@ -154,6 +154,8 @@ pub struct CmsLive {
     pub access: Option<(bool, Vec<(String, String)>)>,
     /// What was just done, to say (the app takes them).
     pub done: Vec<String>,
+    /// What came of somebody of the casino's own I've just added or changed (`Engine::cast_own`; the app takes it): they're in, or why they aren't.
+    pub own: Option<Result<(), String>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2984,7 +2986,7 @@ mod tests {
         // another game is newer than either.
         ps.apply(ToApp::Record { me: had(5_000, 2_000), gains: Some(GainsView::default()) }, t0);
         // (Who's been taken out of the casino's cast is, too.)
-        let out = pyr_poker::roster::Cast { out: vec!["fox".into()] };
+        let out = pyr_poker::roster::Cast::without(["fox"]);
         ps.apply(ToApp::Lobby { tables: Vec::new(), me: had(5_000, 2_000), face: String::new(), cast: out }, t0);
         assert_eq!((told(&ps), ps.lobby.as_ref().map(Vec::len)), (Some((5_000, 1_000)), Some(0)));
         assert!(ps.cast.is_out("fox") && ps.cast.playable("fox").is_none() && ps.cast.everybody().len() == 64);

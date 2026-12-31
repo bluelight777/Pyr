@@ -1291,6 +1291,8 @@ pub enum CmsReq {
     Face { key: String },
     /// Somebody taken out of the casino's cast, or put back (0.18.1, servers with `CAST_FEATURE`).
     Cast { key: String, on: bool },
+    /// Somebody of the casino's own added to its cast (`who.key`: nobody's yet), or whoever was added before changed (the same servers). Their picture's been sent up first, as a profile picture is: `who.pic`.
+    Own { who: crate::roster::Own },
 }
 
 /// The control room's answers (0.13.5), as 0.13.28 sends them.

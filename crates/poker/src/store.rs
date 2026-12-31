@@ -886,7 +886,7 @@ mod tests {
     /// house that said nothing of it. What I have of them stays mine, unseen, till they're back.
     #[test]
     fn whoevers_out_is_in_no_pack() {
-        let out = |keys: &[&str]| Roster::of(&crate::roster::Cast { out: keys.iter().map(|k| k.to_string()).collect() });
+        let out = |keys: &[&str]| Roster::of(&crate::roster::Cast::without(keys.iter().copied()));
         let here = out(&["shark", "fox"]);
         let people = here.people();
         assert_eq!((people.len(), edition(&people), edition(&[])), (63, EDITION + 1, EDITION));

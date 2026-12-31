@@ -7,6 +7,8 @@
 //! slot they host is closed ([`Roster::closed`]). It's all kept: put back, they're back whole, and whoever played as them does again.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,9 +21,149 @@ pub struct Cast {
     /// Whoever's been taken out, by their keys.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub out: Vec<String>,
+    /// Whoever's been added here, in the order they came.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<Own>,
+}
+
+/// So many can be added at most: they all go round with every look at the lobby.
+pub const OWN_MOST: usize = 40;
+/// The longest each of their words may be, in letters, as everybody else's are: their name, their line, a fact (where they're from, what they brought, how they play), and their story.
+pub const OWN_NAME: usize = 20;
+pub const OWN_LINE: usize = 60;
+pub const OWN_FACT: usize = 40;
+pub const OWN_STORY: usize = 340;
+/// What's said of somebody who was added without a line, or without a story.
+pub const NO_LINE: &str = "Just walked in.";
+pub const NO_STORY: &str = "Nobody's heard their story yet.";
+
+/// Somebody who was added to a casino in its control room, with a picture, a name and a story of their own (0.18.1). They're somebody like everybody else from there on: a pick, a card, a bot's face, the
+/// front seat's; they can be taken out and put back; and they can be changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Own {
+    /// "own" and eight figures by chance ([`Own::is_key`]): nobody else's on any server, and never given to somebody else.
+    pub key: String,
+    /// Whose company they're in (one of [`SETS`]).
+    pub set: u8,
+    pub name: String,
+    pub line: String,
+    pub story: String,
+    pub from: String,
+    pub brought: String,
+    pub plays: String,
+    /// Their picture, head to toe: a file of the server's.
+    pub pic: String,
+    /// Where their face is in it, in thousandths: the middle of what a seat shows (how far across, how far down, as shares of the figure), how wide that is (a share of the figure's height), and how high
+    /// over the ring's middle it may stand (in rings).
+    pub face: [u16; 4],
+}
+
+impl Own {
+    pub fn is_key(key: &str) -> bool {
+        key.strip_prefix("own").is_some_and(|k| k.len() == 8 && k.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    }
+
+    /// As it's kept: one line of each, with no space at either end or two in a row.
+    pub fn tidied(mut self) -> Own {
+        for t in [&mut self.name, &mut self.line, &mut self.story, &mut self.from, &mut self.brought, &mut self.plays] {
+            let line: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            *t = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+        self
+    }
+
+    /// Whether they can be somebody here; or what's still wanting, for whoever's writing them.
+    pub fn check(&self) -> Result<(), String> {
+        let n = |t: &str| t.chars().count();
+        if n(&self.name) < 2 {
+            return Err("they need a name".into());
+        }
+        if self.pic.is_empty() {
+            return Err("they need a picture".into());
+        }
+        let words = [
+            ("name", &self.name, OWN_NAME),
+            ("line", &self.line, OWN_LINE),
+            ("story", &self.story, OWN_STORY),
+            ("home", &self.from, OWN_FACT),
+            ("present", &self.brought, OWN_FACT),
+            ("way to play", &self.plays, OWN_FACT),
+        ];
+        if let Some((what, _, most)) = words.iter().find(|(_, t, most)| n(t) > *most) {
+            return Err(format!("their {what} can be {most} letters long at most"));
+        }
+        let [x, y, wide, up] = self.face;
+        let there = x <= 1_000 && y <= 1_000 && (40..=2_500).contains(&wide) && (500..=3_000).contains(&up);
+        if !there || self.set as usize >= SETS.len() || self.pic.len() > 64 || !self.pic.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("choose their picture once more, and a company for them".into());
+        }
+        Ok(())
+    }
+
+    /// Where their face is, as everybody's picture has it.
+    pub fn at(&self) -> [f32; 4] {
+        self.face.map(|v| v as f32 / 1_000.0)
+    }
+}
+
+/// Somebody who was added, as everybody else is. What's drawn holds on to them, so they're kept as long as Pyr runs, once for each way they've been written. (None who can't be here; and there's an end to
+/// it: a server might tell of one after another.)
+fn kept(own: &Own) -> Option<&'static Avatar> {
+    static KNOWN: LazyLock<Mutex<HashMap<Own, &'static Avatar>>> = LazyLock::new(Default::default);
+    if !Own::is_key(&own.key) || own.check().is_err() {
+        return None;
+    }
+    let written = Own { pic: String::new(), face: [0; 4], ..own.clone() };
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(a) = known.get(&written) {
+        return Some(a);
+    }
+    if known.len() >= 4_096 {
+        return None;
+    }
+    let keep = |t: &str| -> &'static str { Box::leak(t.to_string().into_boxed_str()) };
+    let a: &'static Avatar = Box::leak(Box::new(Avatar {
+        key: keep(&own.key),
+        set: Some(own.set),
+        name: keep(&own.name),
+        line: if own.line.is_empty() { NO_LINE } else { keep(&own.line) },
+        story: if own.story.is_empty() { NO_STORY } else { keep(&own.story) },
+        from: keep(&own.from),
+        brought: keep(&own.brought),
+        plays: keep(&own.plays),
+    }));
+    known.insert(written, a);
+    Some(a)
 }
 
 impl Cast {
+    /// Everybody but these.
+    pub fn without<'a>(out: impl IntoIterator<Item = &'a str>) -> Cast {
+        Cast { out: out.into_iter().map(String::from).collect(), ..Default::default() }
+    }
+
+    /// Somebody's added, or (by their key) whoever was added before is changed: whether they're new. Their name's nobody else's here, nor of anybody who's been taken out: put back, there'd be two.
+    pub fn adds(&mut self, who: Own) -> Result<bool, String> {
+        who.check()?;
+        if !Own::is_key(&who.key) {
+            return Err("there's nobody called that on this server's Pyr".into());
+        }
+        let name = who.name.to_lowercase();
+        if Roster::of(self).ever().iter().copied().chain(&avatars::DEALERS).any(|a| a.key != who.key && a.name.to_lowercase() == name) {
+            return Err(format!("{} is somebody else here already: give them a name of their own", who.name));
+        }
+        if let Some(was) = self.own.iter_mut().find(|o| o.key == who.key) {
+            *was = who;
+            return Ok(false);
+        }
+        if self.own.len() >= OWN_MOST {
+            return Err(format!("{OWN_MOST} have been added, and that's a full house: change one of them into somebody new"));
+        }
+        self.own.push(who);
+        Ok(true)
+    }
+
     /// Everybody's in and nobody's been added: there's nothing to tell.
     pub fn is_usual(&self) -> bool {
         *self == Cast::default()
@@ -219,7 +361,13 @@ impl PartialEq for Roster {
 
 impl Roster {
     pub fn of(cast: &Cast) -> Self {
-        let ever: Vec<&'static Avatar> = avatars::all().iter().collect();
+        let mut ever: Vec<&'static Avatar> = avatars::all().iter().collect();
+        for (i, own) in cast.own.iter().enumerate().take(OWN_MOST) {
+            let Some(a) = kept(own).filter(|_| !cast.own[..i].iter().any(|o| o.key == own.key)) else { continue };
+            // (After the last of their company: so they're shown, and so one turns from each to the next.)
+            let at = ever.iter().rposition(|b| b.set == a.set).map_or(ever.len(), |k| k + 1);
+            ever.insert(at, a);
+        }
         let mut here: Vec<&'static Avatar> = ever.iter().copied().filter(|a| !cast.out.iter().any(|k| k == a.key)).collect();
         // (Nobody at all: that's no cast. A server never says so.)
         if here.is_empty() {
@@ -242,6 +390,16 @@ impl Roster {
     /// **For the control room alone**: everybody there ever was, whoever's out too. (A test looks for who else asks.)
     pub fn ever(&self) -> &[&'static Avatar] {
         &self.ever
+    }
+
+    /// What was written of somebody who's been added here, with their picture; none for those who have always been there.
+    pub fn own(&self, key: &str) -> Option<&Own> {
+        self.cast.own.iter().find(|o| o.key == key)
+    }
+
+    /// Whoever's been added here, taken out again or not: so that their pictures are there when they're wanted.
+    pub fn added(&self) -> &[Own] {
+        &self.cast.own
     }
 
     /// The companies that have somebody here, each with who's in it.
@@ -319,7 +477,8 @@ impl Roster {
 
     /// Who can be had out of a pack here, as the store tells it and its packs are opened by; empty, everybody as they come.
     pub fn people(&self) -> Vec<String> {
-        if self.here.len() == self.ever.len() { Vec::new() } else { self.here.iter().map(|a| a.key.to_string()).collect() }
+        let usual = self.here.iter().map(|a| a.key).eq(avatars::all().iter().map(|a| a.key));
+        if usual { Vec::new() } else { self.here.iter().map(|a| a.key.to_string()).collect() }
     }
 }
 
@@ -330,7 +489,114 @@ mod tests {
     use super::*;
 
     fn without(out: &[&str]) -> Roster {
-        Roster::of(&Cast { out: out.iter().map(|k| k.to_string()).collect() })
+        Roster::of(&Cast::without(out.iter().copied()))
+    }
+
+    fn somebody(key: &str, name: &str) -> Own {
+        Own {
+            key: key.into(),
+            set: 3,
+            name: name.into(),
+            line: "Knows every lock in town by its first name.".into(),
+            story: "One winter she opened a safe and found somebody asleep in it. She closed it again, softly, and came back with a blanket.".into(),
+            from: "the house with two doors".into(),
+            brought: "a key that fits everything".into(),
+            plays: "with her ear to the table".into(),
+            pic: "00ff17".into(),
+            face: [500, 170, 360, 1_600],
+        }
+    }
+
+    /// Blue, Dec 30: "added in the the CMS menu". Somebody who's added is somebody like everybody else.
+    #[test]
+    fn somebody_of_ones_own_is_one_of_them() {
+        let mut c = Cast::default();
+        let (juno, wren) = (somebody("own0123abcd", "Juno"), somebody("own4567cdef", "Wren"));
+        assert_eq!((c.adds(juno.clone()), c.adds(Own { set: 0, ..wren.clone() })), (Ok(true), Ok(true)));
+        assert!(!c.is_usual());
+        let r = Roster::of(&c);
+        let who = r.playable("own0123abcd").unwrap();
+        assert_eq!((who.name, who.set, r.story(who).as_ref(), r.own(who.key)), ("Juno", Some(3), juno.story.as_str(), Some(&juno)));
+        assert_eq!((r.everybody().len(), r.ever().len(), r.added().len(), r.own("fox")), (67, 67, 2, None));
+        // With their company, after the last of it: in the list of them, and from one to the next.
+        let them = r.of_company(3);
+        assert_eq!((them.len(), them.last().unwrap().key), (9, "own0123abcd"));
+        assert_eq!(r.beside(them[7], 1).key, "own0123abcd");
+        assert_eq!(r.beside(r.of_company(4)[0], -1).key, "own0123abcd");
+        // The same one whoever asks, whichever picture they have; and somebody else once they're written anew.
+        let again = |o: &Own| kept(o).unwrap();
+        assert!(std::ptr::eq(again(&juno), who) && std::ptr::eq(again(&Own { pic: "ab".into(), ..juno.clone() }), who));
+        assert_eq!(again(&Own { line: "Sleeps in it.".into(), ..juno.clone() }).line, "Sleeps in it.");
+        // In the front seat, in the packs, and as a face for a bot that has nobody's.
+        assert_eq!(r.front_seat("own0123abcd").key, "own0123abcd");
+        assert!(r.people().len() == 67 && r.people().iter().any(|k| k == "own4567cdef"));
+        assert!((2..400).any(|n| r.of_bot(&format!("Ace {n}")).key.starts_with("own")));
+        for p in &crate::bots::persona::ALL {
+            assert_eq!(r.of_bot(p.name).key, Roster::default().of_bot(p.name).key, "{} is who they always were", p.name);
+        }
+        // Taken out, and put back; and the last one there may be one of them.
+        assert_eq!((c.puts("own0123abcd", false), c.puts("own0123abcd", false)), (Ok(true), Ok(false)));
+        let r = Roster::of(&c);
+        assert!(r.playable("own0123abcd").is_none() && r.is_out("own0123abcd") && r.away_names().eq(["Juno"]) && r.ever().len() == 67);
+        for a in Roster::of(&c).everybody().to_vec().iter().filter(|a| a.key != "own4567cdef") {
+            assert_eq!(c.puts(a.key, false), Ok(true));
+        }
+        assert!(c.puts("own4567cdef", false).is_err());
+        let r = Roster::of(&c);
+        assert_eq!((r.everybody().len(), r.people(), r.front_seat("").name, r.of_bot("Ace").name), (1, vec!["own4567cdef".to_string()], "Wren", "Wren"));
+        // As it's kept, and as it's told; and by a server that says none of it.
+        assert_eq!(serde_json::from_str::<Cast>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+        assert_eq!(serde_json::from_str::<Cast>(r#"{"out":["fox"]}"#).unwrap(), Cast::without(["fox"]));
+    }
+
+    #[test]
+    fn whoever_is_added_is_whole() {
+        let mut c = Cast::default();
+        let juno = somebody("own0123abcd", "Juno");
+        c.adds(juno.clone()).unwrap();
+        // Changed: the same one, by another name if need be, and nobody new.
+        assert_eq!((c.adds(Own { name: "Juno Bright".into(), ..juno.clone() }), c.own.len(), c.own[0].name.as_str()), (Ok(false), 1, "Juno Bright"));
+        // A name that's somebody else's, however it's written: one of those who were always there, one who's out, a dealer.
+        c.puts("reaper", false).unwrap();
+        for name in ["Gary the Shark", "the reaper", "JUNO BRIGHT", avatars::DEALERS[0].name] {
+            assert!(c.adds(somebody("own4567cdef", name)).is_err(), "{name}");
+        }
+        // Wanting something, or too long, or nobody's picture; and what's told of somebody like that by a server is nobody.
+        let wrong: [(&str, Own); 9] = [
+            ("name", Own { name: "J".into(), ..juno.clone() }),
+            ("picture", Own { pic: String::new(), ..juno.clone() }),
+            ("name", Own { name: "J".repeat(OWN_NAME + 1), ..juno.clone() }),
+            ("story", Own { story: "word ".repeat(80), ..juno.clone() }),
+            ("line", Own { line: "w".repeat(OWN_LINE + 1), ..juno.clone() }),
+            ("home", Own { from: "w".repeat(OWN_FACT + 1), ..juno.clone() }),
+            ("picture", Own { pic: "../../config".into(), ..juno.clone() }),
+            ("picture", Own { face: [500, 170, 0, 1_600], ..juno.clone() }),
+            ("company", Own { set: SETS.len() as u8, ..juno.clone() }),
+        ];
+        for (what, own) in wrong {
+            let no = own.check().unwrap_err();
+            assert!(no.contains(what), "{what}: {no}");
+            assert!(c.adds(own.clone()).is_err());
+            assert_eq!(Roster::of(&Cast { own: vec![own], ..Default::default() }).ever().len(), 65, "{what}");
+        }
+        for key in ["", "fox", "own", "own0123ABCD", "own0123abcde", "own0123abc/"] {
+            assert!(!Own::is_key(key) && c.adds(Own { key: key.into(), ..somebody("", "Kit") }).is_err(), "{key}");
+        }
+        // The longest there can be is fine; and what's typed with spaces and line ends is tidied.
+        let full = Own { name: "é".repeat(OWN_NAME), line: "é".repeat(OWN_LINE), story: "é".repeat(OWN_STORY), from: "é".repeat(OWN_FACT), brought: "é".repeat(OWN_FACT), plays: "é".repeat(OWN_FACT), ..juno.clone() };
+        assert_eq!(full.check(), Ok(()));
+        assert_eq!(Own { story: "  One\r\n\r\nand   two\t".into(), ..juno.clone() }.tidied().story, "One and two");
+        // Told of twice, they're one; and there's an end to how many there can be.
+        assert_eq!(Roster::of(&Cast { own: vec![juno.clone(), juno.clone()], ..Default::default() }).ever().len(), 66);
+        let mut c = Cast::default();
+        for i in 0..OWN_MOST {
+            assert_eq!(c.adds(somebody(&format!("own{i:08x}"), &format!("Kit {i}"))), Ok(true));
+        }
+        assert!(c.adds(somebody("ownffffffff", "Kit")).unwrap_err().contains("full house"));
+        assert_eq!(Roster::of(&c).ever().len(), 65 + OWN_MOST);
+        // (All of them go round with every look at the lobby.)
+        let told = serde_json::to_string(&c).unwrap().len();
+        assert!(told < 32_000, "{told} bytes");
     }
 
     #[test]

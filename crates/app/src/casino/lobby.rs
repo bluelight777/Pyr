@@ -1255,7 +1255,7 @@ mod tests {
             let mut ways = vec![Vec::new(), vec![key.clone()], vec!["keno".to_string()]];
             ways.extend(old.iter().map(|k| vec![k.clone(), key.clone()]));
             for out in [false, true] {
-                s.poker.cast = std::sync::Arc::new(Roster::of(&Cast { out: if out { vec![who.into()] } else { vec![] } }));
+                s.poker.cast = std::sync::Arc::new(Roster::of(&Cast::without(out.then_some(who))));
                 s.poker.casino.here = ways.iter().flatten().map(|k| (k.clone(), vec!["u1".to_string()])).collect();
                 let names: Vec<String> = [Some(key.clone()), old.clone()].into_iter().flatten().map(|k| place(&k).unwrap().0).collect();
                 let mut seen = 0;

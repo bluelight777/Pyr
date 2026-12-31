@@ -1791,7 +1791,7 @@ mod tests {
         let keys: Vec<String> = known(&s).map(|(n, _)| casino::reels_key(n)).collect();
         assert!(here(&s).count() == rules::MACHINES.len() && !keys.iter().any(|k| closed(&s, k)));
         for (machine, who) in HOSTS {
-            s.poker.cast = std::sync::Arc::new(Roster::of(&Cast { out: vec![who.into()] }));
+            s.poker.cast = std::sync::Arc::new(Roster::of(&Cast::without([who])));
             assert!(here(&s).count() == rules::MACHINES.len() - 1 && !here(&s).any(|(_, m)| m.id == machine), "{who} is out, and {machine} is there to play");
             let of = rules::MACHINES.iter().position(|m| m.id == machine).unwrap();
             assert_eq!(keys.iter().enumerate().filter(|(_, k)| closed(&s, k)).map(|(i, _)| i).collect::<Vec<_>>(), [of], "{who}");

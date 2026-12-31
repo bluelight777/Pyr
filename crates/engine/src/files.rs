@@ -371,6 +371,13 @@ impl FileCache {
         self.files.insert(id.to_string(), FileState::Loading);
     }
 
+    /// What didn't come is as if it had never been asked for.
+    pub fn forgets_failed(&mut self, id: &str) {
+        if matches!(self.files.get(id), Some(FileState::Failed(_))) {
+            self.files.remove(id);
+        }
+    }
+
     pub fn set_failed(&mut self, id: &str, why: String) {
         self.files.insert(id.to_string(), FileState::Failed(why));
     }

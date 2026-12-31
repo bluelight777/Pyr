@@ -7,9 +7,10 @@
 use std::sync::Arc;
 
 use pyr_poker::casino::show;
-use pyr_poker::roster::{self, Roster};
+use pyr_poker::roster::{self, Own, Roster};
 use pyr_poker::{avatars, levels};
 use pyr_poker::net::{CmsOverview, CmsPlayer, CmsReq, CmsRes, PeriodStats, StaffLog, ToApp};
+use pyr_proto::control::FileKind;
 use tracing::info;
 
 use super::{Poker, STAFF_LOG, State, casino, progress_chips};
@@ -76,7 +77,19 @@ impl Poker {
         hub.db.meta_json(FACE).unwrap_or_default()
     }
 
-    /// `key` was taken out of the cast, or put back. Whoever plays as them looks like themselves at every table, or like them again; a pack in the store has other people in it, so it's shown
+    /// The cast as it is from here on: written down, and known.
+    fn cast_is(hub: &Hub, cast: &roster::Cast) -> Result<(), String> {
+        hub.db.amend_meta(CAST, &serde_json::to_string(cast).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        *hub.poker.roster.lock() = Some(Arc::new(Roster::of(cast)));
+        Ok(())
+    }
+
+    /// What somebody new is kept by.
+    fn own_key() -> String {
+        std::iter::once("own".to_string()).chain(pyr_proto::crypto::random_bytes::<4>().iter().map(|b| format!("{b:02x}"))).collect()
+    }
+
+    /// `key` was taken out of the cast, or put back, or added to it, or changed. Whoever plays as them looks like themselves at every table, or like them again; a pack in the store has other people in it, so it's shown
     /// anew before anybody opens one; and everybody's Pyr hears at once who's here.
     fn cast_changed(&self, hub: &Hub, st: &mut State, key: &str) {
         let now = self.now();
@@ -197,14 +210,44 @@ impl Poker {
                 if !cast.puts(&key, on)? {
                     return Ok(CmsRes::Done { what: format!("{} is {} already", who.name, if on { "in the casino" } else { "out of the casino" }) });
                 }
-                hub.db.amend_meta(CAST, &serde_json::to_string(&cast).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-                *hub.poker.roster.lock() = Some(Arc::new(Roster::of(&cast)));
+                Self::cast_is(hub, &cast)?;
                 // (Their slot closes with them, and opens again.)
                 let slot = roster::hosts(&key).and_then(|id| show::MACHINES.iter().find(|m| m.id == id)).map(|m| m.name);
                 let and = slot.map(|s| format!(", and {s} is {}", if on { "open again" } else { "closed" })).unwrap_or_default();
                 self.log_staff(hub, uid, if on { format!("put {} back in the casino{and}", who.name) } else { format!("took {} out of the casino{and}", who.name) });
                 self.cast_changed(hub, st, &key);
                 Ok(CmsRes::Done { what: format!("{} is {}{and}", who.name, if on { "back in the casino" } else { "out of the casino" }) })
+            }
+            // (And "added": somebody with a picture, a name and a story of their own. They're kept as well: taken out, they wait in the control room, to be put back, or made into somebody else.)
+            CmsReq::Own { who } => {
+                let mut cast = Self::roster(hub).cast().clone();
+                let was = cast.own.iter().find(|o| o.key == who.key).cloned();
+                if was.is_none() && !who.key.is_empty() {
+                    return Err("there's nobody called that on this server's Pyr".into());
+                }
+                let who = Own { key: if was.is_some() { who.key.clone() } else { Self::own_key() }, ..who }.tidied();
+                who.check()?;
+                if was.as_ref() == Some(&who) {
+                    return Ok(CmsRes::Done { what: format!("{} is just as they were", who.name) });
+                }
+                // (Their picture's one that whoever asks has just sent up, or the one they have.)
+                let here = was.as_ref().is_some_and(|w| w.pic == who.pic) || hub.db.file(&who.pic).is_some_and(|f| f.owner == uid && f.kind == FileKind::Avatar);
+                if !here {
+                    return Err("their picture isn't here: choose it once more".into());
+                }
+                cast.adds(who.clone())?;
+                Self::cast_is(hub, &cast)?;
+                if let Some(old) = was.as_ref().map(|w| w.pic.clone()).filter(|p| *p != who.pic && hub.db.release_avatar(p)) {
+                    hub.wipe_files(&[old]);
+                }
+                let (what, log) = match &was {
+                    None => (format!("{} is in the casino", who.name), format!("added {} to the casino", who.name)),
+                    Some(w) if w.name != who.name => (format!("{} is {} now", w.name, who.name), format!("changed {} into {}", w.name, who.name)),
+                    Some(_) => (format!("{} is as you made them", who.name), format!("changed {}, a character", who.name)),
+                };
+                self.log_staff(hub, uid, log);
+                self.cast_changed(hub, st, &who.key);
+                Ok(CmsRes::Done { what })
             }
             CmsReq::Access => Ok(Self::cms_access_view(hub, uid)),
             CmsReq::SetAccess { uid: them, on } => {

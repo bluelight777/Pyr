@@ -1059,7 +1059,7 @@ mod tests {
             let i = MACHINES.iter().position(|m| m.id == machine).unwrap();
             let of = feats::of(pyr_poker::casino::show::FIRST + i as u8).unwrap();
             assert!(ids(&s, &[]).contains(&of));
-            s.poker.cast = std::sync::Arc::new(pyr_poker::roster::Roster::of(&pyr_poker::roster::Cast { out: vec![who.into()] }));
+            s.poker.cast = std::sync::Arc::new(pyr_poker::roster::Roster::of(&pyr_poker::roster::Cast::without([who])));
             assert!(!ids(&s, &[]).contains(&of) && !ids(&s, &[of.into()]).contains(&of), "{of}, with {who} out");
             // (Pyr Sevens has two more, which the first one gave too; and there's no word of the slot in any that's left, had I them all.)
             assert_eq!(ids(&s, &[]).len(), new.len() - if machine == "bluff" { 3 } else { 1 }, "{who}");

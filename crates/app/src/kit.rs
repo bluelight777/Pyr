@@ -31,6 +31,8 @@ pub struct Kit {
 pub struct Seen {
     pub words: Vec<String>,
     pub pictures: BTreeSet<String>,
+    /// Where they are, those that are drawn as text and are in sight.
+    pub at: Vec<(String, Rect)>,
 }
 
 impl Seen {
@@ -41,11 +43,17 @@ impl Seen {
     }
 }
 
-/// All that's written in a shape.
-fn words_of(shape: &Shape, into: &mut Vec<String>) {
+/// All that's written in a shape, and where, as far as it's seen.
+fn words_of(shape: &Shape, seen: Rect, into: &mut Vec<String>, at: &mut Vec<(String, Rect)>) {
     match shape {
-        Shape::Vec(all) => all.iter().for_each(|s| words_of(s, into)),
-        Shape::Text(t) if !t.galley.text().trim().is_empty() => into.push(t.galley.text().to_string()),
+        Shape::Vec(all) => all.iter().for_each(|s| words_of(s, seen, into, at)),
+        Shape::Text(t) if !t.galley.text().trim().is_empty() => {
+            into.push(t.galley.text().to_string());
+            let r = t.visual_bounding_rect().intersect(seen);
+            if r.is_positive() {
+                at.push((t.galley.text().to_string(), r));
+            }
+        }
         _ => {}
     }
 }
@@ -147,8 +155,21 @@ impl Kit {
             self.app.apply(a, &self.ctx);
         }
         let mut words = crate::casino::pics::asked::said();
-        out.shapes.iter().for_each(|c| words_of(&c.shape, &mut words));
-        Seen { words, pictures: crate::casino::pics::asked::take() }
+        let mut at = Vec::new();
+        out.shapes.iter().for_each(|c| words_of(&c.shape, c.clip_rect, &mut words, &mut at));
+        Seen { words, pictures: crate::casino::pics::asked::take(), at }
+    }
+
+    /// A click on what's written there (the last of those that say just that: the one on top), and the page after it.
+    pub fn click(&mut self, size: Vec2, words: &str) -> Seen {
+        let seen = self.casino(size);
+        let at = seen.at.iter().rev().find(|(w, _)| w == words).unwrap_or_else(|| panic!("there's no {words:?} on the page: {:?}", seen.words)).1.center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for e in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            self.events.push(e);
+            self.casino(size);
+        }
+        self.casino(size)
     }
 }
 

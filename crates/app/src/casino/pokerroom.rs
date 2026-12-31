@@ -423,7 +423,7 @@ mod tests {
         assert!(seen.len() > 50, "only {} of them ever turn up", seen.len());
         assert_eq!(round_the_table(&all, 3, house, 1).len(), 1);
         // Whoever's been taken out of the cast never turns up; and with a company or two gone, there are fewer.
-        let out = |keys: Vec<&str>| Roster::of(&pyr_poker::roster::Cast { out: keys.into_iter().map(String::from).collect() });
+        let out = |keys: Vec<&str>| Roster::of(&pyr_poker::roster::Cast::without(keys));
         let some = out(vec!["fox", "shark", avatars::FACE]);
         assert!((20_000..20_400u64).all(|day| round_the_table(&some, day, some.front_seat(""), 7).iter().all(|a| !some.is_out(a.key))));
         let few = out(all.everybody().iter().filter(|a| a.set > Some(2)).map(|a| a.key).collect());

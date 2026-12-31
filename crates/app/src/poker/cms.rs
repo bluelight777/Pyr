@@ -3,6 +3,7 @@
 //! whole chips log (and a spreadsheet of it); a word to everyone in the casino; and who else may
 //! open it. Everything that moves a chip is in the log.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use pyr_poker::{levels, roster};
 use pyr_poker::net::{CmsOverview, CmsPlayer, CmsReq, StaffLog, ToServer};
 
 use super::cards::{chips_short, chips_text, count};
+use super::own::Making;
 use super::staff::typed_chips;
 use crate::app::{Act, PyrApp};
 use crate::casino::levels::{crest, tier_color};
@@ -58,6 +60,8 @@ pub enum CastShow {
     Everybody,
     In,
     Out,
+    /// Whoever's been added here.
+    Added,
 }
 
 /// How long somebody's shown as I've just asked for them to be, taken out or put back, till the server's said so.
@@ -115,12 +119,16 @@ pub struct CmsUi {
     /// Which of the cast are listed; and whoever I've just taken out or put back, till the server's said so.
     pub cast_show: CastShow,
     cast_asked: Vec<(&'static str, bool, Instant)>,
+    /// Whoever's being made for a casino's cast, or made anew: by its server and by their key there (nobody's, for somebody new). What's been begun is kept, whatever's looked at meanwhile.
+    pub(super) drafts: HashMap<(String, String), Making>,
+    /// Somebody who's just gone in, as they were written: shown whole as soon as the server's told of them.
+    meet: Option<(roster::Own, Instant)>,
 }
 
 impl CmsUi {
     /// Another server's, on the page this one's on.
-    pub(super) fn elsewhere(&self) -> CmsUi {
-        CmsUi { page: self.page, cast_show: self.cast_show, ..Default::default() }
+    pub(super) fn elsewhere(&mut self) -> CmsUi {
+        CmsUi { page: self.page, cast_show: self.cast_show, drafts: std::mem::take(&mut self.drafts), ..Default::default() }
     }
 
     /// Whether somebody's in the cast here: as the server says, or as I've only just asked.
@@ -731,16 +739,62 @@ impl PyrApp {
         self.poker.casino.sound_in(0.0, Cue::Card, 0.0, 0.5);
     }
 
+    /// Whoever's being made goes to the server once their picture's small enough, and what it says of them is heard, whatever page of the casino I'm on by then. (Each frame it's drawn.)
+    pub(super) fn own_heard(&mut self, s: &ServerView) {
+        let here = |id: &(String, String)| id.0 == s.key;
+        for (_, m) in self.poker.cms.drafts.iter_mut().filter(|(id, _)| here(id)) {
+            m.sends(&self.engine, &s.key);
+        }
+        if let Some(said) = &s.poker.cms.own {
+            self.engine.take_cast_own(&s.key);
+            let id = self.poker.cms.drafts.iter().find(|(id, m)| here(id) && m.asked()).map(|(id, _)| id.clone());
+            match (said, id) {
+                (Ok(()), Some(id)) => {
+                    let m = self.poker.cms.drafts.remove(&id);
+                    // (Their card's still up: they're seen whole next. Shut meanwhile, it's only said, as everything that's done here is.)
+                    if self.poker.cast.making.as_ref() == Some(&id.1) {
+                        self.poker.cast.making = None;
+                        self.poker.cms.meet = m.map(|m| (m.written(), Instant::now()));
+                    }
+                }
+                (Err(why), Some(id)) => {
+                    if let Some(m) = self.poker.cms.drafts.get_mut(&id) {
+                        m.refused(why);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some((who, since)) = &self.poker.cms.meet else { return };
+        // (As they were written: a new one's key and any new picture's are the server's to give.)
+        let same = |o: &&roster::Own| (who.key.is_empty() || o.key == who.key) && roster::Own { key: who.key.clone(), pic: who.pic.clone(), ..(*o).clone() } == *who;
+        if let Some(key) = s.poker.cast.added().iter().rev().find(same).map(|o| o.key.clone()) {
+            self.poker.cms.meet = None;
+            let all: std::sync::Arc<[&'static Avatar]> = s.poker.cast.ever().into();
+            if let Some(who) = all.iter().copied().find(|a| a.key == key) {
+                self.poker.cast.one = Some(super::cast::One::out_of(all, who));
+                self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.5);
+            }
+        } else if since.elapsed() > Duration::from_secs(10) {
+            self.poker.cms.meet = None;
+        }
+    }
+
     /// Who's in the casino's cast here, and who's been taken out of it (0.18.1). Blue, Dec 30, 2026: "allow me to delete characters that can be played with deleted from added in the the CMS menu", and
     /// "when a character is removed, I want no evidence of them in Pyr Casino other than in the CMS". Everybody there ever was stands here from hat to shoes, by their company, with a button each: it takes
     /// them out of the whole casino but this page, or puts them back as they were. What goes with them, the slot they host, is on their card before it's pressed. A click on somebody shows them as big as
-    /// the window, the arrow keys the next.
+    /// the window, the arrow keys the next. And somebody new comes in from here, with a picture, a name and a story of the owner's own (`own`): from then on they're one of these, with a button to change
+    /// them beside the one that takes them out.
     fn cms_cast(&mut self, ui: &mut egui::Ui, s: &ServerView) {
         let all: std::sync::Arc<[&'static Avatar]> = s.poker.cast.ever().into();
         let is_in: Vec<bool> = all.iter().map(|a| self.poker.cms.in_the_cast(s, a.key)).collect();
         let out = is_in.iter().filter(|x| !**x).count();
+        let added = all.iter().filter(|a| s.poker.cast.own(a.key).is_some()).count();
+        if added == 0 && self.poker.cms.cast_show == CastShow::Added {
+            self.poker.cms.cast_show = CastShow::Everybody;
+        }
         let w = (ui.available_width() - 2.0 * SIDE).max(320.0);
-        let about = "Take somebody out and they leave the whole casino: the picker, the tables, the bots, the album, the store's packs and everybody else's stories. This page keeps them, and one click puts them back as they were. Click anybody to look at them from head to toe.";
+        let about = "Take somebody out and they leave the whole casino: the picker, the tables, the bots, the album, the store's packs and everybody else's stories. This page keeps them, and one click puts them back as they were. Click anybody to look at them from head to toe. Somebody new takes a picture, a name and a story, and they're one of these from then on.";
         let about = ui.painter().layout(about.into(), theme::font(15.5), look::SAID, (w - 52.0).min(1_000.0));
         room(ui, 162.0 + about.size().y, |ui, r| {
             let p = ui.painter().clone();
@@ -751,8 +805,26 @@ impl PyrApp {
             let head = if out == 0 { format!("ALL {} ARE IN", all.len()) } else { format!("{} IN, {out} TAKEN OUT", all.len() - out) };
             look::metal(&p, pos2(x, r.top() + 58.0), Align2::LEFT_CENTER, &head, theme::display_font("anton", 33.0), &look::GOLD, 0.6, None);
             p.galley(pos2(x, r.top() + 84.0), about, look::SAID);
+            // (Somebody who's been begun: on with them.)
+            let begun = self.poker.cms.drafts.get(&(s.key.clone(), String::new())).map(|m| m.called());
+            let ways = match begun {
+                None => vec!["Add a character".to_string()],
+                Some("") => vec!["Go on with your character".to_string(), "Go on with them".to_string()],
+                Some(name) => vec![format!("Go on with {name}"), "Go on with them".to_string()],
+            };
+            let wide = |t: &str| p.layout_no_wrap(t.to_string(), theme::bold_font(16.5), Color32::WHITE).size().x + 36.0;
+            let title = p.layout_no_wrap(head, theme::display_font("anton", 33.0), Color32::WHITE).size().x;
+            let words = ways.iter().find(|t| wide(t) <= r.width() - 52.0 - title - 24.0).or(ways.last()).unwrap();
+            let b = Rect::from_min_size(pos2(r.right() - 26.0 - wide(words), r.top() + 22.0), vec2(wide(words), 46.0));
+            if look::gold_button(ui, b, "cast add", words, 16.5).clicked() {
+                self.poker.cast.making = Some(String::new());
+            }
             let mut at = pos2(x, r.bottom() - 58.0);
-            for (which, words) in [(CastShow::Everybody, format!("Everybody {}", all.len())), (CastShow::In, format!("In {}", all.len() - out)), (CastShow::Out, format!("Taken out {out}"))] {
+            let mut shows = vec![(CastShow::Everybody, format!("Everybody {}", all.len())), (CastShow::In, format!("In {}", all.len() - out)), (CastShow::Out, format!("Taken out {out}"))];
+            if added > 0 {
+                shows.push((CastShow::Added, format!("Added {added}")));
+            }
+            for (which, words) in shows {
                 let wide = p.layout_no_wrap(words.clone(), theme::bold_font(15.0), Color32::WHITE).size().x + 34.0;
                 let b = Rect::from_min_size(at, vec2(wide, 40.0));
                 let on = self.poker.cms.cast_show == which;
@@ -767,7 +839,15 @@ impl PyrApp {
         let card = CastCard::across(w);
         let mut any = false;
         for (i, set) in avatars::SETS.iter().enumerate() {
-            let them: Vec<(&'static Avatar, bool)> = all.iter().copied().zip(is_in.iter().copied()).filter(|(a, on)| a.set == Some(i as u8) && (show == CastShow::Everybody || (show == CastShow::In) == *on)).collect();
+            let them: Vec<(&'static Avatar, bool)> = all.iter().copied().zip(is_in.iter().copied()).filter(|(a, on)| {
+                let shown = match show {
+                    CastShow::Everybody => true,
+                    CastShow::In => *on,
+                    CastShow::Out => !*on,
+                    CastShow::Added => s.poker.cast.own(a.key).is_some(),
+                };
+                a.set == Some(i as u8) && shown
+            }).collect();
             if them.is_empty() {
                 continue;
             }
@@ -829,8 +909,20 @@ impl PyrApp {
         let ink = if slot.is_some() { SLOT } else { col::MUTED };
         let line = fitted(&p, &line, theme::font(14.0), ink, wide, 2);
         p.galley(pos2(x, under + 24.0), line, ink);
-        let b = Rect::from_min_max(pos2(c.left() + 12.0, c.bottom() - 50.0), c.right_bottom() - vec2(12.0, 12.0));
-        let hit = if on { look::dark_button(ui, b, ("cast out", who.key), "Take out", 15.5) } else { look::gold_button(ui, b, ("cast in", who.key), "Put back", 15.5) };
+        let mut b = Rect::from_min_max(pos2(c.left() + 12.0, c.bottom() - 50.0), c.right_bottom() - vec2(12.0, 12.0));
+        let mut size = 15.5;
+        // (Whoever was added here can be changed, too.)
+        if s.poker.cast.own(who.key).is_some() {
+            size = 14.5;
+            let half = (b.width() - 6.0) / 2.0;
+            let change = look::dark_button(ui, Rect::from_min_size(pos2(b.left() + half + 6.0, b.top()), vec2(half, b.height())), ("cast change", who.key), "Change", size);
+            change.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Change {}", who.name)));
+            if change.clicked() {
+                self.poker.cast.making = Some(who.key.to_string());
+            }
+            b.max.x = b.left() + half;
+        }
+        let hit = if on { look::dark_button(ui, b, ("cast out", who.key), "Take out", size) } else { look::gold_button(ui, b, ("cast in", who.key), "Put back", size) };
         hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}", if on { "Take out" } else { "Put back" }, who.name)));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, who.name));
         if hit.clicked() {

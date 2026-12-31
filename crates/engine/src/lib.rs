@@ -1368,6 +1368,48 @@ impl Engine {
         self.poker_later(key, |p| p.cms.done.clear());
     }
 
+    /// Somebody of the casino's own, added to its cast from the control room (`who.key`: nobody's yet) or changed there (0.18.1). A new picture of theirs goes up first. What came of it is in
+    /// `ServerView::poker`'s `cms.own`.
+    pub fn cast_own(&self, key: &str, mut who: pyr_poker::roster::Own, picture: Option<Vec<u8>>) {
+        use pyr_poker::net::{CmsReq, ToServer};
+        let shared = self.shared.clone();
+        let key = key.to_string();
+        self.shared.rt.clone().spawn(async move {
+            let asked = async {
+                let h = shared.servers.lock().get(&key).cloned();
+                let Some((h, conn)) = h.and_then(|h| h.connection().map(|c| (h.clone(), c))) else { return Err("Not connected to that server right now.".to_string()) };
+                if let Some(bytes) = picture {
+                    who.pic = net::file_put(&conn, FileKind::Avatar, "character.jpg", "image/jpeg", &bytes).await.map_err(|e| format!("Their picture didn't go up: {e:#}"))?;
+                    shared.files.lock().insert(who.pic.clone(), Arc::new(bytes));
+                }
+                match h.request(Request::Poker { msg: ToServer::Cms { req: CmsReq::Own { who } } }).await {
+                    Ok(Event::Error { message, .. }) => Err(message),
+                    Ok(Event::Poker { msg }) => Ok(Some(msg)),
+                    Ok(_) => Ok(None),
+                    Err(e) => Err(format!("{e:#}")),
+                }
+            };
+            let heard = asked.await;
+            if let Some(s) = shared.state.write().server_mut(&key) {
+                if let Ok(Some(msg)) = &heard {
+                    s.poker.apply(msg.clone(), std::time::Instant::now());
+                }
+                s.poker.cms.own = Some(heard.map(|_| ()));
+            }
+            (shared.repaint)();
+        });
+    }
+
+    /// What came of the last of those has been taken in.
+    pub fn take_cast_own(&self, key: &str) {
+        self.poker_later(key, |p| p.cms.own = None);
+    }
+
+    /// A file from a server that didn't come is asked for anew the next time it's wanted.
+    pub fn file_again(&self, id: &str) {
+        self.shared.files.lock().forgets_failed(id);
+    }
+
     /// The hand history window closed: its hand forgotten.
     pub fn clear_poker_history(&self, key: &str) {
         self.poker_later(key, |p| p.history = None);

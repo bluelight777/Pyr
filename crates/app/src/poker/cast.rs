@@ -13,12 +13,14 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, ColorImage, Key, Mesh, Modifiers, Order, Painter, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use image::RgbaImage;
+use pyr_engine::Engine;
+use pyr_engine::files::{FileState, Kept};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::avatars::{self, Avatar, SETS, WORLD};
 use pyr_poker::bots::Level;
 use pyr_poker::net::{SeatView, TableId, ToServer};
-use pyr_poker::roster::Roster;
+use pyr_poker::roster::{Own, Roster};
 
 use crate::app::PyrApp;
 use super::looks::{self, flames, hash, sm};
@@ -52,7 +54,7 @@ pub(crate) fn here() -> Arc<Roster> {
 /// For tests: as if these were out.
 #[cfg(test)]
 pub(crate) fn as_if_out(out: &[&str]) {
-    let cast = pyr_poker::roster::Cast { out: out.iter().map(|k| k.to_string()).collect() };
+    let cast = pyr_poker::roster::Cast::without(out.iter().copied());
     HERE.with(|h| *h.borrow_mut() = Arc::new(Roster::of(&cast)));
 }
 
@@ -109,6 +111,89 @@ struct Shelf {
     todo: VecDeque<(&'static str, Cut)>,
     hands: usize,
     swept: Option<Instant>,
+    /// Whoever's been added to a casino in its control room, by their keys (nobody else's on any server).
+    own: HashMap<String, Theirs>,
+}
+
+impl Shelf {
+    fn turn_of(&self, key: &str) -> u32 {
+        self.own.get(key).map_or(0, |t| t.turn)
+    }
+}
+
+/// The picture of somebody who was added (0.18.1): a file of the server's, where everybody else's is in Pyr.
+#[derive(Default)]
+struct Theirs {
+    /// Which file it is, and where their face is in it (`Own::at`).
+    pic: String,
+    face: [f32; 4],
+    /// None: it isn't here yet.
+    file: Option<Kept>,
+    /// Somebody's asked to see them.
+    wanted: bool,
+    /// The how manyeth this is: what's still being made of the one before isn't put up.
+    turn: u32,
+    /// When it was heard that it won't come.
+    failed: Option<Instant>,
+}
+
+/// One that didn't come is asked for again after so long.
+const AGAIN: Duration = Duration::from_secs(15);
+
+/// Whoever's been added to this casino: their pictures come from its server once somebody's asked to see them, and anew when they've been given another. (Each frame the casino's drawn.)
+pub(crate) fn theirs(engine: &Engine, s: &ServerView) {
+    theirs_are(s.poker.cast.added(), |pic| engine.file(&s.key, pic), |pic| engine.file_again(pic));
+}
+
+fn theirs_are(added: &[Own], mut file: impl FnMut(&str) -> FileState, mut again: impl FnMut(&str)) {
+    if added.is_empty() {
+        return;
+    }
+    let Ok(mut shelf) = shelf().lock() else { return };
+    let Shelf { own, slots, .. } = &mut *shelf;
+    for who in added {
+        let t = own.entry(who.key.clone()).or_default();
+        let new = if t.file.is_some() && t.pic == who.pic {
+            if t.face == who.at() {
+                continue;
+            }
+            // (The ring's been moved on the same one.)
+            t.file.take()
+        } else if t.wanted {
+            // (The one they had is shown till this one's here.)
+            match file(&who.pic) {
+                FileState::Ready(file) => Some(file),
+                FileState::Failed(_) => {
+                    if t.failed.get_or_insert_with(Instant::now).elapsed() > AGAIN {
+                        t.failed = None;
+                        again(&who.pic);
+                    }
+                    None
+                }
+                FileState::Missing | FileState::Loading => None,
+            }
+        } else {
+            None
+        };
+        if let Some(file) = new {
+            *t = Theirs { pic: who.pic.clone(), face: who.at(), file: Some(file), wanted: true, turn: t.turn + 1, failed: None };
+            slots.retain(|(k, _), _| *k != who.key);
+        }
+    }
+}
+
+/// For tests: whether anything of somebody's picture is there to be drawn.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn is_drawn(key: &str) -> bool {
+    shelf().lock().unwrap().slots.iter().any(|((k, _), slot)| *k == key && matches!(slot, Slot::Ready(..)))
+}
+
+/// The picture of somebody who was added, as the server has it, once it's here (it's fetched if it isn't).
+pub(super) fn file_of(who: &Own) -> Option<Kept> {
+    let mut s = shelf().lock().ok()?;
+    let t = s.own.entry(who.key.clone()).or_default();
+    t.wanted = true;
+    t.file.clone().filter(|_| t.pic == who.pic)
 }
 
 /// So many are made at once (each has the whole of somebody open for a moment: 2.5 MB).
@@ -116,11 +201,11 @@ const HANDS: usize = 3;
 /// One that hasn't been drawn for so long goes: it's read again if it's wanted.
 const UNUSED_FOR: Duration = Duration::from_secs(20);
 /// How much of a seat's cut is over the ring: a cut's this many rings wide, its foot at the ring's.
-const WIDE: f32 = 1.22;
+pub(super) const WIDE: f32 = 1.22;
 /// A seat's picture: so many rings across and down, the ring's middle so many rings over its foot.
 const ACROSS: f32 = 3.0;
 const DOWN: f32 = 2.9;
-const FOOT: f32 = 1.05;
+pub(super) const FOOT: f32 = 1.05;
 /// How far down somebody standing behind the table is seen (a share of them).
 const WAIST: f32 = 0.47;
 /// And whoever deals: further, so that what ends there is behind the table at both their sides, in the smallest window too.
@@ -154,11 +239,22 @@ pub fn rest() {
 }
 
 /// One of the pictures as a texture; none while it's still being made (it's drawn again when it's there).
-fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
-    let (key, ..) = *art(key)?;
+fn tex(ctx: &egui::Context, key: &'static str, cut: Cut) -> Option<TextureHandle> {
+    let added = art(key).is_none();
+    if added && !Own::is_key(key) {
+        return None;
+    }
     #[cfg(test)]
     crate::casino::pics::asked::note(format!("cast-{key}"));
     let mut s = shelf().lock().ok()?;
+    if added {
+        // (Theirs is fetched from here on, if it isn't here: `theirs`.)
+        let t = s.own.entry(key.to_string()).or_default();
+        t.wanted = true;
+        if t.file.is_none() {
+            return None;
+        }
+    }
     let now = Instant::now();
     if s.swept.is_none_or(|t| now.duration_since(t) > Duration::from_secs(5)) {
         s.swept = Some(now);
@@ -190,9 +286,13 @@ fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
                     s.hands -= 1;
                     return;
                 };
+                let turn = s.turn_of(key);
                 drop(s);
                 let made = make(key, cut);
-                if let Ok(mut s) = shelf().lock() {
+                // (Somebody who's been given another picture meanwhile: it's being made of that one.)
+                if let Ok(mut s) = shelf().lock()
+                    && s.turn_of(key) == turn
+                {
                     s.slots.insert((key, cut), made.map_or(Slot::Failed, |img| Slot::Read(img, Instant::now())));
                 }
                 ctx.request_repaint();
@@ -216,13 +316,24 @@ fn come_in(ctx: &egui::Context, key: &'static str, cut: Cut) -> f32 {
 }
 
 fn make(key: &str, cut: Cut) -> Option<ColorImage> {
-    let (_, data, at) = art(key)?;
-    let img = image::load_from_memory_with_format(data, image::ImageFormat::WebP).inspect_err(|e| tracing::warn!("{key}'s picture couldn't be read: {e}")).ok()?.into_rgba8();
+    let (img, at, waist) = match art(key) {
+        Some((_, data, at)) => (image::load_from_memory_with_format(data, image::ImageFormat::WebP).inspect_err(|e| tracing::warn!("{key}'s picture couldn't be read: {e}")).ok()?.into_rgba8(), *at, WAIST),
+        None => {
+            let (file, at) = {
+                let s = shelf().lock().ok()?;
+                let t = s.own.get(key)?;
+                (t.file.clone()?, t.face)
+            };
+            let img = super::cutout::unpacked(&file.bytes()?).inspect_err(|e| tracing::warn!("the picture of somebody who was added ({key}) couldn't be read: {e}")).ok()?;
+            // (As far under their face as everybody else's waist is: theirs may be a portrait, and end there.)
+            (img, at, (at[1] + at[2] * 0.83).clamp(WAIST, 1.0))
+        }
+    };
     Some(match cut {
-        Cut::Seat(r) => bust(img, *at, r, true),
-        Cut::Small(r) => bust(img, *at, r, false),
-        Cut::Waist(h) => down_to(img, WAIST, h),
-        Cut::Hip(h) => down_to(img, HIP, h),
+        Cut::Seat(r) => bust(img, at, r, true),
+        Cut::Small(r) => bust(img, at, r, false),
+        Cut::Waist(h) => down_to(img, waist, h),
+        Cut::Hip(h) => down_to(img, waist.max(HIP), h),
         Cut::Stands(h) => down_to(img, 1.0, h),
         Cut::Whole => ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()),
     })
@@ -246,8 +357,8 @@ fn part(img: &RgbaImage, x: f32, y: f32, w: f32, h: f32, ow: u32, oh: u32) -> Rg
 }
 
 /// Somebody's head and shoulders rising out of a ring `r` pixels across the half: inside it below its middle, and free of it above, as wide
-/// as a hat. With `grey`, the same beside it as somebody looks who's out of the hand.
-fn bust(img: RgbaImage, [cx, cy, side, up]: [f32; 4], r: u32, grey: bool) -> ColorImage {
+/// as a hat (`up`: how many rings high; at one or less they stay inside it, as a picture with a place behind them does). With `grey`, the same beside it as somebody looks who's out of the hand.
+pub(super) fn bust(img: RgbaImage, [cx, cy, side, up]: [f32; 4], r: u32, grey: bool) -> ColorImage {
     let (w, h, rf) = (img.width() as f32, img.height() as f32, r as f32);
     let per = side * h / (2.0 * WIDE * rf);
     let (ow, oh) = ((ACROSS * rf) as u32, (DOWN * rf) as u32);
@@ -261,7 +372,7 @@ fn bust(img: RgbaImage, [cx, cy, side, up]: [f32; 4], r: u32, grey: bool) -> Col
     for (x, y, p) in cut.enumerate_pixels() {
         let (dx, dy) = (x as f32 + 0.5 - mx, y as f32 + 0.5 - my);
         let inside = (ring - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
-        let m = if dy >= 0.0 {
+        let m = if dy >= 0.0 || up <= 1.0 {
             inside
         } else {
             let wide = ring * (1.0 + 0.30 * (-dy / (0.7 * rf)).clamp(0.0, 1.0));
@@ -282,7 +393,7 @@ fn bust(img: RgbaImage, [cx, cy, side, up]: [f32; 4], r: u32, grey: bool) -> Col
 }
 
 /// Somebody down to there (a share of them), `h` pixels high.
-fn down_to(img: RgbaImage, there: f32, h: u32) -> ColorImage {
+pub(super) fn down_to(img: RgbaImage, there: f32, h: u32) -> ColorImage {
     let tall = img.height() as f32 * there;
     let ow = (img.width() as f32 * h as f32 / tall).round().max(1.0) as u32;
     let cut = part(&img, 0.0, 0.0, img.width() as f32, tall, ow, h);
@@ -290,7 +401,7 @@ fn down_to(img: RgbaImage, there: f32, h: u32) -> ColorImage {
 }
 
 /// The size a picture's made in, for `px` pixels: in steps, so a window made a little bigger keeps those it has.
-fn step(px: f32) -> u32 {
+pub(super) fn step(px: f32) -> u32 {
     ((px / 16.0).ceil().max(2.0) as u32 * 16).min(192)
 }
 
@@ -303,7 +414,7 @@ fn lit(c: [f32; 3], a: f32) -> Color32 {
 }
 
 /// A soft round light: `c` in the middle, nothing `r` out.
-fn glow(p: &Painter, at: Pos2, r: f32, c: [f32; 3], a: f32) {
+pub(super) fn glow(p: &Painter, at: Pos2, r: f32, c: [f32; 3], a: f32) {
     const N: u32 = 32;
     let mut m = Mesh::default();
     m.colored_vertex(at, lit(c, a));
@@ -604,22 +715,30 @@ pub fn everybody_ready(ctx: &egui::Context) {
 
 /// The same, their ring `wide` across.
 pub fn framed(p: &Painter, who: &Avatar, at: Pos2, r0: f32, ring: Color32, wide: f32, near: f32) {
+    let ctx = p.ctx();
+    let cut = small_cut(ctx, r0);
+    let tex = tex(ctx, who.key, cut);
+    let shown = if tex.is_some() { come_in(ctx, who.key, cut) } else { 0.0 };
+    let r = framed_in(p, tex.as_ref(), at, r0, ring, wide, near, shown);
+    if let (Some(tex), Some(r), true) = (tex, r, plated(who)) {
+        let t = ctx.input(|i| i.time);
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        shine(p, tex.id(), |x, y| r.min + vec2(x, y) * r.size(), whole, crate::casino::look::gleam(t, 5.0, 0.0), 0.5 + 0.30 * (t as f32 * 0.7).sin(), &CAUGHT_SEAT, r0 * 0.30, shown);
+    }
+}
+
+/// A picture that's cut for a seat (`bust`) in such a ring, or the ring alone till there is one. Where the picture is.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn framed_in(p: &Painter, tex: Option<&TextureHandle>, at: Pos2, r0: f32, ring: Color32, wide: f32, near: f32, shown: f32) -> Option<Rect> {
     p.circle_filled(at + vec2(0.0, 2.0), r0 + wide, Color32::from_black_alpha(110));
     room(p, at, r0, near, 0.0);
     look::ring(p, at, r0 + 0.75 * wide + near, wide + near, ring);
-    let ctx = p.ctx();
-    let cut = small_cut(ctx, r0);
-    let Some(tex) = tex(ctx, who.key, cut) else { return };
+    let tex = tex?;
     let big = r0 * (1.0 + 0.06 * near);
     let foot = at.y + r0 + (FOOT - 1.0) * big;
     let r = Rect::from_min_max(pos2(at.x - ACROSS * big / 2.0, foot - DOWN * big), pos2(at.x + ACROSS * big / 2.0, foot));
-    let shown = come_in(ctx, who.key, cut);
-    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-    p.image(tex.id(), r, whole, Color32::WHITE.gamma_multiply(shown));
-    if plated(who) {
-        let t = ctx.input(|i| i.time);
-        shine(p, tex.id(), |x, y| r.min + vec2(x, y) * r.size(), whole, crate::casino::look::gleam(t, 5.0, 0.0), 0.5 + 0.30 * (t as f32 * 0.7).sin(), &CAUGHT_SEAT, r0 * 0.30, shown);
-    }
+    p.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(shown));
+    Some(r)
 }
 
 /// A bot in a small ring away from the table (a list of who's playing, which one to seat): whoever it is, or its own face for one that's
@@ -643,6 +762,8 @@ pub struct Cast {
     /// Everybody.
     pub all: bool,
     pub one: Option<One>,
+    /// Somebody of the casino's own being made in the control room, or made anew: their key, or nobody's (`own::Making`).
+    pub making: Option<String>,
     /// Which were asked to be played as, until the server's said so.
     asked: Option<(String, Instant)>,
 }
@@ -655,9 +776,9 @@ impl Cast {
         }
     }
 
-    /// Neither window's up any more.
+    /// None of the windows is up any more. (What's been written of somebody who's being made is kept: `CmsUi::drafts`.)
     pub fn leave(&mut self) {
-        (self.one, self.all) = (None, false);
+        (self.one, self.all, self.making) = (None, false, None);
     }
 }
 
@@ -757,7 +878,7 @@ fn button(ui: &mut egui::Ui, r: Rect, id: impl std::hash::Hash, words: &str, gol
 }
 
 /// The dark of the house behind either window, the fire low in it. Whether what's behind it was clicked.
-fn house(ui: &mut egui::Ui, r: Rect, a: f32) -> egui::Response {
+pub(super) fn house(ui: &mut egui::Ui, r: Rect, a: f32) -> egui::Response {
     let resp = ui.allocate_rect(r, Sense::click_and_drag());
     let p = ui.painter();
     p.rect_filled(r, 0, Color32::from_rgba_unmultiplied(HOUSE[0], HOUSE[1], HOUSE[2], (255.0 * a) as u8));
@@ -820,15 +941,17 @@ impl PyrApp {
     /// Escape, taken before anything under these windows hears it: one closes at a time.
     pub(crate) fn cast_escape(&mut self, ctx: &egui::Context) {
         let c = &mut self.poker.cast;
-        if (c.one.is_some() || c.all) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if c.one.take().is_none() {
-                c.all = false;
-            }
+        if (c.making.is_some() || c.one.is_some() || c.all) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) && c.making.take().is_none() && c.one.take().is_none() {
+            c.all = false;
         }
     }
 
     /// Either window, over everything on the page.
     pub(crate) fn cast_windows(&mut self, ctx: &egui::Context, s: &ServerView, whole: Rect) {
+        if self.poker.cast.making.is_some() {
+            self.own_card(ctx, s, whole);
+            return;
+        }
         // (Taken out of the cast while I was looking at them: that's over.)
         if let Some(one) = self.poker.cast.one.take().filter(|o| o.among.is_some() || !here().is_out(o.who.key)) {
             self.look_at_one(ctx, s, whole, one);
@@ -1130,7 +1253,15 @@ impl PyrApp {
                 }
                 at = if wide { r.left_bottom() + vec2(0.0, 12.0) } else { r.right_top() + vec2(12.0, 0.0) };
             }
-            let r = Rect::from_min_size(at, vec2(w.min(col_r.right() - at.x), if wide { 40.0 } else { ways }));
+            let mut r = Rect::from_min_size(at, vec2(w.min(col_r.right() - at.x), if wide { 40.0 } else { ways }));
+            if one.among.is_some() && s.poker.cast.own(who.key).is_some() {
+                // (Somebody who was added here can be written anew, too.)
+                let half = (r.width() - 8.0) / 2.0;
+                if button(ui, Rect::from_min_size(pos2(r.left() + half + 8.0, r.top()), vec2(half, r.height())), "change", "Change", false).clicked() {
+                    (self.poker.cast.making, close) = (Some(who.key.to_string()), true);
+                }
+                r.max.x = r.left() + half;
+            }
             if one.among.is_some() {
                 close |= button(ui, r, "back", "Control room", false).clicked();
             } else if self.poker.cast.all {
@@ -1199,7 +1330,7 @@ impl PyrApp {
 }
 
 /// The floor under somebody, and their shadow on it.
-fn floor(p: &Painter, foot: Pos2, r: f32) {
+pub(super) fn floor(p: &Painter, foot: Pos2, r: f32) {
     for (k, c) in [(1.0, lit([0.70, 0.36, 0.14], 0.30)), (0.62, Color32::from_black_alpha(150))] {
         const N: u32 = 36;
         let mut m = Mesh::default();
@@ -1276,12 +1407,91 @@ mod tests {
     /// "Who are you tonight?" (and somebody being looked at) gives way to a table that's come by itself; at the table I'm at, or with none, it stays.
     #[test]
     fn a_table_that_comes_by_itself_is_seen() {
-        let open = || Cast { all: true, one: Some(One::new(Roster::default().everybody()[0], None)), asked: None };
+        let open = || Cast { all: true, one: Some(One::new(Roster::default().everybody()[0], None)), making: Some(String::new()), asked: None };
         for (was, is, stays) in [(None, None, true), (Some(4), Some(4), true), (Some(4), None, true), (None, Some(4), false), (Some(4), Some(7), false)] {
             let mut c = open();
             c.give_way(was, is);
-            assert_eq!((c.all, c.one.is_some()), (stays, stays), "{was:?} to {is:?}");
+            assert_eq!((c.all, c.one.is_some(), c.making.is_some()), (stays, stays, stays), "{was:?} to {is:?}");
         }
+    }
+
+    /// (Dec 30) Somebody who was added has their picture from the server: nothing's fetched till somebody looks, and nothing's drawn till it's here; then they're drawn like everybody else, however little of them is on it. Given another
+    /// picture, or a ring that's somewhere else, there's nothing left of what they had, and till the new one's here they have the old.
+    #[test]
+    fn somebody_added_is_drawn_like_the_rest() {
+        const KEY: &str = "ownc0ffee01";
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let dir = std::env::temp_dir().join(format!("pyr-own-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // One in red, head to toe, and one in blue that's as wide as it's high.
+        let picture = |name: &str, c: [u8; 4], w: u32, h: u32| {
+            let bytes = super::super::cutout::packed(&RgbaImage::from_fn(w, h, |x, _| image::Rgba(if (20..w - 20).contains(&x) { c } else { [0; 4] })), 1 << 20).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            Kept::on_disk(path, bytes.len(), None)
+        };
+        let (red, blue) = (picture("red", [220, 20, 20, 255], 400, 1_000), picture("blue", [20, 20, 220, 255], 600, 600));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let told = |pic: &str, face: [u16; 4]| {
+            let who = Own { key: KEY.into(), name: "Juno".into(), pic: pic.into(), face, ..Default::default() };
+            let file = |pic: &str| {
+                asked.borrow_mut().push(pic.to_string());
+                match pic {
+                    "aa" => FileState::Ready(red.clone()),
+                    "bb" => FileState::Ready(blue.clone()),
+                    _ => FileState::Loading,
+                }
+            };
+            theirs_are(std::slice::from_ref(&who), file, |_| {});
+        };
+        let there = |cut: Cut| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while tex(&ctx, KEY, cut).is_none() {
+                assert!(Instant::now() < end, "{cut:?} never came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let made = || shelf().lock().unwrap().slots.keys().filter(|(k, _)| *k == KEY).count();
+        let middle = |img: ColorImage| img.pixels[img.size[0] * (img.size[1] / 2) + img.size[0] / 2];
+        let head_to_toe = [500, 170, 360, 1_600];
+        told("aa", head_to_toe);
+        assert!(asked.borrow().is_empty(), "nobody's looked at them yet");
+        assert!(tex(&ctx, KEY, Cut::Small(64)).is_none() && made() == 0);
+        told("aa", head_to_toe);
+        for cut in [Cut::Small(64), Cut::Seat(64), Cut::Waist(128), Cut::Stands(256), Cut::Whole] {
+            there(cut);
+        }
+        assert_eq!((made(), asked.borrow().len()), (5, 1));
+        let c = middle(make(KEY, Cut::Small(64)).unwrap());
+        assert!(c.r() > 180 && c.b() < 60, "{c:?}");
+        // The waist's where everybody's is.
+        let [w, h] = make(KEY, Cut::Waist(470)).unwrap().size;
+        assert!(h == 470 && (w as i32 - 400).abs() <= 8, "{w} by {h}");
+        // Another picture that isn't here yet: they have the one they had. Then they have it, and nothing of the other.
+        told("cc", head_to_toe);
+        assert_eq!(made(), 5);
+        told("bb", [500, 480, 1_000, 1_000]);
+        assert_eq!((made(), asked.borrow().last().unwrap().as_str()), (0, "bb"));
+        there(Cut::Small(64));
+        let small = make(KEY, Cut::Small(64)).unwrap();
+        // (All of it's inside the ring: there's a place behind them.)
+        let [w, h] = small.size;
+        let mid = pos2(w as f32 / 2.0, h as f32 - FOOT * 64.0);
+        let over = (0..w * h).filter(|i| small.pixels[*i].a() > 0 && (pos2((i % w) as f32 + 0.5, (i / w) as f32 + 0.5) - mid).length() > 65.0).count();
+        assert_eq!(over, 0);
+        let c = middle(small);
+        assert!(c.b() > 180 && c.r() < 60, "{c:?}");
+        // A portrait ends where it ends: it's all of it that stands behind a table.
+        let [w, h] = make(KEY, Cut::Waist(300)).unwrap().size;
+        assert!(h == 300 && (w as i32 - 300).abs() <= 6, "{w} by {h}");
+        // The ring's moved: made anew, and nothing's fetched for it.
+        let n = asked.borrow().len();
+        told("bb", [400, 480, 800, 1_000]);
+        assert_eq!((made(), asked.borrow().len()), (0, n));
+        // Somebody nobody's told of has none, and a key that's nobody's isn't waited for.
+        assert!(tex(&ctx, "own00000000", Cut::Small(64)).is_none() && tex(&ctx, "nobody", Cut::Small(64)).is_none());
+        drop(std::fs::remove_dir_all(dir));
     }
 
     /// Everybody's picture is there, whole, and what a seat and the dealer's place make of it holds a face: something solid at the ring's
@@ -1427,7 +1637,7 @@ mod tests {
     fn the_next_one_goes_round() {
         let ever: Arc<[&'static Avatar]> = Roster::default().ever().into();
         let mut s = ServerView::new("k".into(), "S".into(), String::new());
-        s.poker.cast = Arc::new(Roster::of(&pyr_poker::roster::Cast { out: vec!["fox".into(), "genie".into()] }));
+        s.poker.cast = Arc::new(Roster::of(&pyr_poker::roster::Cast::without(["fox", "genie"])));
         comes_to(&s);
         for (among, n) in [(None, 63), (Some(ever), 65)] {
             let first = here().everybody()[0];

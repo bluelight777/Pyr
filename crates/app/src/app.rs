@@ -2292,6 +2292,11 @@ impl eframe::App for PyrApp {
                     }
                 }
                 PickFor::Whiteboard(on) => files.into_iter().for_each(|(_, bytes)| crate::whiteboard::bring(ctx, on, None, bytes)),
+                PickFor::Character(key) => {
+                    if let Some((_, bytes)) = files.into_iter().next() {
+                        crate::poker::own::picked(ctx, key, bytes);
+                    }
+                }
                 PickFor::StudioPicture => {
                     if let (Some(s), Some((name, bytes))) = (&self.studio.stage, files.into_iter().next()) {
                         crate::studio::skins::add_picture(s, crate::studio::desk::its_name(&name), move || Ok(bytes), false);
@@ -3723,8 +3728,8 @@ impl PyrApp {
 
     /// Images dragged onto the window go to the open channel's composer.
     pub(crate) fn drop_files(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
-        // (A whiteboard that's open takes them.)
-        if self.ui.board.takes_drops(ctx) {
+        // (A whiteboard that's open takes them; and so does somebody who's being made for a casino.)
+        if self.ui.board.takes_drops(ctx) || crate::poker::own::takes_drops(ctx) {
             return;
         }
         let key = if self.ui.home { self.ui.dm.as_ref().map(|d| d.0.clone()) } else { self.ui.server.clone() };

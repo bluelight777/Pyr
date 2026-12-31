@@ -1782,7 +1782,8 @@ impl Db {
 
     /// Attachments uploaded but not sent within `max_age_ms`, profile pictures nobody uses,
     /// and sounds played here that aren't among the server's own (a sound from another server,
-    /// say): their rows are removed and their ids returned so the files can be wiped.
+    /// say): their rows are removed and their ids returned so the files can be wiped. (The pictures of
+    /// whoever's been added to the casino's cast are used: `casino_cast` has their ids in it.)
     pub fn take_unused_files(&self, max_age_ms: i64) -> Vec<String> {
         let c = self.conn.lock();
         let cutoff = now_ms() - max_age_ms;
@@ -1791,7 +1792,8 @@ impl Db {
                     OR (kind = 3 AND message_id IS NULL AND name != 'dmfile')
                     OR (kind = 1 AND id NOT IN (SELECT avatar FROM users WHERE avatar IS NOT NULL)
                                  AND id NOT IN (SELECT value FROM meta WHERE key = 'icon')
-                                 AND id NOT IN (SELECT id FROM emojis))
+                                 AND id NOT IN (SELECT id FROM emojis)
+                                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'casino_cast' AND instr(value, files.id) > 0))
                     OR (kind = 2 AND id NOT IN (SELECT id FROM sounds)))";
         let ids: Vec<String> = c
             .prepare(sql)
@@ -2014,7 +2016,7 @@ impl Db {
         let used: i64 = c
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM users WHERE avatar = ?1) + (SELECT COUNT(*) FROM meta WHERE key = 'icon' AND value = ?1) \
-                 + (SELECT COUNT(*) FROM emojis WHERE id = ?1)",
+                 + (SELECT COUNT(*) FROM emojis WHERE id = ?1) + (SELECT COUNT(*) FROM meta WHERE key = 'casino_cast' AND instr(value, ?1) > 0)",
                 [id],
                 |r| r.get(0),
             )
