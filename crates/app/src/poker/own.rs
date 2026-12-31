@@ -957,7 +957,7 @@ mod tests {
         const PAGE: Vec2 = vec2(1_290.0, 976.0);
         const LONG: Vec2 = vec2(1_290.0, 9_000.0);
         // (However many the casino has of its own.)
-        let many = pyr_poker::avatars::all().len();
+        let many = pyr_poker::roster::Roster::default().everybody().len();
         /// Frames of the page till it's so.
         fn till(kit: &mut Kit, size: Vec2, what: &str, is: impl Fn(&Kit, &Seen) -> bool) -> Seen {
             let end = Instant::now() + PATIENCE;

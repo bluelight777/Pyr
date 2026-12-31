@@ -1251,7 +1251,7 @@ mod tests {
         let mut r = Running::start(&ctx, &[("index.html".into(), page.into())], m, around(), Saves::nowhere(json!({})), Disk::new(), vec2(300.0, 200.0));
         till(&mut r, "it's there", &|r| r.ready && r.settled() && r.pictures() > 0);
         let place = Rect::from_min_size(pos2(40.0, 30.0), vec2(300.0, 200.0));
-        let mut frame = |r: &mut Running, events: Vec<egui::Event>| {
+        let frame = |r: &mut Running, events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), events, ..Default::default() };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| r.show(ui, place, CornerRadius::ZERO, false));
