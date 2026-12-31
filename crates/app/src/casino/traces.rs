@@ -194,6 +194,26 @@ fn traces(who: &Avatar, seen: &Seen) -> Vec<String> {
     found
 }
 
+/// (Dec 31) Somebody's taken out, or put back, right after the lobby was asked for, as an open page does now and then: the newer of the two stays, every time. (An answer was taken in by a task of
+/// its own, so the lobby from before came last now and then: they were on the page again till anybody did anything.)
+#[test]
+fn whats_newer_stays() {
+    let kit = Kit::new("newer");
+    let mut older = Vec::new();
+    for n in 1..=60 {
+        let on = n % 2 == 0;
+        kit.asks(ToServer::Lobby);
+        kit.asks(ToServer::Cms { req: CmsReq::Cast { key: "fox".into(), on } });
+        kit.until("an answer", |s| s.poker.cms.done.len() == n);
+        // (Whatever was still on its way has been taken in by then. And no faster than the server lets anybody ask.)
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if kit.view(|s| s.poker.cast.is_out("fox")) == on {
+            older.push(n);
+        }
+    }
+    assert!(older.is_empty(), "the older one stayed {} times of 60: {older:?}", older.len());
+}
+
 #[test]
 fn whoevers_out_leaves_no_trace() {
     let everybody = Roster::default().everybody().to_vec();

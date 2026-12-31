@@ -2989,7 +2989,8 @@ mod tests {
         let out = pyr_poker::roster::Cast::without(["fox"]);
         ps.apply(ToApp::Lobby { tables: Vec::new(), me: had(5_000, 2_000), face: String::new(), cast: out }, t0);
         assert_eq!((told(&ps), ps.lobby.as_ref().map(Vec::len)), (Some((5_000, 1_000)), Some(0)));
-        assert!(ps.cast.is_out("fox") && ps.cast.playable("fox").is_none() && ps.cast.everybody().len() == 64);
+        let all = pyr_poker::roster::Roster::default().everybody().len();
+        assert!(ps.cast.is_out("fox") && ps.cast.playable("fox").is_none() && ps.cast.everybody().len() == all - 1);
         ps.casino.open = true;
         ps.apply(ToApp::Casino { res: pyr_poker::net::CasinoRes::Craps { table: Default::default(), chips: 7_000 } }, t0);
         assert_eq!((told(&ps), ps.gains.new_since(&mut 0).len()), (Some((7_000, 1_000)), 0));

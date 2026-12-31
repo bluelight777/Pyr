@@ -22,8 +22,25 @@ use crate::state::{AppState, ConnStatus, Fresh, IncomingCall, RingState, ServerV
 /// How long a request asked while reconnecting waits for the connection to come back.
 const HOLD: Duration = Duration::from_secs(8);
 
+/// Who hears what came of a request.
+enum Reply {
+    /// Whoever waits for it, in a task of their own: what came in right after it may have been taken in by then.
+    Waits(oneshot::Sender<Event>),
+    /// This is done with it where it comes in, before anything that came after it. (So it's quick, and waits for nothing.)
+    Here(Box<dyn FnOnce(Event) + Send>),
+}
+
+impl Reply {
+    fn hears(self, ev: Event) {
+        match self {
+            Reply::Waits(tx) => _ = tx.send(ev),
+            Reply::Here(then) => then(ev),
+        }
+    }
+}
+
 enum Outgoing {
-    Req { req: Request, reply: Option<oneshot::Sender<Event>> },
+    Req { req: Request, reply: Option<Reply> },
     /// Development (see `Engine::dev_send_raw`): a request's JSON as given, unchecked (its
     /// keys in the order written).
     Raw(String),
@@ -57,12 +74,22 @@ impl ServerHandle {
     /// Send a request and get its reply (an `Event::Error` if not connected).
     pub fn request(&self, req: Request) -> oneshot::Receiver<Event> {
         let (tx, rx) = oneshot::channel();
-        if let Err(mpsc::error::SendError(Outgoing::Req { reply: Some(tx), .. })) =
-            self.out.send(Outgoing::Req { req, reply: Some(tx) })
+        if let Err(mpsc::error::SendError(Outgoing::Req { reply: Some(r), .. })) =
+            self.out.send(Outgoing::Req { req, reply: Some(Reply::Waits(tx)) })
         {
-            let _ = tx.send(Event::error(ErrorCode::Internal, NOT_CONNECTED));
+            r.hears(Event::error(ErrorCode::Internal, NOT_CONNECTED));
         }
         rx
+    }
+
+    /// The same, and `then` is done with the answer in line with everything else that comes in from there: after what the server said before it, and before what
+    /// it says next. (Never from here: whoever asks while drawing has hold of the state.)
+    pub(crate) fn request_here(&self, rt: &tokio::runtime::Handle, req: Request, then: impl FnOnce(Event) + Send + 'static) {
+        if let Err(mpsc::error::SendError(Outgoing::Req { reply: Some(r), .. })) =
+            self.out.send(Outgoing::Req { req, reply: Some(Reply::Here(Box::new(then))) })
+        {
+            rt.spawn(async move { r.hears(Event::error(ErrorCode::Internal, NOT_CONNECTED)) });
+        }
     }
 
     /// Fire-and-forget request.
@@ -169,7 +196,7 @@ async fn run(
                     set_status(&shared, &key, ConnStatus::Failed(f.0.clone()));
                     for (_, o) in held.drain(..) {
                         if let Outgoing::Req { reply: Some(r), .. } = o {
-                            let _ = r.send(Event::error(ErrorCode::Internal, f.0.clone()));
+                            r.hears(Event::error(ErrorCode::Internal, f.0.clone()));
                         }
                     }
                     // Wait for a retry/close request, failing anything sent meanwhile.
@@ -179,7 +206,7 @@ async fn run(
                             Outgoing::Raw(_) => {}
                             Outgoing::Req { reply, .. } => {
                                 if let Some(r) = reply {
-                                    let _ = r.send(Event::error(ErrorCode::Internal, f.0.clone()));
+                                    r.hears(Event::error(ErrorCode::Internal, f.0.clone()));
                                 }
                             }
                         }
@@ -203,7 +230,7 @@ async fn run(
             let now = tokio::time::Instant::now();
             for (_, o) in held.extract_if(.., |(at, _)| now.duration_since(*at) >= HOLD) {
                 if let Outgoing::Req { reply: Some(r), .. } = o {
-                    let _ = r.send(Event::error(ErrorCode::Internal, NOT_NOW));
+                    r.hears(Event::error(ErrorCode::Internal, NOT_NOW));
                 }
             }
             let next = held.first().map(|(at, _)| *at + HOLD).unwrap_or(wake).min(wake);
@@ -285,7 +312,7 @@ async fn session(
             }
         }
     });
-    let mut pending: HashMap<u64, oneshot::Sender<Event>> = HashMap::new();
+    let mut pending: HashMap<u64, Reply> = HashMap::new();
     let mut next_id: u64 = 2;
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let end = loop {
@@ -315,8 +342,8 @@ async fn session(
                     _ => {}
                 }
                 if f.re != 0 {
-                    if let Some(tx) = pending.remove(&f.re) {
-                        let _ = tx.send(f.ev);
+                    if let Some(r) = pending.remove(&f.re) {
+                        r.hears(f.ev);
                         continue;
                     }
                 }
@@ -341,7 +368,7 @@ async fn session(
                     let id = if reply.is_some() { next_id += 1; next_id } else { 0 };
                     let bytes = framing::encode(&ClientFrame { id, req });
                     if let Err(e) = send.write_all(&bytes).await {
-                        if let Some(r) = reply { let _ = r.send(Event::error(ErrorCode::Internal, LOST)); }
+                        if let Some(r) = reply { r.hears(Event::error(ErrorCode::Internal, LOST)); }
                         break SessionEnd::Lost(e.to_string());
                     }
                     if let Some(r) = reply { pending.insert(id, r); }
@@ -364,8 +391,8 @@ async fn session(
         }
     };
     reader.abort();
-    for (_, tx) in pending.drain() {
-        let _ = tx.send(Event::error(ErrorCode::Internal, LOST));
+    for (_, r) in pending.drain() {
+        r.hears(Event::error(ErrorCode::Internal, LOST));
     }
     end
 }

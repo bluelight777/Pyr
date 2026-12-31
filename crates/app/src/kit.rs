@@ -125,7 +125,7 @@ impl Kit {
     fn until_any(&self, what: &str, is: impl Fn(&ServerView) -> bool) {
         let end = Instant::now() + PATIENCE;
         while !self.app.engine.state().servers.first().is_some_and(&is) {
-            assert!(Instant::now() < end, "it never came to this: {what}");
+            assert!(Instant::now() < end, "it never came to this: {what} ({})", self.stands());
             std::thread::sleep(Duration::from_millis(3));
         }
     }
@@ -151,8 +151,13 @@ impl Kit {
                 }
                 std::thread::sleep(Duration::from_millis(3));
             }
-            assert!(Instant::now() < end, "it never came to this: {what}");
+            assert!(Instant::now() < end, "it never came to this: {what} ({})", self.stands());
         }
+    }
+
+    /// How things stand with the server: whether it's there, and what it said no to last.
+    fn stands(&self) -> String {
+        self.app.engine.state().servers.first().map_or("no server".into(), |s| format!("{:?}; its last no: {:?}", s.status, s.poker.error))
     }
 
     /// What I see of the server now.

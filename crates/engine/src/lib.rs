@@ -1747,7 +1747,7 @@ impl Engine {
             (shared.repaint)();
         };
         // (Every answer of the casino's brings the word for the next round: they're taken in as they were asked for.)
-        if casino { ask_in_turn(&self.shared, key, &h, Request::Poker { msg }, taken) } else { self.ask(&h, Request::Poker { msg }, taken) }
+        if casino { ask_in_turn(&self.shared, key, &h, Request::Poker { msg }, taken) } else { self.ask_here(&h, Request::Poker { msg }, taken) }
     }
 
     /// The casino's store: what I have there and what there is (`PokerState::store`).
@@ -2048,6 +2048,13 @@ impl Engine {
         let shared = self.shared.clone();
         let reply = h.request(req);
         self.shared.rt.spawn(async move { then(&shared, answer(reply.await)) });
+    }
+
+    /// The same, taken in where it comes in ([`server::ServerHandle::request_here`]): for what the server also tells of by itself. (By a task of its own an answer may
+    /// be taken in after something newer: Dec 31, whoever had just been taken out of the casino was back in its lobby, by an answer from a moment before.)
+    fn ask_here(&self, h: &server::ServerHandle, req: Request, then: impl FnOnce(&Arc<Shared>, Result<Event, String>) + Send + 'static) {
+        let shared = self.shared.clone();
+        h.request_here(&self.shared.rt, req, move |ev| then(&shared, answer(Ok(ev))));
     }
 
     /// Sends a request and waits for the server's answer, for up to `wait`: for bots (like the
